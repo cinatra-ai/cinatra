@@ -19,7 +19,7 @@ import {
 } from "@/lib/auth-session";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
-import { buildCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
+import { getCinatraAssistantRuntimeConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
 import { selectAdapterProvider } from "@/lib/assistant-runtime/model-routing";
 import {
   areAssistantSkillsRegistered,
@@ -262,7 +262,7 @@ type RoadInputs = {
 async function assembleRoad(
   snapshot: ReturnType<typeof createRequestSnapshot>,
   adapter: { provider: Parameters<typeof assembleAssistantTurnTools>[0]["provider"]; defaultModel: string },
-  runtimeConfig: ReturnType<typeof buildCinatraAssistantRuntimeConfig>,
+  runtimeConfig: Awaited<ReturnType<typeof getCinatraAssistantRuntimeConfig>>,
   road: RoadInputs,
 ): Promise<{ conversationOnly: boolean; tools: LlmTool[] }> {
   // Both roads pass no `assistantId`, so the runtime uses the namespace.
@@ -424,7 +424,7 @@ async function answerManifest(
     }),
   );
 
-  const runtimeConfig = buildCinatraAssistantRuntimeConfig();
+  const runtimeConfig = await getCinatraAssistantRuntimeConfig();
 
   // The route registers no skill. A process that has not registered them yet
   // could hand the next turn a different list, so no manifest is answered.

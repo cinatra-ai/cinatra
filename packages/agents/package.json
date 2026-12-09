@@ -67,6 +67,7 @@
     "./agent-hitl-screen-submit": "./src/agent-hitl-screen-submit.ts",
     "./agent-hitl-screen": "./src/agent-hitl-screen.ts",
     "./agent-hitl-screen-card": "./src/agent-hitl-screen-card.tsx",
+    "./a2ui-surface-renderer": "./src/a2ui-surface-renderer.tsx",
     "./publish-decision-card-view": "./src/publish-decision-card-view.tsx",
     "./publish-decision-card-core": "./src/publish-decision-card-core.ts",
     "./publish-decision-card-actions": "./src/publish-decision-card-actions.ts",

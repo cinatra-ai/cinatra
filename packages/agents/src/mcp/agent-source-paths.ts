@@ -9,13 +9,8 @@ import "server-only";
 import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 import { findAgentDefinition } from "../agent-definition-order";
-import { LEGACY_AGENT_DIR_NAMES } from "../agent-source-dirs";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { isSafePathSegment, assertSafePathSegment } from "@cinatra-ai/registries";
-
-// The slugs whose legacy directory name differs from the slug (by-slug reads
-// only name that directory in the old-layout error; it is never read).
-export const LEGACY_SLUG_MAP = LEGACY_AGENT_DIR_NAMES;
 
 // Default on-disk vendor segment when no instance identity is configured.
 // This is the first-party scope (`@cinatra-ai`) WITHOUT npm's leading "@" —
@@ -86,7 +81,7 @@ export type AgentOasRead = { path: string; relPath: string; rootDir: string };
  * The directory order and the old-layout error live in findAgentDefinition
  * (../agent-definition-order), shared with the compiler: the first directory
  * that holds ANY definition file decides (the operator's vendor segment, then
- * first-party, then the legacy `<root>/<slug>/` directory). Returns `null`
+ * first-party, then the flat `<root>/<slug>/` directory). Returns `null`
  * when nothing is there, and `{ error }` when that directory holds only an old
  * definition file. Never reads an old file.
  */
@@ -97,7 +92,6 @@ export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | 
     root,
     vendors: safeVendorSegmentsForRead(),
     slug: packageSlug,
-    legacySlug: LEGACY_SLUG_MAP[packageSlug] ?? packageSlug,
   });
   if (!found) return null;
   if (found.kind === "old") return { error: found.message };
@@ -113,7 +107,7 @@ export function resolveAgentRootDirForRead(packageSlug: string): string | null {
   return resolved && "rootDir" in resolved ? resolved.rootDir : null;
 }
 
-export function resolveAgentJsonPathForWrite(packageSlug: string): {
+export function resolveAgentOasPathForWrite(packageSlug: string): {
   dir: string;
   path: string;
   relPath: string;
@@ -126,7 +120,7 @@ export function resolveAgentJsonPathForWrite(packageSlug: string): {
   // OAS always writes to `<installDir>/<vendor>/<slug>/cinatra/oas.json` under
   // the operator's OWN vendor segment — the SAME `<vendor>/<slug>/` dir that
   // handleAgentBuilderGitWriteFiles writes package.json + skills/ into. We do
-  // NOT honor a pre-existing legacy-flat `<installDir>/<legacySlug>/agent.json`
+  // NOT honor a pre-existing legacy-flat `<installDir>/<slug>/agent.json`
   // for WRITES: doing so split the agent's identity (oas.json under the legacy
   // root, package.json under the canonical vendor root) and broke the read-side
   // sibling lookup, which is exactly what #602 removes. An old-layout file is

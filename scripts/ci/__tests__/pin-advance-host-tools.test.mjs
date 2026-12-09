@@ -3,13 +3,13 @@
 // refused. The suite exercises the pure core over two hand-written fixture
 // flows, the static allowlist reader over this tree's own route, and the
 // one-flow command-line form.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   changedPins,
@@ -39,7 +39,7 @@ const passthroughNode = (id, data) => ({
 });
 
 describe("the allowlist reader over this tree's own route", () => {
-  it("returns exactly the twenty-four names the passthrough carries", () => {
+  it("returns exactly the twenty-seven names the passthrough carries", () => {
     const allowlist = readPassthroughAllowlist(REPO_ROOT);
     expect([...allowlist].sort()).toEqual([
       "agent_run_hitl_prompts_exclude",
@@ -61,10 +61,13 @@ describe("the allowlist reader over this tree's own route", () => {
       "objects_classify",
       "objects_read",
       "objects_save",
+      "objects_save_many",
       "objects_update",
+      "run_decision_items_used",
       "run_folder_list",
       "run_folder_read",
       "run_folder_write",
+      "run_refuse",
       "trigger_config_set",
     ]);
   });
@@ -149,6 +152,153 @@ describe("collectPassthroughHostTools", () => {
       ["number_tool", null, "string"],
       ["template_tool", null, "string"],
     ]);
+  });
+});
+
+// The URL forms of a step that calls the passthrough route. A call reaches the route when the URL's path, without
+// its query, its fragment and its trailing slashes, ends at the route path; the base before it is the template
+// `{{CINATRA_BASE_URL}}`, an absolute address or nothing (the same reading the validator applies to the model
+// bridge route, packages/agents/src/validate-oas-runtime-invariants.ts, urlPathOf).
+const PLAIN_PASSTHROUGH_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+  "/api/agents/passthrough",
+  "https://host.example/api/agents/passthrough",
+  "  {{CINATRA_BASE_URL}}/api/agents/passthrough  ",
+];
+const EXTENDED_PASSTHROUGH_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough#part",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a#part",
+  "https://host.example/api/agents/passthrough/",
+];
+const PASSTHROUGH_URL_FORMS = [...PLAIN_PASSTHROUGH_URL_FORMS, ...EXTENDED_PASSTHROUGH_URL_FORMS];
+// Forms that name another route; the check does not read them as a passthrough call.
+const OTHER_ROUTE_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/llm-bridge",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough-other",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/status",
+  "{{CINATRA_BASE_URL}}/api/other?next=/api/agents/passthrough",
+  "{{CINATRA_BASE_URL}}/api/other#/api/agents/passthrough",
+];
+
+describe("collectPassthroughHostTools: the URL forms of a passthrough step", () => {
+  const stepAt = (url, data = { tool: "a_tool_the_host_does_not_carry", input: {} }) => ({
+    $referenced_components: { a: { ...passthroughNode("form_step", data), url } },
+  });
+
+  // red-first-pin: reads a step at the bare route, a relative path, an absolute address and with surrounding spaces
+  it("reads a step at the bare route, a relative path, an absolute address and with surrounding spaces", () => {
+    for (const url of PLAIN_PASSTHROUGH_URL_FORMS) {
+      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([
+        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
+      ]);
+    }
+  });
+
+  for (const url of EXTENDED_PASSTHROUGH_URL_FORMS) {
+    it(`reads the step at ${JSON.stringify(url)}`, () => {
+      expect(collectPassthroughHostTools(stepAt(url))).toEqual([
+        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
+      ]);
+    });
+  }
+
+  it("leaves a step at another route unread", () => {
+    for (const url of OTHER_ROUTE_URL_FORMS) {
+      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([]);
+    }
+  });
+
+  it("refuses an unlisted tool named by a step whose URL carries a query, a fragment or a trailing slash", () => {
+    const allowlist = readPassthroughAllowlist(REPO_ROOT);
+    for (const url of PASSTHROUGH_URL_FORMS) {
+      const calls = collectPassthroughHostTools(stepAt(url));
+      const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist });
+      expect(result.findings.map((f) => [f.nodeId, f.tool]), url).toEqual([["form_step", "a_tool_the_host_does_not_carry"]]);
+    }
+  });
+});
+
+describe("collectPassthroughHostTools: a step's data as JSON text", () => {
+  const stepWith = (data) => ({ $referenced_components: { a: passthroughNode("text_step", data) } });
+
+  it("reads a JSON object held in a string like object data", () => {
+    const text = JSON.stringify({ tool: "a_tool_the_host_does_not_carry", input: { name: "inner" } });
+    expect(collectPassthroughHostTools(stepWith(text))).toEqual([
+      { nodeId: "text_step", tool: "a_tool_the_host_does_not_carry" },
+    ]);
+    expect(collectPassthroughHostTools(stepWith(`  ${text}\n`))).toEqual([
+      { nodeId: "text_step", tool: "a_tool_the_host_does_not_carry" },
+    ]);
+  });
+
+  it("passes JSON text whose tool is on the allowlist and refuses JSON text whose tool is not", () => {
+    const allowlist = readPassthroughAllowlist(REPO_ROOT);
+    const findingsFor = (tool) =>
+      hostToolFindings({
+        packageName: PACKAGE,
+        tip: TIP,
+        calls: collectPassthroughHostTools(stepWith(JSON.stringify({ tool, input: {} }))),
+        allowlist,
+      });
+    const allowed = [...allowlist][0];
+    expect(findingsFor(allowed).findings).toEqual([]);
+    expect(findingsFor(allowed).tools).toEqual([allowed]);
+    expect(findingsFor("a_tool_the_host_does_not_carry").findings.map((f) => f.tool)).toEqual([
+      "a_tool_the_host_does_not_carry",
+    ]);
+  });
+
+  it("returns JSON text whose tool is a template as unreadable, naming the template", () => {
+    const [call] = collectPassthroughHostTools(stepWith(JSON.stringify({ tool: "{{ chosen_tool }}" })));
+    expect(call.tool).toBeNull();
+    expect(call.unreadable).toContain("template");
+  });
+
+  it("returns text that is not a JSON object as unreadable, naming the text form", () => {
+    for (const text of ["{{ payload }}", "not json", "[1, 2]", "\"objects_save\"", "7", "null", ""]) {
+      const [call] = collectPassthroughHostTools(stepWith(text));
+      expect(call.tool, text).toBeNull();
+      expect(call.unreadable, text).toContain("text that is not a JSON object");
+    }
+  });
+
+  it("does not read a second layer of JSON text: the product reads one", () => {
+    const twice = JSON.stringify(JSON.stringify({ tool: "objects_save" }));
+    const [call] = collectPassthroughHostTools(stepWith(twice));
+    expect(call.tool).toBeNull();
+    expect(call.unreadable).toContain("text that is not a JSON object");
+  });
+
+  it("the one-flow command line exits 1 on an unlisted tool in JSON text at a URL with a query, and 0 on an allowed one", () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-4968-")));
+    try {
+      const allowed = [...readPassthroughAllowlist(REPO_ROOT)][0];
+      const flowFor = (tool) => ({
+        $referenced_components: {
+          a: {
+            ...passthroughNode("cli_step", JSON.stringify({ tool, input: {} })),
+            url: "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
+          },
+        },
+      });
+      const run = (tool) => {
+        const file = path.join(dir, `${tool}.json`);
+        writeFileSync(file, JSON.stringify(flowFor(tool)));
+        return spawnSync(process.execPath, [SCRIPT, "--flow", file, "--package", PACKAGE, "--tip", TIP], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+        });
+      };
+      const refused = run("a_tool_the_host_does_not_carry");
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toContain('node "cli_step" calls host tool "a_tool_the_host_does_not_carry"');
+      expect(run(allowed).status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -328,4 +478,279 @@ describe("the per-pack route reading (cinatra#3664)", () => {
       rmSync(tree, { recursive: true, force: true });
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// The pin-advance flow-version check (cinatra#4903): a pinned package whose
+// flow (cinatra/oas.json) changed while its package version did not is refused.
+// The module is loaded INSIDE each case, so a missing module fails that case
+// alone. The extension repositories are made-up git repositories in a temp tree.
+
+const loadFlowVersion = () => import("../pin-advance-flow-version.mjs");
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+};
+const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const FLOW_V1 = { component_type: "Flow", name: "fixture", steps: [{ id: "a", tool: "objects_save" }, { id: "b" }] };
+const ROUTE_TEXT = 'const ALLOWED_TOOLS = new Set(["objects_save", "extension_tool"]);\n';
+
+describe("the pin-advance flow-version check (cinatra#4903)", () => {
+  const trees = [];
+  afterEach(() => {
+    for (const dir of trees.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  // A host tree with made-up extension repositories under extensions/<scope>/<name>.
+  function makeTree() {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-flow-version-")));
+    trees.push(root);
+    const host = path.join(root, "host");
+    mkdirSync(path.join(host, "src/app/api/agents/passthrough"), { recursive: true });
+    writeFileSync(path.join(host, "src/app/api/agents/passthrough/route.ts"), ROUTE_TEXT);
+    sh(host, "init", "-q");
+    const tree = {
+      host,
+      // Commit `files` ({ path: text | object | null }) in package `name` and return the commit sha.
+      commit(name, files) {
+        const [scope, pkg] = name.slice(1).split("/");
+        const dir = path.join(host, "extensions", scope, pkg);
+        mkdirSync(path.join(dir, "cinatra"), { recursive: true });
+        if (!existsSync(path.join(dir, ".git"))) sh(dir, "init", "-q");
+        for (const [file, content] of Object.entries(files)) {
+          const abs = path.join(dir, file);
+          if (content === null) rmSync(abs, { force: true });
+          else writeFileSync(abs, typeof content === "string" ? content : JSON.stringify(content, null, 2));
+        }
+        sh(dir, "add", "-A");
+        sh(dir, "commit", "-q", "--allow-empty", "-m", "fixture");
+        return sh(dir, "rev-parse", "HEAD");
+      },
+      setLocks(pins) {
+        const packages = Object.entries(pins).map(([packageName, resolvedSha]) => ({ packageName, repo: `cinatra-ai/${packageName.split("/")[1]}`, resolvedSha }));
+        writeFileSync(path.join(host, "cinatra-dev-extensions.lock.json"), JSON.stringify({ schemaVersion: 1, packages }));
+        writeFileSync(path.join(host, "cinatra-required-extensions.lock.json"), JSON.stringify({ schemaVersion: 1, packages: [] }));
+      },
+      // Commit the locks now in the tree as the base and return its sha.
+      commitBase() {
+        sh(host, "add", "cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json", "src");
+        sh(host, "commit", "-q", "-m", "base");
+        return sh(host, "rev-parse", "HEAD");
+      },
+    };
+    return tree;
+  }
+
+  const A = "@made-up/agent-a";
+  const B = "@made-up/agent-b";
+  const pkgJson = (version) => ({ name: "x", version });
+
+  // One package moved from a first to a second commit; returns the findings.
+  async function moved(first, second) {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    const from = tree.commit(A, first);
+    tree.setLocks({ [A]: from });
+    const base = tree.commitBase();
+    const to = tree.commit(A, second);
+    tree.setLocks({ [A]: to });
+    return { ...flowVersionFindings(base, tree.host), from, to };
+  }
+
+  it("fails a flow that changed while the version stayed the same, with one line naming the package, both commits, the version and the remedy", async () => {
+    const r = await moved(
+      { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") },
+      { "cinatra/oas.json": { ...FLOW_V1, steps: [] }, "package.json": pkgJson("1.0.0") },
+    );
+    expect(r.lines).toEqual([
+      `pin-advance flow-version check: ${A} between ${r.from} and ${r.to} — cinatra/oas.json changed while the version in ` +
+        "package.json stays 1.0.0; installations take a newer flow only by a newer version: raise the package's version " +
+        "in its repository, then pin that commit",
+    ]);
+  });
+
+  it("passes a flow that changed together with a raised version", async () => {
+    const r = await moved(
+      { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") },
+      { "cinatra/oas.json": { ...FLOW_V1, steps: [] }, "package.json": pkgJson("1.0.1") },
+    );
+    expect(r.lines).toEqual([]);
+  });
+
+  it("passes a flow that was only reformatted (whitespace and key order)", async () => {
+    const reordered = '{"steps":[{"tool":"objects_save","id":"a"},{"id":"b"}],"name":"fixture","component_type":"Flow"}';
+    const r = await moved(
+      { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") },
+      { "cinatra/oas.json": reordered, "package.json": pkgJson("1.0.0") },
+    );
+    expect(r.lines).toEqual([]);
+  });
+
+  it("passes when no pin moved", async () => {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    const sha = tree.commit(A, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    tree.setLocks({ [A]: sha });
+    const base = tree.commitBase();
+    const result = flowVersionFindings(base, tree.host);
+    expect(result.moved).toBe(0);
+    expect(result.lines).toEqual([]);
+  });
+
+  it("passes a new pin and a removed pin", async () => {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    const gone = tree.commit(B, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    tree.setLocks({ [B]: gone });
+    const base = tree.commitBase();
+    const added = tree.commit(A, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    tree.setLocks({ [A]: added });
+    const result = flowVersionFindings(base, tree.host);
+    expect(result.moved).toBe(0);
+    expect(result.lines).toEqual([]);
+  });
+
+  it("passes a package with no flow file at either commit", async () => {
+    const r = await moved({ "package.json": pkgJson("1.0.0") }, { "package.json": pkgJson("1.0.0"), "README.md": "changed" });
+    expect(r.lines).toEqual([]);
+  });
+
+  it("fails a flow added or removed while the version stayed the same", async () => {
+    const added = await moved({ "package.json": pkgJson("1.0.0") }, { "cinatra/oas.json": FLOW_V1 });
+    expect(added.lines).toHaveLength(1);
+    expect(added.lines[0]).toContain("cinatra/oas.json added while the version in package.json stays 1.0.0");
+    const removed = await moved({ "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") }, { "cinatra/oas.json": null });
+    expect(removed.lines).toHaveLength(1);
+    expect(removed.lines[0]).toContain("cinatra/oas.json removed while the version in package.json stays 1.0.0");
+  });
+
+  it("fails a flow that is not valid JSON at the new commit with its own message", async () => {
+    const r = await moved(
+      { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") },
+      { "cinatra/oas.json": "{ not json", "package.json": pkgJson("2.0.0") },
+    );
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toMatch(new RegExp(`${A} between ${r.from} and ${r.to} — cinatra/oas.json at ${r.to} is not valid JSON \\(`));
+  });
+
+  it("fails a changed flow whose package.json carries no readable version", async () => {
+    const r = await moved(
+      { "cinatra/oas.json": FLOW_V1, "package.json": { name: "x" } },
+      { "cinatra/oas.json": { ...FLOW_V1, steps: [] }, "package.json": { name: "x" } },
+    );
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain("carries no readable version");
+  });
+
+  it("gives one line per offending package, in package-name order, and none for a package that raised its version", async () => {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    const C = "@made-up/agent-c";
+    const changedFlow = { ...FLOW_V1, steps: [] };
+    const a1 = tree.commit(A, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    const b1 = tree.commit(B, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("3.0.0") });
+    const c1 = tree.commit(C, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("2.0.0") });
+    tree.setLocks({ [A]: a1, [B]: b1, [C]: c1 });
+    const base = tree.commitBase();
+    const a2 = tree.commit(A, { "cinatra/oas.json": changedFlow });
+    const b2 = tree.commit(B, { "cinatra/oas.json": changedFlow });
+    const c2 = tree.commit(C, { "cinatra/oas.json": changedFlow, "package.json": pkgJson("2.0.1") });
+    tree.setLocks({ [A]: a2, [B]: b2, [C]: c2 });
+    const { lines } = flowVersionFindings(base, tree.host);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain(`${A} between ${a1} and ${a2}`);
+    expect(lines[0]).toContain("stays 1.0.0");
+    expect(lines[1]).toContain(`${B} between ${b1} and ${b2}`);
+    expect(lines[1]).toContain("stays 3.0.0");
+  });
+
+  it("reads an old commit a shallow checkout does not hold by fetching it from the origin", async () => {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    const first = tree.commit(A, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    const second = tree.commit(A, { "cinatra/oas.json": { ...FLOW_V1, steps: [] } });
+    const [scope, name] = A.slice(1).split("/");
+    const checkout = path.join(tree.host, "extensions", scope, name);
+    const origin = `${checkout}-origin`;
+    rmSync(origin, { recursive: true, force: true });
+    execFileSync("git", ["clone", "-q", "--no-hardlinks", checkout, origin], { env: GIT_ENV });
+    rmSync(checkout, { recursive: true, force: true });
+    mkdirSync(checkout);
+    sh(checkout, "init", "-q");
+    sh(checkout, "remote", "add", "origin", origin);
+    sh(checkout, "config", "uploadpack.allowAnySHA1InWant", "true");
+    sh(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+    sh(checkout, "fetch", "-q", "--depth", "1", "--no-tags", `file://${origin}`, second);
+    sh(checkout, "checkout", "-q", "--detach", second);
+    expect(() => sh(checkout, "cat-file", "-e", `${first}^{commit}`)).toThrow();
+    tree.setLocks({ [A]: first });
+    const base = tree.commitBase();
+    tree.setLocks({ [A]: second });
+    const { lines } = flowVersionFindings(base, tree.host);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`${A} between ${first} and ${second}`);
+    expect(lines[0]).toContain("stays 1.0.0");
+  });
+
+  it("refuses a moved pin whose checkout is missing rather than passing it", async () => {
+    const { flowVersionFindings } = await loadFlowVersion();
+    const tree = makeTree();
+    tree.setLocks({ [A]: "a".repeat(40) });
+    const base = tree.commitBase();
+    tree.setLocks({ [A]: "d".repeat(40) });
+    const { lines } = flowVersionFindings(base, tree.host);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("refused");
+    expect(lines[0]).toContain("there is no checkout extensions/made-up/agent-a");
+  });
+
+  it("the script's own command line runs both checks in one step and exits 0 when no pin moved", () => {
+    const result = spawnSync(process.execPath, [SCRIPT, "--base", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" });
+    expect(result.stdout).toContain("pin-advance host-tool check:");
+    expect(result.stdout).toContain("pin-advance flow-version check: 0 moved pin(s)");
+    expect(result.status).toBe(0);
+  });
+
+  it("runs inside the host-tool check's --base form: both report their own failure, neither hides the other", async () => {
+    const tree = makeTree();
+    const unlisted = (version) => ({
+      "cinatra/oas.json": {
+        $referenced_components: {
+          n: { component_type: "ApiNode", id: "call_unlisted", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool: `a_tool_the_host_does_not_carry_${version}` } },
+        },
+      },
+      "package.json": pkgJson("1.0.0"),
+    });
+    const a1 = tree.commit(A, { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") });
+    tree.setLocks({ [A]: a1 });
+    const base = tree.commitBase();
+    // Both fail: the new flow calls an unlisted host tool AND the version stayed.
+    const a2 = tree.commit(A, unlisted(2));
+    tree.setLocks({ [A]: a2 });
+    const logged = [];
+    const { main } = await import("../pin-advance-host-tools.mjs");
+    const code = await main(["--base", base], { repoRoot: tree.host, log: (l) => logged.push(l) });
+    expect(code).toBe(1);
+    expect(logged.some((l) => l.startsWith("pin-advance host-tool check:") && l.includes("calls host tool"))).toBe(true);
+    expect(logged.some((l) => l.startsWith("pin-advance flow-version check:") && l.includes("stays 1.0.0"))).toBe(true);
+    // Only the version problem: the host-tool check passes, the flow-version check fails.
+    const a3 = tree.commit(A, { "cinatra/oas.json": { ...FLOW_V1, steps: [] } });
+    tree.setLocks({ [A]: a3 });
+    sh(tree.host, "add", "-A");
+    const loggedTwo = [];
+    expect(await main(["--base", base], { repoRoot: tree.host, log: (l) => loggedTwo.push(l) })).toBe(1);
+    expect(loggedTwo.some((l) => l.includes("calls host tool"))).toBe(false);
+    expect(loggedTwo.some((l) => l.startsWith("pin-advance flow-version check:") && l.includes("stays 1.0.0"))).toBe(true);
+    // Version raised: both pass.
+    const a4 = tree.commit(A, { "cinatra/oas.json": { ...FLOW_V1, steps: [] }, "package.json": pkgJson("1.0.1") });
+    tree.setLocks({ [A]: a4 });
+    expect(await main(["--base", base], { repoRoot: tree.host, log: () => {} })).toBe(0);
+  }, 120_000);
 });

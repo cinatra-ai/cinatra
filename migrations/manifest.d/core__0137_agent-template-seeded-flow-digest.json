@@ -1,0 +1,9 @@
+{
+  "seq": "0137",
+  "file": "core/core__0137_agent-template-seeded-flow-digest.mjs",
+  "summary": "The digest of the flow a row was seeded or installed with, on agent_templates (cinatra#4903). ONE additive nullable column: seeded_flow_digest text, the canonical sha256 hex digest of the flow columns (source_nl, compiled_plan, input_schema, output_schema, approval_policy, type, task_spec, lg_graph_code, lg_graph_id) as the bundled seed or the package install wrote them, in the same write. Instance edits (agent_update, recompile) leave it, so a stored flow that no longer matches it was edited on the installation; null = unknown. Nothing reads it to decide yet. No backfill, no default, no constraint change: every existing row reads NULL. up runs outside a transaction with lock_timeout 5 s (set first, reset last), so an ALTER queued behind a long reader fails (55P03) and replays instead of stalling the table; the add itself is catalog-only. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (the seeded_flow_digest line in src/lib/drizzle-store.ts), shipped in the SAME change. down() drops the column and the stored digests with it. SEQ IS PROVISIONAL: 0136 is the highest sequence on main (2026-11-30); a rename-only renumber at merge is normal.",
+  "destructive": false,
+  "tables": [
+    "agent_templates"
+  ]
+}

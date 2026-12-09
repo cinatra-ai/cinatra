@@ -21,9 +21,11 @@
 // generated maps, type declarations and test-runner configs are excluded — a
 // pack name in a test fixture is the fixture doing its job, and a pack name in
 // a generated map is crossing (2). The materialized extensions/ tree is never
-// walked: it is a pack's own source, checked out read-only at a committed pin
-// (scripts/ci/sync-dev-extensions.mjs), not host code. Only the manifest of each
-// locked package is read there, for the declared type ids below.
+// scanned for crossings: it is a pack's own source, checked out read-only at a
+// committed pin (scripts/ci/sync-dev-extensions.mjs), not host code. Two readings
+// read it as input: the manifest of each locked package (declared type ids and
+// step kinds, below), and the code files of each locked package for the outside
+// hosts it names (`vendor-short-name-in-core-name`, cinatra#5357).
 //
 // DECLARED TYPE IDS (cinatra#4531, rule `pack-type-id-in-core`): besides the text reading of type
 // ids under a lock-derived namespace, the rule reads the object type ids the pinned extensions
@@ -31,10 +33,26 @@
 // holds for an extension of any package name and any namespace. A whole string token of core
 // product code (a string literal, a template literal without a substitution, JSX text) whose value
 // equals a declared id is a finding; an id the text reading already reads is left to it, so a place
-// is reported once. A locked package without a readable manifest fails closed. Stated limits: JSON,
-// the literal spans of a template with a substitution and regular expressions are not read for
-// declared ids (main holds no declared id in them today), and an id is matched whole, never as a
-// part of a longer text.
+// is reported once. THE NAMESPACE READING: a whole token of the same kinds whose value is an object
+// type id `@scope/name:local` by the product's canonical grammar (TYPE_ID_GRAMMAR_RE: letters, digits,
+// `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id
+// is a finding too, also when that exact id is not declared, so core cannot
+// spell a new or retired id of an extension's namespace; a namespace no extension declares ids in is
+// not read. A locked package without a readable manifest fails closed. Stated limits: JSON, the
+// literal spans of a template with a substitution and regular expressions are not read for declared
+// ids or namespaces (main holds none in them today), and an id is matched whole, never as a part of
+// a longer text. Like every reading of this gate, these readings skip the SKIP_DIRS folders (build/,
+// coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
+// and like the other literal readings they skip declaration files and the module names of
+// isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
+// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
+//
+// SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
+// step-screen kind table that carries no pack word but that only one extension family uses, read
+// from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
+// packages a manifest names). Its key is the file and the kind; the users are named in the
+// message only, so they may shrink freely. Stated limits: a kind no pinned extension uses is not read here, and a
+// family is seen only through what its manifests name.
 //
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
@@ -71,12 +89,135 @@
 // file of an excluded file's base name in another directory. Not read, by exact path:
 // config/build-config.manifest.json, the hand-kept input of scripts/config/generate-build-config.mjs:
 // its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name
-// packs; reading it is a next stage. A config/ file that does not parse is a finding ("form not read
-// yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
-// evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside the excluded
-// file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
-// positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
-// (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
+// packs; it is read by `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2, below). A config/
+// file that does not parse is a finding ("form not read yet"). Stated limits: a symlinked file or
+// directory, a `.jsonc` or `.json5` file, and deliberate evasion (a leaf joined to other characters, a
+// slug built from pieces, a pack named inside the excluded file) are not read. Next stage: JSON in the
+// other root directories that hold tracked `.json` files today: scripts/ (145), migrations/ (86),
+// tests/ (41), public/ (15), .github/ (7), docker/ (7).
+//
+// SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
+// extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
+// from the locks, and every name its manifest declares for itself (cinatra#5490, MANIFEST_NAME_FIELDS:
+// `cinatra.slug`, `cinatra.llmProvider.provider`, `cinatra.widgetStream.agentSlug`, read from the
+// extension tree; an unreadable manifest fails the check); a short name carried only by artifact packs is not read (it names a kind of content,
+// which core may name too). A closed set in a product source file whose string members are EXACTLY the
+// short names of two or more packs is a finding, once per set: the elements of an array literal (also
+// inside `new Set([...])` and `z.enum([...])`), the members of a union type (flattened through
+// parentheses and nested unions), the `case` labels of one switch, the compared strings of one
+// condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses; any other
+// operand is a border and is read as if it stood alone), and the
+// keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
+// bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
+// `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
+// assignment target is a pattern and is not read. Stated limits: a single comparison, a set with one
+// short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
+// if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
+// spreads or conditional spreads, and a short name joined to other text are not read; two short names
+// that are everyday words in one set are read. An entry-tuple table (`new Map([["quill", a], ...])`),
+// a tuple type, object type keys and enum members are not read either: no place in core holds two
+// short names in them, or in conditional spreads, today. Next stage: a single short name in a
+// decision position once a property separates a vendor from an everyday word without a word list.
+//
+// VENDOR NAMES (cinatra#5357, stage 1, rule `vendor-short-name-in-core-name`): a file, folder or
+// route name that core defines and that carries the short name of a pinned extension whose own code
+// names an outside host carrying that short name. The vendor set is derived from the extensions,
+// never listed in core; what is read, the stated limits and the next stage are in the contract
+// doc's section of the same name. Stage 2 (rules `vendor-short-name-in-core-table` and
+// `vendor-short-name-in-core-job`) reads, with the same vendor set and comparison, the table names
+// core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE. Stage 3
+// (rule `vendor-short-name-in-core-export`) reads the names core's code files export.
+//
+// PAGE IMPORTS (cinatra#5361, rules `core-page-imports-vendor-named-module` and
+// `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
+// vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
+// bare specifier of a workspace package with an `exports` map, in the two export forms the workspace
+// packages use today (an exact key with a string target or a one-level conditions object of
+// strings); an import through any other form is not judged.
+// Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. Each specifier takes one road, so an import is reported once. Stage 3 (rule
+// `core-app-file-imports-vendor-named-module`) reads, the same way, the product code files under
+// src/app that are no route entry file. See the contract doc's sections of the same names.
+//
+// OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
+// identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
+// and the migration runner load: the code files (SOURCE_EXTENSIONS) that are direct children of the
+// root (rootCodeFiles: next.config.ts, vitest.config.ts and every other one, a new one by default;
+// declaration, test and spec files are not read), the code files under migrations/core/ at any
+// depth, and the JSON files under docker/ at any depth (SKIP_DIRS holds, so docker/wayflow/tests is
+// not read). A code file takes the text reading (table names, type ids, full package names), the
+// declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
+// detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
+// same as those readings'; JSON under migrations/ (manifest.d: stage 2 below) and SQL files are not read
+// (the two SQL files are the frozen legacy entries 0001 and 0002; every new migration is a module under
+// migrations/core/, which is read); the migration reading reports the names of extensions the lock
+// files pin (and the recorded list's). Names no lock pins are not read: decided on cinatra#5360, no rule
+// is built, because the only such names in core are core's own identities, declared data, history and
+// dead strings, and telling them apart would need a hand-kept list in the check. YAML is stage 3's;
+// package.json is read by stage 5 except its three declared lists; short names without a kind suffix
+// are cinatra#5356's.
+//
+// TWO HAND-WRITTEN MANIFESTS (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`): the JSON
+// leaf reading (stage 4's tokens and leaves) over config/build-config.manifest.json (the input of
+// scripts/config/generate-build-config.mjs; nothing generates it) and the `.json` files that are direct
+// children of migrations/manifest.d (the ledger fragments migrations/manifest-reader.mjs reads). Not
+// read, as comments no reader acts on: the manifest's top-level `//` and the `comment` member of a
+// `next*Packages` item, and a fragment's `summary`. In the key an array index is `[]` and a repeat at
+// the same place is an occurrence, so an inserted line moves no key. Stated limits: the frozen
+// migrations/manifest.json, a subfolder or non-JSON file of manifest.d, numbers, booleans, a leaf joined
+// to other characters, and comment places are not read. As in every leaf rule, a type id's package part
+// is a leaf (`@scope/<leaf>:x`, split at `:`) and is reported; the type id readings themselves
+// (`pack-type-id-in-core`: declared ids and namespaces) do not run on these files. Next stage: names
+// no lock pins.
+//
+// YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`): the leaf reading over every regular file
+// named `*.yml` or `*.yaml` directly at the repository root except pnpm-lock.yaml (pnpm writes it from
+// package.json and pnpm-workspace.yaml), and every such file anywhere under docker/ (only a node_modules
+// folder is not walked); no file name is left out. That is the set the gates workflow's filter lines
+// `*.{yml,yaml}` (root only) and `docker/**/*.{yml,yaml}` match; readFilesOutsideProductRoots is the list
+// its test holds against the filter. Every document is parsed by the `yaml` package (a root
+// devDependency the gates job installs) and read on its node tree: each string scalar and scalar map key
+// where it is written. An alias is a reference to the node read at its anchor, so it is never expanded
+// and a name in an anchored node has one place, the anchor's; a merge key `<<` adds no place. The key is
+// stage 2's (`[]` for an array index, repeats as occurrences). A `#` comment is no node and is never
+// read; a file the parser reports an error for is a finding. No finding today. package.json needs no
+// new reading: stage 5 reads it all except the three declared lists the lock tests hold equal to the
+// locks. Stated limits: YAML outside the root and docker/ (.github/, scripts/, tests folders elsewhere)
+// is not read, nor a symbolic link, numbers, booleans, a leaf joined to other characters or built from
+// pieces, or a short name without a kind suffix (cinatra#5356). YAML under .github/ (CI, not the build,
+// the boot or the deployment) and scripts/ (tooling) is a stated limit.
+//
+// BUILD AND BOOT TEXT (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`): every regular file
+// named `Dockerfile`, `Dockerfile.*` (`Dockerfile.` included) or `.dockerignore` directly at the root or
+// anywhere under docker/, every regular `*.py` file anywhere under docker/ (the wayflow image's tests
+// included: its Dockerfile copies tests/ into the image), and the root `Makefile`; no folder under
+// docker/ is skipped, node_modules included (buildTextFiles). These kinds have no parser here and are
+// read whole, comments included; nothing of their syntax is interpreted (the JSON and YAML stages skip
+// comments because a real parser drops them). The names looked for are exactly the package names the
+// two lock files pin, read by the rule's own reader (buildTextLockNames) from
+// cinatra-required-extensions.lock.json and cinatra-dev-extensions.lock.json: no filter (not by kind
+// suffix, not by workspace package) and nothing added from the recorded list, so a retired package
+// that only a ledger key names is not looked for, and neither is any name no lock pins. A finding is
+// an occurrence of one of them as the lock declares it, `@<scope>/<name>`, or the same without its `@`
+// (`<scope>/<name>`, the form of a path `extensions/<scope>/<name>`), as a literal string whose
+// neighbours on both sides are no letter, digit, `.`, `_` or `-`. The key is the package name with an
+// occurrence number in file order. The gates workflow's path filter names these files (its test holds
+// buildTextFiles against the filter lines both ways). Stated limits: a bare name without its scope (62 places in these files today, mostly fixture
+// ids in docker/wayflow/tests) is not read; the PHP under docker/wordpress and docker/drupal (plugins and
+// seed content of the development WordPress and Drupal sites, not core's build or boot), shell scripts,
+// .env.example (an example the build does not load), patches/ (a patch of a third-party package), SQL
+// migration bodies, code under scripts/ (measured: 63 findings of the root code reading in 11 of 273
+// files, most of them the gates' own rule and carve-out data, such as conformance-rules.mjs and
+// extension-suite-gate.mjs) and symbolic links are not read.
+//
+// TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
+// rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
+//
+// REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
+// `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
+// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
+// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -84,9 +225,26 @@
 // ledger entries are removed. They stand in RETIRED_RULES, so a base ledger that still ratchets them
 // does not fail the append-only rule check below.
 //
+// CORE'S OWN TOOLS (cinatra#5354, stage 1, rule `pack-named-core-tool`): a tool that core registers
+// itself under a name that STARTS with two or more leading words of one pinned package's name
+// (packNameTokens) is a finding, one per name and file. The candidates are the core rows of the authz
+// inventory (AUTHZ_INVENTORY_FILE) on the `mcp` road; a row counts only when the syntax tree of its
+// file holds a call `server.registerTool("<name>", ...)` with that name (serverRegisterToolCalls).
+// See the border document.
+//
+// FLOW SHAPE VALUES (cinatra#5354, rule `pack-flow-shape-in-core`): a whole string token of core
+// product code that equals a shape value (`data.input._shape`, `data.result_shape` of a passthrough
+// ApiNode) that only one extension family's flow files (`cinatra/oas.json`) name. The values are
+// derived from the pinned flows; see the border document.
+//
+// CORE'S TOOL TABLES (cinatra#5354, rule `pack-named-core-tool-table`): the same pack-name rule on
+// every key of a tool table that core's own registration loops read (registeredToolTables: a table
+// looked up as `T[name]` beside a `server.registerTool(name, ...)` call), read from the table with the
+// TypeScript parser, not from the authz inventory. See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
-// does not encode it.
+// does not encode it. The comments are found by the TypeScript parser (maskComments).
 //
 // THE BASELINE (scripts/ci/core-extension-border-baseline.json) is SHRINK-ONLY. It
 // records the crossings that stood on main the day this gate landed, each with
@@ -116,13 +274,19 @@
 //   node scripts/ci/core-extension-border-gate.mjs --write-baseline # regenerate, carrying every existing reason forward
 //   CORE_EXTENSION_BORDER_BASE=<ref> node scripts/ci/core-extension-border-gate.mjs  # also fail if the ledger GREW vs <ref>
 
-import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync, lstatSync } from "node:fs";
 import { dirname, join, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
+import { Modules } from "../audit/connector-artifact-road-gate.mjs";
+import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
+import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
+import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
+import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -228,89 +392,61 @@ export function walkProductFiles(dir, acc = [], repoRoot = null, accept = isProd
   return acc;
 }
 
-/** Replace every comment with spaces, keeping newlines (so line numbers are
- *  unchanged) and never mistaking a `//` inside a string literal for one. */
-export function maskComments(text) {
-  let out = "";
-  let i = 0;
-  const n = text.length;
-  // A `/` opens a REGEX literal (not a comment) when the last significant
-  // character is one that cannot end an expression. Without this state a regex
-  // holding `/` or `*` reads as a comment and the masker would swallow the rest
-  // of the file, DROPPING real crossings — the gate must never lose text.
-  const opensRegex = () => {
-    for (let k = out.length - 1; k >= 0; k -= 1) {
-      const ch = out[k];
-      if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") continue;
-      return "(,=:[!&|?{};+-*%^~<>".includes(ch);
-    }
-    return true;
-  };
-  while (i < n) {
-    const c = text[i];
-    const next = text[i + 1];
-    if (c === "/" && next !== "/" && next !== "*" && opensRegex()) {
-      out += c;
-      i += 1;
-      let inClass = false;
-      while (i < n && text[i] !== "\n") {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        if (text[i] === "[") inClass = true;
-        else if (text[i] === "]") inClass = false;
-        out += text[i];
-        i += 1;
-        if (!inClass && text[i - 1] === "/") break;
-      }
-      continue;
-    }
-    if (c === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        out += " ";
-        i += 1;
-      }
-      continue;
-    }
-    if (c === "/" && next === "*") {
-      out += "  ";
-      i += 2;
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
-        out += text[i] === "\n" ? "\n" : " ";
-        i += 1;
-      }
-      out += i < n ? "  " : "";
-      i += 2;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      const quote = c;
-      out += c;
-      i += 1;
-      while (i < n) {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        out += text[i];
-        if (text[i] === quote) {
-          i += 1;
-          break;
-        }
-        if (text[i] === "\n" && quote !== "`") {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    out += c;
-    i += 1;
+/** The comment ranges of `text` as the TypeScript parser reads the file (cinatra#5360): the file is
+ *  parsed with the script kind of its extension (scriptKindOf: JSX for .tsx and .jsx), and for every
+ *  token of the syntax tree (Node.getChildren, which the parser builds with its own template and
+ *  regular expression re-scanning) the trivia before it is read at `token.pos`:
+ *  `ts.getTrailingCommentRanges` gives its comments up to the first line break (those that close the
+ *  line of the token before), `ts.getLeadingCommentRanges` the comments after it. The end-of-file
+ *  token gives the comments after the last token. So a comment
+ *  inside a template's `${ }`, between JSX attributes or after a regular expression that holds `//` is
+ *  found, and a `//` inside a string, a template or a regular expression is not a comment. JsxText is
+ *  no trivia (`<p>// x</p>` is text), so its position is not read; the comment nodes of JSDoc are
+ *  not walked (they lie inside a comment). The parser is error-tolerant: a file with parse
+ *  diagnostics still gives its tree and its comments, and those are masked; no other path is taken. */
+let lastParsed = { file: null, text: null, sf: null };
+
+/** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
+ *  file's tree is kept, so the readings of one file share one parse. */
+function parseSource(file, text) {
+  if (lastParsed.file !== file || lastParsed.text !== text) {
+    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file)) };
   }
+  return lastParsed.sf;
+}
+
+function commentRanges(text, file) {
+  const sf = parseSource(file, text);
+  const ranges = new Map();
+  const visit = (node) => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = node.getChildren(sf);
+    if (children.length === 0) {
+      if (node.kind === ts.SyntaxKind.JsxText) return;
+      for (const r of ts.getTrailingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      for (const r of ts.getLeadingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      return;
+    }
+    for (const child of children) visit(child);
+  };
+  visit(sf);
+  return ranges;
+}
+
+let lastMasked = { text: null, file: null, out: null };
+
+/** Replace every comment with spaces, keeping newlines (so line numbers and offsets are unchanged).
+ *  The comments are found by the TypeScript parser (commentRanges), never by a hand-made reader.
+ *  `file` names the file only for its extension (the script kind); without it the text is read as
+ *  TypeScript. */
+export function maskComments(text, file = "file.ts") {
+  if (lastMasked.text === text && lastMasked.file === file) return lastMasked.out;
+  const chars = text.split("");
+  for (const [pos, end] of commentRanges(text, file)) {
+    for (let k = pos; k < end; k += 1) if (chars[k] !== "\n") chars[k] = " ";
+  }
+  const out = chars.join("");
+  lastMasked = { text, file, out };
   return out;
 }
 
@@ -331,9 +467,6 @@ export function keyOf(f) {
 }
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
-const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
-/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
-const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -358,6 +491,18 @@ export function packTypeNamespaces(packs, workspacePackages = new Set()) {
   return ns;
 }
 
+/** The text reading's test (cinatra#5399): the lock-derived namespace (packTypeNamespaces) of `value`
+ *  when the whole value is an object type id by the product's canonical grammar (TYPE_ID_GRAMMAR_RE:
+ *  `@scope/name:local`, letters, digits, `_` and `-` in each part), else null. The host's reserved
+ *  namespace and a workspace package's namespace are core's own. So an id inside a longer text, and an
+ *  id-like value with a `.` or `/` in its local part (a URL, a path), is not a type id of this reading. */
+export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
+  if (!TYPE_ID_GRAMMAR_RE.test(value)) return null;
+  const ns = value.slice(0, value.indexOf(":"));
+  if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) return null;
+  return namespaces.has(ns) ? ns : null;
+}
+
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
  *  of the same rule and detail carries its ordinal into the detail, so it gets
  *  its own key and cannot ride the entry that covers the first. */
@@ -372,7 +517,7 @@ function occurrenceDetail(counts, rule, detail) {
  *  pack's type id, and a branch on a pack's package name. */
 export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
   const namespaces = packTypeNamespaces(packs, workspacePackages);
-  const masked = maskComments(text);
+  const masked = maskComments(text, file);
   const out = [];
   const counts = new Map();
   const push = (rule, line, detail, message) => {
@@ -388,17 +533,16 @@ export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
     );
   }
 
-  for (const m of masked.matchAll(TYPE_ID_RE)) {
-    const pkg = m[1];
-    if (pkg === HOST_RESERVED_PACKAGE) continue;
-    if (workspacePackages.has(pkg)) continue;
-    const owner = namespaces.get(pkg);
-    if (!owner) continue;
+  // The text reading of type ids (cinatra#5399): the WHOLE value of each parsed string token
+  // (exactStringLiterals) that is a type id by the canonical grammar under a lock-derived namespace.
+  for (const { value, line } of text.includes(":") ? exactStringLiterals({ file, text }) : []) {
+    const ns = lockTypeIdNamespace(value, namespaces, workspacePackages);
+    if (!ns) continue;
     push(
       "pack-type-id-in-core",
-      lineOf(masked, m.index),
-      `${pkg}:${m[2]}`,
-      `core hard-codes a type id declared by the pack ${owner}; the calling extension names its type, never this tree`,
+      line,
+      value,
+      `core hard-codes a type id declared by the pack ${namespaces.get(ns)}; the calling extension names its type, never this tree`,
     );
   }
 
@@ -462,13 +606,82 @@ export function admissionCrossesBorder(tool, tokens) {
 const TOOL_SET_RE =
   /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
 
-/** A passthrough admission named after one pack. Every admission is by name and
- *  by scope; the name may not be a pack's. */
-export function scanScopedToolAdmissions({ file, text, packs }) {
-  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text);
+/** `pack-named-tool-name-set` (cinatra#5364): the rule id of a tool-name set's findings. */
+export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
+
+/** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
+ *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
+ *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is an array literal
+ *  (core's RUN_START_TOOL_NAMES, LIFECYCLE_SLOT_TOOL_NAMES, RESERVED_HOST_TOOL_NAMES), or
+ *  `new Set(...)` with or without type arguments whose first argument, after unwrap, is an array
+ *  literal (trailing commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  template without a substitution or an identifier whose every binding in the file is a `const` of
+ *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
+ *  template with a substitution, `Object.freeze([...])` (no tool-name list in core takes that form
+ *  today), and a set built after the declaration (`.add`). */
+function toolNameSetNames(sf, decl) {
+  if (!ts.isIdentifier(decl.name)) return null;
+  const declared = decl.name.text;
+  if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
+  const init = decl.initializer && unwrap(decl.initializer);
+  if (!init) return null;
+  let arg = null;
+  if (ts.isArrayLiteralExpression(init)) arg = init;
+  else if (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
+    arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  }
+  if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
+  const out = [];
+  for (const el of arg.elements) {
+    if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
+    const name = resolveComputedKey(sf, el);
+    if (name !== null) out.push({ name, node: el });
+  }
+  return out;
+}
+
+/** The members of core's tool-name sets that carry one pack's name (cinatra#5364): every name
+ *  toolNameSetNames reads, decided by the passthrough word rule (admissionCrossesBorder), under the
+ *  rule id PACK_NAMED_TOOL_NAME_SET_RULE (the base guard never lets a rule it already ratchets gain
+ *  an entry). Text in a string or a comment is never a declaration. The files of the leaf rule are
+ *  read; a declaration file and a fixture or test helper module are not. */
+export function scanToolNameSets({ file, text, packs }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  // Only a cheap skip of files that cannot hold such a name; the parser decides.
+  if (!text.includes("TOOL_NAMES") && !text.includes("ToolNames")) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const tokens = packNameTokens(packs);
   const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isVariableDeclaration(n)) return;
+    for (const { name, node } of toolNameSetNames(sf, n) ?? []) {
+      const token = admissionCrossesBorder(name, tokens);
+      if (!token) continue;
+      out.push(
+        finding(
+          PACK_NAMED_TOOL_NAME_SET_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, PACK_NAMED_TOOL_NAME_SET_RULE, name),
+          `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/** A passthrough admission named after one pack. Every admission is by name and
+ *  by scope; the name may not be a pack's. A member of a tool-name set is read
+ *  by scanToolNameSets and reported first, under PACK_NAMED_TOOL_NAME_SET_RULE. */
+export function scanScopedToolAdmissions({ file, text, packs }) {
+  const nameSets = scanToolNameSets({ file, text, packs });
+  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return nameSets;
+  const masked = maskComments(text, file);
+  const tokens = packNameTokens(packs);
+  const out = [...nameSets];
   const counts = new Map();
   // An admission spelled through a same-file constant is the same admission.
   // `const BLOG_TOOL = "blog_x"; new Set([...GENERIC, BLOG_TOOL])` admits the
@@ -502,6 +715,388 @@ export function scanScopedToolAdmissions({ file, text, packs }) {
         ),
       );
     }
+  }
+  return out;
+}
+
+/** `pack-named-core-tool` (cinatra#5354, stage 1): the rule id. */
+export const PACK_NAMED_CORE_TOOL_RULE = "pack-named-core-tool";
+
+/** Where core's own tool registrations are read: the authz inventory, written by
+ *  scripts/build-authz-inventory.mjs from the registration sites. A test of the authz suite runs
+ *  that builder with `--check`, which keeps the committed file equal to the builder's reading at
+ *  every merged head. */
+export const AUTHZ_INVENTORY_FILE = "src/lib/authz/__generated__/inventory.json";
+
+/** The pack name token a tool name STARTS with (packNameTokens: two or more leading words of a
+ *  pinned package's name, joined by `_`), the longest one, or null. The name is the token itself or
+ *  the token followed by `_`. A token that stands later in the name is not read. */
+export function packTokenStartingName(name, tokens) {
+  let best = null;
+  for (const t of tokens) {
+    if ((name === t || name.startsWith(`${t}_`)) && (!best || t.length > best.length)) best = t;
+  }
+  return best;
+}
+
+/** The rows of core's own tool registrations in the authz inventory: every row whose file is
+ *  not under `extensions/`. FAIL CLOSED: a missing or unreadable inventory, or one with no core
+ *  row, throws, because an empty list would turn the rule off without saying so. */
+export function readCoreToolRegistrations(repoRoot) {
+  const p = join(repoRoot, AUTHZ_INVENTORY_FILE);
+  let rows;
+  try {
+    rows = JSON.parse(readFileSync(p, "utf8")).primitives;
+  } catch (e) {
+    throw new Error(`[core-extension-border] cannot read core's tool registrations from ${AUTHZ_INVENTORY_FILE} (${e.message}) — the gate fails closed`);
+  }
+  const core = Array.isArray(rows) ? rows.filter((r) => typeof r?.file === "string" && !r.file.startsWith("extensions/")) : [];
+  if (core.length === 0) {
+    throw new Error(`[core-extension-border] ${AUTHZ_INVENTORY_FILE} holds no tool that core registers — the gate fails closed`);
+  }
+  return core;
+}
+
+/** Whether a call is the one registration form this rule reads (cinatra#5354), a closed shape:
+ *  the call has no `?.` and no type arguments; its callee is a property access `.registerTool` with
+ *  no `?.`; the object of that access is an identifier, or a chain of property accesses with no `?.`
+ *  that ends in an identifier or `this`; and the object's last name ends with `server` (`server`,
+ *  `this.server`, `app.mcpserver`). Any other form is not read. This is a subset of what the
+ *  builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches as text; like the builder's
+ *  own syntax reader (readRegistration in scripts/build-authz-inventory.mjs), it takes no `?.`. */
+function isServerRegisterTool(call) {
+  // The accepted shape, closed: a call with no `?.` and no type arguments, whose callee is a
+  // property access `.registerTool` with no `?.`, whose object is an identifier or a chain made only
+  // of property accesses with no `?.` down to an identifier or `this`, and whose last name ends with
+  // `server`. Any other node anywhere in that object is not read.
+  if (call.questionDotToken || call.typeArguments) return false;
+  const callee = call.expression;
+  if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || callee.name.text !== "registerTool") return false;
+  const obj = callee.expression;
+  let last;
+  if (ts.isIdentifier(obj)) last = obj.text;
+  else if (ts.isPropertyAccessExpression(obj)) last = obj.name.text;
+  else return false;
+  if (!last.endsWith("server")) return false;
+  let link = obj;
+  while (ts.isPropertyAccessExpression(link)) {
+    if (link.questionDotToken) return false;
+    link = link.expression;
+  }
+  return ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword;
+}
+
+/** The tool names one file registers by `server.registerTool("<name>", ...)`, read from the syntax
+ *  tree of the TypeScript parser (cinatra#5354), as Map<name, line>. The name is the first argument,
+ *  a string literal or a template without a substitution. A comment, a string or a template is not
+ *  a call, so registration-looking text there is never read. The line is the line of the name; the
+ *  first one counts. */
+export function serverRegisterToolCalls({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const out = new Map();
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && isServerRegisterTool(node)) {
+      const arg = node.arguments[0];
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && !out.has(arg.text)) {
+        out.set(arg.text, sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** `pack-named-core-tool-table` (cinatra#5354): the rule id of a pack-named tool that core registers
+ *  as a key of a tool table. Its own rule id, because the base guard never lets a rule it already
+ *  ratchets gain an entry: `pack-named-core-tool` stays shrink-only, and this reading is seeded once. */
+export const PACK_NAMED_CORE_TOOL_TABLE_RULE = "pack-named-core-tool-table";
+
+function unwrapExpression(node) {
+  let n = node;
+  while (
+    n &&
+    (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n))
+  ) {
+    n = n.expression;
+  }
+  return n;
+}
+
+function toolTableError(where, what) {
+  return new Error(`[core-extension-border] ${where} — ${what}; the ${PACK_NAMED_CORE_TOOL_TABLE_RULE} rule cannot read it — the gate fails closed`);
+}
+
+/** Whether a binding name (an identifier or a destructuring pattern) binds `name`. */
+function bindsName(node, name) {
+  if (!node) return false;
+  if (ts.isIdentifier(node)) return node.text === name;
+  if (ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) {
+    return node.elements.some((el) => ts.isBindingElement(el) && bindsName(el.name, name));
+  }
+  return false;
+}
+
+/** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
+ *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
+ *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
+ *  name, a default or namespace import, a function or a class); null when the file declares none. */
+function declarationOf(id) {
+  const name = id.text;
+  let n = id.parent;
+  while (n) {
+    if (ts.isFunctionLike(n) && n.parameters?.some((p) => bindsName(p.name, name))) return { kind: "other", what: "a parameter" };
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isForStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+      if (n.initializer.declarations.some((d) => bindsName(d.name, name))) return { kind: "other", what: "a loop variable" };
+    }
+    const statements = ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n) ? n.statements : null;
+    for (const st of statements ?? []) {
+      if (ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) {
+          if (ts.isIdentifier(d.name) && d.name.text === name) {
+            return st.declarationList.flags & ts.NodeFlags.Const ? { kind: "const", decl: d } : { kind: "other", what: "a let or var" };
+          }
+          if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
+        }
+      } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
+        return { kind: "other", what: "a function, class or enum" };
+      } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
+        const c = st.importClause;
+        if (c.name?.text === name) return { kind: "other", what: "a default import" };
+        const b = c.namedBindings;
+        if (b && ts.isNamespaceImport(b) && b.name.text === name) return { kind: "other", what: "a namespace import" };
+        if (b && ts.isNamedImports(b)) {
+          const el = b.elements.find((e) => e.name.text === name);
+          if (el) return { kind: "import", spec: st.moduleSpecifier.text, imported: (el.propertyName ?? el.name).text };
+        }
+      }
+    }
+    n = n.parent;
+  }
+  return null;
+}
+
+/** The repo-relative file a module specifier of `file` names, resolved by TypeScript's own module
+ *  resolution (ts.resolveModuleName) with the compiler options of the product's tsconfig.json, read
+ *  once per run (ctx.compilerOptions). Null when TypeScript resolves nothing, resolves a package
+ *  (an external library) or a declaration file, or a file outside the repository. */
+function resolveToolTableModule(ctx, file, spec) {
+  ctx.compilerOptions ??= productCompilerOptions(ctx.repoRoot);
+  ctx.realRoot ??= realpathSync(ctx.repoRoot);
+  const r = ts.resolveModuleName(spec, join(ctx.realRoot, file), ctx.compilerOptions, ts.sys).resolvedModule;
+  if (!r || r.isExternalLibraryImport || r.resolvedFileName.endsWith(".d.ts")) return null;
+  const rel = relative(ctx.realRoot, realpathSync(r.resolvedFileName)).split(sep).join("/");
+  if (rel.startsWith("../") || rel === ".." || posix.isAbsolute(rel)) return null;
+  const text = ctx.readText(rel);
+  return text === null || text === undefined ? null : { file: rel, text };
+}
+
+/** The tool tables a value names (cinatra#5354), read through the TypeScript parser. Through
+ *  parentheses, `as`, `satisfies`, `<T>` and `!`: an identifier is followed to its declaration
+ *  (declarationOf; a named import is followed to the top-level `const` of that name in the module
+ *  TypeScript resolves, resolveToolTableModule); an object literal whose members are all spreads of
+ *  identifiers is a merge, and each spread is followed; any other non-empty object literal is a tool
+ *  table; the empty object and every other value (a call, for example a handler map a function builds)
+ *  is no table and is not read. FAIL CLOSED: an identifier that is no `const` of the file (a parameter,
+ *  a `let`, a destructured name, a default or namespace import, an import that does not resolve to a
+ *  file of the repository, or a name that cannot be found) throws. */
+function toolTablesOfValue(ctx, node, sf, file) {
+  const v = unwrapExpression(node);
+  if (!v) return [];
+  const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  if (ts.isIdentifier(v)) {
+    const seenKey = `${file}:${v.getStart(sf)}`;
+    if (ctx.seen.has(seenKey)) return [];
+    ctx.seen.add(seenKey);
+    const where = `${file}:${lineOf(v)}`;
+    const d = declarationOf(v);
+    if (!d) throw toolTableError(where, `the tool table name ${v.text} has no declaration in the file`);
+    if (d.kind === "other") throw toolTableError(where, `the tool table name ${v.text} is ${d.what}, not a const`);
+    if (d.kind === "const") return d.decl.initializer ? toolTablesOfValue(ctx, d.decl.initializer, sf, file).map((t) => ({ ...t, name: t.name ?? v.text })) : [];
+    const mod = resolveToolTableModule(ctx, file, d.spec);
+    if (!mod) throw toolTableError(where, `the module ${d.spec} of the tool table name ${v.text} does not resolve to a file of the repository`);
+    const msf = ctx.parse(mod.file, mod.text);
+    for (const st of msf.statements) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const decl of st.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === d.imported && decl.initializer) {
+          return toolTablesOfValue(ctx, decl.initializer, msf, mod.file).map((t) => ({ ...t, name: t.name ?? d.imported }));
+        }
+      }
+    }
+    throw toolTableError(where, `${mod.file} has no top-level const ${d.imported} (the tool table name ${v.text})`);
+  }
+  if (ts.isObjectLiteralExpression(v)) {
+    if (v.properties.length === 0) return [];
+    if (v.properties.every((p) => ts.isSpreadAssignment(p) && ts.isIdentifier(unwrapExpression(p.expression)))) {
+      return v.properties.flatMap((p) => toolTablesOfValue(ctx, p.expression, sf, file));
+    }
+    return [{ file, sf, name: null, object: v }];
+  }
+  return [];
+}
+
+/** The tool tables core registers from (cinatra#5354), read from the product's own registration
+ *  loops with the TypeScript parser. A REGISTRATION is a `server.registerTool(...)` call of the shape
+ *  the call rule reads (isServerRegisterTool) whose first argument is an identifier: the name comes
+ *  from a loop. Its function is the nearest function-like node around the call (or the file). Each
+ *  element access `T[x]` in that same function, outside any function nested in it, whose object is an
+ *  identifier and whose index is an identifier with the call argument's name (through `as`,
+ *  `satisfies` and `!`) is a table lookup; T is followed to the tables it names (toolTablesOfValue). A
+ *  block-level redeclaration of the name inside the same function is not told apart (a stated limit).
+ *  Today every such loop iterates a handler map and looks each name up in a
+ *  `TOOL_META` table: `const meta = TOOL_META[name] ?? ...; server.registerTool(name, ...)`. Every
+ *  member of a table read this way must be a property whose key is an identifier, a string literal (any
+ *  quote) or a template without a substitution, and whose value is an object literal. FAIL CLOSED: any
+ *  other member (a spread, a computed key, a shorthand property, a method or an accessor, a numeric
+ *  key, a value that is not an object literal) throws, naming the file, the line and the member.
+ *  `files` is a Map of repo-relative core file to its text (the files that hold `registerTool`);
+ *  `readText(file)` gives any other repo-relative file, or null. Returns the tables, each with its keys
+ *  as Map<key, line> (the first key counts). */
+export function registeredToolTables({ files, readText, repoRoot }) {
+  const parsed = new Map();
+  const parse = (file, text) => {
+    if (!parsed.has(file)) parsed.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file)));
+    return parsed.get(file);
+  };
+  const ctx = { readText, repoRoot, parse, seen: new Set(), compilerOptions: null, realRoot: null };
+  const tables = new Map();
+  for (const [file, text] of files) {
+    const sf = parse(file, text);
+    const visit = (node) => {
+      if (ts.isCallExpression(node) && isServerRegisterTool(node)) {
+        const arg = unwrapExpression(node.arguments[0]);
+        if (arg && ts.isIdentifier(arg)) {
+          // The registration's own function: the nearest function-like node around the call (or the
+          // file). Its lookups are read without entering a nested function, so a callback with a
+          // parameter of the same name is never read.
+          let fn = node.parent;
+          while (fn && !ts.isSourceFile(fn) && !ts.isFunctionLike(fn)) fn = fn.parent;
+          const look = (n) => {
+            if (ts.isElementAccessExpression(n)) {
+              const index = unwrapExpression(n.argumentExpression);
+              if (index && ts.isIdentifier(index) && index.text === arg.text && ts.isIdentifier(unwrapExpression(n.expression))) {
+                for (const t of toolTablesOfValue(ctx, n.expression, sf, file)) {
+                  const id = `${t.file}:${t.object.getStart(t.sf)}`;
+                  if (!tables.has(id)) tables.set(id, t);
+                }
+              }
+            }
+            ts.forEachChild(n, (c) => {
+              if (!ts.isFunctionLike(c)) look(c);
+            });
+          };
+          if (fn) {
+            ts.forEachChild(fn, (c) => {
+              if (!ts.isFunctionLike(c)) look(c);
+            });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  const out = [];
+  for (const t of tables.values()) {
+    const keys = new Map();
+    const lineAt = (node) => t.sf.getLineAndCharacterOfPosition(node.getStart(t.sf)).line + 1;
+    for (const p of t.object.properties) {
+      const key =
+        ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNoSubstitutionTemplateLiteral(p.name))
+          ? p.name.text
+          : null;
+      if (key === null || !ts.isObjectLiteralExpression(unwrapExpression(p.initializer))) {
+        throw toolTableError(
+          `${t.file}:${lineAt(p)}`,
+          `the tool table ${t.name ?? "(unnamed)"} holds a member (${compact(p.getText(t.sf))}) that is not a property with a literal key and an object literal value`,
+        );
+      }
+      if (!keys.has(key)) keys.set(key, lineAt(p.name));
+    }
+    out.push({ file: t.file, name: t.name, keys, text: t.sf.text });
+  }
+  return out;
+}
+
+/** `pack-named-core-tool-table` (cinatra#5354): a key of a tool table core registers from
+ *  (registeredToolTables) that STARTS with two or more leading words of one pinned package's name
+ *  (packNameTokens) is a finding at the key's line, one per name and file; the detail is the key. A
+ *  key that the table's own file also registers by an explicit `server.registerTool("<key>", ...)`
+ *  call is the call rule's (`pack-named-core-tool`) and is not reported here. */
+export function scanCoreToolTables({ files, packs, readText, repoRoot }) {
+  const tokens = packNameTokens(packs);
+  const out = [];
+  const seen = new Set();
+  for (const t of registeredToolTables({ files, readText, repoRoot })) {
+    let calls = null;
+    for (const [key, line] of t.keys) {
+      const token = packTokenStartingName(key, tokens);
+      if (!token) continue;
+      calls ??= serverRegisterToolCalls({ file: t.file, text: t.text });
+      if (calls.has(key) || seen.has(`${t.file}::${key}`)) continue;
+      seen.add(`${t.file}::${key}`);
+      out.push(
+        finding(
+          PACK_NAMED_CORE_TOOL_TABLE_RULE,
+          t.file,
+          line,
+          key,
+          `core registers a tool under one pack's name (${token}) as a key of its tool table; the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
+/** A tool that core registers itself under a name that starts with one pinned pack's name
+ *  (cinatra#5354, stage 1). The candidates are the `mcp` rows of `rows` (readCoreToolRegistrations).
+ *  The inventory builder finds them by matching text, comments and strings included, so a row is
+ *  only a candidate: it counts only when serverRegisterToolCalls finds a call with that name in the
+ *  row's file. Every row's file is checked first, before any name is matched: a row on a file that
+ *  is not in the tree fails closed, because the inventory test keeps every row on a file of the
+ *  tree, so such a row means the inventory is stale. `readText(file)` gives the text of a
+ *  repo-relative file, or null. One finding per name and file; the detail is the tool name. */
+export function scanCoreToolRegistrations({ rows, packs, readText }) {
+  const tokens = packNameTokens(packs);
+  const texts = new Map();
+  for (const r of rows) {
+    const file = String(r?.file ?? "");
+    if (texts.has(file)) continue;
+    const text = readText(file);
+    if (text === null || text === undefined) {
+      throw new Error(
+        `[core-extension-border] the authz inventory names ${file}, which is not in the tree — the inventory is stale (pnpm authz:inventory); the gate fails closed`,
+      );
+    }
+    texts.set(file, text);
+  }
+  const calls = new Map();
+  const callsIn = (file) => {
+    if (!calls.has(file)) calls.set(file, serverRegisterToolCalls({ file, text: texts.get(file) }));
+    return calls.get(file);
+  };
+  const out = [];
+  const seen = new Set();
+  for (const r of rows) {
+    if (r?.road !== "mcp") continue;
+    const name = String(r?.primitiveName ?? "");
+    const file = String(r?.file ?? "");
+    const token = packTokenStartingName(name, tokens);
+    if (!token || seen.has(`${file}::${name}`)) continue;
+    const line = callsIn(file).get(name);
+    if (line === undefined) continue;
+    seen.add(`${file}::${name}`);
+    out.push(
+      finding(
+        PACK_NAMED_CORE_TOOL_RULE,
+        file,
+        line,
+        name,
+        `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+      ),
+    );
   }
   return out;
 }
@@ -567,6 +1162,251 @@ export function kindMatchedPacks(kind, packs) {
   return out.sort();
 }
 
+/** `single-family-step-kind-in-core` (cinatra#5364): the rule id of the kinds that exist for one
+ *  extension family, found from what the pinned extensions declare, not from the kind's name. */
+export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
+
+/** The step kinds that exist for one extension family (cinatra#5364), derived from the manifests of
+ *  the pinned extensions (`manifests`: Map<package name, parsed package.json>). Nothing is listed by
+ *  hand. Two readings of the manifests:
+ *  - THE USERS of a kind: every package whose `cinatra.fieldRenderers` holds a binding of that kind,
+ *    with the packages its binding `id` (`<package>:<local>`) and `declaredBy` name;
+ *  - THE REFERENCES of a package: every pinned package named by a string (a key or a value, at any
+ *    depth) of its `cinatra` block or by a key of its dependency maps, as the whole name or as the
+ *    head of `<name>:<x>` or `<name>/<x>`.
+ *  The FAMILY of a kind is its users and every package that reaches one of them through references
+ *  (the users' dependents, transitively). A kind exists for one family when one package of that set
+ *  reaches every other member of it: one extension and what it is built from. A kind that two
+ *  unrelated extensions use (no package reaches both) is shared, and a kind no extension uses is not
+ *  read here. Returns Map<kind, sorted users> for the single-family kinds only. */
+export function singleFamilyStepKinds(manifests) {
+  const graph = familyGraph(manifests);
+  const users = new Map();
+  for (const [name, m] of manifests) {
+    const bindings = m?.cinatra?.fieldRenderers;
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      if (typeof b?.kind !== "string") continue;
+      const u = users.get(b.kind) ?? new Set();
+      u.add(name);
+      for (const x of [b.id, b.declaredBy]) {
+        const o = typeof x === "string" ? graph.ownerOf(x) : null;
+        if (o) u.add(o);
+      }
+      users.set(b.kind, u);
+    }
+  }
+  return singleFamilyUsers(users, graph);
+}
+
+/** The references between the pinned packages (`manifests`: Map<package name, parsed package.json>)
+ *  that singleFamilyStepKinds describes: `ownerOf` (the pinned package a string names, or null),
+ *  `references` and `dependents` (Map<package, Set<package>>). Shared by the single-family readings
+ *  (cinatra#5364, cinatra#5354). */
+export function familyGraph(manifests) {
+  const names = new Set(manifests.keys());
+  const ownerOf = (s) => {
+    const t = String(s);
+    if (names.has(t)) return t;
+    const m = /^(@[^/]+\/[^/:]+)[:/]/.exec(t);
+    return m && names.has(m[1]) ? m[1] : null;
+  };
+  const stringsOf = (v, out) => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) stringsOf(x, out);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        out.push(k);
+        stringsOf(x, out);
+      }
+    }
+    return out;
+  };
+  const references = new Map();
+  const dependents = new Map();
+  for (const [name, m] of manifests) {
+    const depKeys = ["dependencies", "peerDependencies", "optionalDependencies"].flatMap((k) =>
+      m?.[k] && typeof m[k] === "object" ? Object.keys(m[k]) : [],
+    );
+    const refs = new Set();
+    for (const s of [...stringsOf(m?.cinatra ?? {}, []), ...depKeys]) {
+      const o = ownerOf(s);
+      if (o && o !== name) refs.add(o);
+    }
+    references.set(name, refs);
+    for (const r of refs) dependents.set(r, new Set([...(dependents.get(r) ?? []), name]));
+  }
+  return { ownerOf, references, dependents };
+}
+
+/** The keys of `users` (Map<key, Set<package>>) that one extension family uses, by the family test
+ *  of singleFamilyStepKinds over `graph` (familyGraph): the users and every package that reaches one
+ *  of them through references; one family when one member reaches every other member. Returns
+ *  Map<key, sorted users> for those keys only. */
+export function singleFamilyUsers(users, graph) {
+  const { references, dependents } = graph;
+  const reach = (from) => {
+    const seen = new Set([from]);
+    const todo = [from];
+    while (todo.length) {
+      for (const x of references.get(todo.pop()) ?? []) {
+        if (seen.has(x)) continue;
+        seen.add(x);
+        todo.push(x);
+      }
+    }
+    return seen;
+  };
+  const out = new Map();
+  for (const [kind, u] of users) {
+    const family = new Set();
+    const todo = [...u];
+    while (todo.length) {
+      const x = todo.pop();
+      if (family.has(x)) continue;
+      family.add(x);
+      for (const d of dependents.get(x) ?? []) todo.push(d);
+    }
+    const members = [...family];
+    if (members.some((r) => members.every((x) => reach(r).has(x)))) out.set(kind, [...u].sort());
+  }
+  return out;
+}
+
+/** The single-family step kinds of the pinned extensions (cinatra#5364): the manifest of each
+ *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
+ *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
+export function loadSingleFamilyStepKinds(repoRoot) {
+  return singleFamilyStepKinds(readLockedManifests(repoRoot, "the step kinds the extensions declare"));
+}
+
+/** The manifest of each package the two locks name (Map<package name, parsed package.json>), read
+ *  from `extensions/<scope without @>/<name>/package.json`. FAIL CLOSED: no locked package, or a
+ *  locked package without a readable manifest, throws; `what` names the reading in the message. */
+export function readLockedManifests(repoRoot, what) {
+  const names = new Set();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const manifests = new Map();
+  const missing = [];
+  for (const name of [...names].sort()) {
+    try {
+      manifests.set(name, JSON.parse(readFileSync(join(repoRoot, "extensions", name.replace(/^@/, ""), "package.json"), "utf8")));
+    } catch {
+      missing.push(name);
+    }
+  }
+  if (names.size === 0 || missing.length) {
+    throw new Error(
+      `[core-extension-border] cannot read ${what} (${names.size} locked packages, ` +
+        `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}) — ` +
+        "clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action)",
+    );
+  }
+  return manifests;
+}
+
+/** `pack-flow-shape-in-core` (cinatra#5354): the rule id of the shape values that one extension
+ *  family's flows name and that core spells. */
+export const PACK_FLOW_SHAPE_RULE = "pack-flow-shape-in-core";
+
+/** An extension's flow file, relative to its package directory: the file the product loads an
+ *  agent's flow from (getAgentPackage, packages/extensions/src/utils.ts). */
+export const FLOW_FILE = "cinatra/oas.json";
+
+/** The two shape fields of a passthrough step's `data`, as paths below `data`. */
+const SHAPE_FIELDS = [
+  ["input", "_shape"],
+  ["result_shape"],
+];
+
+function shapeRuleFailure(what) {
+  return new Error(`[core-extension-border] ${what} — the ${PACK_FLOW_SHAPE_RULE} rule fails closed rather than read nothing`);
+}
+
+/** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
+ *  For each package of `manifests` (readLockedManifests) the flow file
+ *  `extensions/<scope without @>/<name>/cinatra/oas.json` is read with `JSON.parse`, and its
+ *  passthrough steps by the check's own step reader (collectPassthroughSteps of
+ *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode` among the components the product's own
+ *  traversal reaches, walkFlowComponents mirrored, a node's payload never entered, whose `url` is
+ *  exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as the host
+ *  route; its `data` an object or a string that parses to one). The values are `data.input._shape`
+ *  and `data.result_shape`. A `data` text that is not a JSON object before rendering is skipped.
+ *  FAIL CLOSED, with the file and the node: a flow file that does not parse, a shape field that is
+ *  present but is not a non-empty string or holds a template (`{{`), and a package of
+ *  `cinatra.kind` `agent` without a flow file. A package of another kind without a flow file names
+ *  no shape. */
+export function flowShapeUsers(repoRoot, manifests) {
+  const users = new Map();
+  for (const [name, manifest] of manifests) {
+    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
+    const abs = join(repoRoot, rel);
+    if (!existsSync(abs)) {
+      if (manifest?.cinatra?.kind === "agent") throw shapeRuleFailure(`the agent ${name} has no flow file ${rel}`);
+      continue;
+    }
+    let flow;
+    try {
+      flow = JSON.parse(readFileSync(abs, "utf8"));
+    } catch (e) {
+      throw shapeRuleFailure(`the flow file ${rel} does not parse (${e.message})`);
+    }
+    for (const step of collectPassthroughSteps(flow)) {
+      if (!step.data) continue;
+      for (const path of SHAPE_FIELDS) {
+        let holder = step.data;
+        for (const key of path.slice(0, -1)) holder = holder && typeof holder === "object" && !Array.isArray(holder) ? holder[key] : undefined;
+        if (!holder || typeof holder !== "object" || Array.isArray(holder)) continue;
+        if (!Object.prototype.hasOwnProperty.call(holder, path.at(-1))) continue;
+        const value = holder[path.at(-1)];
+        const field = `data.${path.join(".")}`;
+        if (typeof value !== "string" || value === "" || value.includes("{{")) {
+          throw shapeRuleFailure(`${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
+        }
+        users.set(value, new Set([...(users.get(value) ?? []), name]));
+      }
+    }
+  }
+  return users;
+}
+
+/** The shape values one extension family's flows name (cinatra#5354), as Map<value, sorted users>:
+ *  flowShapeUsers, kept by the family test (singleFamilyUsers over familyGraph). */
+export function loadSingleFamilyShapes(repoRoot) {
+  const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
+  return singleFamilyUsers(flowShapeUsers(repoRoot, manifests), familyGraph(manifests));
+}
+
+/** `pack-flow-shape-in-core` in one core file: every whole string token (exactStringLiterals) whose
+ *  value equals a shape value of `shapes` (loadSingleFamilyShapes). The detail is the value; a repeat
+ *  in the same file carries its ordinal; the users are named in the message only. */
+export function scanFlowShapeLiterals({ file, text, shapes }) {
+  if (shapes.size === 0 || ![...shapes.keys()].some((v) => text.includes(v))) return [];
+  const out = [];
+  const counts = new Map();
+  for (const { value, line } of exactStringLiterals({ file, text })) {
+    const users = shapes.get(value);
+    if (!users) continue;
+    const f = finding(
+      PACK_FLOW_SHAPE_RULE,
+      file,
+      line,
+      occurrenceDetail(counts, PACK_FLOW_SHAPE_RULE, value),
+      `core spells a shape value that only one extension family's flows name (${users.join(", ")}); ` +
+        "the family shapes its own data, and the host keeps generic roads",
+    );
+    f.packages = users;
+    out.push(f);
+  }
+  return out;
+}
+
 /** A step-screen kind table is recognised by its NAME, as the passthrough rule
  *  follows `*TOOLS`, never by one module's file name: a `const`, `let` or `var`
  *  binding (at any depth, in any product file) whose identifier ends in
@@ -574,10 +1414,12 @@ export function kindMatchedPacks(kind, packs) {
  *  with the table afterwards is left to tsc through the table's shape. */
 const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 
+// A `.js`, `.mjs` or `.cjs` file is parsed as JSX (cinatra#5361): Next.js reads JSX in JavaScript
+// files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
+// states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/.test(file)) return ts.ScriptKind.JSX;
-  if (/\.[mc]?js$/.test(file)) return ts.ScriptKind.JS;
+  if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
 }
 
@@ -739,7 +1581,7 @@ export function kindTableShapeDefect(decl) {
  *  its detail the pinned package(s) whose words it carries
  *  (`gmail-sender (@cinatra-ai/gmail-connector)`). Returns the findings and
  *  the number of kind tables the file declares. */
-export function scanStepScreenKindTables({ file, text, packs }) {
+export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds = new Map() }) {
   if (!/(?:KIND_TABLE|KindTable)/.test(text)) return { findings: [], tables: 0 };
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const runs = packStepWordRuns(packs);
@@ -777,6 +1619,25 @@ export function scanStepScreenKindTables({ file, text, packs }) {
         continue;
       }
       const run = kindCrossesBorder(entry.kind, runs);
+      // cinatra#5364: a kind with no pack word that exists for one extension family. A kind the
+      // word reading finds is reported there only, so a place is reported once. The key is the file
+      // and the kind: the crossing is the kind in core's table. Its users are data of the finding,
+      // never part of its key, so a user that leaves the kind is a shrink, not a re-key.
+      if (!run && singleFamilyKinds.has(entry.kind)) {
+        const users = singleFamilyKinds.get(entry.kind);
+        const f = finding(
+          SINGLE_FAMILY_KIND_RULE,
+          file,
+          lineAt(entry.node),
+          occurrenceDetail(counts, SINGLE_FAMILY_KIND_RULE, entry.kind),
+          `core registers a step-screen kind that only one extension family uses (${users.join(", ")}); ` +
+            "the agent declares its step with a generic kind named for the screen's shape",
+        );
+        f.kind = entry.kind;
+        f.packages = users;
+        findings.push(f);
+        continue;
+      }
       if (!run) continue;
       const matched = kindMatchedPacks(entry.kind, packs);
       const f = finding(
@@ -794,38 +1655,10 @@ export function scanStepScreenKindTables({ file, text, packs }) {
   return { findings, tables: declarations.length };
 }
 
-/** The canonical package suffixes of the extension kinds, as the naming rule accepts them
- *  (packages/extensions/src/__tests__/naming-conformance.test.ts, isAllowedDirShapeForKind):
- *  `-agent` or `-assistant`, `-connector`, `-artifact` or `-artifacts`, `-skill`, `-workflow`. */
-const KIND_SUFFIX_RE = /-(agent|assistant|connector|artifacts?|skill|workflow)$/;
-
-/** `pack-slug-in-core` (cinatra#4531): the leaf of every pack (its package name without the
- *  scope), mapped to the package(s) that carry it. Derived from the pack universe, never
- *  hand-listed. Only a leaf that ends in a canonical kind suffix is read, so a one-word or
- *  generic leaf cannot make an ordinary word a finding. */
-export function packLeafNames(packs) {
-  const leaves = new Map();
-  for (const p of packs) {
-    const leaf = String(p).replace(/^@[^/]+\//, "");
-    if (!KIND_SUFFIX_RE.test(leaf)) continue;
-    leaves.set(leaf, [...(leaves.get(leaf) ?? []), String(p)].sort());
-  }
-  return leaves;
-}
-
-/** The leaves among the parts of one token value (cinatra#4531): the value split on the characters
- *  that separate the parts of a package reference as the product writes and parses it, each part
- *  trimmed: `/ ? # = &` of a path or URL, `@` before a version range (`@scope/<leaf>@^1.0.0`,
- *  packages/extensions/src/required-in-prod.ts), `:` before a type in a type id (`@scope/<leaf>:x`,
- *  packages/objects/src/claims.ts) and `,` in a list (src/lib/extension-auto-update.ts). The leaf
- *  of a scoped name (`@scope/<leaf>`) is a part too. */
-const PATH_PART_SEPARATORS = /[/?#=&@:,]/;
-export function leafParts(value, leaves) {
-  return value
-    .split(PATH_PART_SEPARATORS)
-    .map((part) => part.trim())
-    .filter((part) => leaves.has(part));
-}
+// The leaf reading (KIND_SUFFIX_RE, packLeafNames, PATH_PART_SEPARATORS, leafParts) lives in
+// scripts/ci/lib/pack-leaf-reading.mjs, shared with scripts/ci/boot-rows-absent-extensions.mjs
+// (cinatra#5362), and is re-exported here.
+export { packLeafNames, leafParts };
 
 /** `pack-slug-in-core` (cinatra#4531): a string token whose value, or one of its parts, is a pack's
  *  leaf. The file is read with the TypeScript parser: a `StringLiteral` (a JSX attribute value is
@@ -912,7 +1745,7 @@ export function regexLiteralLeaves(literal, leaves) {
  *  file, a fixture or test helper module). A file the parser cannot read fails closed. */
 function parseLiteralRuleFile(file, text) {
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return null;
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -942,35 +1775,201 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The key JavaScript gives an unquoted property name that is not a string, or null. An identifier
+ *  is its own text. A numeric literal: the parser's `text` already is the number written in decimal
+ *  (hex, binary, octal, exponent and `_` separators resolved); `String(Number(...))` turns it into the
+ *  canonical key (`0.0` -> `0`, `1e3` -> `1000`). A bigint literal: the parser's `text` keeps the
+ *  written base and the `n`; `BigInt(...)` without the `n` gives the decimal key (`0x10n` -> `16`). */
+function nonStringPropertyKey(name) {
+  if (ts.isIdentifier(name)) return name.text;
+  if (ts.isNumericLiteral(name)) return String(Number(name.text));
+  if (ts.isBigIntLiteral(name)) return BigInt(name.text.slice(0, -1)).toString();
+  return null;
+}
+
+/** The unquoted property names of object literals in one core file (cinatra#5355, tool names, the
+ *  property-name reading): the name of each member of an `ObjectLiteralExpression` (a property, a
+ *  shorthand property, a method, a getter or a setter) that is an identifier, a numeric literal or a
+ *  bigint literal, by the key JavaScript gives it (nonStringPropertyKey), as `{ value, line }`. The
+ *  same files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed
+ *  name that is a string or a template without a substitution (`["x"]: 1`) are string tokens and stay
+ *  with exactStringLiterals, so a place is read once. Not read: any other computed name (`[0]`,
+ *  `[-1]`, `[key]`), the names of a type, an interface or a class, and the names of destructuring
+ *  patterns, in declarations, parameters and assignments (an object literal that is an assignment
+ *  target, below). */
+export function objectLiteralPropertyNames({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const record = (obj) => {
+    for (const member of obj.properties) {
+      const value = member.name ? nonStringPropertyKey(member.name) : null;
+      if (value !== null) {
+        out.push({ value, line: sf.getLineAndCharacterOfPosition(member.name.getStart(sf)).line + 1 });
+      }
+    }
+  };
+  // An object literal that is an assignment TARGET is a destructuring pattern, not an object being
+  // built: its names are not read (the reasoning of isAssignmentTarget in
+  // scripts/build-authz-inventory.mjs, walked top down because this parse keeps no parent links).
+  // A target is the left side of an assignment operator, the initializer of `for (... of/in ...)`
+  // without a declaration, and, inside a target, an array element, a spread and a property value,
+  // through parentheses, `as`, `satisfies`, `<T>` and `!`. A default value inside a target
+  // (`{ a = {...} }`, `{ a: x = {...} }`, `[x = {...}]`) is an expression and is read.
+  const visit = (node, isTarget) => {
+    if (isTarget) {
+      const u = unwrapTarget(node);
+      if (ts.isObjectLiteralExpression(u)) {
+        for (const member of u.properties) {
+          if (ts.isPropertyAssignment(member)) {
+            visit(member.name, false);
+            visit(member.initializer, true);
+          } else if (ts.isShorthandPropertyAssignment(member)) {
+            if (member.objectAssignmentInitializer) visit(member.objectAssignmentInitializer, false);
+          } else if (ts.isSpreadAssignment(member)) {
+            visit(member.expression, true);
+          } else {
+            visit(member, false);
+          }
+        }
+        return;
+      }
+      if (ts.isArrayLiteralExpression(u)) {
+        for (const el of u.elements) visit(ts.isSpreadElement(el) ? el.expression : el, true);
+        return;
+      }
+      visit(u, false);
+      return;
+    }
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+      visit(node.left, true);
+      visit(node.right, false);
+      return;
+    }
+    if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      visit(node.initializer, true);
+      visit(node.expression, false);
+      visit(node.statement, false);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(node)) record(node);
+    ts.forEachChild(node, (c) => visit(c, false));
+  };
+  visit(sf, false);
+  return out;
+}
+
+/** True when a token of a core file is a prefix of extension tool names (cinatra#5355, tool names,
+ *  the prefix reading). `token` is one token of the two readings above (exactStringLiterals,
+ *  objectLiteralPropertyNames); `extensionNames` are the served extension tool names; `servedNames`
+ *  are all names the host serves. The token counts when it ends where a name part ends (its last
+ *  character is no letter and no digit, as `_` in `gmail_`), at least one extension tool name starts
+ *  with it and is longer, and no served name that is not an extension tool name starts with it. A
+ *  token that ends inside a name part (`gmail`, `crm_list`) is not read: the same text is an
+ *  ordinary word or a slug. */
+export function isExtensionToolNamePrefix(token, extensionNames, servedNames) {
+  if (!token || /[\p{L}\p{N}]$/u.test(token)) return false;
+  for (const name of servedNames) if (!extensionNames.has(name) && name.startsWith(token)) return false;
+  for (const name of extensionNames) if (name.length > token.length && name.startsWith(token)) return true;
+  return false;
+}
+
+/** True for `=` and every compound and logical assignment operator. */
+function isAssignmentOperator(kind) {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+/** The expression under parentheses, `!`, `as`, `<T>` and `satisfies`. */
+function unwrapTarget(e) {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+/** The object type id grammar of the namespace reading: the product's canonical one,
+ *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
+ *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
+ *  a script cannot import the TypeScript source without a build). The border test pins this regex
+ *  character for character to the product's, so a drift fails. */
+export const TYPE_ID_GRAMMAR_RE = CLAIMED_OBJECT_TYPE_ID_RE;
+
+/** The namespace (the part before the first colon) of each declared object type id, as
+ *  Map<namespace, declaring package names (sorted)>; read once per map of declared ids. */
+const declaredNamespacesCache = new WeakMap();
+export function declaredTypeIdNamespaces(declaredTypeIds) {
+  let out = declaredNamespacesCache.get(declaredTypeIds);
+  if (out) return out;
+  const owners = new Map();
+  for (const [id, names] of declaredTypeIds) {
+    const ns = id.slice(0, id.indexOf(":"));
+    owners.set(ns, new Set([...(owners.get(ns) ?? []), ...names]));
+  }
+  out = new Map([...owners].map(([ns, names]) => [ns, [...names].sort()]));
+  declaredNamespacesCache.set(declaredTypeIds, out);
+  return out;
+}
+
 /** `pack-type-id-in-core`, the declared reading (cinatra#4531): a whole string token (exactStringLiterals:
  *  a `StringLiteral`, a template literal without a substitution, JSX text trimmed) whose value EQUALS an
  *  object type id a pinned extension declares in its manifest (`declaredTypeIds`, loadDeclaredTypeIds),
- *  under any package name and any namespace. An id the text reading of scanTextForCrossings already
+ *  under any package name and any namespace. THE NAMESPACE READING: a whole token of the same kinds whose
+ *  value is an object type id by the product's canonical grammar (TYPE_ID_GRAMMAR_RE) under a namespace in which
+ *  a pinned extension declares at least one id (declaredTypeIdNamespaces) is a finding too, also when that
+ *  exact id is not declared; a namespace no extension declares ids in is not read. An id the text reading of scanTextForCrossings already
  *  reads (its namespace is a lock-derived pack namespace) is left to that reading, so a place is
  *  reported once; an id under the host's reserved namespace or a workspace package's namespace is not
  *  a pack's, as in that reading. Same rule id: the base guard refuses a new entry of the rule. */
 export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }) {
   if (!declaredTypeIds || declaredTypeIds.size === 0 || !text.includes(":")) return [];
   const namespaces = packTypeNamespaces(packs, workspacePackages);
+  const declaredNamespaces = declaredTypeIdNamespaces(declaredTypeIds);
   const out = [];
   const counts = new Map();
-  for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
-    const owners = declaredTypeIds.get(value);
+  for (const { value, line } of exactStringLiterals({ file, text })) {
+    // The exact reading first; else the namespace reading: the object type id shape under a namespace
+    // some pinned extension declares ids in, also when this id is not declared.
+    let owners = declaredTypeIds.get(value);
+    if (!owners && TYPE_ID_GRAMMAR_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
-    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
-    // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
-    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    // The text reading's own test (lockTypeIdNamespace) on the same token: that reading reports it.
+    if (lockTypeIdNamespace(value, namespaces, workspacePackages)) continue;
     out.push(
       finding(
         "pack-type-id-in-core",
         file,
         line,
         occurrenceDetail(counts, "pack-type-id-in-core", value),
-        `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`,
+        declaredTypeIds.has(value)
+          ? `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`
+          : `core hard-codes a type id under the namespace ${ns}, in which ${owners.join(", ")} declare${owners.length === 1 ? "s" : ""} ids; the calling extension names its type, never this tree`,
       ),
     );
+  }
+  return out;
+}
+
+/** `pack-slug-reversed-in-core` (cinatra#5364): the rule id of a connector's reversed slug. */
+export const PACK_SLUG_REVERSED_RULE = "pack-slug-reversed-in-core";
+
+/** The reversed slug of every pinned connector (cinatra#5364): `connector-<stem>` for a leaf
+ *  `<stem>-connector` (packLeafNames), mapped to the package(s) that carry it. Only the connector
+ *  kind: the reversed forms of the other kinds (`agent-planner`, `artifact-contract`) are ordinary
+ *  words of core today. */
+export function reversedConnectorLeaves(packs) {
+  const out = new Map();
+  for (const [leaf, owners] of packLeafNames(packs)) {
+    if (!leaf.endsWith("-connector")) continue;
+    const reversed = `connector-${leaf.slice(0, -"-connector".length)}`;
+    out.set(reversed, [...new Set([...(out.get(reversed) ?? []), ...owners])].sort());
   }
   return out;
 }
@@ -979,11 +1978,29 @@ export function scanPackLeafLiterals({ file, text, packs }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const leaves = packLeafNames(packs);
+  const reversed = reversedConnectorLeaves(packs);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
     let found = [];
     let rule = "pack-slug-in-core";
+    // cinatra#5364: the reversed connector slug, read in the stage 1 positions only (a string
+    // literal, a template without a substitution, JSX text), split by the same separators.
+    const plain = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isJsxText(n) ? n.text.trim() : null;
+    if (plain !== null) {
+      for (const slug of leafParts(plain, reversed)) {
+        const owners = reversed.get(slug);
+        out.push(
+          finding(
+            PACK_SLUG_REVERSED_RULE,
+            file,
+            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            occurrenceDetail(counts, PACK_SLUG_REVERSED_RULE, `${slug} (${owners.join(", ")})`),
+            `core names the connector ${owners.join(", ")} by its reversed slug; behaviour follows a declaration, never a pack's name`,
+          ),
+        );
+      }
+    }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) found = leafParts(n.text, leaves);
     else if (ts.isJsxText(n)) found = leafParts(n.text.trim(), leaves);
     else if (isTemplateSpanLiteral(n)) {
@@ -1008,6 +2025,433 @@ export function scanPackLeafLiterals({ file, text, packs }) {
   });
   return out;
 }
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set in core that holds the short
+ *  names of two or more extensions. Its own rule id, seeded once by the base guard. */
+export const PACK_SHORT_NAME_SET_RULE = "pack-short-name-set-in-core";
+
+/** The short name of every pack that is not an artifact (cinatra#5356): its leaf without the kind
+ *  suffix (`quill` of `@scope/quill-connector`), mapped to the package(s) that carry it. Derived from
+ *  the pack universe, never hand-listed. An artifact pack names a kind of content (`text`, `image`),
+ *  which core may name as a concept of its own, so a short name carried only by artifact packs is left
+ *  out; a short name that an agent, assistant, connector, skill or workflow also carries is read. */
+export function packShortNames(packs, declaredNames = new Map()) {
+  const names = new Map();
+  const add = (short, p) => names.set(short, [...new Set([...(names.get(short) ?? []), String(p)])].sort());
+  for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const m = KIND_SUFFIX_RE.exec(leaf);
+    if (!m || m[1].startsWith("artifact")) continue;
+    add(leaf.slice(0, m.index), p);
+  }
+  // cinatra#5490: the names the pinned extensions declare for themselves in their manifests
+  // (loadManifestShortNames) are short names too.
+  for (const [short, owners] of declaredNames) for (const p of owners) add(short, p);
+  return names;
+}
+
+/** The manifest fields that hold a name an extension declares for ITSELF (cinatra#5490), each read
+ *  as text from the `cinatra` block of the extension's own package.json: its slug, the provider id it
+ *  registers as an LLM provider, and the route slug of its widget agent. Display text (displayName,
+ *  labels, descriptions) is not a name and is not read. */
+export const MANIFEST_NAME_FIELDS = [
+  ["cinatra.slug", (c) => [c.slug]],
+  ["cinatra.llmProvider.provider", (c) => [c.llmProvider?.provider]],
+  ["cinatra.widgetStream.agentSlug", (c) => [c.widgetStream].flat().map((w) => w?.agentSlug)],
+];
+
+/** The capability skill names (cinatra#5512): the values of `cinatra.capabilities`, the map from a
+ *  capability key to the extension's own skill slug, as Map<name, declaring packages (sorted)>. Read
+ *  from every manifest the product's resolver (packages/skills/src/extension-skill-resolver.ts) takes as
+ *  a possible provider: one that declares a `cinatra.kind` (`if (!kind) return null;`), of ANY kind,
+ *  because a caller chooses the kinds it accepts (`allowKinds`, default `skill`; an artifact provider is
+ *  accepted when allowed). Not the short-name exclusion of artifact packs: that belongs to
+ *  manifestShortNames. The object condition is the resolver's (`if (rawCaps && typeof rawCaps ===
+ *  "object" && !Array.isArray(rawCaps))`), and so is the value condition (`if (typeof v === "string" &&
+ *  v)`). Read by the rule `pack-skill-name-set-in-core` only. */
+export function manifestSkillNames(manifests) {
+  const names = new Map();
+  for (const [p, manifest] of manifests) {
+    const c = manifest?.cinatra;
+    if (!c?.kind) continue;
+    const raw = c.capabilities;
+    if (!(raw && typeof raw === "object" && !Array.isArray(raw))) continue;
+    for (const v of Object.values(raw)) {
+      if (typeof v === "string" && v) names.set(v, [...new Set([...(names.get(v) ?? []), String(p)])].sort());
+    }
+  }
+  return names;
+}
+
+/** The names the manifests of the pinned extensions declare (MANIFEST_NAME_FIELDS), as
+ *  Map<name, declaring packages (sorted)>. `manifests` is Map<package name, parsed package.json>. A
+ *  pack that is an artifact (by its kind suffix, as packShortNames, or its declared `cinatra.kind`) is
+ *  left out for the reason packShortNames gives. */
+export function manifestShortNames(manifests, fields = MANIFEST_NAME_FIELDS) {
+  const names = new Map();
+  for (const [p, manifest] of manifests) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const c = manifest?.cinatra;
+    if (!c || typeof c !== "object" || /-artifacts?$/.test(leaf) || c.kind === "artifact") continue;
+    for (const [, read] of fields) {
+      for (const v of read(c)) {
+        if (typeof v === "string" && v) names.set(v, [...new Set([...(names.get(v) ?? []), String(p)])].sort());
+      }
+    }
+  }
+  return names;
+}
+
+/** manifestShortNames over the manifest of every pinned package, read with JSON.parse from
+ *  `extensions/<scope without @>/<name>/package.json` (the place the pinned sync writes). FAIL CLOSED:
+ *  a manifest that cannot be read or parsed throws, as a missing extension directory does for the
+ *  declared type ids, because a missing manifest would drop its names without saying so. */
+export function loadManifestShortNames(repoRoot, pinnedPacks, fields = MANIFEST_NAME_FIELDS) {
+  return manifestShortNames(readPinnedManifests(repoRoot, pinnedPacks), fields);
+}
+
+/** manifestSkillNames over the manifest of every pinned package, by the same reading and failure. */
+export function loadManifestSkillNames(repoRoot, pinnedPacks) {
+  return manifestSkillNames(readPinnedManifests(repoRoot, pinnedPacks));
+}
+
+function readPinnedManifests(repoRoot, pinnedPacks) {
+  const manifests = new Map();
+  const unread = [];
+  for (const p of [...pinnedPacks].sort()) {
+    try {
+      manifests.set(p, JSON.parse(readFileSync(join(repoRoot, "extensions", String(p).replace(/^@/, ""), "package.json"), "utf8")));
+    } catch {
+      unread.push(p);
+    }
+  }
+  if (unread.length) {
+    throw new Error(
+      `[core-extension-border] cannot read the manifest names of the pinned extensions (${unread.length} without a readable ` +
+        `package.json under extensions/: ${unread.slice(0, 5).join(", ")}) — clone the extension tree first ` +
+        "(scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action); the gate fails closed rather than " +
+        "read the short names without them",
+    );
+  }
+  return manifests;
+}
+
+const EQUALITY_TOKENS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
+const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
+const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
+
+/** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
+ *  after unwrap (parentheses, `as` and `as const`, `satisfies`, `<T>` and `!` do not change a value). */
+const stringValue = (n) => {
+  const u = n && unwrap(n);
+  return u && (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) ? u.text : null;
+};
+
+/** A type without its parentheses (`("x")` is `"x"`). */
+function unwrapType(t) {
+  let n = t;
+  while (n && ts.isParenthesizedTypeNode(n)) n = n.type;
+  return n;
+}
+
+/** The written key of one object literal member (cinatra#5356), or null: a property, a shorthand
+ *  property, a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+ *  (`["x"]`, after unwrap). A spread and a bracketed name that is not a string are not keys. */
+function memberKey(member) {
+  const name = member.name;
+  if (!name) return null;
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return stringValue(name.expression);
+  return null;
+}
+
+/** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
+ *  being built), found top down: the left side of `=`, the initializer of `for (... of/in ...)` without
+ *  a declaration, and inside a target an array element, a spread and a property value, through unwrap. */
+function collectAssignmentTargets(node, out) {
+  const u = unwrap(node);
+  if (ts.isObjectLiteralExpression(u)) {
+    out.add(u);
+    for (const m of u.properties) {
+      if (ts.isPropertyAssignment(m)) collectAssignmentTargets(m.initializer, out);
+      else if (ts.isSpreadAssignment(m)) collectAssignmentTargets(m.expression, out);
+    }
+  } else if (ts.isArrayLiteralExpression(u)) {
+    out.add(u);
+    for (const el of u.elements) collectAssignmentTargets(ts.isSpreadElement(el) ? el.expression : el, out);
+  } else if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    collectAssignmentTargets(u.left, out); // a default value inside a pattern: `[x = 1]`
+  }
+}
+
+/** One condition (cinatra#5356): the OUTERMOST boolean expression built from `&&`, `||`, `!`, unwrap
+ *  wrappers and parentheses. `values` gets the string members of every equality comparison (`===`,
+ *  `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers. `parts` gets the nodes of the condition's
+ *  OWN structure only: each `&&`, `||` and `!` and the wrappers that lead to one. A comparison belongs
+ *  to the condition through `values`. Every other operand is a border (an array or object literal, a
+ *  call, a ternary, an arrow function, a `??`, anything else): it is not a part, so the walk reads it
+ *  exactly as if it stood alone. */
+function readCondition(node, parts, values) {
+  const u = unwrap(node);
+  if (isEquality(u)) {
+    values.push(stringValue(u.left), stringValue(u.right));
+    return;
+  }
+  if (!isLogical(u) && !isNot(u)) return; // a border: not part of this condition
+  for (let w = node; ; w = w.expression) {
+    parts.add(w); // the wrappers on the way down, then the `&&`, `||` or `!` itself
+    if (w === u) break;
+  }
+  if (isLogical(u)) {
+    readCondition(u.left, parts, values);
+    readCondition(u.right, parts, values);
+  } else {
+    readCondition(u.operand, parts, values);
+  }
+}
+
+/** The members of each closed set in one file (cinatra#5356), as `{ node, position, values }`. A set
+ *  is: the string elements of an array literal (`new Set([...])` and `z.enum([...])` take one); the
+ *  string members of a union type, flattened through parentheses and nested unions (the outermost
+ *  union only); the string `case` labels of one switch; the string members of the equality
+ *  comparisons of one condition (readCondition); and the written keys of an object literal
+ *  (memberKey). Every member is read after unwrap, so an equivalent spelling gives the same set.
+ *
+ *  THE WALK'S MARKS, and the one reading each switches off for the marked node itself (its children
+ *  are always walked with every reading):
+ *  - `targets`: an object or array literal that is an assignment target is a destructuring pattern,
+ *    not a value; it is not read as an array or as object keys.
+ *  - `conditionParts`: a `&&`, `||`, `!` or wrapper that is already part of an outer condition does
+ *    not start a second condition. Nothing else is switched off: a set that stands as an operand of a
+ *    condition is read exactly as if it stood alone.
+ *  - `nestedUnions`: a union inside a union (through parentheses) was read with the outer one and does
+ *    not start a second union set. */
+function closedSets(sf) {
+  const sets = [];
+  const targets = new Set();
+  const conditionParts = new Set();
+  const nestedUnions = new Set();
+  const flattenUnion = (t, values) => {
+    const u = unwrapType(t);
+    if (ts.isUnionTypeNode(u)) {
+      nestedUnions.add(u);
+      for (const m of u.types) flattenUnion(m, values);
+    } else values.push(ts.isLiteralTypeNode(u) ? stringValue(u.literal) : null);
+  };
+  const visit = (n) => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) collectAssignmentTargets(n.left, targets);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+      collectAssignmentTargets(n.initializer, targets);
+    }
+    if (ts.isArrayLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
+    } else if (ts.isObjectLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "object keys", values: n.properties.map(memberKey) });
+    } else if (ts.isUnionTypeNode(n)) {
+      if (!nestedUnions.has(n)) {
+        const values = [];
+        flattenUnion(n, values);
+        sets.push({ node: n, position: "union type", values });
+      }
+    } else if (ts.isCaseBlock(n)) {
+      sets.push({ node: n, position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) });
+    } else if (isLogical(unwrap(n)) || isNot(unwrap(n))) {
+      if (!conditionParts.has(n)) {
+        const values = [];
+        readCondition(n, conditionParts, values);
+        sets.push({ node: n, position: "one condition", values });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return sets;
+}
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSets) whose string
+ *  members are EXACTLY the short names of two or more different packs (packShortNames). A set of
+ *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
+ *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
+ *  found, sorted, with the position. The same files, parser and exclusions as scanPackLeafLiterals. */
+export function scanPackShortNameSets({ file, text, packs, declaredNames = new Map(), skillNames = new Map() }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const names = packShortNames(packs, declaredNames);
+  // cinatra#5512: the same sets read once more with the capability skill names added (withSkills).
+  const merged = new Map(declaredNames);
+  for (const [n, owners] of skillNames) merged.set(n, [...new Set([...(merged.get(n) ?? []), ...owners])]);
+  const withSkills = skillNames.size ? packShortNames(packs, merged) : null;
+  const out = [];
+  const counts = new Map();
+  // Returns the matched names of the finding it reported for the set, or null when it reported none.
+  const read = (set, vocabulary, rule, reportedBefore = null) => {
+    const found = [...new Set(set.values.filter((v) => v !== null && vocabulary.has(v)))].sort();
+    if (found.length < 2) return null;
+    const owners = [...new Set(found.flatMap((v) => vocabulary.get(v)))].sort();
+    // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
+    // the names of ONE pack is not a set of extensions.
+    if (owners.length < 2) return null;
+    if (reportedBefore && reportedBefore.join("\n") === found.join("\n")) return null;
+    out.push(
+      finding(
+        rule,
+        file,
+        sf.getLineAndCharacterOfPosition(set.node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, rule, `${found.join(", ")} (${set.position})`),
+        `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
+      ),
+    );
+    return found;
+  };
+  for (const set of closedSets(sf)) {
+    const reported = read(set, names, PACK_SHORT_NAME_SET_RULE);
+    // pack-skill-name-set-in-core: steps back only where the rule above reported this same set with
+    // the same matched names.
+    if (withSkills) read(set, withSkills, PACK_SKILL_NAME_SET_RULE, reported);
+  }
+  return out;
+}
+
+/** `vendor-short-name-decision-in-core` (cinatra#5356, stage 2): the rule id of one vendor short
+ *  name compared with a value of connector or provider identity. */
+export const VENDOR_DECISION_RULE = "vendor-short-name-decision-in-core";
+
+/** The last names that mark a value of connector or provider identity (cinatra#5356, stage 2),
+ *  lower case, matched as the END of the operand's last name, case ignored. Derived from what core's
+ *  comparisons with a vendor short name compare today. */
+export const IDENTITY_NAME_ENDINGS = ["provider", "connectorid", "connectorkey", "slug", "vendor", "packagename"];
+
+/** The text of an identity operand, or null: after unwrap, an identifier, or a chain of property
+ *  accesses (no call, no element access, no `?.`) down to an identifier or `this`, whose last name
+ *  ends with one of IDENTITY_NAME_ENDINGS (case ignored). */
+function identityOperandText(node, sf) {
+  const u = node && unwrap(node);
+  if (!u) return null;
+  let link = u;
+  while (ts.isPropertyAccessExpression(link)) {
+    if (link.questionDotToken) return null;
+    link = link.expression;
+  }
+  if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return null;
+  const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
+  if (!last) return null;
+  const lower = last.toLowerCase();
+  return IDENTITY_NAME_ENDINGS.some((e) => lower.endsWith(e)) ? u.getText(sf) : null;
+}
+
+/** One vendor short name used as a decision key on an identity value (cinatra#5356, stage 2). Read
+ *  with the TypeScript parser, in the files the leaf rule reads: an equality comparison (`===`,
+ *  `==`, `!==`, `!=`) whose one side is a string literal or a template without a substitution
+ *  (after unwrap) equal to a short name of `vendors` (deriveVendorShortNames), and whose other side
+ *  is an identity operand (identityOperandText); and a `case` label of such a value in a `switch`
+ *  over an identity operand. The detail is the short name and the operand; one finding per place. */
+export function scanVendorIdentityDecisions({ file, text, vendors }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name)) continue;
+        const operand = identityOperandText(other, sf);
+        if (operand) report(name, operand, n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      const operand = identityOperandText(n.expression, sf);
+      if (!operand) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, operand, c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
+/** `vendor-short-name-decision-in-core-screen` (cinatra#5481, stage 1): one vendor short name
+ *  compared with ANY value in a core screen file. Its own rule id, because the base guard never lets
+ *  a rule it already ratchets gain an entry: `vendor-short-name-decision-in-core` stays shrink-only,
+ *  and this reading is seeded once. */
+export const VENDOR_SCREEN_DECISION_RULE = "vendor-short-name-decision-in-core-screen";
+
+/** One vendor short name used as a decision key in a core screen file (cinatra#5481, stage 1). The
+ *  value compared needs no declaration and no name: what is read is the literal. Read with the
+ *  TypeScript parser, in the files the leaf rule reads whose name ends in `.tsx`: an equality
+ *  comparison (`===`, `==`, `!==`, `!=`) whose one side is a string literal or a template without a
+ *  substitution (after unwrap) equal to a short name of `vendors` (deriveVendorShortNames), whatever
+ *  the other side is (a local, a property, a call, an optional chain); and such a `case` label of a
+ *  `switch` over any expression. A place that `vendor-short-name-decision-in-core` reports (its other
+ *  side is an identity operand) is left to that rule.
+ *
+ *  NOT READ in this stage: the same comparisons in `.ts` files, where core compares the short name
+ *  `github` with the source kind of an installed package (where a package came from, a value of
+ *  core's own), which the literal alone cannot tell from a branch on the extension; `.includes(...)`
+ *  calls, element access (`x["name"]`) and object keys. */
+export function scanVendorScreenDecisions({ file, text, vendors }) {
+  if (!file.endsWith(".tsx")) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_SCREEN_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_SCREEN_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `a core screen decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf)) continue;
+        report(name, unwrap(other).getText(sf), n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      if (identityOperandText(n.expression, sf)) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
+/** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
+ *  reads it, that the rule above did not report and whose names, with the capability skill names added
+ *  (manifestSkillNames) and each name's owning packs, are two or more and belong to two or more
+ *  different packs. A rule of its own: the finding of the rule above cannot change its key, as the base
+ *  guard refuses a changed key. */
+export const PACK_SKILL_NAME_SET_RULE = "pack-skill-name-set-in-core";
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,
  *  in the directories the rule walks) whose string values or object keys name a pack's leaf. Its own
@@ -1057,7 +2501,7 @@ export const CONFIG_JSON_DIR = "config";
 export const CONFIG_JSON_EXCLUDED_FILES = new Map([
   [
     "config/build-config.manifest.json",
-    "the hand-kept input of scripts/config/generate-build-config.mjs: its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name packs; reading it is a next stage",
+    "the hand-kept input of scripts/config/generate-build-config.mjs: read by its own rule, pack-slug-in-core-manifest-json (cinatra#5360, stage 2), so the entries of this rule stay shrink-only",
   ],
 ]);
 
@@ -1070,13 +2514,362 @@ export function configJsonFiles(repoRoot) {
     .sort();
 }
 
+/** `pack-identity-outside-product-roots` (cinatra#5360, stage 1): the identity readings of the rule
+ *  set, unchanged, over the product files outside src/ and packages/ that the build, the boot and the
+ *  migration runner load. Its own rule id, so the base guard seeds it once and the entries of the
+ *  other rules stay shrink-only. A finding keeps the reading's own rule id as the first part of its
+ *  detail (`<rule>: <detail>`), so two readings of one place stay two keys. */
+export const OUTSIDE_ROOTS_RULE = "pack-identity-outside-product-roots";
+
+/** The root directory whose code files the migration runner loads (node-pg-migrate, migrations/core). */
+export const OUTSIDE_ROOTS_MIGRATIONS_DIR = "migrations/core";
+
+/** The root directory whose JSON files the images load at build or boot. */
+export const OUTSIDE_ROOTS_JSON_DIR = "docker";
+
+/** The code files that are direct children of the repository root (next.config.*, vitest.config.*,
+ *  sentry.*.config.*, eslint.config.*, postcss.config.*, instrumentation-client.*, .pnpmfile.cjs and
+ *  any new one, by default): a source extension, not a declaration file, not a test or spec file.
+ *  Unlike isProductFile, a test runner config is read: vitest.config.ts is loaded by every test run. */
+export function rootCodeFiles(repoRoot) {
+  return readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && SOURCE_EXTENSIONS.has(e.name.slice(e.name.lastIndexOf("."))))
+    .filter((e) => !DECLARATION_FILE_RE.test(e.name) && !/\.(test|spec)\./.test(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** The files stage 1 reads, repo-relative and sorted, as `{ file, json }`: the root code files, the
+ *  code files under migrations/core (walkProductFiles with isProductFile, so SKIP_DIRS and the test
+ *  name filter hold), and the JSON files under docker/ (walkProductFiles with isProductJsonFile, so
+ *  docker/wayflow/tests and its fixtures are skipped). */
+export function outsideRootsFiles(repoRoot) {
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  const code = [
+    ...rootCodeFiles(repoRoot),
+    ...walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_MIGRATIONS_DIR), [], repoRoot).map(rel),
+  ].map((file) => ({ file, json: false }));
+  const json = walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_JSON_DIR), [], repoRoot, isProductJsonFile).map((abs) => ({ file: rel(abs), json: true }));
+  return [...code, ...json].sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** The findings of one file outside the roots: a code file through the text, declared type id and
+ *  leaf readings, a JSON file through the JSON leaf reading; each under OUTSIDE_ROOTS_RULE. */
+export function scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds }) {
+  const found = json
+    ? scanPackLeafJson({ file, text, packs })
+    : [
+        ...scanTextForCrossings({ file, text, packs, workspacePackages }),
+        ...scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }),
+        ...scanPackLeafLiterals({ file, text, packs }),
+      ];
+  return found.map((f) => ({ ...f, rule: OUTSIDE_ROOTS_RULE, detail: `${f.rule}: ${f.detail}` }));
+}
+
+/** `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2): the JSON leaf reading (scanPackLeafJson,
+ *  unchanged) over two hand-written manifests the product reads: the build config manifest (the input
+ *  of scripts/config/generate-build-config.mjs) and the migration ledger fragments (read by
+ *  migrations/manifest-reader.mjs). Its own rule id, so the base guard seeds it once and the entries of
+ *  the other JSON rules stay shrink-only. */
+export const MANIFEST_JSON_RULE = "pack-slug-in-core-manifest-json";
+
+/** The build config manifest, by exact path (stage 6 does not read it; this rule does). */
+export const BUILD_CONFIG_MANIFEST_FILE = "config/build-config.manifest.json";
+
+/** The directory of the migration ledger fragments (migrations/manifest-reader.mjs FRAGMENT_DIR). */
+export const MIGRATION_FRAGMENT_DIR = "migrations/manifest.d";
+
+/** The JSON files this rule reads, repo-relative and sorted: the build config manifest when it exists,
+ *  and every `.json` file that is a direct child of migrations/manifest.d (the ledger reader reads the
+ *  direct children and refuses any file there that is no fragment, so no name filter applies). */
+export function manifestJsonFiles(repoRoot) {
+  const files = existsSync(join(repoRoot, BUILD_CONFIG_MANIFEST_FILE)) ? [BUILD_CONFIG_MANIFEST_FILE] : [];
+  const dir = join(repoRoot, MIGRATION_FRAGMENT_DIR);
+  if (existsSync(dir)) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".json")) files.push(`${MIGRATION_FRAGMENT_DIR}/${e.name}`);
+    }
+  }
+  return files.sort();
+}
+
+/** The places of a manifest that are comments for people and that no reader acts on, as exact JSON
+ *  Pointers (not read, like a code comment): of the build config manifest the top-level `//` lines and
+ *  the `comment` member of an item of a `next*Packages` list (the generator writes it as a `//` line of
+ *  next.config.ts); of a ledger fragment its `summary`. Every other place is read. */
+export function manifestCommentPointers(file, doc) {
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return [];
+  if (file === BUILD_CONFIG_MANIFEST_FILE) {
+    const out = [jsonPointer(["//"])];
+    for (const [key, list] of Object.entries(doc)) {
+      if (!/^next.*Packages$/.test(key) || !Array.isArray(list)) continue;
+      list.forEach((item, i) => {
+        if (item !== null && typeof item === "object" && "comment" in item) out.push(jsonPointer([key, i, "comment"]));
+      });
+    }
+    return out;
+  }
+  return [jsonPointer(["summary"])];
+}
+
+/** The findings of one manifest: the JSON leaf reading of scanPackLeafJson (the same tokens, the same
+ *  leaves) under MANIFEST_JSON_RULE, minus the comment places. One difference, in the key only: an
+ *  array index of the place is written `[]` (the ledger refuses `*`) and a repeat of the same leaf at the same place is numbered
+ *  `(occurrence n)` in document order, as the code readings number repeats in one file. The build
+ *  config manifest's lists are long and ordered, so an index key would move for every line inserted
+ *  above it; a new entry that names a pack still adds an occurrence. A manifest that does not parse is
+ *  a finding ("form not read yet"), as in the other JSON rules. */
+export function scanManifestJson({ file, text, packs }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) return scanPackLeafJson({ file, text, packs, rule: MANIFEST_JSON_RULE });
+  const leaves = packLeafNames(packs);
+  return stableKeyLeafFindings({
+    rule: MANIFEST_JSON_RULE,
+    file,
+    leaves,
+    occurrences: jsonLeafOccurrences(doc, leaves, { skip: new Set(manifestCommentPointers(file, doc)) }),
+    where: "in a hand-written manifest; an extension's entries are derived from its own manifest, never written in core",
+  });
+}
+
+/** The leaf findings of leaf occurrences (`{ leaf, path, isKey }`, in document order) with the stable
+ *  key of cinatra#5360, stage 2: the place is the JSON Pointer of the token with every array index
+ *  written `[]`, and a repeat of the same leaf at the same place is numbered `(occurrence n)`. */
+function stableKeyLeafFindings({ rule, file, leaves, occurrences, where }) {
+  const out = [];
+  const counts = new Map();
+  for (const { leaf, path, isKey } of occurrences) {
+    const owners = leaves.get(leaf);
+    const place = jsonPointer(path.map((p) => (typeof p === "number" ? "[]" : p))) || "/";
+    out.push(
+      finding(
+        rule,
+        file,
+        1,
+        occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${place}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name ${where}`,
+      ),
+    );
+  }
+  return out;
+}
+
+/** `pack-slug-in-core-yaml` (cinatra#5360, stage 3): the leaf reading over core's own YAML files that
+ *  the build, the boot and the deployment read outside src/ and packages/. Its own rule id, so the base
+ *  guard seeds it once and the entries of the other rules stay shrink-only. */
+export const YAML_RULE = "pack-slug-in-core-yaml";
+
+/** The root directory whose YAML files the images and the compose stacks load. */
+export const YAML_DIR = "docker";
+
+/** The one root YAML file this rule does not read: written by pnpm from package.json and
+ *  pnpm-workspace.yaml (`pnpm install --frozen-lockfile` fails on drift); its extension names follow the
+ *  root dependencies, which stage 5 reads in package.json. */
+export const YAML_EXCLUDED_ROOT_FILE = "pnpm-lock.yaml";
+
+const YAML_NAME_RE = /\.ya?ml$/;
+
+/** The YAML files this rule reads, repo-relative and sorted: every regular file named `*.yml` or
+ *  `*.yaml` directly at the repository root except pnpm-lock.yaml, and every such file anywhere under
+ *  docker/. No file name and no folder under docker/ is left out, except a `node_modules` folder (an
+ *  install, never core's file); the set is the one the workflow's filter lines `*.{yml,yaml}` and
+ *  `docker/**\/*.{yml,yaml}` match. A symbolic link is not followed. */
+export function yamlFiles(repoRoot) {
+  const out = readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && YAML_NAME_RE.test(e.name) && e.name !== YAML_EXCLUDED_ROOT_FILE)
+    .map((e) => e.name);
+  const walk = (dir) => {
+    if (!existsSync(join(repoRoot, dir))) return;
+    for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== "node_modules") walk(rel);
+      } else if (e.isFile() && YAML_NAME_RE.test(e.name)) out.push(rel);
+    }
+  };
+  walk(YAML_DIR);
+  return out.sort();
+}
+
+/** Every file the reading rules read outside PRODUCT_ROOTS, repo-relative and sorted: the root and
+ *  config/ JSON files (stages 5 and 6), the files outside the roots (cinatra#5360, stage 1), the two
+ *  manifests (stage 2), the YAML files (stage 3) and the build and boot text files (stage 4). The
+ *  workflow's path filter must match each of them
+ *  (scripts/ci/__tests__/border-floors-base-guard.test.mjs), so a new reading cannot forget its filter. */
+export function readFilesOutsideProductRoots(repoRoot) {
+  return [
+    ...rootJsonFiles(repoRoot),
+    ...configJsonFiles(repoRoot),
+    ...outsideRootsFiles(repoRoot).map(({ file }) => file),
+    ...manifestJsonFiles(repoRoot),
+    ...yamlFiles(repoRoot),
+    ...buildTextFiles(repoRoot),
+  ].sort();
+}
+
+/** The leaf occurrences of one parsed YAML node, read where each scalar is written (the node tree of
+ *  the `yaml` package's document): every string scalar value and every scalar map key, split and judged
+ *  as the JSON reading judges a string (leafParts). An alias is a reference to a node read at its
+ *  anchor, so it is neither expanded nor read again; a merge key `<<` takes no place of its own (its
+ *  value is an alias, or a map read under `/<<`). Numbers, booleans and null are not read. */
+function yamlLeafOccurrences(node, leaves, path = [], out = []) {
+  if (!node || isAlias(node)) return out;
+  if (isScalar(node)) {
+    if (typeof node.value === "string") for (const leaf of leafParts(node.value, leaves)) out.push({ leaf, path, isKey: false });
+  } else if (isMap(node)) {
+    for (const pair of node.items) {
+      const key = pair.key;
+      const name = isScalar(key) ? String(key.value) : "?";
+      if (isScalar(key) && typeof key.value === "string") {
+        for (const leaf of leafParts(key.value, leaves)) out.push({ leaf, path: [...path, name], isKey: true });
+      } else if (!isScalar(key)) {
+        yamlLeafOccurrences(key, leaves, [...path, "?"], out);
+      }
+      yamlLeafOccurrences(pair.value, leaves, [...path, name], out);
+    }
+  } else if (isSeq(node)) {
+    node.items.forEach((item, i) => yamlLeafOccurrences(item, leaves, [...path, i], out));
+  }
+  return out;
+}
+
+/** The findings of one YAML file: every document of the file (parseAllDocuments of the `yaml` package,
+ *  YAML 1.2 core schema), read on its node tree (yamlLeafOccurrences), with the stable key. A comment
+ *  (`#` to the end of the line) is no node, so it is never read. A file the parser reports an error for
+ *  is a finding ("form not read yet"), never skipped. */
+export function scanYamlFile({ file, text, packs }) {
+  const docs = parseAllDocuments(text);
+  const broken = (Array.isArray(docs) ? docs : [docs]).flatMap((d) => d.errors ?? [])[0];
+  if (broken) {
+    return [
+      finding(
+        YAML_RULE,
+        file,
+        1,
+        `form not read yet (the file does not parse as YAML: ${compact(String(broken.message ?? broken))})`,
+        "the leaf rule cannot read this YAML file; it fails closed rather than skipping the file",
+      ),
+    ];
+  }
+  const leaves = packLeafNames(packs);
+  return stableKeyLeafFindings({
+    rule: YAML_RULE,
+    file,
+    leaves,
+    occurrences: docs.flatMap((d) => yamlLeafOccurrences(d.contents, leaves)),
+    where: "in a YAML file of the build, the boot or the deployment; behaviour follows a declaration, never a pack's name",
+  });
+}
+
+/** `pack-slug-in-core-build-text` (cinatra#5360, stage 4): the exact package names the lock files pin,
+ *  in the build and boot files of other kinds outside src/ and packages/: the Dockerfiles, the
+ *  .dockerignore files, the Python the runtime images run and the root Makefile. Its own rule id, so
+ *  the base guard seeds it once. */
+export const BUILD_TEXT_RULE = "pack-slug-in-core-build-text";
+
+/** A Dockerfile by its name: `Dockerfile` or `Dockerfile.` followed by anything (also nothing). */
+const DOCKERFILE_NAME_RE = /^Dockerfile(?:\..*)?$/;
+
+/** The root directory whose build and boot text files this rule walks (its own constant). */
+export const BUILD_TEXT_DIR = "docker";
+
+/** The build and boot text files this rule reads, repo-relative and sorted: every regular file named
+ *  `Dockerfile`, `Dockerfile.*` or `.dockerignore` directly at the repository root or anywhere under
+ *  docker/, every regular `*.py` file anywhere under docker/ (no folder is skipped, node_modules
+ *  included), and the root `Makefile`. A symbolic link is not followed. */
+export function buildTextFiles(repoRoot) {
+  const isRootKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name === "Makefile";
+  const isDockerKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name.endsWith(".py");
+  const out = readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && isRootKind(e.name))
+    .map((e) => e.name);
+  const walk = (dir) => {
+    if (!existsSync(join(repoRoot, dir))) return;
+    for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (e.isFile() && isDockerKind(e.name)) out.push(rel);
+    }
+  };
+  walk(BUILD_TEXT_DIR);
+  return out.sort();
+}
+
+/** The two lock files whose package names this rule looks for. */
+export const BUILD_TEXT_LOCK_FILES = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"];
+
+// The rule reads the locks itself and calls no shared helper that returns names (loadPackUniverse,
+// packLeafNames and the like), because each of those carries another rule's filter or addition
+// (workspace packages removed, kind suffixes required, ledger names added) and so hid pinned names.
+/** Every package name the two lock files pin at `repoRoot`, as it stands. Each lock is read from the
+ *  tree checked; a missing lock, one that is not valid JSON, or one without a `packages` array throws
+ *  a named error (fail closed). A row that is not an object with a string `packageName` throws too:
+ *  both product loaders refuse such a row (packages/cli/src/cinatra-dev-extensions.mjs readPinLock,
+ *  `if (!p || typeof p !== "object" || typeof p.packageName !== "string")`, and
+ *  packages/cli/src/prod-extension-acquisition.mjs readRequiredExtensionsLock, line 132, which also
+ *  requires the `@scope/name` form). Every non-empty packageName is taken; an empty one names no
+ *  package. Nothing is filtered and nothing is added. */
+export function buildTextLockNames(repoRoot) {
+  const names = new Set();
+  for (const lock of BUILD_TEXT_LOCK_FILES) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) {
+      throw new Error(`[core-extension-border] ${BUILD_TEXT_RULE}: the lock file ${lock} is missing — the gate fails closed`);
+    }
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(p, "utf8"));
+    } catch (err) {
+      throw new Error(`[core-extension-border] ${BUILD_TEXT_RULE}: the lock file ${lock} is not valid JSON (${err.message}) — the gate fails closed`);
+    }
+    if (!Array.isArray(doc?.packages)) {
+      throw new Error(`[core-extension-border] ${BUILD_TEXT_RULE}: the lock file ${lock} has no "packages" array — the gate fails closed`);
+    }
+    for (const [i, row] of doc.packages.entries()) {
+      if (!row || typeof row !== "object" || typeof row.packageName !== "string") {
+        throw new Error(`[core-extension-border] ${BUILD_TEXT_RULE}: ${lock} packages[${i}] is not an object with a packageName string — the gate fails closed`);
+      }
+      if (row.packageName) names.add(row.packageName);
+    }
+  }
+  return names;
+}
+
+/** The findings of one build or boot text file. `lockNames` is buildTextLockNames of the tree checked.
+ *  The file has no parser here and is read whole, comments included: nothing of its syntax is
+ *  interpreted. A finding is an occurrence of one of those names as the lock declares it,
+ *  `@<scope>/<name>`, or the same without its leading `@` (`<scope>/<name>`, the form of a path such as
+ *  `extensions/<scope>/<name>`), as a literal string bounded on both sides: the character before it and
+ *  the character after it are no letter, digit, `.`, `_` or `-`, so it is not part of a longer name.
+ *  The key is the package name, a repeat in the file numbered `(occurrence n)` in file order, so an
+ *  inserted line moves no key. */
+export function scanBuildTextFile({ file, text, lockNames }) {
+  const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hits = [];
+  for (const name of [...lockNames].sort()) {
+    const body = name.startsWith("@") ? `@?${esc(name.slice(1))}` : esc(name);
+    const re = new RegExp(`(?<![A-Za-z0-9._-])${body}(?![A-Za-z0-9._-])`, "g");
+    for (const m of text.matchAll(re)) hits.push({ name, index: m.index });
+  }
+  hits.sort((a, b) => a.index - b.index || a.name.localeCompare(b.name));
+  const out = [];
+  const counts = new Map();
+  for (const { name, index } of hits) {
+    out.push(
+      finding(
+        BUILD_TEXT_RULE,
+        file,
+        text.slice(0, index).split("\n").length,
+        occurrenceDetail(counts, BUILD_TEXT_RULE, name),
+        `core names the pack ${name} in a build or boot file; behaviour follows a declaration, never a pack's name`,
+      ),
+    );
+  }
+  return out;
+}
+
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
 const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
-
-/** The JSON Pointer (RFC 6901) of one token: `~` as `~0`, `/` as `~1`; the root is "". */
-function jsonPointer(path) {
-  return path.map((p) => `/${String(p).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
-}
 
 /** The leaves that one JSON file names (cinatra#4531, stage 4). The file is read with `JSON.parse`;
  *  a `tsconfig*.json` or `jsconfig*.json` with TypeScript's own config reader
@@ -1093,20 +2886,7 @@ function jsonPointer(path) {
 export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
   const skip = new Set(excludedPointers);
   const leaves = packLeafNames(packs);
-  let doc;
-  let unread = null;
-  text = text.replace(/^\uFEFF/, ""); // a byte order mark, as Node's own JSON loading drops it
-  if (PROJECT_CONFIG_JSON_RE.test(file)) {
-    const r = ts.parseConfigFileTextToJson(file, text);
-    if (r.error) unread = compact(ts.flattenDiagnosticMessageText(r.error.messageText, " "));
-    else doc = r.config;
-  } else {
-    try {
-      doc = JSON.parse(text);
-    } catch (e) {
-      unread = compact(e.message);
-    }
-  }
+  const { doc, unread } = parseProductJson(file, text);
   if (unread !== null) {
     return [
       finding(
@@ -1120,32 +2900,62 @@ export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE
   }
   const out = [];
   const counts = new Map();
-  const report = (value, path, isKey) => {
-    for (const leaf of leafParts(value, leaves)) {
-      const owners = leaves.get(leaf);
-      out.push(
-        finding(
-          rule,
-          file,
-          1,
-          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
-          `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
-        ),
-      );
-    }
-  };
-  const visit = (v, path) => {
-    if (typeof v === "string") report(v, path, false);
-    else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
-    else if (v !== null && typeof v === "object") {
-      for (const [k, x] of Object.entries(v)) {
-        if (skip.has(jsonPointer([...path, k]))) continue; // an exactly named excluded place (stage 5)
-        report(k, [...path, k], true);
-        visit(x, [...path, k]);
+  for (const { leaf, path, isKey } of jsonLeafOccurrences(doc, leaves, { skip })) {
+    const owners = leaves.get(leaf);
+    out.push(
+      finding(
+        rule,
+        file,
+        1,
+        occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
+      ),
+    );
+  }
+  return out;
+}
+
+/** One JSON file of core's own, parsed as the JSON rules read it: `JSON.parse` after a byte order
+ *  mark is dropped (as Node's own JSON loading drops it); a `tsconfig*.json` or `jsconfig*.json`
+ *  with TypeScript's own config reader, which accepts comments and trailing commas as tsc does.
+ *  `{ doc, unread: null }`, or `{ doc: undefined, unread: <why it does not parse> }`. */
+export function parseProductJson(file, text) {
+  text = text.replace(/^\uFEFF/, "");
+  if (PROJECT_CONFIG_JSON_RE.test(file)) {
+    const r = ts.parseConfigFileTextToJson(file, text);
+    if (r.error) return { doc: undefined, unread: compact(ts.flattenDiagnosticMessageText(r.error.messageText, " ")) };
+    return { doc: r.config, unread: null };
+  }
+  try {
+    return { doc: JSON.parse(text), unread: null };
+  } catch (e) {
+    return { doc: undefined, unread: compact(e.message) };
+  }
+}
+
+/** The object keys of one JSON file of core's own (cinatra#5355, tool names, the json-key reading):
+ *  every key of every object, at any depth and inside arrays, as `JSON.parse` gives it, as
+ *  `{ value, line: 1 }` (the parse gives no positions). The file is parsed by parseProductJson; a
+ *  file that does not parse fails closed with its name, as the source readers do. Not read: string
+ *  values, numbers, booleans and null; of a key written twice in one object only the last (as
+ *  `JSON.parse` keeps it). */
+export function jsonObjectKeys({ file, text }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) {
+    throw new Error(`[core-extension-border] ${file} does not parse as JSON (${unread}) — the json-key reading fails closed rather than skipping the file`);
+  }
+  const out = [];
+  const visit = (v) => {
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+    } else if (v !== null && typeof v === "object") {
+      for (const [key, x] of Object.entries(v)) {
+        out.push({ value: key, line: 1 });
+        visit(x);
       }
     }
   };
-  visit(doc, []);
+  visit(doc);
   return out;
 }
 
@@ -1177,13 +2987,27 @@ export function ownerOfPath(path) {
  *  `aliases` is a list of `{ pattern, target }` with repo-relative targets; a `*` in the pattern is
  *  carried into the target. */
 export function specifierOwner(specifier, file, { workspaceDirs = new Map(), aliases = [] } = {}) {
+  const path = specifierPath(specifier, file, aliases);
+  if (path !== null) return ownerOfPath(path);
+  const segs = specifier.split("/");
+  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
+  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
+  return `npm:${name}`;
+}
+
+/** The repo-relative path an import specifier names (cinatra#4873, cinatra#5361), or null for a
+ *  bare specifier that no path alias matches: a relative specifier is joined to the importing
+ *  file's folder; an aliased one is resolved through the alias's first target, an exact pattern
+ *  before the wildcard pattern with the longest prefix, as the compiler matches them. The path is
+ *  not completed with a file extension or an index file. */
+export function specifierPath(specifier, file, aliases = []) {
   if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
-    return ownerOfPath(posix.join(posix.dirname(file), specifier));
+    return posix.join(posix.dirname(file), specifier);
   }
   // As the compiler matches `paths`: an exact pattern first, else the wildcard pattern with the
   // longest prefix before its `*`.
   const exact = aliases.find((a) => !a.pattern.includes("*") && a.pattern === specifier);
-  if (exact) return ownerOfPath(exact.target);
+  if (exact) return exact.target;
   let best = null;
   for (const a of aliases) {
     const star = a.pattern.indexOf("*");
@@ -1198,12 +3022,9 @@ export function specifierOwner(specifier, file, { workspaceDirs = new Map(), ali
     // takes its place.
     const middle = specifier.slice(best.head.length, specifier.length - best.tail.length);
     const at = best.target.indexOf("*");
-    return ownerOfPath(at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1));
+    return at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1);
   }
-  const segs = specifier.split("/");
-  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
-  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
-  return `npm:${name}`;
+  return null;
 }
 
 /** The path aliases of the product's tsconfig.json (`compilerOptions.paths`), each with its FIRST
@@ -1216,6 +3037,56 @@ export function productPathAliases(repoRoot) {
   return Object.entries(options.paths ?? {})
     .filter(([, targets]) => Array.isArray(targets) && targets.length > 0)
     .map(([pattern, targets]) => ({ pattern, target: relative(repoRoot, join(base, targets[0])).split(sep).join("/") }));
+}
+
+/** The module a statement or call reads, and its value reads (cinatra#4873, cinatra#5364): the one
+ *  place that decides whether an import or export is type-only. Returns null when `node` names no
+ *  module by a string (a template without a substitution for `import()`), else `{ specifier, reads }`
+ *  where `reads` lists the VALUE reads as `{ kind, name, node }`; an empty list means type-only.
+ *  - `import type { … }`, `import type X`, `export type { … } from`, `import type X = require(…)`:
+ *    no value read.
+ *  - `import { a, type B }` / `export { a, type B } from`: each specifier without its own `type`
+ *    is a value read (`kind` "named", `name` the imported or exported name); `{ type B }` alone is
+ *    none, and so are empty braces.
+ *  - a default import `import X from`: a value read ("default").
+ *  - a namespace import `import * as ns from`, `export * from`, `export * as ns from`: a value read
+ *    ("namespace"); whether the namespace is later used only in type positions is not read.
+ *  - a side-effect import `import "…"`: a value read ("side-effect"): the module is loaded and runs.
+ *  - `import x = require("…")`: a value read ("require").
+ *  - a dynamic `import("…")`: a value read ("dynamic"). */
+export function moduleValueReads(node) {
+  const named = (elements) =>
+    elements.filter((el) => !el.isTypeOnly).map((el) => ({ kind: "named", name: (el.propertyName ?? el.name).text, node: el }));
+  if (ts.isImportDeclaration(node)) {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (!clause) return { specifier, reads: [{ kind: "side-effect", name: null, node }] };
+    if (clause.isTypeOnly) return { specifier, reads: [] };
+    const reads = [];
+    if (clause.name) reads.push({ kind: "default", name: "default", node: clause.name });
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) reads.push({ kind: "namespace", name: null, node: clause.namedBindings });
+    else if (clause.namedBindings) reads.push(...named(clause.namedBindings.elements));
+    return { specifier, reads };
+  }
+  if (ts.isExportDeclaration(node)) {
+    if (!node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    if (node.isTypeOnly) return { specifier, reads: [] };
+    if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) return { specifier, reads: [{ kind: "namespace", name: null, node }] };
+    return { specifier, reads: named(node.exportClause.elements) };
+  }
+  if (ts.isImportEqualsDeclaration(node)) {
+    const ref = node.moduleReference;
+    if (!ts.isExternalModuleReference(ref) || !ts.isStringLiteral(ref.expression)) return null;
+    return { specifier: ref.expression.text, reads: node.isTypeOnly ? [] : [{ kind: "require", name: null, node }] };
+  }
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const arg = node.arguments[0];
+    if (!arg || !(ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) return null;
+    return { specifier: arg.text, reads: [{ kind: "dynamic", name: null, node }] };
+  }
+  return null;
 }
 
 /** `single-package-declaration-reader` (cinatra#4873, stage 1): a module of core VALUE-imports a
@@ -1244,14 +3115,14 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   const out = [];
   const counts = new Map();
   for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const clause = stmt.importClause;
-    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
-    const owner = specifierOwner(stmt.moduleSpecifier.text, file, { workspaceDirs, aliases });
+    if (!ts.isImportDeclaration(stmt)) continue;
+    // The value reads of one import, decided by moduleValueReads; this rule reads the named ones.
+    const read = moduleValueReads(stmt);
+    const values = (read?.reads ?? []).filter((r) => r.kind === "named");
+    if (values.length === 0) continue;
+    const owner = specifierOwner(read.specifier, file, { workspaceDirs, aliases });
     if (owner === own) continue;
-    for (const el of clause.namedBindings.elements) {
-      if (el.isTypeOnly) continue;
-      const imported = (el.propertyName ?? el.name).text;
+    for (const { name: imported, node: el } of values) {
       if (!PRIMITIVE_METADATA_NAME_RE.test(imported)) continue;
       out.push(
         finding(
@@ -1265,6 +3136,58 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
     }
   }
   return out;
+}
+
+/** `hand-catalog-reader-in-core` (cinatra#5364): the rule id of a core module that reads the hand
+ *  catalog of connectors. */
+export const HAND_CATALOG_READER_RULE = "hand-catalog-reader-in-core";
+
+/** The hand catalog of connectors (cinatra#5317 removes it): a core workspace package, named by its
+ *  folder, whose descriptors list connectors by hand. */
+export const HAND_CATALOG_DIR = "packages/connectors-catalog";
+
+/** The fixed detail of a catalog reader finding: the finding is one per file, so its key is
+ *  `<file>::reads the hand catalog` and depends on the file alone; the specifiers it imports are named
+ *  in the message, sorted, never in the key. */
+export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
+
+/** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
+ *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
+ *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
+ *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
+ *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
+ *  import and any specifier without its own `type` are. The package of the specifier
+ *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
+ *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
+ *  that reads the catalog only through another core module's re-export is found at the
+ *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
+  let first = null;
+  const specifiers = new Set();
+  const visit = (n) => {
+    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
+    const read = moduleValueReads(n);
+    if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
+      specifiers.add(read.specifier);
+      const at = n.getStart(sf);
+      if (!first || at < first.at) first = { at };
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (!first) return [];
+  return [
+    finding(
+      HAND_CATALOG_READER_RULE,
+      file,
+      sf.getLineAndCharacterOfPosition(first.at).line + 1,
+      HAND_CATALOG_READER_DETAIL,
+      `core reads the hand catalog of connectors (${[...specifiers].sort().join(", ")}); a host reader takes connectors from the registry or the manifests it iterates`,
+    ),
+  ];
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
@@ -1310,18 +3233,11 @@ function productCompilerOptions(repoRoot) {
   return { ...parsed.options, noEmit: true, incremental: false, composite: false, tsBuildInfoFile: undefined };
 }
 
-/** `unbounded-port-member` (cinatra#4872): a host port member that takes a FREE NAME (a parameter of
- *  the plain `string` type, or an untyped one) together with an UNTYPED PAYLOAD (another parameter of type `any` or
- *  `unknown`), the shape `run(name: string, input: unknown)`. Decided on the checker's resolved
- *  types, never on how a type is written. Only the ordinary parameters of a signature are read: a
- *  rest parameter (`...args`) is never evaluated, so a free name or an untyped payload passed through
- *  a rest parameter is not found by this rule (a stated limit). The anchor is the registration contract: the module's exports, aliases
- *  followed, the entry type's `register` property, the first parameter of each call signature (the
- *  context). Every property of the context is walked on its own, and so is every member of its
- *  type, and every member of such a member that is an object (two levels down). A finding is keyed `<context property>.<member>`, the grant name the product itself uses;
- *  nothing is deduplicated except two findings with the same file and key. A type the checker cannot
- *  resolve, a variadic context, a missing contract file or a missing anchor fails closed. */
-export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
+/** The registration contract read once with the type checker: the program over the product's
+ *  tsconfig.json, the anchor (`ExtensionServerEntry.register`) and the first parameter of each of its
+ *  call signatures (the context). The port rules (`unbounded-port-member`, `port-shape`) share one
+ *  reading, so the real run builds one program. Every failure to read the anchor fails closed. */
+export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
   const realRoot = realpathSync(repoRoot);
   const contractPath = join(realRoot, contractFile);
   if (!existsSync(contractPath)) {
@@ -1343,6 +3259,46 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     return t;
   };
 
+  // The anchor: the entry type through the module's exports, then its `register`, then the context.
+  const sourceFile = program.getSourceFile(contractPath);
+  const moduleSymbol = sourceFile && checker.getSymbolAtLocation(sourceFile);
+  let entry = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === PORT_CONTRACT.type);
+  while (entry && entry.flags & ts.SymbolFlags.Alias) entry = checker.getAliasedSymbol(entry);
+  if (!entry || !entry.declarations?.length) throw fail("is not an export of its module");
+  const register = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(entry), PORT_CONTRACT.member);
+  if (!register) throw fail(`has no ${PORT_CONTRACT.member} property`);
+  const signatures = flat(checker.getNonNullableType(typeOf(register))).flatMap((t) => t.getCallSignatures());
+  if (signatures.length === 0) throw fail(`${PORT_CONTRACT.member} has no call signature`);
+  const contexts = signatures.flatMap((sig) => {
+    const first = sig.getParameters()[0];
+    if (!first) throw fail(`has a ${PORT_CONTRACT.member} signature without a first parameter`);
+    if (isRest(first)) throw fail("is variadic: the registration context is variadic; the border check cannot read it");
+    // `null` and `undefined` are no context; a type parameter is its default, else its constraint.
+    return flat(typeOf(first)).filter((c) => !(c.flags & (F.Null | F.Undefined))).map((c) => (c.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(c) ?? checker.getBaseConstraintOfType(c) : c));
+  });
+  if (contexts.some((c) => !c || c.flags & (F.Any | F.Unknown))) throw fail(`has an untyped ${PORT_CONTRACT.member} context`);
+  // Each signature's context as written, null and undefined removed but a union kept (for `port-shape`).
+  const contextTypes = signatures.map((sig) => {
+    const t = checker.getNonNullableType(typeOf(sig.getParameters()[0]));
+    return t.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(t) ?? checker.getBaseConstraintOfType(t) : t;
+  });
+  return { realRoot, contractFile, contractPath, program, checker, rel, flat, typeOf, isRest, entry, register, contexts, contextTypes };
+}
+
+/** `unbounded-port-member` (cinatra#4872): a host port member that takes a FREE NAME (a parameter of
+ *  the plain `string` type, or an untyped one) together with an UNTYPED PAYLOAD (another parameter of type `any` or
+ *  `unknown`), the shape `run(name: string, input: unknown)`. Decided on the checker's resolved
+ *  types, never on how a type is written. Only the ordinary parameters of a signature are read: a
+ *  rest parameter (`...args`) is never evaluated, so a free name or an untyped payload passed through
+ *  a rest parameter is not found by this rule (a stated limit). The anchor is the registration contract: the module's exports, aliases
+ *  followed, the entry type's `register` property, the first parameter of each call signature (the
+ *  context). Every property of the context is walked on its own, and so is every member of its
+ *  type, and every member of such a member that is an object (two levels down). A finding is keyed `<context property>.<member>`, the grant name the product itself uses;
+ *  nothing is deduplicated except two findings with the same file and key. A type the checker cannot
+ *  resolve, a variadic context, a missing contract file or a missing anchor fails closed. */
+export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file, reading = null } = {}) {
+  const { program, checker, rel, flat, typeOf, isRest, entry, register, contexts } = reading ?? readPortContract({ repoRoot, contractFile });
+  const F = ts.TypeFlags;
   // The two questions asked of one RESOLVED position.
   const freeString = (t, seen = new Set()) => {
     if (t.flags & F.String) return true;
@@ -1368,25 +3324,6 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     const types = sig.getParameters().filter((p) => !isRest(p)).map(typeOf);
     return types.some((t, i) => (freeString(t) || untyped(t)) && types.some((u, j) => i !== j && untyped(u)));
   };
-
-  // The anchor: the entry type through the module's exports, then its `register`, then the context.
-  const sourceFile = program.getSourceFile(contractPath);
-  const moduleSymbol = sourceFile && checker.getSymbolAtLocation(sourceFile);
-  let entry = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === PORT_CONTRACT.type);
-  while (entry && entry.flags & ts.SymbolFlags.Alias) entry = checker.getAliasedSymbol(entry);
-  if (!entry || !entry.declarations?.length) throw fail("is not an export of its module");
-  const register = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(entry), PORT_CONTRACT.member);
-  if (!register) throw fail(`has no ${PORT_CONTRACT.member} property`);
-  const signatures = flat(checker.getNonNullableType(typeOf(register))).flatMap((t) => t.getCallSignatures());
-  if (signatures.length === 0) throw fail(`${PORT_CONTRACT.member} has no call signature`);
-  const contexts = signatures.flatMap((sig) => {
-    const first = sig.getParameters()[0];
-    if (!first) throw fail(`has a ${PORT_CONTRACT.member} signature without a first parameter`);
-    if (isRest(first)) throw fail("is variadic: the registration context is variadic; the border check cannot read it");
-    // `null` and `undefined` are no context; a type parameter is its default, else its constraint.
-    return flat(typeOf(first)).filter((c) => !(c.flags & (F.Null | F.Undefined))).map((c) => (c.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(c) ?? checker.getBaseConstraintOfType(c) : c));
-  });
-  if (contexts.some((c) => !c || c.flags & (F.Any | F.Unknown))) throw fail(`has an untyped ${PORT_CONTRACT.member} context`);
 
   // Members: not declared in the TypeScript library (a dependency's types are read) and callable by an extension (not private or protected).
   const isOwn = (prop) => (prop.declarations ?? []).length === 0 || prop.declarations.some((d) => !program.isSourceFileDefaultLibrary(d.getSourceFile()));
@@ -1429,6 +3366,104 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     }
   };
   for (const ctx of contexts) walk("", ctx, 0);
+  return [...out.values()];
+}
+
+/** `port-shape` (cinatra#4932): the registration context and each host port is a CLOSED SHAPE.
+ *  Decided on the checker's resolved types only. After `null` and `undefined` are removed, the
+ *  context and each port is a single object type (not a union), has no index signature, cannot be
+ *  called or constructed, and every member is declared in the SDK package (the directory of the
+ *  nearest package.json above the contract file, outside any node_modules; the TypeScript library is
+ *  outside). A port is a property of the context whose resolved type holds an object; a property of
+ *  plain data (a string, a number, a boolean, a union of literals, a list of plain data) is no port
+ *  and is not read. A property that is or holds `any`, `unknown` or the bare `object` type (a list
+ *  element too) is an untyped port and is refused; a list that holds an object is refused. An
+ *  alias, a namespace name and an inline import type resolve to the type written in place, so they
+ *  are judged as that type; an inherited member is judged by the place of its declaration. A member
+ *  without a declaration (made by a mapped type) is not judged by place. A finding is keyed by the
+ *  grant name of the port (`jobs`), or `(context)` for the context itself; its message names every
+ *  form found. Stage 1 reads the context and its ports only: the parameter and return types of a
+ *  member, and a member that is itself an object, are not read (next stage). */
+export const PORT_SHAPE_CONTEXT_KEY = "(context)";
+export function portShapeFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file, reading = null } = {}) {
+  const { realRoot, contractPath, program, checker, rel, flat, typeOf, entry, register, contextTypes } = reading ?? readPortContract({ repoRoot, contractFile });
+  const F = ts.TypeFlags;
+  // The SDK package: the nearest directory above the contract file that holds a package.json, not above the repository root.
+  let sdkRoot = dirname(contractPath);
+  while (sdkRoot !== realRoot && !existsSync(join(sdkRoot, "package.json")) && dirname(sdkRoot) !== sdkRoot) sdkRoot = dirname(sdkRoot);
+  const inSdk = (d) => {
+    const sf = d.getSourceFile();
+    if (program.isSourceFileDefaultLibrary(sf)) return false;
+    const r = relative(sdkRoot, sf.fileName);
+    return r !== "" && !r.startsWith("..") && !r.split(sep).includes("node_modules");
+  };
+  const isHidden = (prop) =>
+    (prop.declarations ?? []).length > 0 &&
+    prop.declarations.every((d) => (ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0 || (d.name && ts.isPrivateIdentifier(d.name)));
+  const holdsObject = (t) => flat(t).some((c) => c.flags & (F.Object | F.Intersection | F.NonPrimitive | F.TypeParameter));
+  // A type parameter is read through its constraint; one without a constraint is untyped.
+  const resolved = (t) => (t.flags & F.TypeParameter ? checker.getBaseConstraintOfType(t) ?? checker.getUnknownType() : t);
+  const isList = (t) => checker.isArrayType(t) || checker.isTupleType(t);
+  const elementsOf = (t) => checker.getTypeArguments(t);
+  // UNTYPED: `any`, `unknown` or the bare `object` type, in a union or as a list element too.
+  const untypedPort = (t, seen = new Set()) => {
+    if (seen.has(t)) return false;
+    seen.add(t);
+    return flat(resolved(t)).some((c) => c.flags & (F.Any | F.Unknown | F.NonPrimitive) || (isList(c) && elementsOf(c).some((e) => untypedPort(e, seen))));
+  };
+  // PLAIN DATA: a primitive or a literal (a union of them too), or a list whose every element is plain data.
+  const DATA = F.StringLike | F.NumberLike | F.BigIntLike | F.BooleanLike | F.EnumLike | F.ESSymbolLike | F.Null | F.Undefined | F.Void | F.Never;
+  const plainData = (t, seen = new Set()) => {
+    if (seen.has(t)) return true;
+    seen.add(t);
+    return flat(t).every((c) => c.flags & DATA || (isList(c) && elementsOf(c).every((e) => plainData(e, seen))));
+  };
+
+  // The forms of one resolved type that is not closed, as plain phrases.
+  const formsOf = (type) => {
+    const forms = [];
+    if (type.isUnion()) return ["a union"];
+    const t = type.flags & F.TypeParameter ? checker.getBaseConstraintOfType(type) ?? type : type;
+    if (checker.getIndexInfosOfType(t).length > 0) forms.push("an index signature");
+    if (t.getCallSignatures().length > 0) forms.push("a call signature");
+    if (t.getConstructSignatures().length > 0) forms.push("a construct signature");
+    const outside = checker
+      .getPropertiesOfType(t)
+      .filter((p) => !isHidden(p) && (p.declarations ?? []).length > 0 && !p.declarations.every(inSdk))
+      .map((p) => checker.symbolToString(p));
+    if (outside.length) forms.push(`members declared outside the SDK package (${outside.sort().join(", ")})`);
+    return forms;
+  };
+
+  const out = new Map();
+  const report = (key, decl, forms) => {
+    if (forms.length === 0) return;
+    const d = decl ?? register.declarations?.[0] ?? entry.declarations[0];
+    const f = finding(
+      "port-shape",
+      rel(d.getSourceFile().fileName),
+      d.getSourceFile().getLineAndCharacterOfPosition(d.getStart()).line + 1,
+      key,
+      `a host port is not a closed shape: ${forms.join("; ")}; declare it as one object type in the SDK package whose members the border check can read (cinatra#4932)`,
+    );
+    out.set(keyOf(f), f);
+  };
+  for (const ctx of contextTypes) {
+    report(PORT_SHAPE_CONTEXT_KEY, ctx.aliasSymbol?.declarations?.[0] ?? ctx.symbol?.declarations?.[0], formsOf(ctx));
+    if (ctx.isUnion()) continue;
+    for (const prop of checker.getPropertiesOfType(ctx)) {
+      if (isHidden(prop)) continue;
+      // Untyped is read BEFORE the non-nullable step: that step turns `unknown` into `{}`.
+      const raw = typeOf(prop);
+      const port = checker.getNonNullableType(raw);
+      const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+      if (untypedPort(raw) || untypedPort(port)) report(checker.symbolToString(prop), decl, ["an untyped port (any, unknown or object)"]);
+      else if (plainData(port)) continue;
+      // A list that holds an object is no closed shape: ports are named properties, never list items.
+      else if (flat(port).some(isList)) report(checker.symbolToString(prop), decl, ["a list that holds an object"]);
+      else if (holdsObject(port)) report(checker.symbolToString(prop), decl, formsOf(port));
+    }
+  }
   return [...out.values()];
 }
 
@@ -1543,7 +3578,8 @@ export function packShapedDomainFindings({ repoRoot, entries }) {
 
 export function loadPackUniverse(repoRoot, baselineEntries = []) {
   const packs = new Set();
-  const locks = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"];
+  const DEV_LOCK = "cinatra-dev-extensions.lock.json";
+  const locks = ["cinatra-required-extensions.lock.json", DEV_LOCK];
   const empty = [];
   let read = 0;
   for (const lock of locks) {
@@ -1552,17 +3588,31 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
     read += 1;
     const doc = JSON.parse(readFileSync(p, "utf8"));
     let named = 0;
-    for (const row of doc.packages ?? []) {
-      if (!row?.packageName) continue;
+    for (const [i, row] of (Array.isArray(doc.packages) ? doc.packages : []).entries()) {
+      // cinatra#5490: the product's loader's own row condition (packages/cli/src/cinatra-dev-extensions.mjs
+      // readPinLock, `if (!p || typeof p !== "object" || typeof p.packageName !== "string")`): a row that
+      // is not an object, or whose packageName is missing or not a string, is refused.
+      if (!row || typeof row !== "object" || typeof row.packageName !== "string") {
+        throw new Error(
+          `[core-extension-border] cannot read the pack universe: no named package in ${lock} at packages[${i}] ` +
+            "(not an object with a packageName string; the product's loader refuses such a row) — the gate fails closed",
+        );
+      }
+      // The loader accepts an empty packageName (it checks only that it is a string). It names no
+      // package, so it is skipped and is no pack or short name; loadDeclaredTypeIds and
+      // loadSingleFamilyStepKinds skip it as well (`if (row?.packageName)`).
+      if (!row.packageName) continue;
       packs.add(row.packageName);
       named += 1;
     }
-    if (named === 0) empty.push(lock);
+    if (named === 0 && !(lock === DEV_LOCK && Array.isArray(doc.packages) && doc.packages.length === 0)) empty.push(lock);
   }
   // FAIL CLOSED. An absent lock — or one carrying no named package at all —
   // would thin the pack universe and quietly turn the type-id and passthrough
   // rules off, so such a tree is refused rather than reported clean. EACH lock
-  // must answer; one lock cannot cover for the other.
+  // must answer, and the required lock must name a package; the development lock
+  // may be empty, as the product's loader accepts it (packages/cli
+  // loadDevExtensionPins) when the required lock covers every configured extension.
   if (read !== locks.length || empty.length || packs.size === 0) {
     throw new Error(
       `[core-extension-border] cannot read the pack universe (${read} of ${locks.length} committed locks, ` +
@@ -1570,6 +3620,9 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
         "the gate fails closed rather than scanning with half its rules disabled",
     );
   }
+  // The packages the two locks pin now, before the ledger adds any (cinatra#5354: the
+  // pack-named-core-tool rule reads only these).
+  const pinned = new Set(packs);
   // A pack the ledger already names stays in the universe even after it leaves
   // a lock. Acquisition membership changes; a recorded crossing may not become
   // invisible because the pack it names was unpinned. The host's own reserved
@@ -1599,8 +3652,11 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
       }
     }
   }
-  for (const w of workspacePackages) packs.delete(w);
-  return { packs, workspacePackages, workspaceDirs };
+  for (const w of workspacePackages) {
+    packs.delete(w);
+    pinned.delete(w);
+  }
+  return { packs, pinnedPacks: pinned, workspacePackages, workspaceDirs };
 }
 
 /** The object type ids the pinned extensions declare (cinatra#4531): every well-formed
@@ -1642,7 +3698,791 @@ export function loadDeclaredTypeIds(repoRoot) {
   return ids;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `vendor-short-name-in-core-name` (cinatra#5357, stage 1): core names no file, folder or route
+// after one outside vendor's extension. See the section of the same name in
+// docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const VENDOR_NAME_RULE = "vendor-short-name-in-core-name";
+
+/** The domain names RFC 2606 and RFC 6761 reserve for examples, tests and local use. A host under
+ *  one of them names no vendor (placeholders such as `plane.example.com`). */
+const RESERVED_TOP_LEVEL = new Set(["example", "test", "invalid", "localhost", "local"]);
+const RESERVED_REGISTRABLE = new Set(["example.com", "example.net", "example.org"]);
+/** Folders of an extension that hold no product code of it, besides SKIP_DIRS. */
+const EXTENSION_NON_PRODUCT_DIRS = new Set(["test", "fixtures", "mocks", "e2e"]);
+
+function vendorReadFailure(what) {
+  return new Error(`[core-extension-border] ${what} — the ${VENDOR_NAME_RULE} rule fails closed rather than read nothing`);
+}
+
+/** Is `abs` a real directory (not a symlink)? Checked with lstat, so a symlink is never followed. */
+function isRealDirectory(abs) {
+  return existsSync(abs) && lstatSync(abs).isDirectory();
+}
+
+/** The word parts of a name: split on `-`, `_`, `/`, `.`, `:`, spaces, brackets, camelCase and
+ *  PascalCase borders and the borders between letters and digits, lower-cased
+ *  (`nango-system` -> nango, system; `nango2Sync` -> nango, 2, sync). */
+export function nameWordParts(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Za-z])([0-9])/g, "$1 $2")
+    .replace(/([0-9])([A-Za-z])/g, "$1 $2")
+    .split(/[-_/.:\s[\]()@]+/)
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+}
+
+/** True when a run of whole word parts of `parts`, joined, equals the short name's own word parts
+ *  joined (nameWordParts on both sides, so `-`, `.` and `_` in a package name count the same as in a
+ *  core name): `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by
+ *  `githubs`; `acme_cloud` is carried by `acme-cloud-client`. */
+export function carriesShortName(parts, shortName) {
+  const want = nameWordParts(shortName).join("");
+  if (!want) return false;
+  for (let i = 0; i < parts.length; i += 1) {
+    let run = "";
+    for (let j = i; j < parts.length && run.length < want.length; j += 1) {
+      run += parts[j];
+      if (run === want) return true;
+    }
+  }
+  return false;
+}
+
+/** The registrable name of a host, read as its last two labels (`api.nango.dev` -> `nango.dev`), or
+ *  null for an IPv4 address or a name RFC 2606 / RFC 6761 reserves. */
+export function registrableNameOf(host) {
+  const labels = String(host).toLowerCase().split(".").filter(Boolean);
+  if (labels.length < 2 || labels.every((l) => /^\d+$/.test(l))) return null;
+  const registrable = labels.slice(-2).join(".");
+  if (RESERVED_TOP_LEVEL.has(labels[labels.length - 1]) || RESERVED_REGISTRABLE.has(registrable)) return null;
+  return registrable;
+}
+
+/** The endpoint host of a string literal (cinatra#5357), or null. The literal must contain no
+ *  whitespace character (the platform's URL parser would accept spaces in a path, a query or a
+ *  fragment, and drops tabs and newlines) and the platform's URL parser (WHATWG `URL`) must parse it
+ *  as an `http:` or `https:` URL with a non-empty host. The host is the parser's `hostname`, whatever
+ *  spelling the literal uses; nothing of the raw literal is read after the parse. */
+export function endpointHostOf(text) {
+  if (/\s/.test(text)) return null;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  return url.hostname === "" ? null : url.hostname;
+}
+
+/** The outside hosts an extension's code names: every plain string literal and template without a
+ *  substitution of its code files whose endpoint host (endpointHostOf) has a registrable name
+ *  (registrableNameOf: not an IP address, not a single label such as `localhost`, not a name RFC 2606
+ *  / RFC 6761 reserves). A template with any substitution is not read in this stage, and neither
+ *  are other schemes (`wss:`, `ws:` and others); both are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
+ *  `fixtures`, `mocks` and `e2e` are left out; a symlink inside the package is not followed. The
+ *  package directory itself must be a real directory, else the rule fails. Returns Map<host, file>. */
+export function extensionOutsideHosts(packageDir) {
+  if (!isRealDirectory(packageDir)) throw vendorReadFailure(`the pinned extension ${packageDir} is not a real directory`);
+  const hosts = new Map();
+  const files = [];
+  const walkDir = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name) || EXTENSION_NON_PRODUCT_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walkDir(full);
+      else if (e.isFile() && isProductFile(e.name)) files.push(full);
+    }
+  };
+  walkDir(packageDir);
+  for (const abs of files.sort()) {
+    const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, false);
+    const visit = (n) => {
+      const host = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? endpointHostOf(n.text) : null;
+      if (host && registrableNameOf(host) && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+  }
+  return hosts;
+}
+
+/** The vendor short names (cinatra#5357): a pinned package counts as naming an outside vendor when
+ *  its own code names an outside host whose registrable name, without its top-level label, carries
+ *  the package's short name (its leaf without the kind suffix) as whole word parts. Derived from the
+ *  pinned packages and the materialized extension tree; nothing is listed in core. `pinnedPacks` is
+ *  the set of pinned package names the check's existing lock reading yields (loadPackUniverse's
+ *  `pinnedPacks`); this rule reads no lock itself. Each package is read at
+ *  `extensions/<scope without @>/<name>`; a pinned package without a real directory there fails.
+ *  Returns Map<short name, { packages, host }>. */
+export function deriveVendorShortNames(repoRoot, pinnedPacks) {
+  const vendors = new Map();
+  for (const name of pinnedPacks) {
+    const leaf = name.replace(/^@[^/]+\//, "");
+    if (!KIND_SUFFIX_RE.test(leaf)) continue;
+    const shortName = leaf.replace(KIND_SUFFIX_RE, "");
+    for (const host of extensionOutsideHosts(join(repoRoot, "extensions", name.replace(/^@/, ""))).keys()) {
+      const registrable = registrableNameOf(host);
+      if (!registrable || !carriesShortName(nameWordParts(registrable.split(".")[0]), shortName)) continue;
+      const v = vendors.get(shortName) ?? { packages: [], host };
+      if (!v.packages.includes(name)) v.packages.push(name);
+      v.packages.sort();
+      vendors.set(shortName, v);
+      break;
+    }
+  }
+  return vendors;
+}
+
+/** The file, folder and route names core defines, as { kind, name, file }: every file and folder
+ *  under the roots `src/` and `packages/<name>/src`, whatever the file extension (a file's name
+ *  without its last extension). A folder under `src/app` is a route segment (kind `route`). Left out:
+ *  the SKIP_DIRS folders, GENERATED_PATHS, FIXTURE_PATHS and the file names of isTestOrToolingName.
+ *  Every entry is checked with lstat before it is read: a symlink (file or folder), a root included,
+ *  makes the rule fail, and so do a missing or non-directory `src/`, `src/app` or `packages/`. A
+ *  package without `src/` has no names to read. */
+export function coreDefinedNames(repoRoot) {
+  const out = [];
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  // lstat first: a symlink fails closed also when its target is missing (existsSync follows links).
+  const lstatOrNull = (abs) => {
+    try {
+      return lstatSync(abs);
+    } catch {
+      return null;
+    }
+  };
+  const requireRoot = (abs) => {
+    const st = lstatOrNull(abs);
+    if (!st) throw vendorReadFailure(`${rel(abs)}/ is missing`);
+    if (st.isSymbolicLink()) throw vendorReadFailure(`${rel(abs)} is a symlink; a symlink is never followed`);
+    if (!st.isDirectory()) throw vendorReadFailure(`${rel(abs)} is not a directory`);
+  };
+  const walkNames = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      const r = rel(full);
+      if (e.isSymbolicLink()) throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+      if (e.isDirectory()) {
+        if (GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r)) continue;
+        out.push({ kind: r.startsWith("src/app/") ? "route" : "folder", name: e.name, file: r });
+        walkNames(full);
+      } else if (e.isFile() && !isTestOrToolingName(e.name)) {
+        // The last extension is cut, but never a leading dot: `.zorblax-rc` keeps its whole name.
+        out.push({ kind: "file", name: e.name.replace(/(?<=.)\.[^.]+$/, ""), file: r });
+      }
+    }
+  };
+  requireRoot(join(repoRoot, "src"));
+  requireRoot(join(repoRoot, "src", "app"));
+  walkNames(join(repoRoot, "src"));
+  const pkgRoot = join(repoRoot, "packages");
+  requireRoot(pkgRoot);
+  for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (e.isSymbolicLink()) throw vendorReadFailure(`packages/${e.name} is a symlink; a symlink is never followed`);
+    if (!e.isDirectory() || !lstatOrNull(join(pkgRoot, e.name, "src"))) continue;
+    requireRoot(join(pkgRoot, e.name, "src"));
+    walkNames(join(pkgRoot, e.name, "src"));
+  }
+  return out;
+}
+
+/** The findings of `vendor-short-name-in-core-name`: one per name core defines that carries a
+ *  vendor short name as whole word parts. `vendors` is deriveVendorShortNames' map. */
+export function vendorShortNameFindings({ names, vendors }) {
+  const out = [];
+  const shorts = [...vendors.keys()].sort();
+  for (const n of names) {
+    const carried = shorts.filter((s) => carriesShortName(nameWordParts(n.name), s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    out.push(
+      finding(
+        VENDOR_NAME_RULE,
+        n.file,
+        1,
+        `${n.kind} ${n.name} carries ${carried.join(", ")}`,
+        `core defines a name after an outside vendor's extension (${by}); core never names an installed extension`,
+      ),
+    );
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// `core-page-imports-vendor-named-module` (cinatra#5361, stage 1): a route entry file of the app
+// router imports a core module whose path `vendor-short-name-in-core-name` reports. See the section
+// of the same name in docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
+
+/** The served route entry files under `src/app`, repo-relative and sorted, as the repository's shared
+ *  route reader defines them (scripts/audit/lib/app-entry-file.mjs, cinatra#5363): a file is one when
+ *  `appEntryReading` reads it, and a folder is walked unless `appDirWalk` skips it, given whether this
+ *  gate's own walk prunes it (SKIP_DIRS, GENERATED_PATHS, FIXTURE_PATHS). So a page under a folder
+ *  named `dist` or `tests` is read, a test double folder is not. The shared reader decides by path
+ *  only and says nothing about symlinks, so its decisions are applied first: a symlink fails closed
+ *  only when it is itself a route entry file by `appEntryReading`, or points at a folder that
+ *  `appDirWalk` would walk. Any other symlink (a helper, one in a skipped or test double folder) is
+ *  not a subject of this rule and is left alone. */
+export function routeEntryFiles(repoRoot) {
+  const out = [];
+  const walkDir = (abs, rel) => {
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      const pruned = SKIP_DIRS.has(e.name) || GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r);
+      if (e.isSymbolicLink()) {
+        let pointsAtFolder = false;
+        try {
+          pointsAtFolder = statSync(join(abs, e.name)).isDirectory();
+        } catch {
+          // a dangling symlink points at nothing
+        }
+        if (appEntryReading(r) === "read" || (pointsAtFolder && appDirWalk(r, pruned) !== "skip")) {
+          throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+        }
+      } else if (e.isDirectory()) {
+        if (appDirWalk(r, pruned) !== "skip") walkDir(join(abs, e.name), r);
+      } else if (e.isFile() && appEntryReading(r) === "read") {
+        out.push(r);
+      }
+    }
+  };
+  walkDir(join(repoRoot, "src", "app"), "src/app");
+  return out.sort();
+}
+
+/** The module specifiers a file names in module syntax, as { specifier, line }: static
+ *  `import … from` (type-only and side-effect imports included), `export … from` (type-only
+ *  included), the import-equals declaration `import x = require("…")`, a dynamic `import(…)` (a
+ *  keyword) whose first argument is a string literal or a template without a substitution, and an
+ *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
+ *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
+ *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
+ *  closed. */
+export function moduleSpecifiersOf({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        `the ${PAGE_IMPORT_RULE} rule fails closed rather than skipping the file`,
+    );
+  }
+  const out = [];
+  const add = (lit) => {
+    if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
+      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+    }
+  };
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) add(n.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) add(n.arguments[0]);
+    else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+// `core-page-imports-vendor-named-package-export` (cinatra#5361, stage 2): the same property as
+// the rule above, for a bare import of a workspace package that has an `exports` map. It is a rule
+// of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. See the section of the rule above in
+// docs/internals/contracts/core-extension-border.md.
+export const PAGE_EXPORTS_IMPORT_RULE = "core-page-imports-vendor-named-package-export";
+
+/** The targets the check reads for `subpath` (`.` or `./<rest>`) in a package's `exports` value. It
+ *  reads only the two forms the workspace packages use today, under an EXACT subpath key of an
+ *  `exports` object: a string target, and a one-level conditions object whose values are all strings,
+ *  of which every value up to and including the first `default` is taken (a key after `default` is
+ *  never reached). Condition names are not interpreted. A target is used as written when it starts
+ *  with `./`. Returns the targets, or null for any other form: no workspace package uses one today,
+ *  so it is a next stage, and an import through it is not judged. */
+export function exportEntryTargets(exportsValue, subpath) {
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(exportsValue) || !Object.keys(exportsValue).every((k) => k.startsWith(".")) || !Object.hasOwn(exportsValue, subpath)) return null;
+  const entry = exportsValue[subpath];
+  let targets = null;
+  if (typeof entry === "string") targets = [entry];
+  else if (isObject(entry) && Object.values(entry).every((v) => typeof v === "string")) {
+    const keys = Object.keys(entry);
+    const upTo = keys.indexOf("default");
+    targets = (upTo < 0 ? keys : keys.slice(0, upTo + 1)).map((k) => entry[k]);
+  }
+  return targets && targets.every((t) => t.startsWith("./")) ? targets : null;
+}
+
+/** The findings of `core-page-imports-vendor-named-module` and of
+ *  `core-page-imports-vendor-named-package-export`: a route entry file (routeEntryFiles) names, in an
+ *  import form of moduleSpecifiersOf, a module whose file, or a folder on that file's path, is a name
+ *  `vendorFindings` reports. A relative or tsconfig-aliased specifier is resolved through the
+ *  product's tsconfig paths (specifierPath) and completed to a file by the application's path
+ *  completion (`Modules.tryFile`); its finding is the first rule's. A bare specifier that no alias
+ *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
+ *  through that map, in the two forms exportEntryTargets reads, each target a finding of the second
+ *  rule when it is vendor-named. An import through any other form is not judged. Each specifier
+ *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
+ *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
+ *  the imported module imports in turn is not read. */
+export function pageVendorImportFindings({
+  repoRoot,
+  vendorFindings,
+  aliases = [],
+  workspaceDirs = new Map(),
+  files = routeEntryFiles(repoRoot),
+  rules = { direct: PAGE_IMPORT_RULE, exports: PAGE_EXPORTS_IMPORT_RULE },
+  message = "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
+}) {
+  const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
+  const modules = new Modules(repoRoot);
+  const manifests = new Map();
+  const exportsOf = (dir) => {
+    if (!manifests.has(dir)) {
+      let value;
+      try {
+        value = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8")).exports;
+      } catch {
+        /* loadPackUniverse read this manifest already; an unreadable one shields no name there either */
+      }
+      manifests.set(dir, value);
+    }
+    return manifests.get(dir);
+  };
+  // The module paths a specifier reaches, with the rule its findings belong to.
+  const reached = (specifier, file) => {
+    const path = specifierPath(specifier, file, aliases);
+    if (path !== null) return { rule: rules.direct, paths: [modules.tryFile(path) ?? path] };
+    const segs = specifier.split("/");
+    const nameParts = specifier.startsWith("@") ? 2 : 1;
+    const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
+    const exportsValue = dir === undefined ? undefined : exportsOf(dir);
+    if (exportsValue === undefined) return null;
+    const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
+    const targets = exportEntryTargets(exportsValue, subpath);
+    if (!targets) return null;
+    return { rule: rules.exports, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
+  };
+  const out = [];
+  for (const file of files) {
+    const own = posix.dirname(file);
+    const counts = new Map();
+    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+      // A path no file completes is compared as written. Any other bare specifier is not read.
+      const r = reached(specifier, file);
+      if (!r) continue;
+      for (const imported of r.paths) {
+        let named = reported.has(imported) ? imported : null;
+        for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+          if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+        }
+        if (!named) continue;
+        out.push(
+          finding(
+            r.rule,
+            file,
+            line,
+            occurrenceDetail(counts, r.rule, `imports ${imported} (${reported.get(named)})`),
+            message,
+          ),
+        );
+      }
+    }
+  }
+  return out;
+}
+
+// `core-app-file-imports-vendor-named-module` (cinatra#5361, stage 3): a product code file under
+// `src/app` that is no route entry file, read as the two page rules above read a route entry file.
+// It is a rule of its own because a rule on main only shrinks: the new population is seeded once
+// with what it finds. See the section of the same name in
+// docs/internals/contracts/core-extension-border.md.
+export const APP_FILE_IMPORT_RULE = "core-app-file-imports-vendor-named-module";
+
+/** The product code files under `src/app` that are no route entry file, repo-relative and sorted:
+ *  the files this gate's product walk takes there (walkProductFiles: isProductFile names, without the
+ *  folders of SKIP_DIRS, GENERATED_PATHS and FIXTURE_PATHS; a symlink is not followed), less every
+ *  file `appEntryReading` reads, which stays with the two page rules. */
+export function appNonEntryFiles(repoRoot) {
+  return walkProductFiles(join(repoRoot, "src", "app"), [], repoRoot)
+    .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
+    .filter((r) => appEntryReading(r) !== "read")
+    .sort();
+}
+
+/** The findings of `core-app-file-imports-vendor-named-module`: each file of appNonEntryFiles is read
+ *  exactly as pageVendorImportFindings reads a route entry file (the import forms of
+ *  moduleSpecifiersOf; a relative or tsconfig-aliased specifier, and a bare specifier through a
+ *  workspace package's `exports` entry in the two forms exportEntryTargets reads; one hop), and every
+ *  finding of both roads belongs to this one rule. */
+export function appFileVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
+  return pageVendorImportFindings({
+    repoRoot,
+    vendorFindings,
+    aliases,
+    workspaceDirs,
+    files: appNonEntryFiles(repoRoot),
+    rules: { direct: APP_FILE_IMPORT_RULE, exports: APP_FILE_IMPORT_RULE },
+    message: "a core file under src/app imports a module core names after an outside vendor's extension; core never names an installed extension",
+  });
+}
+
+// `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2):
+// core declares no table and no background job after one outside vendor's extension. Same vendor
+// set and same word-part comparison as `vendor-short-name-in-core-name`. See the sections of the
+// same names in docs/internals/contracts/core-extension-border.md.
+export const VENDOR_TABLE_RULE = "vendor-short-name-in-core-table";
+export const VENDOR_JOB_RULE = "vendor-short-name-in-core-job";
+/** The module that declares core's background job names: the map whose values type the name
+ *  parameter of `enqueueBackgroundJob` (`BackgroundJobName`), and the loop job ids. */
+export const JOB_NAMES_FILE = "src/lib/background-jobs-names.ts";
+const DRIZZLE_PG_MODULE = "drizzle-orm/pg-core";
+
+/** The value of a plain string literal or a template without a substitution, after unwrap; else null. */
+function plainStringValue(node) {
+  const n = unwrap(node);
+  return n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
+}
+
+/** The module-level `const` declarations of a source file with an identifier name (top-level
+ *  `const` and `export const` statements, not `declare const`, which declares no value of the
+ *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). */
+function moduleLevelConsts(sf) {
+  const out = [];
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    const mods = ts.getModifiers(st) ?? [];
+    if (mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue;
+    const exported = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) out.push({ decl: d, exported });
+  }
+  return out;
+}
+
+/** The identifiers a binding name declares (an identifier, or every identifier of a destructuring
+ *  pattern), as [identifier, declaring node] pairs; the declaring node of a pattern member is its
+ *  BindingElement. */
+function boundIdentifiers(name, decl, out = []) {
+  if (ts.isIdentifier(name)) out.push([name, decl]);
+  else for (const el of name.elements) if (!ts.isOmittedExpression(el)) boundIdentifiers(el.name, el, out);
+  return out;
+}
+
+/** Every value name a file declares, at any depth, with each of its declarations, as
+ *  Map<name, Array<{ kind, ... }>>: imports (`import` of a named binding: kind `import` with the
+ *  module and the imported name; a default or namespace import, `import x = ...`), parameters,
+ *  `var`, `let` and `const` names (a plain `const x = <init>`: kind `const` with its initializer;
+ *  every other one, destructuring names included, kind `other`), catch variables, and the names of
+ *  functions, classes, enums and namespaces. No scope is resolved. Not counted: a property, method,
+ *  enum member or label name (none is a binding), and a type alias, interface or type parameter name
+ *  (none is collected). Erased syntax is decided only by the parser's generic predicates and flags,
+ *  never by a list of kinds:
+ *  - a node with the `Ambient` node flag is not entered: everything the parser reads in a `declare`
+ *    context (a `declare` declaration, every member of a `declare namespace`, `declare global` or
+ *    `declare module` block);
+ *  - a type node (`ts.isTypeNode`) is not entered, except the expression of a heritage clause
+ *    (`extends B<T>`, the one type node that holds a value expression), whose type arguments are type
+ *    nodes again;
+ *  - parameters are value bindings only of a function-like node (`ts.isFunctionLike`) that has a body;
+ *    a function-like node without a body (an overload, an abstract member or accessor, a call,
+ *    construct, method or index signature, an accessor signature) is not entered at all;
+ *  - an import clause or specifier is read only when the parser's own `isTypeOnly` flag is unset.
+ *  The kinds of named value declarations (function, class, enum, namespace) stay a list: the API has
+ *  no predicate for "declares a value name in its enclosing scope" (`ts.isDeclarationStatement` also
+ *  holds type aliases, interfaces and exports, and leaves out function and class expressions).
+ *  Direction of errors: an erased name wrongly counted as a value makes the file unread for that
+ *  name, a silent wrong pass; a value binding wrongly not counted makes a same-named local look like
+ *  the import, a wrong finding that fails loudly. When in doubt the code does not count a name, so
+ *  that any error is a visible failure a reviewer sees in CI, never a crossing that passes in silence. */
+export function valueDeclarationsOf(sf) {
+  const names = new Map();
+  const add = (name, entry) => {
+    if (!names.has(name)) names.set(name, []);
+    names.get(name).push(entry);
+  };
+  const addBinding = (name, entry) => {
+    for (const [id] of boundIdentifiers(name, null)) add(id.text, ts.isIdentifier(name) ? entry : { kind: "other" });
+  };
+  const visit = (n) => {
+    if (n.flags & ts.NodeFlags.Ambient) return;
+    if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return;
+    if (ts.isFunctionLike(n)) {
+      if (n.body === undefined) return;
+      for (const p of n.parameters) addBinding(p.name, { kind: "other" });
+    }
+    if (ts.isImportDeclaration(n)) {
+      const c = n.importClause;
+      if (c && !c.isTypeOnly) {
+        const from = ts.isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text : null;
+        if (c.name) add(c.name.text, { kind: "other" });
+        const nb = c.namedBindings;
+        if (nb && ts.isNamespaceImport(nb)) add(nb.name.text, { kind: "other" });
+        if (nb && ts.isNamedImports(nb)) {
+          for (const el of nb.elements) if (!el.isTypeOnly) add(el.name.text, { kind: "import", from, imported: (el.propertyName ?? el.name).text });
+        }
+      }
+      return;
+    }
+    if (ts.isImportEqualsDeclaration(n)) {
+      if (!n.isTypeOnly) add(n.name.text, { kind: "other" });
+      return;
+    }
+    if (ts.isVariableDeclarationList(n)) {
+      const isConst = Boolean(n.flags & ts.NodeFlags.Const);
+      for (const d of n.declarations) addBinding(d.name, isConst && d.initializer ? { kind: "const", init: d.initializer } : { kind: "other" });
+    } else if (ts.isCatchClause(n) && n.variableDeclaration) {
+      addBinding(n.variableDeclaration.name, { kind: "other" });
+    } else if (
+      (ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassDeclaration(n) ||
+        ts.isClassExpression(n) ||
+        ts.isEnumDeclaration(n) ||
+        ts.isModuleDeclaration(n)) &&
+      n.name &&
+      ts.isIdentifier(n.name)
+    ) {
+      add(n.name.text, { kind: "other" });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return names;
+}
+
+/** The value names a code file declares (valueDeclarationsOf), sorted: for the test of the table
+ *  reading's declaration count. */
+export function valueDeclarationNames({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  return sf ? [...valueDeclarationsOf(sf).keys()].sort() : [];
+}
+
+/** The tables one core file declares through drizzle, as { name, line }. The file is parsed by the
+ *  check's literal-rule parser (parseLiteralRuleFile: a declaration file and a fixture or test helper
+ *  module are not read; a file the parser cannot read fails). No scope is resolved: a local name
+ *  counts only when the whole file declares it once (valueDeclarationsOf). A table declaration is a
+ *  call, at any depth, with a plain string first argument, whose callee is (a) a name whose only
+ *  declaration in the file is the import of the binding `pgTable` from `drizzle-orm/pg-core`, or
+ *  (b) `<s>.table` where every declaration of `<s>` in the file is a `const` initialized by a call of
+ *  a name whose only declaration is the import of `pgSchema` from there, or where `<s>` is such a
+ *  call itself (`pgSchema("x").table(...)`). A file that declares one of these names a second time,
+ *  anywhere, is not read for that name. */
+export function drizzleDeclaredTables({ file, text }) {
+  if (!text.includes(DRIZZLE_PG_MODULE)) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const decls = valueDeclarationsOf(sf);
+  const onlyImportOf = (binding) =>
+    new Set(
+      [...decls]
+        .filter(([, ds]) => ds.length === 1 && ds[0].kind === "import" && ds[0].from === DRIZZLE_PG_MODULE && ds[0].imported === binding)
+        .map(([name]) => name),
+    );
+  const tableFns = onlyImportOf("pgTable");
+  const schemaFns = onlyImportOf("pgSchema");
+  if (!tableFns.size && !schemaFns.size) return [];
+  const isSchemaCall = (node) => {
+    const e = node ? unwrap(node) : null;
+    return Boolean(e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && schemaFns.has(e.expression.text));
+  };
+  const schemaVars = new Set([...decls].filter(([, ds]) => ds.every((d) => d.kind === "const" && isSchemaCall(d.init))).map(([name]) => name));
+  const out = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && n.arguments.length) {
+      const callee = n.expression;
+      const declares =
+        (ts.isIdentifier(callee) && tableFns.has(callee.text)) ||
+        (ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === "table" &&
+          ((ts.isIdentifier(callee.expression) && schemaVars.has(callee.expression.text)) || isSchemaCall(callee.expression)));
+      const name = declares ? plainStringValue(n.arguments[0]) : null;
+      if (name !== null) out.push({ name, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** The code roots of the stage 2 and 3 readings: `src/` and every `packages/<name>/src` that is a
+ *  real directory (coreDefinedNames, which runs first, fails on a symlink there). */
+function vendorReadCodeRoots(repoRoot) {
+  const roots = [join(repoRoot, "src")];
+  const pkgRoot = join(repoRoot, "packages");
+  if (isRealDirectory(pkgRoot)) {
+    for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory() && isRealDirectory(join(pkgRoot, e.name, "src"))) roots.push(join(pkgRoot, e.name, "src"));
+    }
+  }
+  return roots;
+}
+
+/** The tables core declares through drizzle, as { kind: "table", name, file, line }, read from the
+ *  code files under the roots of `vendor-short-name-in-core-name` (`src/` and `packages/<name>/src`),
+ *  through the file walk of the literal rules (walkProductFiles) and their parser
+ *  (parseLiteralRuleFile, in drizzleDeclaredTables). */
+export function coreDeclaredTables(repoRoot) {
+  const out = [];
+  for (const dir of vendorReadCodeRoots(repoRoot)) {
+    for (const abs of walkProductFiles(dir, [], repoRoot)) {
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      for (const t of drizzleDeclaredTables({ file, text: readFileSync(abs, "utf8") })) out.push({ kind: "table", file, ...t });
+    }
+  }
+  return out;
+}
+
+/** The `const` that holds core's background job names in JOB_NAMES_FILE, and the name suffix of its
+ *  loop job id constants. */
+export const JOB_NAMES_CONST = "BACKGROUND_JOB_NAMES";
+const LOOP_JOB_ID_SUFFIX = "_LOOP_JOB_ID";
+
+/** The background job names and job ids core declares, as { kind, name, file, line }, read from
+ *  JOB_NAMES_FILE and nothing else in it: (i) the plain string values of the properties of the object
+ *  literal that initializes the module-level `const` named BACKGROUND_JOB_NAMES (kind `job`); (ii) the
+ *  plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and that
+ *  the module exports, by an inline `export` or by an `export { ... }` list of the module itself
+ *  (`export { X as Y }` exports X under any name; a type-only list `export type { X }` or specifier
+ *  `export { type X }` exports no value and does not count) (kind `job id`). The module is parsed by
+ *  the check's literal-rule parser (parseLiteralRuleFile). A tree without the module has no job
+ *  names to read; a module without the `const` BACKGROUND_JOB_NAMES fails the check. */
+export function coreDeclaredJobs(repoRoot) {
+  const abs = join(repoRoot, JOB_NAMES_FILE);
+  if (!existsSync(abs)) return [];
+  if (lstatSync(abs).isSymbolicLink()) throw vendorReadFailure(`${JOB_NAMES_FILE} is a symlink; a symlink is never followed`);
+  const sf = parseLiteralRuleFile(JOB_NAMES_FILE, readFileSync(abs, "utf8"));
+  if (!sf) throw vendorReadFailure(`${JOB_NAMES_FILE} is not a file the literal rules read`);
+  const out = [];
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  // The local names the module exports as values through its own `export { ... }` lists (no `from`).
+  const listed = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isExportDeclaration(st) || st.isTypeOnly || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+    for (const el of st.exportClause.elements) if (!el.isTypeOnly) listed.add((el.propertyName ?? el.name).text);
+  }
+  let namesConst = false;
+  for (const { decl: d, exported } of moduleLevelConsts(sf)) {
+    const name = d.name.text;
+    const init = d.initializer ? unwrap(d.initializer) : null;
+    if (name === JOB_NAMES_CONST) {
+      namesConst = true;
+      if (!init || !ts.isObjectLiteralExpression(init)) continue;
+      for (const p of init.properties) {
+        const value = ts.isPropertyAssignment(p) ? plainStringValue(p.initializer) : null;
+        if (value !== null) out.push({ kind: "job", name: value, file: JOB_NAMES_FILE, line: at(p) });
+      }
+      continue;
+    }
+    if (!name.endsWith(LOOP_JOB_ID_SUFFIX)) continue;
+    const id = init ? plainStringValue(init) : null;
+    if ((exported || listed.has(name)) && id !== null) out.push({ kind: "job id", name: id, file: JOB_NAMES_FILE, line: at(d) });
+  }
+  if (!namesConst) throw vendorReadFailure(`${JOB_NAMES_FILE} declares no module-level const ${JOB_NAMES_CONST}`);
+  return out;
+}
+
+// `vendor-short-name-in-core-export` (cinatra#5357, stage 3): core exports no name after one outside
+// vendor's extension. Same vendor set and comparison; see the section of the same name in the doc.
+export const VENDOR_EXPORT_RULE = "vendor-short-name-in-core-export";
+
+/** The names one core module exports, as { name, line }, once per name (the first place): the
+ *  names of its own exported declarations (`export function/const/let/var/class/type/interface/enum
+ *  X`; every name a destructuring `export const { a, b } = ...` binds), and the exported name of each
+ *  `export { X }` and `export { X as Y }` (Y), with or without `from "..."` (a re-export names the
+ *  thing again). Not read: `export default`, `export { X as default }`, `export *` and
+ *  `export * as ns`, `export =`, `export import`, and exported namespaces. A type export
+ *  (`export type X`, `export interface X`, `export type { X }`, `export { type X }`) is an exported
+ *  name and is read like a value export. The file is parsed by the check's literal-rule parser
+ *  (parseLiteralRuleFile): a declaration file and a fixture or test helper module export nothing
+ *  this reading reads. */
+export function exportedNamesOf({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = new Map();
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const add = (id) => {
+    if (id.text !== "default" && !out.has(id.text)) out.set(id.text, { name: id.text, line: at(id) });
+  };
+  const addBinding = (b) => {
+    if (ts.isIdentifier(b)) add(b);
+    else for (const el of b.elements) if (!ts.isOmittedExpression(el)) addBinding(el.name);
+  };
+  for (const st of sf.statements) {
+    if (ts.isExportDeclaration(st)) {
+      if (st.exportClause && ts.isNamedExports(st.exportClause)) for (const el of st.exportClause.elements) add(el.name);
+      continue;
+    }
+    const mods = ts.canHaveModifiers(st) ? (ts.getModifiers(st) ?? []) : [];
+    if (!mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) || mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
+    if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) addBinding(d.name);
+    } else if (
+      (ts.isFunctionDeclaration(st) ||
+        ts.isClassDeclaration(st) ||
+        ts.isInterfaceDeclaration(st) ||
+        ts.isTypeAliasDeclaration(st) ||
+        ts.isEnumDeclaration(st)) &&
+      st.name
+    ) {
+      add(st.name);
+    }
+  }
+  return [...out.values()];
+}
+
+/** The findings of `vendor-short-name-in-core-export`: one per name a core code file under
+ *  `src/` or `packages/<name>/src` exports (exportedNamesOf) that carries a vendor short name as
+ *  whole word parts, keyed `<path>::export <name> carries <short names>`. A file whose text, lower
+ *  cased and without `_`, holds no vendor short name (its word parts joined) cannot export such a
+ *  name and is not parsed. */
+export function vendorExportFindings({ repoRoot, vendors }) {
+  const shorts = [...vendors.keys()].sort();
+  const wants = shorts.map((s) => nameWordParts(s).join("")).filter(Boolean);
+  const declared = [];
+  if (!wants.length) return [];
+  for (const dir of vendorReadCodeRoots(repoRoot)) {
+    for (const abs of walkProductFiles(dir, [], repoRoot)) {
+      const text = readFileSync(abs, "utf8");
+      const flat = text.toLowerCase().replaceAll("_", "");
+      if (!wants.some((w) => flat.includes(w))) continue;
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      for (const x of exportedNamesOf({ file, text })) declared.push({ kind: "export", file, ...x });
+    }
+  }
+  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, vendors });
+}
+
+/** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
+ *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
+export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
+  const out = [];
+  const counts = new Map();
+  const shorts = [...vendors.keys()].sort();
+  for (const d of declared) {
+    const carried = shorts.filter((s) => carriesShortName(nameWordParts(d.name), s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
+    out.push(
+      finding(rule, d.file, d.line, detail, `core declares the ${d.kind} ${d.name} after an outside vendor's extension (${by}); core never names an installed extension`),
+    );
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
+  // cinatra#5361, stage 1.
+  "core-page-imports-vendor-named-module",
+  // cinatra#5361, stage 2: the same property through a workspace package's `exports` map.
+  "core-page-imports-vendor-named-package-export",
+  // cinatra#5361, stage 3: the same property for the files under src/app that are no route entry.
+  "core-app-file-imports-vendor-named-module",
   "pack-table-literal",
   "pack-type-id-in-core",
   "pack-package-name-branch",
@@ -1651,7 +4491,9 @@ export const KNOWN_RULES = new Set([
   "materialized-extension-file",
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
+  "single-family-step-kind-in-core",
   "unbounded-port-member",
+  "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
   "pack-slug-in-core-regex",
@@ -1659,6 +4501,37 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-short-name-set-in-core",
+  "pack-named-core-tool",
+  // cinatra#5357, stage 1.
+  "vendor-short-name-in-core-name",
+  // cinatra#5356, stage 2: one vendor short name compared with an identity value.
+  "vendor-short-name-decision-in-core",
+  // cinatra#5512.
+  "pack-skill-name-set-in-core",
+  // cinatra#5354: shape values that one extension family's flows name.
+  "pack-flow-shape-in-core",
+  // cinatra#5354: the keys of core's tool tables.
+  "pack-named-core-tool-table",
+  "pack-identity-outside-product-roots",
+  // cinatra#5364: tool-name sets of one pack's domain.
+  "pack-named-tool-name-set",
+  // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
+  "pack-slug-reversed-in-core",
+  "hand-catalog-reader-in-core",
+  // cinatra#5357, stage 2.
+  "vendor-short-name-in-core-table",
+  "vendor-short-name-in-core-job",
+  // cinatra#5357, stage 3.
+  "vendor-short-name-in-core-export",
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  "pack-slug-in-core-manifest-json",
+  // cinatra#5360, stage 3: YAML files of the build, the boot and the deployment.
+  "pack-slug-in-core-yaml",
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile.
+  "pack-slug-in-core-build-text",
+  // cinatra#5481, stage 1: one vendor short name compared with any value in a core screen file.
+  "vendor-short-name-decision-in-core-screen",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -1870,25 +4743,52 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  singleFamilyKinds = null,
+  coreToolRegistrations = null,
+  vendorShortNames = null,
+  flowShapeRule = null,
 } = {}) {
+  // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
-  const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
+  const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
+  // cinatra#5490: the names the pinned manifests declare, read where the extension tree is read (a
+  // fixture tree that passes `declaredTypeIds` has none).
+  const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
+  // cinatra#5512: the capability skill names, by the same reader.
+  const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
+  // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
+  const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
+  // cinatra#5354, `pack-flow-shape-in-core`: the shape values one extension family's flows name. It
+  // runs where the vendor rule runs (the real run, and a fixture tree that passes neither `ports:
+  // false` nor `declaredTypeIds`); a fixture tree of this rule passes `flowShapeRule: true`.
+  const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
   const findings = [];
   let kindTables = 0;
+  // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
+  // registration loops name the tool tables.
+  const toolRegistrationFiles = new Map();
+  // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
+  const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
       const file = relative(repoRoot, abs).split(sep).join("/");
       const text = readFileSync(abs, "utf8");
+      if (text.includes("registerTool")) toolRegistrationFiles.set(file, text);
       findings.push(...scanTextForCrossings({ file, text, packs, workspacePackages }));
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
+      findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      const kinds = scanStepScreenKindTables({ file, text, packs });
+      if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
+      findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
+      findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
+      const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
     }
@@ -1921,6 +4821,36 @@ export function scanRepository({
       }),
     );
   }
+  // cinatra#5354, stage 1: core's own tool registrations by `server.registerTool("<name>", ...)`.
+  const readText = (file) => {
+    const abs = join(repoRoot, file);
+    return existsSync(abs) ? readFileSync(abs, "utf8") : null;
+  };
+  // Only the packages the locks pin now: a package an old ledger entry names but no lock pins
+  // is no family of today.
+  findings.push(
+    ...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs: pinnedPacks, readText }),
+  );
+  findings.push(...scanCoreToolTables({ files: toolRegistrationFiles, packs: pinnedPacks, readText, repoRoot }));
+  // cinatra#5360, stage 1: the files outside src/ and packages/ the build, the boot and the migration runner load.
+  for (const { file, json } of outsideRootsFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+  }
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  for (const file of manifestJsonFiles(repoRoot)) {
+    findings.push(...scanManifestJson({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+  }
+  // cinatra#5360, stage 3: core's own YAML files at the root and under docker/.
+  for (const file of yamlFiles(repoRoot)) {
+    findings.push(...scanYamlFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+  }
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile, for the
+  // names the rule reads from the two locks itself (buildTextLockNames).
+  const buildTextNames = buildTextLockNames(repoRoot);
+  for (const file of buildTextFiles(repoRoot)) {
+    findings.push(...scanBuildTextFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), lockNames: buildTextNames }));
+  }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.
@@ -1942,8 +4872,33 @@ export function scanRepository({
   }
 
   // `ports: false` is only for a fixture tree of another rule that has no SDK package; the real run never sets it.
-  if (ports) findings.push(...unboundedPortMemberFindings({ repoRoot }));
+  if (ports) {
+    const reading = readPortContract({ repoRoot });
+    findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
+  }
   findings.push(...trackedExtensionFileFindings(repoRoot));
+  // cinatra#5357, stage 1: file, folder and route names that carry a vendor extension's short name.
+  // A fixture tree of another rule passes `ports: false` or `declaredTypeIds` and lacks the source
+  // roots this rule requires: unless it passes `vendorShortNames` too, the rule does not run there.
+  // The real run passes none of the three and derives the vendors from the pinned packages of the
+  // universe read above and the extension tree.
+  if (vendors) {
+    const names = coreDefinedNames(repoRoot);
+    const vendorFindings = vendorShortNameFindings({ names, vendors });
+    findings.push(...vendorFindings);
+    // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
+    // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
+    // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
+    findings.push(...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
+    // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
+    findings.push(
+      ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors }),
+      // cinatra#5357, stage 3: the names core exports.
+      ...vendorExportFindings({ repoRoot, vendors }),
+    );
+  }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
   const present = new Set(findings.map(keyOf));
@@ -2092,7 +5047,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     main();
   } catch (e) {
-    console.error(e);
+    // A fail-closed refusal of the gate (its message starts with the gate's tag) is printed as its
+    // message, naming the file; anything else keeps its stack.
+    console.error(e instanceof Error && e.message.startsWith("[core-extension-border]") ? e.message : e);
     process.exit(1);
   }
 }

@@ -18,6 +18,7 @@ import { envWithoutBase } from "./floor-base-fixture.mjs";
 
 const CATEGORIES = { own: "a service of core itself", lib: "a general library", workspace: "a package of this repository" };
 const HOST_RULE = "fixed-outside-host-in-call";
+const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
 
 const roots = [];
@@ -38,11 +39,11 @@ function tree(files) {
 }
 
 /** A minimal core tree with its two data files. */
-function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {} } = {}) {
+function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3 } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles },
-    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_RULE]: recordedHosts },
+    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts },
     ...code,
   };
   for (const [name, manifest] of Object.entries(pkgs)) files[`packages/${name}/package.json`] = manifest;
@@ -232,6 +233,49 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(findingLines(r)).toContain("src/lib/a.ts:4 b (host b.vendor-zed.example)");
   });
 
+  it("RED: a call of globalThis.fetch is a finding (stage 2)", () => {
+    const r = hostCheck('export async function load() { return globalThis.fetch("https://api.vendor-zed.example/v1/items"); }\n');
+    expect(r.ok).toBe(false);
+    expect(findingLines(r)).toContain("src/lib/a.ts:1 load (host api.vendor-zed.example)");
+  });
+
+  it("RED: a parameter or destructured field whose default is the global fetch is a fetch alias, and its function a wrapper (stage 2)", () => {
+    const r = hostCheck(
+      "export async function download(url: string, { fetchImpl = globalThis.fetch } = {}) { return fetchImpl(url, { redirect: \"follow\" }); }\n" +
+        "export async function acquire(repo: string, sha: string) {\n  const url = `https://codeload.vendor-zed.example/${repo}/tar.gz/${sha}`;\n  return download(url);\n}\n" +
+        'export function probe(fetcher: typeof fetch = fetch) { return fetcher("https://probe.vendor-yod.example/x"); }\n',
+      { rel: "packages/cli/src/acquire.mjs" },
+    );
+    expect(r.ok).toBe(false);
+    expect(findingLines(r)).toContain("packages/cli/src/acquire.mjs:4 url (host codeload.vendor-zed.example)");
+    expect(findingLines(r)).toContain("packages/cli/src/acquire.mjs:6 probe (host probe.vendor-yod.example)");
+  });
+
+  it("passes the injected fetch as the product uses it: a URL from the caller, a relative URL, loopback (stage 2)", () => {
+    const r = hostCheck(
+      "export async function card(input: { url: string; fetchImpl?: typeof fetch }) {\n" +
+        "  const baseFetch = input.fetchImpl ?? globalThis.fetch;\n  return baseFetch(input.url);\n}\n" +
+        'export async function local({ fetchImpl = globalThis.fetch } = {}) { return fetchImpl("http://localhost:3000/health"); }\n' +
+        'export const rel = () => globalThis.fetch("/api/items");\n' +
+        "export const pass = (url: string, { fetchImpl = fetch } = {}) => fetchImpl(url);\n",
+    );
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.hostFindings).toBe(0);
+  });
+
+  it("RED: a recorded stage 2 finding is tolerated, and its entry fails once the finding is gone", () => {
+    const src =
+      "async function download(url: string, { fetchImpl = globalThis.fetch } = {}) { return fetchImpl(url); }\n" +
+      "export async function acquire(repo: string) {\n  const url = `https://codeload.vendor-zed.example/${repo}`;\n  return download(url);\n}\n";
+    const entry = { file: "src/lib/a.ts", name: "url", issue: "cinatra#1" };
+    const tolerated = hostCheck(src, { recordedHosts: [entry] });
+    expect(tolerated.ok, failText(tolerated)).toBe(true);
+    expect(tolerated.counts).toMatchObject({ hostFindings: 1, hostRecordedCalls: 1, hostRecordedEntries: 1 });
+    const stale = hostCheck(src.replace("https://codeload.vendor-zed.example/", "/api/"), { recordedHosts: [entry] });
+    expect(stale.ok).toBe(false);
+    expect(failText(stale)).toContain("- url @ src/lib/a.ts");
+  });
+
   it("passes a relative URL, loopback, a private address and a host without a dot (a service of the deployment)", () => {
     const r = hostCheck(
       'export const a = () => fetch("/api/items");\nexport const b = () => fetch("http://localhost:3000/x");\n' +
@@ -261,6 +305,39 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
     expect(r.counts.hostFilesRead).toBe(0);
+  });
+
+  it("RED: reads a route or page file under src/app in a folder named test, and still leaves out the tests there (stage 3)", () => {
+    const src = 'export const a = () => fetch("https://api.vendor-zed.example/x");\n';
+    const r = hostCheck(src, {
+      rel: "src/app/settings/probe/test/route.ts",
+      more: {
+        "src/app/settings/probe/test/page.tsx": src,
+        "src/app/settings/probe/test/x.test.ts": src,
+        "src/app/settings/probe/test/__tests__/route.ts": src,
+        "src/app/settings/probe/test/helper.ts": src,
+        "src/app/settings/probe/test/page.mts": src,
+        "src/app/settings/probe/__stubs__/route.ts": src,
+        "src/app/settings/probe/__fixtures__/route.ts": src,
+        "src/app/settings/other/test/page.jsx": `export default function P() { return <div />; }\n${src}`,
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(findingLines(r)).toContain("src/app/settings/probe/test/route.ts:1 a (host api.vendor-zed.example)");
+    expect(findingLines(r)).toContain("src/app/settings/probe/test/page.tsx:1 a (host api.vendor-zed.example)");
+    expect(findingLines(r)).toContain("src/app/settings/other/test/page.jsx:2 a (host api.vendor-zed.example)");
+    expect(r.counts.hostFilesRead).toBe(3);
+  });
+
+  it.each([
+    ["dist", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const src = 'export const a = () => fetch("https://api.vendor-zed.example/x");\n';
+    const r = hostCheck(src, { rel: `src/app/${name}/route.ts`, more: { [`src/app/${name}/helper.ts`]: src } });
+    expect(r.counts.hostFilesRead).toBe(read ? 1 : 0);
+    if (read) expect(findingLines(r)).toContain(`src/app/${name}/route.ts:1 a (host api.vendor-zed.example)`);
   });
 
   it("passes a const declared in a first-party endpoint file on the allow list (exempt by file, not by host)", () => {
@@ -310,6 +387,12 @@ describe("host rule: fixed-outside-host-in-call", () => {
     const missing = check(coreTree({ endpointFiles: { "src/gone.ts": "the product's own registry endpoint" } }));
     expect(failText(missing)).toContain("an endpoint file on the allow list does not exist");
   });
+
+  it("RED: the recorded list must name the host rule stage this script reads", () => {
+    const r = check(coreTree({ hostStage: 1 }));
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain(`"${HOST_STAGE}" must be 3`);
+  });
 });
 
 describe("the real tree", () => {
@@ -319,8 +402,8 @@ describe("the real tree", () => {
       const r = runCheck({ repoRoot: REPO_ROOT, env: process.env });
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
-      expect(r.counts.dependenciesRecorded).toBe(6);
-      expect(r.counts.hostRecordedEntries).toBe(3);
+      expect(r.counts.dependenciesRecorded).toBe(3);
+      expect(r.counts.hostRecordedEntries).toBe(4);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,

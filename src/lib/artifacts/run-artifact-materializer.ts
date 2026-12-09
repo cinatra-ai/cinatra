@@ -603,6 +603,9 @@ export function __resetRunPackageBindingsCacheForTests(): void {
 export async function loadRunDerivationContext(input: {
   templateId: string;
   packageVersion: string | null;
+  /** cinatra#5629: the run, so its stored dispatch fact can answer for its
+   *  bindings when it pins no package version. Omitted: read as before. */
+  run?: { runId: string; orgId: string };
 }): Promise<{
   producesRefs: SemanticArtifactProducesRef[];
   hasBindings: boolean;
@@ -611,6 +614,15 @@ export async function loadRunDerivationContext(input: {
    *  folder; the caller filters. Additive — every earlier caller reads the two
    *  fields above and is untouched. */
   bindings: CollectedArtifactBinding[];
+  /**
+   * cinatra#5629 — set (true) only for a run that pins no package version and
+   * binds nothing by its stored dispatch fact, when the registry DEFINITIVELY
+   * cannot answer for the package's `produces`: this instance has no registry
+   * identity, or the package is confirmed absent from the registry. The default
+   * road then writes nothing for the run (see `runDefaultRoadPickup`). Absent on
+   * every other answer.
+   */
+  declarationUnknown?: true;
 }> {
   // cinatra#3208, applied here in the cinatra#3030 convergence round: when the
   // template version this run is pinned to persisted the declaration its own
@@ -619,10 +631,8 @@ export async function loadRunDerivationContext(input: {
   // registry instead would let a drifted (or unreachable) copy decide which
   // files this run promised, which is exactly the two-authorities defect #3208
   // removed from the materializer.
-  const { packageName, executedDeclaration } = await resolveTemplatePackageAndBindingsFlag(
-    input.templateId,
-    input.packageVersion,
-  );
+  const { packageName, executedDeclaration, runBindsNothing } =
+    await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, input.run);
   if (packageName === null) return { producesRefs: [], hasBindings: false, bindings: [] };
   if (executedDeclaration !== null) {
     return {
@@ -630,6 +640,29 @@ export async function loadRunDerivationContext(input: {
       hasBindings: executedDeclaration.bindings.length > 0,
       bindings: executedDeclaration.bindings,
     };
+  }
+  if (runBindsNothing) {
+    // cinatra#5629 — the run's stored dispatch fact: the source it executed
+    // binds no output (and so no file) to an artifact, so the bindings are known
+    // without the registry. The package's `produces` is NOT part of that fact,
+    // and it decides the default road's write target (the agent's one declared
+    // kind before the form's base). It is read from the registry as before, so a
+    // target is never chosen without the registry's answer: an answer is used as
+    // before, a transient failure stops the road as before, and a DEFINITIVE "no
+    // answer" (no registry identity on this instance, or a package the registry
+    // confirms it does not hold) makes the road write nothing for this run.
+    try {
+      const { producesRefs } = await loadRunPackageBindings({ packageName, packageVersion: null });
+      return { producesRefs, hasBindings: false, bindings: [] };
+    } catch (err) {
+      if (
+        (err as { code?: unknown } | null)?.code === "INSTANCE_NAMESPACE_NOT_CONFIGURED" ||
+        (await classifyBindingResolutionFailure(err, packageName)) === "package-not-found"
+      ) {
+        return { producesRefs: [], hasBindings: false, bindings: [], declarationUnknown: true };
+      }
+      throw err;
+    }
   }
   const loaded = await loadRunPackageBindings({
     packageName,
@@ -731,10 +764,20 @@ async function resolveTemplatePackageName(
 async function resolveTemplatePackageAndBindingsFlag(
   templateId: string,
   forPackageVersion: string | null,
+  run?: { runId: string; orgId: string },
 ): Promise<{
   packageName: string | null;
   hasArtifactBindings: boolean | null;
   executedDeclaration: PersistedArtifactBindingDeclaration | null;
+  /**
+   * cinatra#5629 — true ONLY for a run that pins no package version, when the
+   * caller named the run and that run's own dispatch stored that the source it
+   * executed binds no output to an artifact (`readRunBoundArtifactBindingsPresence`
+   * answered exactly `false`). Both terminal roads — the binding materializer and
+   * the default road's derivation context — read it, so they answer from the one
+   * stored fact. A pinned run never reads it: the version pin above decides.
+   */
+  runBindsNothing: boolean;
 }> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
@@ -775,7 +818,44 @@ async function resolveTemplatePackageAndBindingsFlag(
     executedDeclaration: versionPinMatches
       ? parseArtifactBindingDeclaration(row?.artifact_bindings ?? null)
       : null,
+    runBindsNothing:
+      forPackageVersion === null &&
+      run !== undefined &&
+      typeof row?.package_name === "string" &&
+      row.package_name.length > 0 &&
+      (await readRunBoundArtifactBindingsPresence(run.runId, run.orgId)) === false,
   };
+}
+
+/**
+ * cinatra#5629 — the binding presence the run's OWN dispatch bound. At first
+ * dispatch the installer's compile is applied to the source the loader mounted
+ * for this run, and whether that source binds an end output to an artifact is
+ * stored beside the pause steps, in the run's one binding row (written once; a
+ * retry may only re-bind the same source — packages/agents agent-run-serde.ts
+ * `bindRunStepToolPolicy`, key `pauseSteps`). That record describes the graph
+ * this run executed, whatever happened to the template row since, so it needs no
+ * version pin. `null` (unknown) for no row, a row bound before the presence was
+ * recorded, or anything that is not exactly a boolean.
+ */
+async function readRunBoundArtifactBindingsPresence(
+  runId: string,
+  orgId: string,
+): Promise<boolean | null> {
+  ensurePostgresSchema();
+  const s = postgresSchema.replaceAll('"', '""');
+  const res = await pool().query(
+    `SELECT policy FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
+    [runId, orgId],
+  );
+  const policy = (res.rows[0] as { policy?: unknown } | undefined)?.policy;
+  if (!policy || typeof policy !== "object") return null;
+  const record = (policy as Record<string, unknown>).pauseSteps;
+  if (!record || typeof record !== "object") return null;
+  const { version, hasArtifactBindings } = record as Record<string, unknown>;
+  return version === 1 && typeof hasArtifactBindings === "boolean"
+    ? hasArtifactBindings
+    : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1118,8 +1198,11 @@ export async function materializeRunArtifacts(input: {
   // itself failed) — evidence-free by construction.
   let resolvedPackageName: string | null = null;
   try {
-    const { packageName, hasArtifactBindings, executedDeclaration } =
-      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion);
+    const { packageName, hasArtifactBindings, executedDeclaration, runBindsNothing } =
+      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, {
+        runId: input.runId,
+        orgId: input.orgId,
+      });
     if (packageName === null) return [];
     // cinatra#3208 — THE AUTHORITY. When the template version this run is
     // pinned to persisted the declaration its own compile found, that IS the
@@ -1155,6 +1238,13 @@ export async function materializeRunArtifacts(input: {
       // Locally-provable "no bindings" (cinatra#2498) — skip the registry
       // entirely. Kept below the persisted declaration because a declaration
       // that resolved is strictly more specific than its presence flag.
+      return [];
+    } else if (runBindsNothing) {
+      // cinatra#5629 — a run that pins no package version (the Run link) cannot
+      // use the template's flag, but its own dispatch bound whether the source
+      // it executed binds any output to an artifact. It binds none, so the run
+      // owes none: no registry read (which fails for an uploaded, never
+      // published package). `true` and unknown keep the registry read below.
       return [];
     } else {
       // The pre-#3208 fallback, byte for byte: a template row with no
@@ -1656,6 +1746,9 @@ export async function materializeToolArtifact(input: {
   createdBy: string | null;
   /** The calling ApiNode's id — the ledger output identity. */
   nodeId: string;
+  /** cinatra#5276: the ledger output identity of one member of a list-form
+   *  call (`${nodeId}[${index}]`); absent, the identity is `nodeId`. */
+  ledgerOutputId?: string;
   /** cinatra#3035: the runtime's signed step of the call, when it verified. The
    *  write reads reviewed only when it is the named node: a request's own
    *  node_id is never the review authority. */
@@ -1702,7 +1795,7 @@ export async function materializeToolArtifact(input: {
       runId: input.runId,
       orgId: input.orgId,
       createdBy: input.createdBy,
-      outputId: input.nodeId,
+      outputId: input.ledgerOutputId ?? input.nodeId,
       nodeId: input.nodeId,
       path: "materialize_tool",
       // cinatra#4264: the filing step, recorded only when it is this node.

@@ -3,6 +3,7 @@ import { SDK_EXTENSIONS_ABI_VERSION } from "../register";
 import type {
   HostNangoPort,
   HostObjectsPort,
+  HostCapabilitiesPort,
   ExtensionHostContext,
   AbiScopedNangoPort,
   SdkAbiRangeMeets22,
@@ -10,9 +11,13 @@ import type {
   HostPortName,
   HostMcpToolRegistration,
   ExtensionMcpToolConfig,
+  ExtensionToolChatStep,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
+import { readFileSync } from "node:fs";
+
+const contractSource = readFileSync(new URL("../mcp-connector-contract.ts", import.meta.url), "utf8");
 
 // Tiny compile-time assertion helpers (no runtime footprint beyond the const).
 type Expect<T extends true> = T;
@@ -28,14 +33,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.5.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.8.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.5.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.8.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -94,7 +99,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.5.0");
+    expect(ctxAbi).toBe("2.8.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -109,6 +114,16 @@ describe("SDK ABI 2.2.0 foundation", () => {
       history: async () => [],
     };
     expect(legacyObjects.resolveType).toBeUndefined();
+  });
+
+  it("declares capabilities.resolveChosenProvider as OPTIONAL (additive 2.6.0 minor)", () => {
+    // cinatra#5120. A capabilities port with only the pre-2.6.0 methods still
+    // satisfies the type, so a host pinned to an older minor still type-checks.
+    const legacyCapabilities: HostCapabilitiesPort = {
+      registerProvider: () => undefined,
+      resolveProviders: () => [],
+    };
+    expect(legacyCapabilities.resolveChosenProvider).toBeUndefined();
   });
 
   it("declares the delegated-chat declaration as OPTIONAL on BOTH registration shapes (additive 2.5.0 minor)", () => {
@@ -164,6 +179,40 @@ describe("SDK ABI 2.2.0 foundation", () => {
     type OutwardOnConfig = ExtensionMcpToolConfig["outward"];
     const sameType: Expect<Equals<OutwardOnRegistration, OutwardOnConfig>> = true;
     expect(sameType).toBe(true);
+  });
+
+  it("declares the chat step as OPTIONAL on the (name, config, handler) shape, with an exported type", () => {
+    // cinatra#5102. A connector's registration config states how the chat shows
+    // a call of its tool: the label of a completed call, and whether a call gets
+    // no step. A config that states nothing still type-checks, and each member
+    // is optional on its own.
+    const undeclared: ExtensionMcpToolConfig = { title: "t", description: "d" };
+    expect(undeclared.chatStep).toBeUndefined();
+
+    const declared: ExtensionMcpToolConfig = {
+      title: "example_send",
+      chatStep: { label: "Example sent" },
+    };
+    const hidden: ExtensionMcpToolConfig = { chatStep: { hidden: true } };
+    expect(declared.chatStep).toEqual({ label: "Example sent" });
+    expect(hidden.chatStep).toEqual({ hidden: true });
+
+    // The config member carries the exported type, and that type has exactly
+    // two optional members.
+    type ChatStepOnConfig = NonNullable<ExtensionMcpToolConfig["chatStep"]>;
+    const sameType: Expect<Equals<ChatStepOnConfig, ExtensionToolChatStep>> = true;
+    const shape: Expect<Equals<ExtensionToolChatStep, { label?: string; hidden?: boolean }>> = true;
+    expect(sameType && shape).toBe(true);
+
+    // The member is declared on the config type itself, beside `outward`.
+    const configBody = contractSource.slice(
+      contractSource.indexOf("export type ExtensionMcpToolConfig = {"),
+      contractSource.indexOf("export type ExtensionMcpToolServer = {"),
+    );
+    expect(configBody).toMatch(/\n {2}chatStep\?: ExtensionToolChatStep;\n/);
+    expect(contractSource).toMatch(
+      /export type ExtensionToolChatStep = \{\n {2}label\?: string;\n {2}hidden\?: boolean;\n\};/,
+    );
   });
 });
 

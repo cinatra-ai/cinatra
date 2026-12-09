@@ -23,30 +23,20 @@ import { z } from "zod";
 // llm-providers S1 (#1712, epic #1711) — the versioned LLM-provider
 // *declaration* model.
 //
-// The capability matrix and model catalogs stop being an imperative core switch
-// and become *declared* data. Each LLM connector (openai / anthropic / gemini)
-// will eventually ship its own `cinatra.llmProvider` manifest block conforming
-// to `LlmProviderDeclarationSchema`; core keeps only the vocabulary, the
-// declaration schema, two projections (a pure BUILD-KNOWN catalog for
-// OAS/authoring validation + a fail-closed LIVE resolver for dispatch/preflight
-// wired in a later slice), and enforcement.
+// The capability matrix and model catalogs are *declared* data: each LLM
+// connector ships its own `cinatra.llmProvider` manifest block conforming to
+// `LlmProviderDeclarationSchema`. Core keeps only the vocabulary, the
+// declaration schema, the store of the ACTIVATED declarations (recorded by the
+// host when a connector activates, cinatra#5115) with the readers that answer
+// from it, a fail-closed LIVE resolver, and enforcement. Core keeps no
+// hand-written copy of the declarations.
 //
 // This declaration model lives HERE in `llm-provider-policy.ts` — already the
 // pure, dependency-light, server-only policy leaf (it MUST NOT import
 // `@cinatra-ai/llm` or any connector package: that would invert the
 // orchestration → agents layering). Keeping it in this one module (rather than a
 // second file) keeps it out of the `/sign-in` route's reachable first-party
-// graph budget; the later slice that GENERATES the catalog from the three
-// connector manifest blocks will split it into its own generated leaf and carry
-// the route-graph ratchet absorb for that +1 at that time.
-//
-// SCOPE (S1a — this slice): the declaration surface + the core resolver, with
-// the build-known catalog reproducing the current matrix bit-for-bit
-// (behavior-identical, proven by regression tests). The cross-repo train
-// (connector manifest blocks + conformance-gate branch + releases; the
-// sdk-extensions leaf schema; the four imperative provider-id gates becoming
-// live-resolver queries; the Anthropic native-fallback hardening; the
-// provider-id lint) rides later S1 slices per the issue's ordered steps.
+// graph budget.
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
@@ -79,11 +69,9 @@ export const LLM_PROVIDER_ABI_VERSION = 2 as const;
 // derives from. `wizardEligible` is a strict subset of `defaultCapable` — the
 // wizard's only act is committing the stored default.
 //
-// RE-DECLARED, not imported, from the sdk leaf's
-// `BUILD_KNOWN_LLM_PROVIDER_FLAGS` — the same single-authority discipline the
-// rest of this model follows (the leaf is a TRUE leaf; this host model
-// re-states the shape and `llm-provider-leaf-mirror.test.ts` proves the two
-// never drift, now including the flag matrix itself).
+// RE-DECLARED, not imported, from the sdk leaf — the leaf is a TRUE leaf; this
+// host model re-states the shape and `llm-provider-leaf-mirror.test.ts` proves
+// the two schemas never drift.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -173,24 +161,14 @@ export type LlmProviderModels = z.infer<typeof LlmProviderModelsSchema>;
 export type LlmProviderDeclaration = z.infer<typeof LlmProviderDeclarationSchema>;
 
 // ---------------------------------------------------------------------------
-// Projection 1 — the pure BUILD-KNOWN declaration catalog.
-//
-// This preserves the pre-S1 capability matrix (media_input → gemini
-// only; function_tools → all three; native_mcp → openai|anthropic; the
-// per-provider ALLOWED_MODEL_IDS with their defaults). It is the compile-time
-// truth used by OAS/authoring validation. Later slices REPLACE this literal
-// with a catalog GENERATED from the three connector manifest blocks; the shape
-// and the derivations below are unchanged by that swap.
-//
-// The S3 Gemini train (#1714) advances the Gemini catalog with its connector
-// and media-transcript pins in one integration. `gemini-model-train.test.ts`
-// checks the declaration against the pinned connector manifest and validates
-// the pinned media OAS, so either half moving alone fails the gate.
-//
-// The catalog is DEEP-frozen (not just `Object.freeze`d at the top level): the
+// Deep freeze. The activated declarations (below) are stored deep-frozen: the
 // declared capability truth — including nested `capabilities.native_mcp.status`
-// and the `models.allowed` arrays — is the thing core owns, so a typed consumer
-// must not be able to mutate it after init (e.g. flip Gemini `native_mcp` on).
+// and the `models.allowed` arrays — must not be mutable by a typed consumer
+// after it is recorded (e.g. flip `native_mcp` on).
+//
+// cinatra#5115: core no longer keeps a hand-written copy of the provider
+// declarations. Every reader below answers from the declarations the host
+// recorded when each LLM provider connector ACTIVATED.
 // ---------------------------------------------------------------------------
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -202,84 +180,6 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-export const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS: Readonly<
-  Record<LlmProvider, LlmProviderDeclaration>
-> = deepFreeze({
-  openai: {
-    abiVersion: LLM_PROVIDER_ABI_VERSION,
-    provider: "openai",
-    // S6 flag matrix (cinatra#2093): OpenAI is default-capable AND offered by
-    // the first-run wizard.
-    defaultCapable: true,
-    wizardEligible: true,
-    capabilities: {
-      function_tools: true,
-      media_input: false,
-      native_mcp: { status: "native", approval: "approval_required" },
-    },
-    models: {
-      default: "gpt-5.5",
-      allowed: [
-        "gpt-5.5",
-        "gpt-5.4",
-        "gpt-5.4-mini",
-        "gpt-5",
-        "gpt-5-mini",
-        "gpt-4.1",
-        "gpt-4.1-mini",
-        "gpt-4o",
-        "gpt-4o-mini",
-      ],
-    },
-  },
-  anthropic: {
-    abiVersion: LLM_PROVIDER_ABI_VERSION,
-    provider: "anthropic",
-    // S6 UN-FENCING (cinatra#2093): Anthropic becomes default-capable and
-    // wizard-eligible. Before S6 it was barred from the global default in four
-    // hardcoded places; those now derive from THIS flag.
-    defaultCapable: true,
-    wizardEligible: true,
-    capabilities: {
-      function_tools: true,
-      media_input: false,
-      // Anthropic honours native MCP but carries no approval knob on either
-      // its mcp_servers serialization or its function-tools bridge → declares
-      // approval "unsupported"; the adapter REFUSES an approval_required
-      // toolbox fail-closed (S2 #1713 AC2, McpApprovalUnsupportedError).
-      native_mcp: { status: "native", approval: "unsupported" },
-    },
-    models: {
-      default: "claude-sonnet-4-6",
-      allowed: [
-        "claude-sonnet-4-6",
-        "claude-opus-4-7",
-        "claude-3-7-sonnet-latest",
-        "claude-3-5-haiku-latest",
-      ],
-    },
-  },
-  gemini: {
-    abiVersion: LLM_PROVIDER_ABI_VERSION,
-    provider: "gemini",
-    // S6 flag matrix (cinatra#2093): a perfectly valid GLOBAL default, but
-    // admin-configured after setup rather than offered in the first-run wizard.
-    defaultCapable: true,
-    wizardEligible: false,
-    capabilities: {
-      function_tools: true,
-      media_input: true,
-      // Gemini has no production native MCP (the general Gemini 3 endpoints
-      // are "coming soon"); function-tool emulation does NOT qualify.
-      // fail-closed.
-      native_mcp: { status: "unsupported" },
-    },
-    models: {
-      default: "gemini-3.5-flash",
-      allowed: ["gemini-3.5-flash"],
-    },
-  },
-});
 
 /**
  * Does `declaration` (as-declared, ignoring live activation) satisfy
@@ -308,8 +208,9 @@ export function declarationSatisfiesCapability(
 // v2 flag projections (cinatra#2093, epic #2086 S6) — the host-side mirror of
 // the leaf's `providersWithDefaultCapable` / `providersWithWizardEligible`.
 //
-// These answer the two setup-time questions off the DECLARATION catalog rather
-// than off a re-listed provider-id set:
+// These answer the two setup-time questions off the ACTIVATED declarations
+// (cinatra#5115) rather than off a re-listed provider-id set; a provider whose
+// connector is not active is in neither list:
 //   defaultCapableProviders() — who may be stored in `llm_default_provider`
 //   wizardEligibleProviders() — who `/setup/model` may offer as the first-run pick
 //
@@ -317,15 +218,12 @@ export function declarationSatisfiesCapability(
 // predicate and `packages/llm`'s two implicit-global resolvers) deliberately
 // read the SDK LEAF's projection instead of these — `@cinatra-ai/agents`
 // depends on `@cinatra-ai/llm`, so those layers cannot import this module. The
-// drift-guard mirror test pins the two projections equal, so there is one
-// effective authority with two layering-legal entry points.
+// SDK leaf keeps its own flag copy (`BUILD_KNOWN_LLM_PROVIDER_FLAGS`).
 // ---------------------------------------------------------------------------
 
 /** Providers whose declaration permits them to be the resolved GLOBAL default. */
 export function defaultCapableProviders(): LlmProvider[] {
-  return LLM_PROVIDERS.filter(
-    (p) => BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[p].defaultCapable === true,
-  );
+  return LLM_PROVIDERS.filter((p) => findActivatedLlmProviderDeclaration(p)?.defaultCapable === true);
 }
 
 /**
@@ -334,18 +232,17 @@ export function defaultCapableProviders(): LlmProvider[] {
  * be wizard-eligible without being default-capable.
  */
 export function wizardEligibleProviders(): LlmProvider[] {
-  return LLM_PROVIDERS.filter(
-    (p) =>
-      BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[p].wizardEligible === true &&
-      BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[p].defaultCapable === true,
-  );
+  return LLM_PROVIDERS.filter((p) => {
+    const declaration = findActivatedLlmProviderDeclaration(p);
+    return declaration?.wizardEligible === true && declaration.defaultCapable === true;
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Projection 2 — the fail-closed LIVE resolver.
 //
-// The build-known catalog answers "what could this provider do if built and
-// active?"; the live resolver answers "what can this provider ACTUALLY do in
+// The activated declaration answers "what does this provider's active
+// connector declare?"; the live resolver answers "what can this provider ACTUALLY do in
 // THIS running host right now?" = declaration ∩ activated
 // `llm-provider-surface` ∩ adapter runtime-gate readiness. Any absent factor
 // ⇒ false. It is a PURE function of its inputs; the host supplies the two live
@@ -353,7 +250,7 @@ export function wizardEligibleProviders(): LlmProvider[] {
 // later slices inject the real host lookups into dispatch/preflight.
 // ---------------------------------------------------------------------------
 export interface EffectiveCapabilityFactors {
-  /** The provider's build-known (or later generated) declaration, if any. */
+  /** The provider's activated declaration, if any. */
   declaration: LlmProviderDeclaration | undefined;
   /** Is the provider's `llm-provider-surface` activated in this host? */
   surfaceActivated: boolean;
@@ -377,36 +274,23 @@ export function resolveEffectiveProviderCapability(
 }
 
 // ---------------------------------------------------------------------------
-// Capability matrix — DERIVED from the build-known declaration catalog
-// (`BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS` above), which is the declared single
-// source of truth for "which provider(s) can satisfy which capability"
-// (llm-providers S1, #1712). Previously this was an imperative provider-id
-// switch inline here; it now reads the declared catalog so the old switch and
-// the new declared data cannot drift, and so a later slice can swap the
-// build-known catalog for one GENERATED from the three connector manifest
-// blocks with zero change to this function.
-//
-// This is a BUILD-KNOWN projection (what a provider *could* do if built and
-// active) — the OAS/authoring validation surface. The LIVE, fail-closed answer
-// (declaration ∩ activated surface ∩ adapter readiness) is
-// `resolveEffectiveProviderCapability` above, wired into dispatch/preflight by a
-// later slice.
-//
-//   - media_input    → gemini only (the only adapter with a media ingestion
-//                       path; see packages/llm/src/providers/gemini.ts).
-//   - function_tools  → broad: every adapter has a non-null tools translator
-//                       (Gemini emits FunctionDeclaration[] via translateTools()).
-//   - native_mcp      → openai | anthropic. Provider-native MCP server tool;
-//                       Gemini is excluded per the MCP Injection Rule
-//                       (function-tool emulation does NOT qualify).
+// Capability matrix — DERIVED from the ACTIVATED declarations (cinatra#5115):
+// the `cinatra.llmProvider` block of each LLM provider connector that is live
+// in this process. A provider with an activated declaration answers what it
+// declares; a provider with none (its connector is not active, or several
+// active packages declare it) satisfies nothing and is in no capability's
+// provider list. The host records a declaration when the connector registers
+// its LLM provider adapter, so a declaration exists exactly when, and in the
+// process where, that provider's adapter is available.
 // ---------------------------------------------------------------------------
 
 export function canProviderSatisfyCapability(
   provider: LlmProvider,
   capability: LlmCapability,
 ): boolean {
-  const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
-  // Defense-in-depth: an unknown provider has no declaration → fail closed.
+  const declaration = findActivatedLlmProviderDeclaration(provider);
+  // No activated declaration (connector not active, or an unknown provider) →
+  // fail closed.
   if (!declaration) return false;
   return declarationSatisfiesCapability(declaration, capability);
 }
@@ -439,7 +323,12 @@ export function providersForCapability(capability: LlmCapability): LlmProvider[]
 //     → tell the user to install/configure a connector for one of the
 //       satisfying providers.
 //
-// Example:
+// The providers named are the ones whose ACTIVE connector declares the
+// capability (cinatra#5115): core can no longer name a provider whose connector
+// is not installed. When no active connector declares the capability, the
+// sentence says so and names no provider.
+//
+// Example (an active connector declares media_input for "gemini"):
 //   describeCapabilityRequirement("media_input")
 //   → 'This agent requires the "media_input" LLM capability, but no installed
 //      and configured LLM provider supports it. Install and configure an LLM
@@ -453,45 +342,64 @@ export function describeCapabilityRequirement(
   const providers = providersForCapability(capability);
   const options = providers.join(", ");
   if (opts?.incompatibleProvider) {
-    return (
+    const head =
       `This agent requires the "${capability}" LLM capability, but the active ` +
-      `provider "${opts.incompatibleProvider}" cannot satisfy it. Install and ` +
-      `configure an LLM connector for one of these providers instead: ${options}.`
+      `provider "${opts.incompatibleProvider}" cannot satisfy it. `;
+    if (providers.length === 0) {
+      return (
+        head +
+        `No active LLM connector declares this capability. Install and configure ` +
+        `an LLM connector that supports it.`
+      );
+    }
+    return head + `Install and configure an LLM connector for one of these providers instead: ${options}.`;
+  }
+  const head =
+    `This agent requires the "${capability}" LLM capability, but no installed ` +
+    `and configured LLM provider supports it. `;
+  if (providers.length === 0) {
+    return (
+      head +
+      `No active LLM connector declares this capability. Install and configure ` +
+      `an LLM connector that supports it.`
     );
   }
-  return (
-    `This agent requires the "${capability}" LLM capability, but no installed ` +
-    `and configured LLM provider supports it. Install and configure an LLM ` +
-    `connector for one of these providers: ${options}.`
-  );
+  return head + `Install and configure an LLM connector for one of these providers: ${options}.`;
 }
 
 // ---------------------------------------------------------------------------
-// Per-provider model allowlist. The first entry in each list is the adapter
-// default (see provider files referenced in the JSDoc below). Every id here
-// MUST be routable by the matching provider's adapter.generate path — do not
-// add ids speculatively; they will surface at compile time only.
+// Per-provider model allowlist (cinatra#5115) — read at USE time from the
+// provider's ACTIVATED declaration (`models.allowed`); the connector's manifest
+// is the single place a model id is added or removed.
 //
-// Defaults pulled from each provider adapter file:
-//   packages/llm/src/providers/openai.ts (DEFAULT_MODEL)  → "gpt-5.5"
-//     (kept in lock-step with DEFAULT_OPENAI_MODEL_ID below; the adapter
-//      duplicates the literal because @cinatra-ai/llm cannot import this
-//      package without a circular dependency).
-//   packages/llm/src/providers/anthropic.ts (DEFAULT_MODEL) → "claude-sonnet-4-6"
-//   gemini-connector/src/adapter/gemini-adapter.ts (DEFAULT_GEMINI_MODEL)    → "gemini-3.5-flash"
+// `allowedModelIdsFor(provider)` returns `undefined` when the provider has no
+// activated declaration (its connector is not active). Callers decide what that
+// means: agent JSON validation SKIPS its model check (OAS-LLM-002), as it
+// accepted an agent preferring a provider whose connector is absent and left the
+// refusal to dispatch.
+//
+// `ALLOWED_MODEL_IDS[provider]` is the same lookup as a record (each property is
+// a getter evaluated at access time), `[]` when no declaration is activated. The
+// bridge dispatch reads it for a provider whose adapter is available, so that
+// provider's declaration is activated.
 // ---------------------------------------------------------------------------
 
-// DERIVED from the declaration catalog's `models.allowed` per provider (S1,
-// #1712). Every id here MUST be routable by the matching adapter.generate
-// path; the catalog is the single place a model id is added/removed (the
-// Gemini 3.5-only train rides S3 via the connector manifest, not an edit here).
-// An explicit per-provider literal (not `Object.fromEntries` + cast): keeps the
-// record fully typed with no assertion, and the catalog is already deep-frozen
-// so these `allowed` arrays are immutable at their source.
-export const ALLOWED_MODEL_IDS: Record<LlmProvider, readonly string[]> = Object.freeze({
-  openai: BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai.models.allowed,
-  anthropic: BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.anthropic.models.allowed,
-  gemini: BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.gemini.models.allowed,
+export function allowedModelIdsFor(provider: string): readonly string[] | undefined {
+  return findActivatedLlmProviderDeclaration(provider)?.models.allowed;
+}
+
+const NO_MODEL_IDS: readonly string[] = Object.freeze([]);
+
+export const ALLOWED_MODEL_IDS: Readonly<Record<LlmProvider, readonly string[]>> = Object.freeze({
+  get openai() {
+    return allowedModelIdsFor("openai") ?? NO_MODEL_IDS;
+  },
+  get anthropic() {
+    return allowedModelIdsFor("anthropic") ?? NO_MODEL_IDS;
+  },
+  get gemini() {
+    return allowedModelIdsFor("gemini") ?? NO_MODEL_IDS;
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -499,11 +407,14 @@ export const ALLOWED_MODEL_IDS: Record<LlmProvider, readonly string[]> = Object.
 // by every default source — the /setup/model and /configuration/llm default-model
 // pickers plus src/lib/openai-connection-store.ts — so the fallbacks cannot
 // drift apart. A saved, still-selectable `connection.defaultModel` always wins
-// over this fallback. DERIVED from the openai declaration's `models.default`
-// (guaranteed a member of ALLOWED_MODEL_IDS.openai by the schema refinement).
+// over this fallback.
+//
+// cinatra#5115: a module-load constant, kept as the literal the deleted
+// hand-written catalog carried for the openai declaration's `models.default`
+// (unchanged value). Its move to the activated declaration is a later change.
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_OPENAI_MODEL_ID = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai.models.default;
+export const DEFAULT_OPENAI_MODEL_ID = "gpt-5.5";
 
 // ---------------------------------------------------------------------------
 // Reusable Zod schema for the optional `metadata.cinatra.llm` block. The same
@@ -512,9 +423,9 @@ export const DEFAULT_OPENAI_MODEL_ID = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.ope
 //
 // The schema itself only enforces shape (unknown provider / unknown
 // capability / `.strict()` unknown-key rejection). Cross-field rules
-// (preferredModel ∈ ALLOWED_MODEL_IDS[preferredProvider], media_input only on
-// gemini) are enforced by the validator post-parse using ALLOWED_MODEL_IDS
-// directly.
+// (preferredModel ∈ the preferred provider's activated `models.allowed`,
+// media_input only on a provider whose activated declaration declares it) are
+// enforced by the validator post-parse from the activated declarations.
 // ---------------------------------------------------------------------------
 
 export const OasCinatraLlmSchema = z
@@ -542,8 +453,7 @@ export type OasCinatraLlm = z.infer<typeof OasCinatraLlmSchema>;
 // One store per process (`Symbol.for`, like the capability registry it follows),
 // keyed by package name. The lookup is FAIL CLOSED, as the adapter registry is:
 // it returns a declaration only when EXACTLY ONE recorded package declares the
-// provider. Nothing in product code reads it yet (the readers switch over in a
-// later change).
+// provider. The capability readers above read it.
 // ---------------------------------------------------------------------------
 
 const ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY = Symbol.for(

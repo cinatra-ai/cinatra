@@ -76,6 +76,20 @@
 
 import { z } from "zod";
 
+import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
+
+// The list form's grammar (cinatra#5276) reaches the host through this
+// module's own entry, so the runtime shaper and the list filing read the
+// same function the collector below calls.
+export {
+  MAX_MATERIALIZE_ECHO_FIELDS,
+  MAX_MATERIALIZE_ECHO_STRING_LENGTH,
+  MAX_MATERIALIZE_LIST_MEMBERS,
+  materializeListMemberOutputId,
+  readArtifactMaterializeForm,
+  type ArtifactMaterializeForm,
+} from "./artifact-materialize-list-form";
+
 /**
  * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
  * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
@@ -723,8 +737,127 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
-/** URL marker identifying the deterministic passthrough route. */
-export const AGENTS_PASSTHROUGH_URL_MARKER = "/api/agents/passthrough";
+/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
+export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+
+/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
+ *  the artifact collectors and the runtime lint all read a step through this one function. */
+export function isHostPassthroughUrl(url: unknown): boolean {
+  return url === HOST_PASSTHROUGH_URL;
+}
+
+const PASSTHROUGH_SEGMENT = "/agents/passthrough";
+const BASE_URL_PREFIX = "{{cinatra_base_url}}";
+
+/** True when a `url` names the passthrough path in any other form, or calls the host on a path known only at run
+ *  time. The flow service sends the run's token to every call on the base host and the passthrough headers to every
+ *  such call whose URL contains `/agents/passthrough` (docker/wayflow/agent_loader.py), so this reads wider:
+ *  - percent-decoded until stable (at most three times), control and space characters removed, case-folded,
+ *    backslashes read as slashes; the segment anywhere in that text (path, query or fragment) is refused, because the
+ *    flow service's own test reads the whole URL;
+ *  - the path resolved as a URL parser resolves it (`new URL`: `.` and `..` segments removed), `;` path parameters
+ *    and doubled slashes folded; the segment in that path is refused;
+ *  - a `{{` template in the path of a base-host or relative URL is refused: it can render to any host route.
+ *  A URL whose host is a template input, or a template in the query, is read at run time only (cinatra#5686). */
+export function isOtherPassthroughUrlForm(url: unknown): boolean {
+  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
+  let text = url;
+  for (let i = 0; i < 3; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase().replace(/\\/g, "/");
+  if (text.includes(PASSTHROUGH_SEGMENT)) return true;
+  const rest = text.startsWith(BASE_URL_PREFIX) ? text.slice(BASE_URL_PREFIX.length) : text;
+  const pathPart = rest.split(/[?#]/, 1)[0] ?? "";
+  const onHost = rest !== text || !/^[a-z][a-z0-9+.-]*:/.test(rest);
+  if (onHost && pathPart.includes("{{")) return true;
+  let resolved: string;
+  try {
+    resolved = new URL(pathPart, "http://host.invalid").pathname;
+  } catch {
+    return false;
+  }
+  return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
+}
+
+/**
+ * The keys through which a component holds other components (Agent Spec: a
+ * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
+ * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
+ * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
+ * and `$referenced_components`. Every other key is payload.
+ */
+export const NESTING_KEYS = [
+  "$referenced_components",
+  "start_node",
+  "nodes",
+  "control_flow_connections",
+  "data_flow_connections",
+  "from_node",
+  "to_node",
+  "source_node",
+  "destination_node",
+  "subflow",
+  "subflows",
+  "flow",
+  "agent",
+  "agents",
+  "tools",
+  "toolboxes",
+  "tool",
+  "workers",
+  "group_manager",
+  "first_agent",
+  "relationships",
+] as const;
+
+/** Every object a flow document holds through the nesting keys, with where it is written and its holder; a
+ *  `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
+ *  entered, so an object that only looks like a component inside it is not visited. */
+export function forEachNestedObject(
+  document: unknown,
+  visit: (value: Record<string, unknown>, path: string, holder: string, refName?: string) => void,
+): void {
+  function collect(value: unknown, path: string, holder: string, refName?: string): void {
+    if (Array.isArray(value)) {
+      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    visit(value, path, holder, refName);
+    for (const key of NESTING_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      const child = value[key];
+      const childPath = `${path}.${key}`;
+      if (key === "$referenced_components") {
+        if (isPlainObject(child)) {
+          for (const [name, entry] of Object.entries(child)) collect(entry, `${childPath}.${name}`, childPath, name);
+        }
+      } else {
+        collect(child, childPath, childPath);
+      }
+    }
+  }
+  collect(document, "$", "$");
+}
+
+/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
+export function findOtherPassthroughUrlForms(document: unknown): string[] {
+  const ids = new Set<string>();
+  forEachNestedObject(document, (comp, path) => {
+    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) {
+      ids.add(typeof comp.id === "string" ? comp.id : path);
+    }
+  });
+  return [...ids];
+}
 
 export type CollectedArtifactMaterializeNode = {
   /** The calling ApiNode's component id — the ledger `output_id` identity. */
@@ -757,7 +890,7 @@ function walkPassthroughApiNodes(
     if (!isPlainObject(value)) return;
     if (value.component_type === "ApiNode") {
       const url = value.url;
-      if (typeof url === "string" && url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) {
+      if (isHostPassthroughUrl(url)) {
         visit(value, refKey, path);
       }
     }
@@ -796,7 +929,10 @@ function walkPassthroughApiNodes(
  *     set is known — same fail-closed parity semantics as the EndNode
  *     bindings: an empty known set rejects; only null/unknown skips);
  *   - `input.content` / `input.title` must be present non-empty strings
- *     (flow-variable placeholders expected).
+ *     (flow-variable placeholders expected);
+ *   - a list-form call (cinatra#5276, `memberContentField` +
+ *     `memberTitleField`) follows `readArtifactMaterializeForm` and needs only
+ *     `input.content` (the list).
  */
 export function collectArtifactMaterializeNodesFromOasDocument(
   doc: Record<string, unknown>,
@@ -937,9 +1073,15 @@ export function collectArtifactMaterializeNodesFromOasDocument(
     // carries no title: the artifact already has the one its creator gave it.
     // Without this the runtime accepts an append the compiler refuses, which
     // makes the road unreachable from a published package.
+    //
+    // THE LIST FORM (cinatra#5276): one grammar, read by the same function the
+    // runtime shaper calls. A list-form call carries the list in `content` and
+    // no title, append pair or projection of its own.
+    const form = readArtifactMaterializeForm(input);
+    for (const formError of form.errors) fieldError(formError.field, formError.message);
     const hasArtifactId = input.artifactId !== undefined;
     const hasBase = input.baseRepresentationRevisionId !== undefined;
-    if (hasArtifactId !== hasBase) {
+    if (form.form === "single" && hasArtifactId !== hasBase) {
       fieldError(
         hasArtifactId ? "baseRepresentationRevisionId" : "artifactId",
         "an append names the artifact it revises AND the revision it read — " +
@@ -947,9 +1089,12 @@ export function collectArtifactMaterializeNodesFromOasDocument(
       );
     }
     const isAppend = hasArtifactId && hasBase;
-    const requiredStrings = isAppend
-      ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
-      : (["content", "title"] as const);
+    const requiredStrings =
+      form.form === "list"
+        ? (["content"] as const)
+        : isAppend
+          ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
+          : (["content", "title"] as const);
     for (const field of requiredStrings) {
       const value = input[field];
       if (typeof value !== "string" || value.length === 0) {
@@ -1314,4 +1459,64 @@ export function fileNameTitle(relPath: string): string {
 export function firstLineTitle(text: string): string {
   const first = String(text).split("\n", 1)[0] ?? "";
   return first.replace(/^\uFEFF/, "").trim();
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#5062: the one environment placeholder a flow may carry.
+//
+// The flow service (docker/wayflow/agent_loader.py, `_substitute_placeholders`)
+// fills `{{CINATRA_BASE_URL}}` from its environment and refuses a flow that
+// carries any other `{{UPPER_CASE}}` placeholder: a flow is data that comes
+// with an extension and must not read that service's environment. The host
+// refuses the same flows first (this compile and OAS-RUNTIME-017 in
+// validate-oas-runtime-invariants.ts), so a refused flow is never imported,
+// installed or published. The form below is the loader's form, character for
+// character. Lower-case and spaced `{{ name }}` forms are template inputs the
+// flow engine renders itself; they never match. These live here, beside this
+// module's other flow-document readers, not in a module of their own: both
+// users (oas-compiler.ts and validate-oas-runtime-invariants.ts) already
+// import this module, so the locked routes' module graphs do not grow
+// (scripts/audit/route-graph-ratchet.mjs), and no test mocks it wholesale.
+// ---------------------------------------------------------------------------
+
+export const ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER = "CINATRA_BASE_URL";
+
+const ENVIRONMENT_PLACEHOLDER_FORM = /\{\{([A-Z_][A-Z0-9_]*)\}\}/g;
+
+/**
+ * The environment placeholder names other than the base URL that `text`
+ * carries, each once, in order of first appearance.
+ */
+export function findRefusedEnvironmentPlaceholders(text: string): string[] {
+  const refused = new Set<string>();
+  for (const match of text.matchAll(ENVIRONMENT_PLACEHOLDER_FORM)) {
+    const name = match[1];
+    if (name && name !== ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER) refused.add(name);
+  }
+  return [...refused];
+}
+
+/**
+ * The refused names in a parsed flow document, its keys included. The
+ * document is read as JSON text, so a name written with a JSON escape in the
+ * file is read in its decoded form (stricter than the loader, which reads the
+ * raw text).
+ */
+export function findRefusedEnvironmentPlaceholdersInDocument(document: unknown): string[] {
+  const text: string | undefined = JSON.stringify(document);
+  return typeof text === "string" ? findRefusedEnvironmentPlaceholders(text) : [];
+}
+
+/** A refusal names at most this many placeholders, then the count of the rest (as the loader does). */
+const MAX_LISTED_NAMES = 10;
+
+/** The refusal sentence; it names the flow and the placeholders, never a value. */
+export function describeRefusedEnvironmentPlaceholders(flowLabel: string, names: string[]): string {
+  let listed = names.slice(0, MAX_LISTED_NAMES).map((name) => `{{${name}}}`).join(", ");
+  if (names.length > MAX_LISTED_NAMES) listed += ` and ${names.length - MAX_LISTED_NAMES} more`;
+  return (
+    `${flowLabel}: the flow carries ${listed}; the only environment placeholder a flow may ` +
+    `carry is {{${ALLOWED_FLOW_ENVIRONMENT_PLACEHOLDER}}} (cinatra#5062). The flow service ` +
+    `refuses to load it. Remove the placeholder, or pass the value as a flow input.`
+  );
 }

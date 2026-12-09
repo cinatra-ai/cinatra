@@ -85,6 +85,12 @@
  *                     refuses calls of any other step (step_tool_step_unknown).
  *                     Also refused at install (`scanOasForInstallFindings`,
  *                     called by the ZIP import and the registry install).
+ *   OAS-RUNTIME-017 — an environment placeholder (`{{UPPER_CASE}}`, no spaces)
+ *                     other than `{{CINATRA_BASE_URL}}` (cinatra#5062). The flow
+ *                     service fills only the base URL and refuses any other
+ *                     name, so a flow cannot read that service's environment.
+ *                     Also refused at install (`scanOasForInstallFindings`) and
+ *                     by the compile (`compileOasAgentJson`).
  *
  * See `docs/developing-agents.md` "pyagentspec constraints when authoring
  * oas.json" for the human-readable description of each pattern.
@@ -122,8 +128,12 @@ import {
   collectArtifactMaterializeNodesFromOasDocument,
   ARTIFACT_MATERIALIZE_TOOL,
   ARTIFACT_PAGE_CAPTURE_TOOL,
-  AGENTS_PASSTHROUGH_URL_MARKER,
+  isHostPassthroughUrl,
+  forEachNestedObject,
+  NESTING_KEYS,
   readArtifactReviewTargetsInput,
+  describeRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import {
@@ -141,13 +151,13 @@ import {
 // inferred placeholder set match must mirror pyagentspec exactly.
 const PLACEHOLDER_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
 
-// `docker/wayflow/agent_loader.py::_substitute_placeholders` substitutes
-// uppercase placeholders against `os.environ` BEFORE pyagentspec sees the
-// OAS. Mirror that filter here: any all-caps identifier matching this
-// regex is treated as an env-var, not as a flow input descriptor.
-// Identifier syntax: starts with uppercase letter or underscore; remaining
-// chars are uppercase letters, digits, or underscore (matches the regex in
-// agent_loader.py).
+// `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
+// `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
+// `{{UPPER_CASE}}` name (cinatra#5062; OAS-RUNTIME-017 refuses those here).
+// Any all-caps identifier matching this regex is therefore not treated as a
+// flow input descriptor. Identifier syntax: starts with uppercase letter or
+// underscore; remaining chars are uppercase letters, digits, or underscore
+// (matches the regex in agent_loader.py).
 const ENV_VAR_PLACEHOLDER = /^[A-Z_][A-Z0-9_]*$/;
 
 // JS-style ternary inside Jinja `{{ ... }}` placeholders is broken twice:
@@ -221,6 +231,7 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanInputMessageGateMountability(parsed));
   findings.push(...scanReviewStepTargets(parsed));
   findings.push(...scanModelStepsOutsideRunSteps(parsed));
+  findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
@@ -555,37 +566,6 @@ function walkFlowComponents(
 // keys and one walk of the references, each component once.
 // ---------------------------------------------------------------------------
 
-/**
- * The keys through which a component holds other components (Agent Spec: a
- * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
- * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
- * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
- * and `$referenced_components`. Every other key is payload.
- */
-const NESTING_KEYS = [
-  "$referenced_components",
-  "start_node",
-  "nodes",
-  "control_flow_connections",
-  "data_flow_connections",
-  "from_node",
-  "to_node",
-  "source_node",
-  "destination_node",
-  "subflow",
-  "subflows",
-  "flow",
-  "agent",
-  "agents",
-  "tools",
-  "toolboxes",
-  "tool",
-  "workers",
-  "group_manager",
-  "first_agent",
-  "relationships",
-] as const;
-
 function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewFinding[] {
   const read = new Set<object>();
   const readIds = new Map<string, string>();
@@ -599,31 +579,11 @@ function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewF
   // with where it is written.
   const registry = new Map<string, Record<string, unknown>[]>();
   const unread: Array<{ node: Record<string, unknown>; path: string; holder: string }> = [];
-  function collect(value: unknown, path: string, holder: string): void {
-    if (Array.isArray(value)) {
-      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
-      return;
-    }
-    if (!isPlainObject(value)) return;
+  forEachNestedObject(parsed, (value, path, holder, refName) => {
+    // A map of components: each entry sits in the map.
+    if (refName !== undefined) registry.set(refName, [...(registry.get(refName) ?? []), value]);
     if (isModelBridgeApiNode(value) && !read.has(value)) unread.push({ node: value, path, holder });
-    for (const key of NESTING_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      const child = value[key];
-      const childPath = `${path}.${key}`;
-      if (key === "$referenced_components") {
-        // A map of components: each entry sits in the map.
-        if (isPlainObject(child)) {
-          for (const [name, entry] of Object.entries(child)) {
-            if (isPlainObject(entry)) registry.set(name, [...(registry.get(name) ?? []), entry]);
-            collect(entry, `${childPath}.${name}`, childPath);
-          }
-        }
-      } else {
-        collect(child, childPath, childPath);
-      }
-    }
-  }
-  collect(parsed, "$", "$");
+  });
   if (unread.length === 0) return [];
 
   // One walk of the references: from the root, through the nesting keys, and
@@ -2087,6 +2047,8 @@ function walkPropertyDescriptors(
  */
 const ARTIFACT_PARITY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "objects_save",
+  // cinatra#5668: many records of one declared type in one call — a write.
+  "objects_save_many",
   "objects_update",
   ARTIFACT_MATERIALIZE_TOOL,
   // cinatra#4223: the page capture files an artifact — a write.
@@ -2222,7 +2184,7 @@ export function scanOasForArtifactParityFindings(
 function scanPassthroughWriteDataflow(flow: FlowComponent): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   for (const node of flow.apiNodes) {
-    if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+    if (!isHostPassthroughUrl(node.url)) continue;
     if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
     // Parity only meaningful when inputs[] is explicitly declared; an absent
     // inputs[] means pyagentspec auto-infers, and there is no declared input to
@@ -2446,7 +2408,7 @@ export function scanOasForUndeclaredTypeSaves(
   const findings: ReviewFinding[] = [];
   for (const flow of iterFlowComponents(parsed)) {
     for (const node of flow.apiNodes) {
-      if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+      if (!isHostPassthroughUrl(node.url)) continue;
       if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
 
       const haystacks = [node.placeholderSourceText];
@@ -2525,7 +2487,8 @@ export function scanOasForVisibleInputContractFindings(
  * call this one function on the package's document, after their compile: the
  * compile checks the document's structure only, so a flow the run could not
  * read (OAS-RUNTIME-016) or that setup could not start
- * (visible_input_setup_omission) would otherwise install and fail later. A rule that must refuse an install joins
+ * (visible_input_setup_omission), or that the flow service would refuse to load
+ * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A rule that must refuse an install joins
  * this list; every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
@@ -2535,5 +2498,28 @@ export function scanOasForInstallFindings(
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanModelStepsOutsideRunSteps(parsed),
+    ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
+  ];
+}
+
+/**
+ * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
+ * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
+ * names the flow and every refused name; no environment value is read.
+ */
+function scanEnvironmentPlaceholders(
+  parsed: Record<string, unknown>,
+  flowLabel: string,
+): ReviewFinding[] {
+  const names = findRefusedEnvironmentPlaceholdersInDocument(parsed);
+  if (names.length === 0) return [];
+  return [
+    {
+      code: "OAS-RUNTIME-017",
+      severity: "blocker",
+      message: describeRefusedEnvironmentPlaceholders(flowLabel, names),
+      location: "$",
+      source: "deterministic",
+    },
   ];
 }

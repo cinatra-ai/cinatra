@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const requireAuthSession = vi.fn();
 const isPlatformAdmin = vi.fn();
 const readAgentRunById = vi.fn();
-const subscribeToAgUiEventsWithId = vi.fn();
+const subscribeToRunStreamWithId = vi.fn();
 const deriveRecommendationHoldSnapshot = vi.fn();
 const readRecommendationHoldFromEvent = vi.fn();
 const declaresLifecycleInteraction = vi.fn();
@@ -40,7 +40,7 @@ vi.mock("@cinatra-ai/agents", () => ({
     run.templateId && run.templateId.length > 0 ? run.templateId : run.id,
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: (...a: unknown[]) => subscribeToAgUiEventsWithId(...a),
+  subscribeToRunStreamWithId: (...a: unknown[]) => subscribeToRunStreamWithId(...a),
 }));
 
 import { GET } from "../route";
@@ -122,7 +122,7 @@ describe("the hold's live-state snapshot on the SSE route", () => {
       session: { activeOrganizationId: "org-1" },
     });
     readAgentRunById.mockResolvedValue({ ...HELD_RUN });
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       /* no log events unless a test provides them */
     });
     deriveRecommendationHoldSnapshot.mockResolvedValue(NOT_HELD);
@@ -169,7 +169,7 @@ describe("the hold's live-state snapshot on the SSE route", () => {
     );
     expect(frames).toHaveLength(1);
     // The resume cursor is honoured for the LOG; the snapshot rides alongside.
-    expect(subscribeToAgUiEventsWithId).toHaveBeenCalledWith(
+    expect(subscribeToRunStreamWithId).toHaveBeenCalledWith(
       "run-1",
       expect.objectContaining({ fromId: "17-0" }),
     );
@@ -213,7 +213,7 @@ describe("the stale-hold filter over replayed history", () => {
     // The run is parked AGAIN under park-2; the log still carries park-1's
     // announcement from the first hold.
     deriveRecommendationHoldSnapshot.mockResolvedValue(held("park-2"));
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdFrame("park-1") };
       yield { id: "2-0", event: holdFrame("park-2") };
     });
@@ -229,7 +229,7 @@ describe("the stale-hold filter over replayed history", () => {
 
   it("DROPS every hold frame when the run is no longer held at all", async () => {
     deriveRecommendationHoldSnapshot.mockResolvedValue(NOT_HELD);
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdFrame("park-1") };
     });
 
@@ -244,7 +244,7 @@ describe("the stale-hold filter over replayed history", () => {
     deriveRecommendationHoldSnapshot
       .mockResolvedValueOnce(NOT_HELD) // at open: not held
       .mockResolvedValue(held("park-new")); // on the re-check
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdFrame("park-new") };
     });
 
@@ -256,7 +256,7 @@ describe("the stale-hold filter over replayed history", () => {
 
   it("leaves ORDINARY interrupts and every other event untouched", async () => {
     deriveRecommendationHoldSnapshot.mockResolvedValue(NOT_HELD);
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield {
         id: "1-0",
         event: {
@@ -281,7 +281,7 @@ describe("the stale-hold filter over replayed history", () => {
       "RUN_FINISHED",
     ]);
     // The pending_approval 0-0 replay contract is unmoved.
-    expect(subscribeToAgUiEventsWithId).toHaveBeenCalledWith(
+    expect(subscribeToRunStreamWithId).toHaveBeenCalledWith(
       "run-1",
       expect.objectContaining({ fromId: "0-0" }),
     );
@@ -304,7 +304,7 @@ describe("a lifecycle RESUME retires exactly the hold it names", () => {
 
   it("FORWARDS the resume of a hold the park agrees is over", async () => {
     deriveRecommendationHoldSnapshot.mockResolvedValue(NOT_HELD); // not held now
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdResumeFrame("park-1") };
     });
 
@@ -317,7 +317,7 @@ describe("a lifecycle RESUME retires exactly the hold it names", () => {
     // park-2 is live; park-1's resume is history. Forwarding it would clear the
     // card of a hold the run is still waiting on.
     deriveRecommendationHoldSnapshot.mockResolvedValue(held("park-2"));
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdResumeFrame("park-1") };
     });
 
@@ -327,7 +327,7 @@ describe("a lifecycle RESUME retires exactly the hold it names", () => {
 
   it("DROPS the resume of the hold that is still live (a duplicate/early frame)", async () => {
     deriveRecommendationHoldSnapshot.mockResolvedValue(held("park-1"));
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdResumeFrame("park-1") };
     });
 
@@ -337,7 +337,7 @@ describe("a lifecycle RESUME retires exactly the hold it names", () => {
 
   it("leaves an ORDINARY resume alone", async () => {
     deriveRecommendationHoldSnapshot.mockResolvedValue(NOT_HELD);
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: { type: "RESUME", threadId: "tpl-1", runId: "run-1" } };
     });
     const frames = await drain(await GET(streamReq(), ctx("run-1")));
@@ -363,7 +363,7 @@ describe("presence gates, validity permits", () => {
     // The frame says "lifecycle interaction" but nothing can be made of it.
     // Forwarding it would deliver it to clients as an ordinary review gate.
     readRecommendationHoldFromEvent.mockReturnValue(null);
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: holdFrame("park-1") };
       yield { id: "2-0", event: holdResumeFrame("park-1") };
     });

@@ -1,13 +1,31 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ALLOWED_MODEL_IDS, BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS } from "../llm-provider-policy";
+import { ALLOWED_MODEL_IDS } from "../llm-provider-policy";
 import { scanOasForLlmMetadata, validateOasAgentJson } from "../validate-agent-json";
+import {
+  generatedLlmProviderDeclarationEntries,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
 
 const extensions = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
 const connector = JSON.parse(readFileSync(path.join(extensions, "gemini-connector/package.json"), "utf8"));
 const transcript = JSON.parse(readFileSync(path.join(extensions, "media-transcript-agent/cinatra/oas.json"), "utf8"));
+
+// cinatra#5115: core keeps no hand-written copy. The build-known declarations
+// are the generated map (written from the connectors' manifests at build time);
+// the readers answer from the declarations the host records at activation, so
+// this file records them as the host does.
+const GENERATED = await generatedLlmProviderDeclarationEntries();
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  GENERATED.map((e) => [e.declaration.provider, e.declaration]),
+);
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(GENERATED);
+});
+afterAll(() => clearDeclarations());
 
 describe("Gemini development train (#1714)", () => {
   it("keeps the pinned connector and core declaration identical", () => {

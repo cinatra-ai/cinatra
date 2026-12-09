@@ -23,9 +23,12 @@ Tests (also test helpers and stubs under `tests/` and `__stubs__/`), mocks, fixt
 are outside the scan: a
 pack name in a fixture is the fixture doing its job, and a pack name in a generated
 map is the materializer crossing. Comments are masked before every scan, so a comment
-that names a pack to explain a gap states knowledge without encoding it. The
+that names a pack to explain a gap states knowledge without encoding it. The comments are
+found by the TypeScript parser (also inside a template's `${ }`, after a regular expression and
+between JSX attributes); a `//` inside a string or a template is text, not a comment. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
-manifest of each locked package is read there, for the declared type ids (below).
+manifest of each locked package is read there, for the declared type ids and the step kinds the
+extensions use, and its flow file `cinatra/oas.json`, for the shape values the flows name (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -52,16 +55,39 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
+A lock row fails the check where the product's loader (`readPinLock` in
+`packages/cli/src/cinatra-dev-extensions.mjs`) refuses it at its name step: a row that is "not an
+object with a packageName" string; a row with an empty packageName is accepted, as the loader
+accepts it, and names no pack (cinatra#5490).
+
+The text reading of `pack-type-id-in-core` (cinatra#5399) reads parsed tokens, not raw
+text: the whole value of a string literal in any quote, of a template literal without a
+substitution, or of JSX text (trimmed) is a finding when it is an object type id by the
+product's canonical grammar under one of these lock-derived namespaces. An id inside a longer
+text, an id in a comment, and an id-like value with a `.` or `/` in its local part are not
+type ids of this reading. Stated limits: the literal spans of a template with a
+substitution, regular expressions and JSON are not read by it.
+
 `pack-type-id-in-core` also reads the object type ids the pinned extensions DECLARE
 (cinatra#4531): every `cinatra.artifact.objectTypes[].type` in the manifest of each package
 the two locks name, read from the materialized tree. A whole string token of core product
 code (a string literal, a template literal without a substitution, JSX text) whose value
 equals a declared id is a finding, whatever the package name or namespace of the extension
 that declares it. An id whose namespace the lock-derived reading above already covers is left
-to that reading, so each place is reported once. A locked package without a readable
-manifest, or a tree that yields no declared id, fails the gate closed. JSON, the literal
-spans of a template with a substitution and regular expressions are not read for declared
-ids: main holds none in them today.
+to that reading, so each place is reported once. The rule also reads the NAMESPACES of the
+declared ids: a whole token of the same kinds whose value is an object type id
+`@scope/name:local` by the product's canonical grammar (`CLAIMED_OBJECT_TYPE_ID_RE` of
+`packages/objects/src/claims.ts`: letters, digits, `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id is
+a finding, also when that exact id is not declared (a new or retired id of the extension's
+namespace). A namespace no extension declares ids in is not read by it. A locked package
+without a readable manifest, or a tree that yields no declared id, fails the gate closed.
+Stated limits: JSON, the literal spans of a template with a substitution and regular
+expressions are not read for declared ids or namespaces (main holds none in them today).
+Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
+`coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
+like the other literal readings they skip declaration files and the modules named
+`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
+`vite.config.*`; no product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 
@@ -161,16 +187,277 @@ The set read is the walk at run time minus exact repo-relative paths, so a new J
 `config/` is read by default, and so is a file of an excluded base name in another directory. Not
 read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 `scripts/config/generate-build-config.mjs`: its lists name packs for the generator (crossing (2)) and
-its comment and annotation fields may name packs; reading it is a next stage. It landed with one
-entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
+its comment and annotation fields may name packs; it is read by `pack-slug-in-core-manifest-json`
+(cinatra#5360, stage 2, below). It landed with one entry: the embedded skill that
+`config/skill-packaging-legacy-exceptions.json` names by its pack.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
-`config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
-`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),
+Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
+runs the same identity readings, unchanged, over the code files at the repository root, the code
+files under `migrations/core/` and, through the JSON leaf reading, the JSON files under `docker/` at
+any depth except in skipped folders such as `docker/wayflow/tests/`. The migration reading reports
+the names of extensions the lock files pin (and the names the recorded list holds); a name no lock
+pins (a retired extension) is outside this stage. For example, the retired workflow package that
+`migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names is not
+reported, and a new cleanup migration that writes the same literal is not reported either.
+Measured on the tree of this stage: in the extensions' scope, the names that are no locked pack, no
+workspace package and no declared dependency of a core `package.json` occur 3 times under
+`migrations/core/`, 0 times in the root code files and under `docker/`, and 16 times in `src/` and
+`packages/`. Of the 3 in `migrations/core/`, 2 are core's own reserved identity of the built-in
+assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which is no extension, so a
+reading of every such name would fail fine work. Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
+
+Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`). The JSON
+leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
+exact path, and every `.json` file that is a direct child of `migrations/manifest.d/`. The first is the
+hand-written input of `scripts/config/generate-build-config.mjs`, which writes `tsconfig.json`'s
+`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift;
+nothing generates it from the locks or the extension manifests, and
+`scripts/extensions/generate-extension-manifest.mjs` requires a hand-written alias in it for an agent's
+renderer component. The second are the migration ledger fragments, read by
+`migrations/manifest-reader.mjs` for the schema-migration gate and the upgrade proof; they are
+hand-written, one per migration. Not read, as comments for people that no reader acts on: the
+manifest's top-level `//` lines and the `comment` member of an item of a `next*Packages` list (the
+generator writes it as a `//` line), and a fragment's `summary`. Every other place is read, a new key
+by default. The key differs from stage 4's in one way: an array index is written `[]`, and a repeat of
+the same leaf at the same place is numbered `(occurrence n)` in document order, so a line inserted
+above a recorded one moves no key; a new line that names a pack adds an occurrence. A file that does
+not parse is a finding. It landed with 358 entries, all in the build config manifest: 169 aliases and
+169 targets of `tsconfigPaths` and 20 entries of `nextTranspilePackages`; the 11 artifact packs of the
+transpile list name cinatra#5318, every other entry cinatra#5367 (the extension entries are generated
+from the extension manifests). The fragments hold no finding today. Stated limits: the frozen legacy
+ledger `migrations/manifest.json` (the schema-migration gate refuses new entries in it), a
+subdirectory or a non-JSON file of `migrations/manifest.d/` (the ledger reader refuses them), a
+number or a boolean, a leaf joined to other characters (`quill_rows`), and a pack named inside a
+comment place are not read; an object key `[]` and an array index have the same key form. As in every
+leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
+the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
+The gates workflow starts the check on a pull request through its path filter, which names
+`config/**/*.json`, `migrations/core/**` and `migrations/manifest.d/**`.
+
+YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads every regular file
+named `*.yml` or `*.yaml` directly at the repository root, except `pnpm-lock.yaml`, and every such file
+anywhere under `docker/`. No file name is left out, and no folder under `docker/` except a
+`node_modules` folder. Today that is `docker-compose.yml`, `docker-compose.dev.yml`,
+`docker-compose.exec.yml`, `pnpm-workspace.yaml`, the graphiti and verdaccio configs and the wayflow
+clone compose template. `pnpm-lock.yaml` is written by pnpm from `package.json` and
+`pnpm-workspace.yaml` (the install runs with `--frozen-lockfile`, which fails on drift); its extension
+names follow the root dependencies that stage 5 reads in `package.json`. The gates workflow's pull
+request filter lines `*.{yml,yaml}` (root files only) and `docker/**/*.{yml,yaml}` match the same set,
+and a test holds both directions. Every document of a file is parsed by the `yaml` package (YAML 1.2, a
+root devDependency that the gates job installs) and read on its node tree: each string scalar and each
+scalar map key, where it is written. An alias is a reference to a node that is read at its anchor: it
+is never expanded, so a name inside an anchored node is reported once, at the anchor's path, and a merge
+key `<<` adds no place of its own. A comment (`#` to the end of the line) is no node and is never read.
+The key is that of stage 2: an array index is `[]` and a repeat at the same place is an occurrence. A
+file the parser reports an error for is a finding. The rule landed with no entry: no YAML file it reads
+names a pinned pack today (the compose service names are short names without a kind suffix,
+cinatra#5356). `package.json` needs no new reading: stage 5 reads every place of it except the three
+declared lists, which the lock tests hold equal to the locks (`cinatra.extensions` is a bijection with
+the required lock, `cinatra.systemExtensions` the same set, and every key of `cinatra.devExtensions` is
+pinned in one of the two locks, and the dev lock pins nothing else); its root dependency edges on
+artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
+outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
+leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
+number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
+
+Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The rule reads every
+regular file named `Dockerfile`, `Dockerfile.*` (`Dockerfile.` included) or `.dockerignore` directly at
+the repository root or anywhere under `docker/`, every regular `*.py` file anywhere under `docker/`, and
+the root `Makefile`; no folder under `docker/` is skipped, `node_modules` included. The Python includes
+the tests of the wayflow image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`).
+These kinds have no parser here, so they are read whole, comments included, and nothing of their syntax
+is interpreted; a name in a comment is a finding. (The JSON and YAML rules skip comments because a real
+parser drops them.) The names looked for are exactly the package names the two lock files pin,
+`cinatra-required-extensions.lock.json` and `cinatra-dev-extensions.lock.json`, which the rule reads
+itself (`buildTextLockNames`) from the tree checked: every non-empty `packageName`, as it stands (118
+today), with no filter (not by kind suffix, not by workspace package) and nothing added from the
+recorded list; a retired package that only a recorded-list key names, and any name no lock pins, is not
+looked for. The rule calls none of the check's shared name helpers, because each carries another rule's
+filter or addition. The reader fails closed on its own: a missing lock, one that is not valid JSON, one
+without a `packages` array, and a row that is not an object with a string `packageName` (both product
+loaders refuse such a row) throw an error that names the rule and the lock. (In a full run the check's
+pack universe reading runs first and already refuses such a tree.) A finding is an occurrence of one of those names as the lock
+declares it, `@<scope>/<name>`, or the same without its leading `@` (`<scope>/<name>`, as in a path
+`extensions/<scope>/<name>`), as a literal string whose neighbours on both sides are no letter, digit,
+`.`, `_` or `-`; so a shell default `${a-b-agent}`, a subtraction or a longer package name never
+matches. The key is the package name, and a repeat in the file is an occurrence, so an inserted line
+moves no key. The rule landed with 14 entries, all in the tests of the wayflow image under
+`docker/wayflow/tests/`, which name real agent packs as fixtures; each names cinatra#4853, which gives
+those fixtures made-up names. One comment in `docker/wayflow/agent_loader.py` that pointed at a file
+inside the OpenAI connector's source now names the provider connector's adapter instead. The gates
+workflow's path filter names these files. Stated limits, not read: a bare name
+without its scope (62 places in these files today, mostly fixture ids in `docker/wayflow/tests/`); the
+PHP under `docker/wordpress/` and `docker/drupal/` (plugins and seed content of the development
+WordPress and Drupal sites the connectors are tried against, not core's build or boot); shell scripts;
+`.env.example` (an example the build does not load); `patches/` (a patch of a third-party package); SQL
+migration bodies (the frozen legacy entries 0001 and 0002; every new migration is a module under
+`migrations/core/`); code under `scripts/` (measured with the root code reading: 63 findings in 11 of
+273 files, most of them the gates' own rule and carve-out data, such as
+`scripts/extensions/lib/conformance-rules.mjs` and `scripts/ci/extension-suite-gate.mjs`); YAML under
+`.github/` and `scripts/`; names no lock pins (above); and symbolic links.
+
+Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
+(a string literal, a template without a substitution, JSX text), split by the same separators, a part
+that equals `connector-<stem>` for a pinned connector `<stem>-connector` is a finding, recorded under
+its own rule id. Only the connector kind is read: the reversed forms of the other kinds are ordinary
+words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a template span, a
+regular expression or JSON is not read.
+
+Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
+under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
+package is a finding, one per file at its first read, with the package of the specifier resolved as
+the declaration reader rule resolves it. A read is an import or export declaration, an `import x =
+require("…")` or a dynamic `import()` of a string literal or a template without a substitution that
+holds at least one value read, decided by the same function as the declaration reader's
+(`moduleValueReads`): a specifier without its own `type`, a default import, a namespace import or
+`export *`, a side-effect import `import "…"` (the catalog module is loaded and runs), an
+`import x = require("…")` and a dynamic `import()`. Not reads: `import type`, `export type`,
+`import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
+Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
+reordering imports of the catalog in a file that still reads it does not change the entry; the
+specifiers are named, sorted, in the message. Stated limits: a file that reads the catalog only
+through another core module's re-export is found at the re-exporting file, not at the consumer; a
+call of `require()` and a computed `import()` are not read; a namespace import used only in type
+positions counts as a read.
+
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML outside the files of
+`pack-slug-in-core-yaml` (above),
+JSON in root directories other than `src/`, `packages/` and
+`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
+`pack-identity-outside-product-roots` and `config/build-config.manifest.json` and
+`migrations/manifest.d/` by `pack-slug-in-core-manifest-json`, above),
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
-stem.
+stem. A set of two or more stems is read by `pack-short-name-set-in-core`, below.
+
+### `pack-short-name-set-in-core` (cinatra#5356, stage 1)
+
+Core also decides by an extension's short name: its package leaf without the kind suffix, `quill`
+of `@scope/quill-connector`. The short names come from the pack universe above; the check names no
+pack itself. A short name that only artifact packs carry is not read: an artifact names a kind of
+content (`text`, `image`), and core may name that kind as a concept of its own.
+
+A short name is also a name an extension declares for itself in its manifest (cinatra#5490). For
+every package the two locks pin, the check reads the extension's own `package.json` at
+`extensions/<scope>/<name>` (the place the pinned sync writes and the vendor-name rule reads) with
+`JSON.parse`, and takes the text of these fields of its `cinatra` block: `slug`,
+`llmProvider.provider` (the provider id it registers as) and `widgetStream.agentSlug` (the route
+slug of its widget agent, also in a list of `widgetStream` entries). An artifact pack (kind suffix
+`-artifact` or `-artifacts`, or `cinatra.kind` `artifact`) is left out, for the reason above. A
+pinned package whose manifest cannot be read or parsed fails the check with a message that names it.
+One pack may so carry several short names; a set counts the packs that own its names, so a set of
+names of one pack is not a finding.
+On main today the fields add two names that no package name carries (`drupal-content-editor`,
+`wordpress-content-editor`); the other declared values equal a package-derived short name, and no
+recorded finding changes.
+
+Stated limits of the manifest reading: a name an extension declares only at run time by its code,
+display text (`displayName`, labels, descriptions), keys and ids that name something other than the
+extension itself (`providerConfigKey`, `sourceTemplateId`, `roles`, `tools[].name`,
+`devCliModules` keys, `vendor.key`), and a skill's name in its `SKILL.md` only are not read.
+
+The skill names an extension declares (cinatra#5512), the string values of `cinatra.capabilities`
+(the map from a capability key to the extension's own skill slug; a value that is not a non-empty
+string is skipped, as the product's resolver skips it), are read by the same manifest reader for the
+rule `pack-skill-name-set-in-core`. They are read from every pinned manifest that declares a
+`cinatra.kind`, of any kind, an artifact included, because the product's resolver takes such a manifest
+as a provider whenever a caller allows its kind (`allowKinds`, default `skill`); the exclusion of
+artifact packs above applies to short names only. It reads the same closed sets as this rule, with the skill names
+added, each name with all the packs that own it, and reports a set whose matched names are two or more
+and belong to two or more different packs, unless this rule reported the same set with the same
+matched names (then the set is already recorded and is not reported twice). It is a rule of its own because a finding of this rule cannot change its key: the
+check's base guard refuses a changed key by design. The assistant's skill bundle array in
+`src/lib/assistant-runtime/cinatra-assistant-sidecar.ts` is therefore recorded under both rules, and
+cinatra#4524 removes both. Next stage: a skill name that exists only as a `SKILL.md` folder under
+`skills/`, and the capabilities of manifests installed at run time and not pinned.
+
+What the check reads: the product source files of stage 1 (same files, parser and exclusions). A
+closed set whose string members are EXACTLY the short names of two or more different packs is a
+finding, once per set, at the line where the set starts. A set is:
+
+- the elements of an array literal, also inside `new Set([...])` and `z.enum([...])`;
+- the members of a union type, flattened through parentheses and nested unions (`"a" | ("b" | "c")`
+  is one set);
+- the `case` labels of one switch;
+- the compared strings of one condition. A condition is the outermost expression built from `&&`,
+  `||`, `!`, wrappers and parentheses. Its members are the strings of every equality comparison
+  (`===`, `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers, so `p === "a" || p === "b"`,
+  `!(p === "a") && !(p === "b")` and `!(p === "a" || p === "b")` are the same set. Every operand
+  that is not a comparison, `&&`, `||` or `!` is a border: an array or object literal, a call, a
+  ternary, an arrow function, a `??`. A border is read exactly as if it stood alone, so
+  `enabled && ["a", "b"]` gives the same one finding as `["a", "b"]`, and a second condition inside a
+  call argument is a condition of its own;
+- the keys of an object literal: a property, a shorthand property (`{ quill }` writes the key
+  `quill`), a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+  (`["quill"]`).
+
+Every member is read after unwrap: parentheses, `as` (also `as const`), `satisfies`, `<T>` and the
+non-null `!` do not change a value, so they do not change the finding. An object or array literal
+that is an assignment target (`({ a, b } = x)`, `for ({ a } of list)`) is a pattern, not a set, and
+is not read; neither is a destructuring declaration.
+
+A finding's detail is the short names found, sorted, with the position:
+`drupal, wordpress (union type)`. A second equal set in the same file carries its occurrence. Such a
+set is a list of extensions written into core: the site systems, the LLM providers, the agent
+lanes. The rule landed with 100 entries in 65 files, each with the issue that removes it.
+
+Stated limits: a single comparison (`kind === "quill"`), a set with only one short name, a bracketed
+key that is not a string (`[key]`, a template with a substitution), comparisons in separate statements (an if/else-if
+chain, two `if`s on the same value), a ternary (`p === "a" ? 1 : p === "b" ? 2 : 0`), a call argument
+(`list.includes("quill")`), a set built from spreads (`[...base, "quill"]` reads only its own
+members), and a short name joined to other text are not read. Two short names in one set are read
+also when both are everyday words. Three more set forms are not read, because no place in core holds
+two short names in them today (a reading for them waits for a real place): a table built from
+conditional spreads (`[...(x ? ["quill"] : []), "brisk"]`, `{ ...(x ? { quill: 1 } : {}), brisk: 2 }`);
+an entry-tuple table (`new Map([["quill", a], ["brisk", b]])`, `Object.fromEntries([...])`); and a
+tuple type, the keys of an object type literal or interface, and enum members.
+
+Stage 2 (rule `vendor-short-name-decision-in-core`) reads a SINGLE short name used as a decision key,
+where the short name is one of the derived vendor set of `vendor-short-name-in-core-name`
+(cinatra#5357: a pinned extension whose own code names an `http:`/`https:` host carrying its short
+name). It reads two positions: an equality comparison (`===`, `==`, `!==`, `!=`) of such a string
+with an identity value, and a `case` label of such a string in a `switch` over an identity value. An
+identity value is an identifier or a plain property chain whose last name ends with `provider`,
+`connectorId`, `connectorKey`, `slug`, `vendor` or `packageName` (case ignored). It landed with the
+comparisons core held on LLM providers, connector keys and plugin slugs, each recorded with its
+removing issue.
+
+Stated limits of stage 2: a short name outside the vendor set is not read (self-hosted systems such as
+WordPress and Drupal, Gmail behind `googleapis`), so `connectedApps.includes("gmail")` is not read; a
+comparison with any other operand (`selected`, `bound`, `stored`, `modal`, `providerRaw`, a call
+result, `event.source`) is not read, nor a call argument (`.includes`, `.has`, `.startsWith`), an
+optional chain or a ternary test; the same name used as an install source type (`source.type ===
+"github"`) or a host port name is outside the read positions on purpose. A one-name constant
+(`const AGENT_ID = "campaign-email-outreach"`) is not a decision position. The branches these limits
+leave unread, and the names outside the vendor set, belong to cinatra#5481 (a value that carries an
+extension's identity is declared as such).
+
+Next stage: the declared property of cinatra#5481 that marks a value as an extension identity, so the
+read positions follow the declaration instead of operand names.
+
+Stage 3 (cinatra#5481, stage 1, rule `vendor-short-name-decision-in-core-screen`) reads the literal
+instead of the operand: in a product file whose name ends in `.tsx`, an equality comparison (`===`,
+`==`, `!==`, `!=`) of a vendor short name (the same derived set) with ANY other value (a local such as
+`selected`, `modal` or `v`, a property, a call result, an optional chain), and a `case` label of such
+a string in a `switch` over any expression. No author has to declare or name the value for the place
+to be read. A place that stage 2 reports is left to stage 2, so a comparison is reported once. It
+landed with the comparisons core's screens held on LLM providers and one connector, each recorded
+with its removing issue.
+
+Stated limits of stage 3: `.ts` files are not read, because there core compares the short name
+`github` with the source kind of an installed package (`source.type`, `provenance.type`,
+`sourceKind`: where a package came from, core's own value), and the literal alone cannot tell that
+from a branch on the GitHub extension; `.includes(...)` and other call arguments, element access
+(`x["name"]`), object keys and names outside the vendor set are not read either.
+
+Next stage: the same reading in `.ts` files (core's branches on `stored`, `bound`, `providerRaw`, a
+call result and `event.source`), once a property of the position separates the install source kind
+from an extension identity without a word list.
 
 ### `unbounded-port-member` (cinatra#4872)
 
@@ -208,6 +495,56 @@ the TypeScript library are skipped. The rule cannot tell a tunnel from a key-val
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
 
+### `port-shape` (cinatra#4932, stage 1)
+
+The context that `register(ctx)` hands to an extension, and each host port on it, is a CLOSED
+SHAPE that the border check can read. The rule reads the type checker's resolved types only, never
+how a type is written, and shares the program and the anchor of `unbounded-port-member`.
+
+What stage 1 reads: the context (the first parameter of each call signature of
+`ExtensionServerEntry.register`) and each property of the context whose resolved type holds an
+object (a port). A property of plain data (a string, a number, a boolean, a union of literals, or
+an array or tuple whose every element is plain data, such as `readonly string[]`) is no port and is
+not read. After `null` and `undefined` are removed, the context and each port must be:
+
+- a single object type, not a union;
+- without an index signature;
+- not callable and not constructable;
+- made of members that are declared in the SDK package: the directory of the nearest
+  `package.json` above the contract file, outside any `node_modules`. The TypeScript library is
+  outside.
+
+The forms:
+
+- Refused: an index signature, a union, a callable or constructable subtype, and an inherited member
+  whose base is declared outside the SDK package.
+- Refused as an untyped port: a context property that is or holds `any`, `unknown` or the bare
+  `object` type after `null` and `undefined` are removed (`jobs: any`, `jobs?: unknown`,
+  `jobs: JobsPort & any`, `jobs: object`, `jobs: unknown[]`), also when the context is a type
+  parameter read through its default. A type parameter without a constraint is untyped. `never` and
+  an empty object type stay as they are.
+- Refused as a list that holds an object: an array or tuple with an element that holds an object,
+  also an array of a closed port type. A port is a named property of the context, never a list item,
+  and an array has a number index signature and members from the TypeScript library.
+- The same as the type written in place: a named function alias, a namespace name and an inline
+  import type. They resolve to that type, so they are judged as that type.
+- Accepted: an alias that only adds `null` or `undefined`, and an inherited member whose base is
+  declared in the SDK package.
+
+A finding is keyed by the grant name of the port (for example `jobs`), or `(context)` for the
+context itself. One finding names every form of its port. On main the rule has no finding, and the
+ledger holds no entry of it.
+
+Stated limits. A member without a declaration (made by a mapped type such as `Record<"a", …>`) is
+not judged by place. A private or protected member is not part of the surface. A context or port
+whose type is a type parameter is read through its default or constraint. Hiding an open shape on
+purpose behind a form the checker resolves differently is not blocked by this check.
+
+Next stage: the parameter and return types of each member, and a member that is itself an object.
+That reading has two findings today in the `objects` port (`registerType` and `resolveType` take or
+return `HostObjectTypeDescriptor`, which has an index signature), and it overlaps
+`unbounded-port-member` (cinatra#4872), so the two rules must first divide the cases.
+
 ### `single-package-declaration-reader` (cinatra#4873, stage 1)
 
 A host reader of declarations takes them from the registry or from the manifests it iterates. A
@@ -243,6 +580,691 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
+
+`pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
+exist for one extension family but carry no such word (`list-picker`, `cta`). This rule finds them
+from what the pinned extensions declare, not from the name.
+
+What the check reads: the entries of every step-screen kind table in core (the same tables as
+`pack-step-kind-in-core`), and the manifest of each package the two locks name, read from the
+materialized tree:
+
+- the users of a kind: each package whose `cinatra.fieldRenderers` holds a binding of that kind,
+  plus the packages that binding's `id` (`<package>:<local>`) and `declaredBy` name;
+- the references of a package: each pinned package that a string of its `cinatra` block (a key or
+  a value, at any depth) or a key of its dependency maps names, as the whole name or as the head of
+  `<name>:<x>` or `<name>/<x>`.
+
+The family of a kind is its users and every package that reaches a user through references. A
+kind is a finding when one package of that family reaches every other member: one extension and
+what it is built from. A kind that two unrelated extensions use is shared and passes; so does a
+shared extension's kind that two unrelated families build on (the context selector). A kind that
+the word rule already finds is reported there only. The key is the file and the kind: the crossing
+is the kind in core's table. The finding's message names the kind's users, but they are not part of
+the key, so a user that leaves the kind (unpinned, or no longer binding it) is a normal shrink with
+no new key. A kind with no single-family user left is stale; a user that joins the same family is
+the same entry, and a user from an unrelated family makes the kind shared, so its entry goes stale
+and is removed. The rule landed with seven
+entries, each naming the issue that removes it. A locked package without a readable manifest
+fails the gate closed.
+
+Stated limits: a kind that no pinned extension uses is not read by this rule (an older pack
+version installed at run time may still use it); the word rule still reads its name. A family is
+seen only through what the manifests name, so two packages of one family that never name each
+other count as unrelated.
+
+Next stage: kinds registered outside a kind table (the direct registrations of builder ids in
+the same module), and the renderer ids of the gate submit's special cases.
+
+### `pack-named-core-tool` (cinatra#5354, stage 1)
+
+Core does not register a tool for one extension family under that family's name. The tools of
+one family belong to that family: it declares them, and the product reaches them through the
+generic roads.
+
+What the check reads. The candidates are the rows of the authz inventory
+(`src/lib/authz/__generated__/inventory.json`) that are on the `mcp` road and whose file is not under
+`extensions/`. `scripts/build-authz-inventory.mjs` writes that file, and a test that runs the builder
+with `--check` keeps the file equal to the builder's reading at every merged head. The builder finds
+these rows by matching text, so a row is only a candidate. It counts only when the file, parsed with
+the TypeScript parser, holds a call of exactly this shape, with that name:
+
+- The call has no `?.` and no type arguments.
+- Its callee is a property access `.registerTool` with no `?.`.
+- The object of that access is an identifier, or a chain of property accesses with no `?.` that
+  ends in an identifier or `this`. The object's last name ends with `server` (`server`,
+  `this.server`, `app.mcpserver`).
+- The first argument is the tool name, written as a string literal or as a template without a
+  substitution.
+
+This shape is part of what the builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches
+as text. A comment, a string or a template is not a call, so registration-looking text there never
+counts. A tool name is a finding when it STARTS with two or more leading words of the name of one
+package that the two locks pin now, joined by `_` (`packNameTokens`;
+`@example-org/quill-ledger-agent` gives `quill_ledger` and `quill_ledger_agent`): the name is that
+run, or the run followed by `_`. A package that only an older ledger entry still names, and that no
+lock pins, is not used (the other rules keep such packages; this one does not). One finding per tool
+name and file; the detail is the tool name. Every row's file is checked before any name is matched:
+a row on a file that is not in the tree fails the check, because the inventory test keeps every row
+on a file of the tree. A missing inventory, or one with no core row, fails the check too.
+
+On the day the rule landed it had no finding on main, so its list holds no entry. The six tools
+the first measurement named (four email tools in `packages/agents/src/mcp/schemas.ts`, two blog tools
+in `src/lib/blog/mcp/registry.ts`) are keys of `*TOOL_META*` tables, a form this stage does not read.
+A finding of this rule is reported even when `pack-named-passthrough` reports an admission of the
+same name in the same file: the two rules read different places (a registration call here, an
+admission set there), and each records its own.
+
+Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-passthrough` reads the
+sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
+rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
+reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
+`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
+TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
+`as const`, `satisfies` and `!`, is an array literal or `new Set(...)` (type arguments allowed) of an
+array literal, in any layout and with trailing commas. Core's plain-array lists are read the same
+way: `RUN_START_TOOL_NAMES` in `packages/chat/src/run-start-tool-names.ts` and
+`src/lib/lifecycle/lifecycle-run-outbox.ts`, `LIFECYCLE_SLOT_TOOL_NAMES` in
+`packages/chat/src/assistant-parts.ts` and `RESERVED_HOST_TOOL_NAMES` in `src/lib/mcp-server.ts`;
+their names are core's own (`agent_run`, `agent_named_start`, `system_screen_lookup`), so they have no
+finding. Its names are the elements that are a string literal, a
+template without a substitution, or an identifier bound only to a `const` of one such string. Text
+in a string or a comment is never a declaration. Not read: spreads and other elements,
+`Object.freeze([...])` under such a name (core has none), and names added later with `.add` or
+`.push`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+not read. A name in such a set is
+a finding also when nobody registers it; its entry says so.
+
+Stated limits.
+
+- The builder's `mcp` road reads only `.ts` and `.tsx` files and skips test files and test folders,
+  so only those files have rows. Its `register_ctx` road (`ctx.mcp.registerTool({ name })` in
+  `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` files) is not read by this rule; core has no
+  such row today.
+- Any other form of registration is not read. Some of these forms still get an inventory row,
+  because the builder matches text: for example `this?.server.registerTool(...)`,
+  `getApp().server.registerTool(...)`, `list[i].server.registerTool(...)`,
+  `(app as App).server.registerTool(...)`, `app!.server.registerTool(...)`, and a name written with
+  an assertion (`server.registerTool("x" as const, ...)`). A tool name held in a variable is not read
+  either (for example the tools the host derives from published agents, read from the database).
+- A tool in a file that has no inventory row is not read: the inventory decides the registration
+  sites.
+- A name that holds a package's words only later (`invoice_quill_ledger_send`) and a name that starts
+  with a single word (`quill_send`, a connector's vendor word included) are not read. So a
+  generic-looking tool name used by one family is not read.
+- The package words come from the locks. A newly pinned package whose first two words equal the
+  start of a tool core already registers makes that tool a finding in the pull request that pins the
+  package.
+- Shape values (one of the two that core accepts today has no package run) and the three
+  `@cinatra-ai/campaigns:*` type ids are not read.
+- A set of tool names under another name, or in another form than `new Set([...])` (an array, a
+  record, a `switch`), is not read.
+
+Next stage.
+
+- The keys of `*TOOL_META*` tables: read by `pack-named-core-tool-table` (below).
+- The `register_ctx` road.
+- Type ids in a namespace that no extension declares, and shape values. They need a property that
+  does not fail when a generic name gets its first user. None is known yet. (Shape values that an
+  extension's flow names are read by `pack-flow-shape-in-core`, below.)
+
+### `pack-flow-shape-in-core` (cinatra#5354)
+
+A flow step can ask the passthrough route to shape its input or its result with a named shape
+(`_shape`, `result_shape`). A shape that exists for one extension family is that family's knowledge;
+core compares the name to run family code. This rule finds such a name in core from what the pinned
+flows name, not from a list.
+
+What the check reads.
+
+- The extensions' side: for each package the two locks name, its manifest
+  (`extensions/<scope without @>/<name>/package.json`) and, when the package has one, its flow file
+  `cinatra/oas.json` beside it (the file the product loads an agent's flow from). The flow file of any
+  pinned package that has one is read, whatever its kind; an agent must have one (below). The flow is
+  read with `JSON.parse`; its passthrough
+  steps are read by the check's own step reader (`collectPassthroughSteps` in
+  `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
+  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
+  (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
+  `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
+  the host's route (`checkPublishingCallRoutes` of `packages/agents/src/oas-compiler.ts`); another
+  origin, a relative path, a trailing slash, a query or another case is a call WayFlow makes itself.
+  Its `data` is an object or a string that parses to one, as the product reads it. The shape values are the string values of `data.input._shape` and `data.result_shape`.
+- The users of a value are the packages whose flows name it. The family test is the one of
+  `single-family-step-kind-in-core` (the users and every package that reaches one through its
+  manifest's references; one family when one member reaches every other). Only values of one family
+  are read.
+- Core's side: the files the other literal rules read (product code under `src/` and `packages/`,
+  the same walk and exclusions), parsed with the TypeScript parser. A whole string token (a string
+  literal, a template without a substitution, JSX text) whose value equals such a value is a finding.
+  No condition on where the literal stands: on main the two values match only the two shape
+  comparisons in `src/app/api/agents/passthrough/route.ts`, nothing else.
+
+The key is the file and the value (a repeat in one file carries its ordinal); the users are named in
+the message only, so a user that leaves is a shrink with no new key. The rule landed with two entries,
+`email_outreach_context_setup` (only the email outreach agent's flow names it) and
+`test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
+removed by cinatra#4513 with the email family's other passthrough arms.
+
+Fails closed, with the file and the node: a flow file that does not parse, a shape field that is
+present but is not a non-empty string or holds a template (`{{`), and a package of `cinatra.kind`
+`agent` without a flow file. A locked package without a readable manifest fails as well. A package of another kind without a flow file
+names no shape.
+
+Stated limits.
+
+- A shape built from pieces (a concatenation, a template with a substitution) is not read, in core
+  or in a flow.
+- A comparison in a file outside the scan (tests, fixtures, generated maps, declaration files,
+  `scripts/`) is not read.
+- A step whose `data` is text that is not a JSON object before WayFlow renders its templates can name
+  a shape only after rendering; it is skipped, not failed, so fine work is not refused.
+- A value that only prompt text names (a model step's `data.system`) or that only a shape field of
+  another name carries is not read; a value that no pinned flow names is not read.
+- A value that is a common word would match unrelated literals: the rule then needs a position
+  condition (a literal compared with or assigned to a `_shape`, `result_shape` or `shape` property).
+  No such value stands in a pinned flow today.
+
+Next stage.
+
+- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`: read by
+  `pack-named-core-tool-table` (below).
+- A shape value that core writes as an unquoted object key (`{ email_outreach_context_setup: f }`) or
+  as a member name (`shapers.email_outreach_context_setup`): these are identifiers, not string tokens,
+  and are not read yet.
+- The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
+  `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
+
+### `pack-named-core-tool-table` (cinatra#5354)
+
+Most core tools are registered from a table. The registry module loops over a handler map, looks
+each handler name up in a `TOOL_META` object literal whose keys are the tool names and whose values
+hold each tool's description and input schema, and calls `server.registerTool` with the variable
+name (for example `src/lib/blog/mcp/registry.ts` and `packages/agents/src/mcp/registry.ts`, whose
+loop reads `AGENTS_TOOL_META` and `AGENT_BUILDER_TOOL_META` from `schemas.ts`).
+`pack-named-core-tool` reads only a call with the name written in it, so it does not see these. This
+rule reads the tables.
+
+What the check reads. Every core product file (the files the check reads under `src/` and
+`packages/`) that holds the text `registerTool` is parsed with the TypeScript parser. A registration
+is a `server.registerTool(...)` call of the shape `pack-named-core-tool` reads whose first argument
+is an identifier. Its function is the nearest function-like node around the call (or the file). In
+that same function, outside every function nested in it, each element access `T[x]` whose object is
+an identifier and whose index is an identifier with the name of the call's argument (through `as`,
+`satisfies` and `!`) is a table lookup; a callback inside the loop, even one with a parameter of that
+name, is not read. `T` is followed to its declaration in the file: a `const` of the file, or a named
+import, followed to the top-level `const` of that name in the module that TypeScript's own module
+resolution (`ts.resolveModuleName`, with the compiler options of the repository's `tsconfig.json`)
+resolves the specifier to: with or without an extension, `.ts` written out, an index file or a path
+alias. Through parentheses, `as`, `satisfies`, `<T>` and `!`, an identifier is
+followed again; an object literal whose members are all spreads of identifiers is a merge, and each
+spread is followed; any other non-empty object literal is a tool table. The empty object and every
+other value (a call, such as a handler map that a function builds) is no table. An object that no
+registration loop looks up is not read, whatever it holds. The keys of a tool table are its top-level
+property names, in any quote style: an identifier, a string literal with single or double quotes, or a
+template without a substitution; nested keys are not tool names. The name rule is that of
+`pack-named-core-tool` (the key starts with two or more leading words of a package the locks pin now),
+applied to the keys directly; the authz inventory is not read. A key that the table's own file also
+registers by an explicit `server.registerTool("<key>", ...)` call is reported by
+`pack-named-core-tool` only. One finding per key and file, at the key's line; the detail is the key.
+
+Fails closed: a member of a tool table that is not a property with a literal key and an object
+literal value (a spread, a computed key, a shorthand property, a method or an accessor, a numeric key,
+a value held in a variable) stops the check with the file, the line and the member. A table lookup
+whose identifier is not a `const` the check can follow (a parameter, a `let` or `var`, a destructured
+name, a default or namespace import, an import that TypeScript does not resolve to a file of the
+repository, such as a package or a missing module, a name with no declaration) also stops the check,
+with the file, the line and the specifier.
+
+The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
+(`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
+`email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
+them, as it removes their passthrough admissions) and the two blog tools of
+`src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
+removes them with the rest of `src/lib/blog`). When the rule landed, 12 registration loops of core
+looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
+(The other seven files with a `TOOL_META` object register each tool by an explicit call with the name
+written in it, which `pack-named-core-tool` reads.)
+
+Stated limits.
+
+- A key written with a computed spelling (`["quill_ledger_send"]`) stops the check as a computed
+  key; it is not read as a name.
+- A loop that iterates a table itself (`Object.entries(TOOL_META)`) without a lookup `T[name]` is not
+  read; none stands on main.
+- A registration whose name is not an identifier, or a lookup whose index is not one, is not read.
+  One stands on main: `packages/dashboards/src/mcp-cubes/registry.ts` registers `def.name` from the
+  drizzle-cube definitions and looks the description up as `CUBE_TOOL_META[def.name]`.
+- A block-level redeclaration of the name inside the same function is not told apart from the
+  registration's own name.
+- A receiver whose name does not end in `server` (`mcp.registerTool(name, ...)`) is not read, as in
+  `pack-named-core-tool`.
+- A tool registered through a helper call (a function that takes the name and calls
+  `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
+- A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
+  an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
+  extensions register. One stands on main: the comparison with `"blog_post_update"` in
+  `src/lib/dashboards/portlet-actions.ts`.
+- The limits of `pack-named-core-tool` on the name rule hold here too.
+
+Next stage.
+
+- The `register_ctx` registrations, and table-backed registrations outside the roads named above.
+
+### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
+
+Core never names an installed extension. This rule finds file, folder and route names in core
+that are named after an extension which talks to one outside vendor.
+
+The pinned extensions are the ones the check's existing lock reading yields; this rule reads no lock itself.
+
+What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
+segments are the folders under `src/app`), except the test and tooling file names of the gate's
+shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+`vite.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
+`dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
+`__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
+`src/lib/object-history/__generated__`) and the design fixture folder (`src/app/design-fixtures`),
+as every reading of this gate leaves them out; and it fails on each name that carries, as whole word
+parts, the short name of a pinned extension whose own code names, in a plain `http:` or `https:`
+string literal (a string or a template without a substitution), an outside host carrying that
+short name. An endpoint is read only from a string literal that contains no whitespace and that the platform's URL parser (WHATWG `URL`) parses as an `http:` or `https:` URL; the host is the parser's `hostname`, whatever spelling the literal uses. An endpoint written as a template with a substitution, and endpoint
+literals with any other scheme (`wss:`, `ws:` and others), are not read in this stage.
+
+In detail:
+
+- The vendor short names. A short name is a pinned package's name without its scope and its kind
+  suffix (`-agent`, `-assistant`, `-connector`, `-artifact(s)`, `-skill`, `-workflow`). A package
+  counts as a vendor when its own code names an outside host whose registrable name carries its
+  short name. The rule reads the code files of each pinned package in the materialized
+  `extensions/` tree, at `extensions/<scope without @>/<name>`. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
+  `fixtures`, `mocks` and `e2e`. It parses every string literal and template without a
+  substitution, but no comment; a template with any substitution is not read. A literal is read as an
+  endpoint as stated above, and nothing of its own text is read after the parse: the host is the
+  parser's `hostname`. The registrable name is the host's last two
+  labels, and its first label must carry the short name as whole word parts (`api.nango.dev`
+  carries `nango`). A host without a registrable name is dropped: an IPv4 or IPv6 address, a
+  single-label host (`localhost` among them), and a host under the names that RFC 2606 and RFC 6761
+  reserve: `example.com`, `example.net`, `example.org`, and the top-level names `example`, `test`,
+  `invalid`, `localhost` and `local`. A host with non-ASCII letters is read in the parser's
+  punycode form (`xn--...`). Core lists no vendor. On main today the reading derives eight short names.
+- The names core defines: every file and folder under `src/` and `packages/<name>/src`, whatever
+  the file extension. A file's name is read without its last extension; a name that starts with a
+  dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
+  `SKIP_DIRS` folders (`__tests__`, `tests`, `__fixtures__`, `__mocks__`, `__stubs__`,
+  `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
+  folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
+  test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+  `vite.config.*`).
+- The matching. One splitter serves all three kinds of names and the short name itself. It splits on
+  `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
+  between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one
+  written with `-`. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
+  `<path>::<kind> <name> carries <short name>`.
+
+A missing anchor fails the check; it never reads nothing in silence:
+
+- `src/`, `src/app` or `packages/` missing, or not a directory;
+- a symlink anywhere the walk goes, roots included (`src/`, `packages/`, `packages/<name>`,
+  `packages/<name>/src`, and any file or folder below them). The walk checks each entry with
+  lstat first and never follows a symlink, so a symlink whose target is missing fails too;
+- a pinned package without a real directory at `extensions/<scope without @>/<name>`.
+
+The rule had 37 findings when it was seeded: 32 files and 5 routes. Each one stands in the ledger
+with the issue that removes it.
+
+Stated limits:
+
+- The rule finds only vendors whose extension code holds a fixed outside URL. A self-hosted system
+  that the admin gives a URL for (WordPress, Drupal, Plane, Twenty) has no such host, so names after
+  it are not read. A Google service whose host label is `googleapis` is not read either.
+- Only `http:` and `https:` endpoint literals are read. An extension that names its vendor's host
+  only with another scheme (for example a `wss:` or `ws:` endpoint) is not derived as a vendor, so
+  names after it are not read.
+- A string with whitespace is not read, so an endpoint embedded in a sentence is not read.
+- A string without whitespace that is a URL but is not used as an endpoint is read: a
+  documentation or console link, a schema or namespace id, an OAuth scope, an example URL. On the
+  pinned extensions today these are links to the vendor's own site (`github.com/settings/developers`,
+  `login.tailscale.com/admin/...`), which name the vendor's host as the rule intends; Google scope
+  and console URLs, an XML namespace (`www.omg.org`), a docs link to another site and placeholders,
+  none of which carries the extension's own short name. A link to a third party's site derives a
+  vendor only when that site's name carries the extension's own short name (an extension named
+  after a standard whose site it links, for example).
+- An endpoint written as a template with a substitution is not read. One pinned connector writes a
+  host that way today (`tailscale-connector/src/tailscale-hostname.mjs:612`,
+  `https://${host}.${net}.ts.net`); its vendor is derived anyway from a plain literal in the same
+  package (`"https://api.tailscale.com/api/v2"`, `src/tailscale-api.mjs:27`).
+- The registrable name is read as the last two labels, without the public suffix list, so a host
+  under a two-part suffix such as `co.uk` reads the suffix.
+- In an extension, only code files are read (not JSON or other data), and a symlink inside the
+  package is not followed.
+- A pinned package whose name has no kind suffix has no short name and is not read.
+- Package folder names, package names and files of a package outside its `src/` are not read.
+- A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
+- The name splitter does not treat `+` as a word border, so `zorblax+sync` does not carry
+  `zorblax`.
+
+Next stage:
+
+- endpoint templates with a substitution in the vendor derivation;
+- endpoint literals with schemes other than `http:` and `https:` (`wss:`, `ws:` and others) in the
+  vendor derivation;
+- a field in the extension manifest that names the outside system, so the self-hosted systems
+  become readable too;
+- table names and background job names: read by the two rules of stage 2 below;
+- exported names (SDK exports included): read by the rule of stage 3 below;
+- the same derived vendor set can serve the single-short-name reading of cinatra#5356;
+- an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
+  only `extensions/<scope without @>/<name>` is read.
+
+### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1) and `core-page-imports-vendor-named-package-export` (stage 2)
+
+A core page reaches a vendor also when it imports a core module that is named after one. This rule
+finds a route entry file of the app router that imports such a module. It derives no vendor and
+lists no name: it follows the findings of `vendor-short-name-in-core-name` in the same scan, recorded
+or not, and that rule alone decides whether a module is named after a vendor.
+
+What the check reads:
+
+- The subject files: the served route entry files under `src/app`, as the repository's shared route
+  reader `scripts/audit/lib/app-entry-file.mjs` (cinatra#5363) defines them; this rule has no list
+  of its own. A file is one when `appEntryReading` reads it (today: `page`, `route`, `layout`,
+  `template`, `loading`, `error`, `global-error`, `not-found` and `default`, with the framework's
+  served extensions `.ts`, `.tsx`, `.js` and `.jsx`, outside a test double folder). A folder is
+  walked unless `appDirWalk` skips it, given whether this gate's own walk prunes it: so a page under
+  a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
+  test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
+  files next to the entry files (client components, server actions) are read by stage 3 below. The
+  shared reader decides by path only, so its decisions come first, and a symlink fails the check
+  only when it is itself a route entry file or points at a folder the walk would enter; any other
+  symlink is left alone.
+- The import forms: module syntax only, read with the TypeScript parser over the file's syntax
+  (not its comments), each a keyword form that no name in the file can shadow: an import
+  declaration `import … from "…"` (with or without import attributes) and a side-effect
+  `import "…"`; an export declaration `export … from "…"` and `export * as … from "…"`; an
+  import-equals declaration `import x = require("…")` (exported or not); a dynamic `import(…)`
+  whose first argument is a string or a template without a substitution; and an `import("…")` type
+  node in TypeScript syntax. Type-only imports are read too: a type import still names the module.
+  A `.js`,
+  `.mjs` or `.cjs` file is parsed as JSX, as Next.js reads it. A file the parser cannot read fails
+  the check with a message that names the file.
+- The resolution: a relative specifier is joined to the page's folder; a specifier that a path alias
+  of the root `tsconfig.json` matches (`@/*` -> `./src/*` and the others) goes through the alias's
+  first target, as the check's other import reading (`single-package-declaration-reader`) resolves
+  it. The path is completed to a file by the application's own module reading
+  (`Modules.tryFile` in `scripts/audit/connector-artifact-road-gate.mjs`, reused, not copied), in
+  this order, the first file that exists:
+  1. the path as written, when it ends in a code extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`,
+     `.jsx`, `.mjs`, `.cjs`);
+  2. the path with each of those extensions appended, in that order;
+  3. a JS extension replaced by its TypeScript counterpart: `.js` -> `.ts`, `.mjs` -> `.mts`,
+     `.cjs` -> `.cts`, `.jsx` -> `.tsx`; then `.js` -> `.tsx`;
+  4. the path as a folder with `index.<ext>`, each code extension in the order above.
+  A path none of these completes is compared as written. None of the specifiers of core's route
+  entry files ends in a JS extension today.
+- A workspace package whose root or subpath a `tsconfig.json` alias maps (for example
+  `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through that alias, as above.
+- Stage 2, rule `core-page-imports-vendor-named-package-export`: a bare specifier that no alias
+  matches, whose package name (`@scope/name`, before any subpath) is a package under `packages/` (by
+  its `package.json` name) and whose `package.json` has an `exports` field. The check reads only
+  the two export forms the workspace packages use today, under an EXACT subpath key of an `exports`
+  object (the package root is the key `.`, a subpath is `./<rest>`):
+  1. a string target: that file;
+  2. a one-level conditions object whose values are all strings: every value up to and including
+     the first `default` (a key after `default` is never reached). The condition names are not
+     interpreted.
+  A target starting with `./` is a path inside the package, judged as written, whatever its kind
+  (code, declaration file, stylesheet). No resolver is asked which target a tool picks: the page
+  reaches a vendor-named module under at least one condition. Every other form is not judged (see
+  "Not judged (next stage)" below): an import through it is no finding.
+- The recorded list follows the check's ordinary rule: a recorded entry whose import no longer
+  yields a finding, for whatever reason (the import is gone, the target is no longer vendor-named,
+  or the package's entry changed to a form that is not judged), is stale and must be removed from
+  the list, exactly like every other rule of this check.
+- Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
+- A finding: the module file, or a folder on its path, is a name `vendor-short-name-in-core-name`
+  reports. Each specifier takes exactly one road: a relative or aliased one gives findings of
+  `core-page-imports-vendor-named-module`, a bare workspace one read through an `exports` map
+  findings of `core-page-imports-vendor-named-package-export`, so one
+  import is reported once. Stage 2 is a rule of its own because a rule on main only shrinks: a later
+  stage of the same property is seeded once with what it finds. A folder that the page itself stands
+  in is the page's own name and is left to that rule. Each import gives one finding, keyed
+  `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
+  module in the same page carries `(occurrence 2)`.
+
+The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Stage 2 had one
+when it was seeded: `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`,
+whose export entry is the single target `packages/sdk-ui/src/nango.ts`. Each finding stands in the
+ledger with the issue that removes it. Measured on main when this stage landed: the `exports` maps
+of the packages under `packages/` hold 372 exact keys, 371 with a string target and one with a
+conditions object (`types` and `default`); no other form. The 20 imports of the route entry files
+through an `exports` map all use an exact key with a string target.
+
+Stated limits:
+
+- One hop only: a page that imports an extension-neutral module which re-exports from, or imports, a
+  vendor-named one is not read.
+- A specifier built at run time (a dynamic `import()` with a variable or a template with a
+  substitution) is not read.
+- A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
+  folder's index file the way the walk compares names, so it is not read.
+- Stage 2 reads a target as written: a target that names no existing file is still compared by its
+  path, and a target is not completed with an extension.
+- A bare specifier of a workspace package without an `exports` field, and no alias, is not read.
+- A package under `extensions/` is not a workspace package of `packages/`, so an import of it is not
+  read here.
+- A bare specifier of a package outside `packages/` (an npm dependency) is not read.
+- A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
+  calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
+  an identifier that a local binding can shadow, not module syntax, and this check does no scope
+  resolution.
+- `import()` type nodes in TypeScript syntax are read; a type named only inside a JSDoc comment of a
+  JavaScript file (`@type`, `@param`, `@typedef` and the other tags) is not read. TypeScript's
+  public API reaches the type expressions of some tags (`getJSDocCommentsAndTags`: `@type`,
+  `@param`, `@returns`, `@satisfies`) but not of `@typedef`, `@callback`, `@template` or `@import`,
+  and comment text is never matched by a pattern. No JavaScript route entry file exists under
+  `src/app` today (0 of the 253 route entry files is a `.js` or `.jsx` file).
+- A page that imports a module whose name carries no vendor name is never a finding.
+
+Next stage:
+
+- re-export and import chains past the first hop;
+- an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
+- types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
+  every tag's type expression;
+- Not judged (next stage), the export forms stage 2 does not judge: an `exports` value that is not
+  an object of subpath keys (the root sugar: a string, an array, a conditions object), a pattern key
+  (`*`), a folder key, a subpath that matches no exact key, an array target, a nested conditions
+  object, a `null` target or branch, a value that is not a string, and a target that does not start
+  with `./`. No workspace package uses one of them today; when one does, the rule is extended with
+  that form;
+- the tool-table rule (`pack-named-core-tool-table`) asks `ts.resolveModuleName` for one file without
+  the import's resolution mode; the three reviews of pull request 5595 showed that asking a resolver
+  for one file can give the wrong file, so that rule's resolution is to be checked the same way.
+
+### `core-app-file-imports-vendor-named-module` (cinatra#5361, stage 3)
+
+A route ships more than its entry file: the helpers, client components and server actions beside it.
+This rule reads those files as the two page rules above read a route entry file. The review of pull
+request 5583 named two of them: `src/app/configuration/llm/apis-page.tsx` and
+`src/app/setup/model/actions.ts`.
+
+What the check reads:
+
+- The subject files: every product code file under `src/app` that this gate's product walk takes
+  (`walkProductFiles`: the names `isProductFile` accepts, without the folders of `SKIP_DIRS`,
+  `GENERATED_PATHS` and `FIXTURE_PATHS`), less every file `appEntryReading` reads. A route entry file
+  stays with the two page rules and is never reported under this rule; a file of this rule is never
+  reported under the page rules. A file under `__tests__` or a test double folder is not read.
+- The import forms, the resolution and the finding: those of the two page rules, by the same
+  function (`pageVendorImportFindings`): a relative or tsconfig-aliased specifier, and a bare
+  specifier of a workspace package through its `exports` entry in the two forms stage 2 reads. Both
+  roads give findings of this one rule. Each finding is keyed
+  `<file>::imports <module file> (<the vendor-name rule's detail>)`.
+
+The rule had 15 findings in 8 files when it was seeded: 7 in three helpers beside a page, 6 in three
+server action files and 2 in two other components. Two of them are vendor-named files that import a
+vendor-named sibling; they are recorded like the others. Each finding stands in the ledger with the
+issue that removes the imported module.
+
+Not judged (next stage):
+
+- files outside `src/app`;
+- transitive imports: what an imported module imports in turn;
+- a plain `require()` call.
+
+Stated limits (two of the page rules' limits, which hold here the same way):
+
+- one hop only: a file that imports a neutral module which re-exports a vendor-named one is not read;
+- a folder the file itself stands in is the file's own name and is left to
+  `vendor-short-name-in-core-name`.
+
+### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
+
+Core declares no table and no background job after an extension that talks to one outside vendor.
+Both rules use the vendor short names of `vendor-short-name-in-core-name` (derived from the pinned
+extensions, never listed in core) and its word-part comparison: one splitter for the declared name
+and the short name, so `anthropic_skill_sync`, `AnthropicSkillSync` and `anthropic-skill-sync` all
+carry `anthropic`. Each finding is keyed `<path>::<kind> <name> carries <short name>`; a second
+declaration of the same name in one file gets ` (occurrence 2)`.
+
+#### `vendor-short-name-in-core-table`
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`: no test, spec, story or test runner file, no
+`SKIP_DIRS` folder, no generated map folder, no design fixture folder) and parsed by their parser
+(`parseLiteralRuleFile`: no declaration file, no fixture or test helper module such as
+`fixtures.ts`, `conformance-fixtures.ts` or `testing.ts`; a file the parser cannot read fails).
+No scope is resolved. The reading collects, once per file, every value name the file declares
+anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
+variables, and the names of functions, classes, enums and namespaces; a property, method, enum
+member or label name is no binding). Erased syntax is decided by the parser's generic predicates,
+not by a list of kinds: a node with the `Ambient` flag (everything in a `declare` context, members
+of `declare namespace` and `declare global` included) and a type node (`ts.isTypeNode`; the
+expression of an `extends` clause is entered, its type arguments are not) are not entered;
+parameters count only for a function-like node (`ts.isFunctionLike`) that has a body, so no
+overload, abstract member or accessor, call, construct, method, index or accessor signature, and no
+function or constructor type declares a name; an import counts only without the parser's
+`isTypeOnly` flag. So `type F = (pgTable: unknown) => void` and `abstract set v(pgTable: unknown)`
+declare no `pgTable`. When in doubt a name is not counted: a missed value binding can only make a
+same-named local look like the import (a wrong finding that fails visibly), while a counted erased
+name would leave the file unread (a wrong pass). A table
+declaration is a call, at any depth, with a plain string first argument, whose callee is:
+
+- a name whose ONLY declaration in the file is the import of the binding `pgTable` from
+  `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any
+  local name (`pgTable("user", {...})`, and `t("user", {...})` after `import { pgTable as t }`);
+- `<s>.table`, where EVERY declaration of `<s>` in the file is a `const` whose initializer is a call
+  of a name whose only declaration is the import of `pgSchema` (`const schema =
+  pgSchema(schemaName)` inside the table factory of `src/lib/drizzle-store.ts`, then
+  `schema.table("metadata", {...})`), or where `<s>` is such a call itself
+  (`pgSchema("x").table("name", {...})`).
+
+On main the reading reads all 118 drizzle table declarations; two carry a vendor short name.
+
+Stated limits:
+
+- A file that declares the local name of `pgTable` or `pgSchema`, or a `.table` receiver, a second
+  time anywhere (a parameter, a local, a `var` in a namespace or static block) is not read for that
+  name at all; every drizzle table declaration on main is still read.
+- Redundant parentheses around the callee or the receiver (`(pgTable)("x", {})`,
+  `(schema).table("x", {})`) are not read.
+
+- A schema object that reaches a call through a parameter, an import from another module or an
+  object property is not followed; on main every `.table` receiver is a `const` of the same file.
+- A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
+- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
+  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
+  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
+  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
+  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
+  (`src/lib/skill-lifecycle-schema.ts`).
+- A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
+  none.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
+
+#### `vendor-short-name-in-core-job`
+
+What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
+background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
+(`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
+job ids the boot seed uses. Parsed by the parser of the gate's literal rules (`parseLiteralRuleFile`),
+it reads exactly two things in that module and nothing else:
+
+- the plain string values of the properties of the object literal that initializes the module-level
+  `const` named `BACKGROUND_JOB_NAMES` (kind `job`);
+- the plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and
+  that the module exports as a value, by an inline `export` or by an `export { ... }` list of the
+  module itself; in `export { X as Y }` the constant X counts, whatever name it is exported under; a
+  type-only list `export type { X }` and a type-only specifier `export { type X }` export no value
+  and do not count, and neither does a `declare const` (kind `job id`, for example
+  `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
+
+Wrappers such as `as const` are read through. A symlink at the module path, and a module without a
+module-level `const` named `BACKGROUND_JOB_NAMES`, fail the check. On main the reading reads 34 job
+names and 16 job ids; four carry a vendor short name.
+
+Stated limits:
+
+- A job name or job id passed through a variable or built at run time (`` `agent-builder-${id}` ``,
+  the per-call job ids of the enqueue sites) is not read.
+- A job name declared in another module is not read; the type of `enqueueBackgroundJob` keeps core's
+  job names in this one module, and the jobs an extension registers belong to the extension.
+- A tree without the module has no job names to read (a fixture tree of another rule). On main the
+  module is also required by `scripts/audit/perpetual-system-loops-gate.mjs`, and this rule's
+  real-tree test requires its findings, so a move of the module does not pass in silence.
+- Any other declaration of the module is not read: another exported string or object, a `let`, a
+  loop job id `const` that is not exported, a number, and a key of the map (the key is an export
+  member name, the next stage).
+
+Next stage: none for jobs; the exported names are read by stage 3 below.
+
+### `vendor-short-name-in-core-export` (cinatra#5357, stage 3)
+
+Core exports no name after an extension that talks to one outside vendor. Same vendor short names
+and same word-part comparison as the rules above.
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`) and parsed by their parser (`parseLiteralRuleFile`:
+no declaration file, no fixture or test helper module), the same as the table reading. These
+exported names are read at the top level of the module:
+
+- the name of each own exported declaration: `export function X`, `export const X`, `export let X`,
+  `export var X`, `export class X`, `export type X`, `export interface X`, `export enum X`, and
+  every name that a destructuring `export const { a, b } = ...` binds;
+- the exported name of each `export { X }` and `export { X as Y }` (the name `Y`, under which other
+  modules import it), with or without `from "..."`: a re-export names the thing again in a second
+  public place, so a barrel such as `packages/sdk-extensions/src/index.ts` has its own entries.
+
+A type export is an exported name: `export type X`, `export interface X`, `export type { X }` and
+`export { type X }` are read like value exports. (The job reading differs on purpose: it asks
+whether a constant is exported as a value, so a type-only export does not count there.)
+
+A name is read once per file (an overloaded function or a type and a value of the same name give
+one entry). Each finding is keyed `<path>::export <name> carries <short name>`, with no line
+number, so an edit that keeps the name keeps the key. A file whose text, lower-cased and without
+`_`, does not hold a vendor short name cannot export such a name and is not parsed.
+
+The recorded list holds one ordinary entry per exported name, written by `--write-baseline`. On
+main the rule had 390 findings in 84 files when it was seeded. A NEW vendor-named export fails,
+also in a file that already has entries, because its key is new; an export that is removed or
+renamed away from the vendor leaves a stale entry, which fails until `--write-baseline` shrinks
+the list.
+
+Stated limits:
+
+- A name built at run time is not read (`export const api = makeApi("...")` exports `api`; the
+  string is not read).
+- `export default`, `export { X as default }`, `export *` (which names nothing), `export * as ns`,
+  `export =`, `export import X = ...` and exported namespaces are not read.
+- A declaration nested in an exported namespace or a class member is not read; only the module's
+  own exported names are.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
@@ -252,6 +1274,16 @@ ledger entries are gone and the rule ids stand in `RETIRED_RULES` of the gate, s
 still ratchets them does not fail; a head ledger cannot name them. The vendor and domain modules
 those words found in core (for example `src/lib/blog`) are tracked by their clean-up issues
 (cinatra#4513 to cinatra#4530), not by a check.
+
+### The tool-name check (cinatra#4531, cinatra#5355)
+
+`src/lib/__tests__/extension-border-tool-names.test.ts` fails when core names a tool that an
+extension registers, read from the host's own registration, as a string token, an unquoted
+property name or a prefix of such names; its shrink-only list is
+`extension-border-tool-names.recorded.json`. The `json-key` reading adds the object keys of the JSON
+files the JSON rules above read (`src/`, `packages/`, the root's direct children, `config/`), at any
+depth, as `JSON.parse` gives them; a file that does not parse fails the check with its name. A
+string value in a JSON file is not read.
 
 ## What the gate does not see
 
@@ -267,8 +1299,9 @@ that is not one, never hide one. The line-count ratchet on a pack-shaped core mo
 is a size ratchet, not a content one: a module may be edited inside its recorded size,
 and the text rules still run over every file inside it. A tree missing either committed
 lock is refused rather than scanned, because an empty pack universe would turn the type
-id and passthrough rules off without saying so — and each lock must name at least one
-package, so one lock cannot cover for an empty other. A missing ledger is refused for
+id and passthrough rules off without saying so. An empty development lock is accepted when
+the required lock names a package (the product's loader accepts it too); an empty required
+lock, a missing lock, or two locks that together name no package fail. A missing ledger is refused for
 the same reason: an absent ledger is not an empty one. The ledger-growth check needs the
 default branch in the checkout; where a shallow clone cannot produce it, the check is
 skipped and the named-and-justified rules still stand.

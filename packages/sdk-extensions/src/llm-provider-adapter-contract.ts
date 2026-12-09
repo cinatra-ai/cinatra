@@ -392,25 +392,38 @@ export type LlmUsageData = {
 };
 
 /**
- * The transport a skill's instructions reached the model through. Each mode
- * differs in whether a per-skill INVOCATION signal is observable at our
- * boundary (S10 efficacy loop, cinatra#1368):
+ * The transport a skill's instructions reached the model through. Members are
+ * named by TRANSPORT, not by vendor, so any provider adapter (in core or in an
+ * extension) can report the transport it actually used. Each mode differs in
+ * whether a per-skill INVOCATION signal is observable at our boundary (S10
+ * efficacy loop, cinatra#1368):
  *
- * - `"openai_shell"`      — native `type:"shell"` tool; the model reads a named
- *   `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation signal.
- * - `"gemini_inline"`     — skill body inlined into the system prompt; no
+ * - `"hosted_shell"`         — a hosted shell tool; the model reads a named
+ *   mounted `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation
+ *   signal.
+ * - `"system_prompt_inline"` — skill body inlined into the system prompt; no
  *   per-skill signal → NON-attributable.
- * - `"anthropic_container"` — pre-synced Custom Skills applied automatically
- *   inside the code-execution container; no per-skill read at our boundary →
- *   NON-attributable.
- * - `"personal_inline"`   — a personal-delta SKILL.md injected as
+ * - `"provider_container"`   — pre-synced skills applied automatically inside
+ *   the provider's code-execution container; no per-skill read at our
+ *   boundary → NON-attributable.
+ * - `"personal_inline"`      — a personal-delta SKILL.md injected as
  *   system-prompt content (all providers); no per-skill signal → NON-attributable.
+ *
+ * The three vendor-named members below are the legacy names of the first three
+ * transports (SDK ABI 2.7.0, cinatra#5111). The host still accepts them and
+ * reads them as their transport name; new adapters report the transport names.
  */
 export type SkillDeliveryMode =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container"
+  | "personal_inline"
+  /** @deprecated legacy name; use `"hosted_shell"`; removed with the next major version (cinatra#5128) */
   | "openai_shell"
+  /** @deprecated legacy name; use `"system_prompt_inline"`; removed with the next major version (cinatra#5128) */
   | "gemini_inline"
-  | "anthropic_container"
-  | "personal_inline";
+  /** @deprecated legacy name; use `"provider_container"`; removed with the next major version (cinatra#5128) */
+  | "anthropic_container";
 
 /**
  * One skill made available to the model on a single LLM call, carrying its

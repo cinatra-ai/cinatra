@@ -30,12 +30,6 @@ import { selectAgentDefinition } from "./agent-definition-order";
 /** The first-party vendor directory every reader walks. */
 export const FIRST_PARTY_VENDOR = "cinatra-ai";
 
-/** The two slugs whose old flat directory names differ from the slug. */
-export const LEGACY_AGENT_DIR_NAMES: Readonly<Record<string, string>> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
-
 /** The relative places a definition file can be, the read one first. A caller checks which of these exist in a directory. */
 export const DEFINITION_PLACES = ["cinatra/oas.json", "cinatra/agent.json", "agent.json"] as const;
 
@@ -70,10 +64,6 @@ export type AgentSourceCandidate = {
   present: readonly string[];
 };
 
-function slugOfFlatDir(name: string): string {
-  return Object.entries(LEGACY_AGENT_DIR_NAMES).find(([, dirName]) => dirName === name)?.[0] ?? name;
-}
-
 /**
  * The state of every candidate directory, in the order given; a directory with
  * no definition file is not a source and is left out. `vendors` is the vendor
@@ -104,7 +94,7 @@ export function classifyAgentSourceDirs(
   for (const c of candidates) {
     const files = found.get(c)!;
     if (files.length === 0) continue;
-    const slug = c.flat ? slugOfFlatDir(basename(c.dir)) : basename(c.dir);
+    const slug = basename(c.dir);
     if (!c.flat && files[0] === "cinatra/oas.json") {
       out.push({ state: "read", slug, dir: c.dir, definitionPath: join(c.dir, "cinatra", "oas.json") });
       continue;
@@ -126,7 +116,7 @@ function markShadowed(states: AgentSourceDir[], root: string, vendors: readonly 
   const bySlug = new Map<string, AgentSourceDir[]>();
   for (const s of states) bySlug.set(s.slug, [...(bySlug.get(s.slug) ?? []), s]);
   const pick = (group: AgentSourceDir[], walked: string[], slug: string): AgentSourceDir | undefined => {
-    const found = selectAgentDefinition({ root, vendors: walked, slug, legacySlug: LEGACY_AGENT_DIR_NAMES[slug] ?? slug }, has);
+    const found = selectAgentDefinition({ root, vendors: walked, slug }, has);
     if (!found) return undefined;
     return group.find((s) =>
       found.kind === "oas" ? s.dir === found.rootDir : s.state === "reported" && s.found.some((f) => join(s.dir, f) === found.found),

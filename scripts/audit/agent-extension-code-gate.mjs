@@ -16,7 +16,7 @@
  * Over the pinned extensions (both locks plus `cinatra.devExtensions`) it reads
  * each pack from its PINNED COMMIT (the lock's `resolvedSha`) in its git
  * checkout at `extensions/<scope>/<name>`, never from the working tree or the
- * index, and records, per key, the items of eleven classes that may only go
+ * index, and records, per key, the items of twelve classes that may only go
  * down (the head's items must be contained in the recorded ones, as a multiset;
  * class 9 records a line count per file and is read by `lineDiffWithList`,
  * class 11 a digest per file and is read by `digestDiffWithList`):
@@ -114,6 +114,55 @@
  * rules; an artifact display declared outside an artifact package; a setup
  * surface declared outside a connector.
  *
+ * THE STEP-SCREEN RULE (cinatra#5289, first stage, class 12,
+ * `stepRendererComponents`). An agent's step is never drawn by a screen
+ * component an extension ships: core draws it from the data the step emits
+ * (A2UI), and an artifact pack carries only views of artifacts. A
+ * `cinatra.fieldRenderers` binding is the thing a flow's step or gate names as
+ * its renderer; its id is always an agent step, `@<scope>/<agent>:<step>`
+ * (`BINDING_ID_RE` in scripts/extensions/agent-binding-kinds.mjs). The sanctioned
+ * artifact channel, `cinatra.artifact.ui` (views of an artifact), is a different
+ * block and is NOT read here.
+ * What the check READS: for EVERY pinned pack, whatever its kind, the manifest
+ * `package.json` at the pinned commit, its `cinatra.fieldRenderers` array (the one
+ * place bindings live: the generator collects it from every record,
+ * generate-extension-manifest.mjs, `validateFieldRendererDeclarations`), read by
+ * `fieldRendererEntries` as for the classes above (a shape the product does not
+ * read is a scanner error). An entry that carries a `component` (the product's
+ * own test, `component !== undefined`) is one item, keyed by the declaring pack:
+ * `<binding id> -> <component.entry> (asks: <true|false>)` (`(no entry)` when
+ * `component.entry` is not a string; `[<position>]` for an entry without a
+ * string id). `asks` is true when a flow node of any pinned pack's
+ * `cinatra/*.json` (the flow files read for classes 3 and 4) asks the user
+ * through the binding: an `InputMessageNode` (a HITL gate) that names the id in
+ * `metadata.cinatra.renderer` or a value of `metadata.cinatra.inputRenderers`,
+ * the two fields the compiler takes a gate's renderer from, or a `StartNode`
+ * that names it in a value of `metadata.cinatra.inputRenderers`, which the
+ * compiler puts on the run's input form as `x-renderer`
+ * (packages/agents/src/oas-compiler.ts, the InputMessageNode branch and
+ * `startRenderers`). False otherwise: no pinned flow asks the user through it
+ * (a step output view, or a binding no pinned flow names). Both kinds are
+ * recorded and may only shrink; a binding MOVED to another pack is a new item of
+ * that pack and fails. OVERLAP: an agent, skill or workflow pack's item is also
+ * an item of `rendererComponents`.
+ * Stated limits: a flow file outside `cinatra/*.json` at the pack root, or a flow
+ * assembled at run time, is not read for `asks`; an item whose `asks` or entry
+ * changes is a new item (the old one is stale).
+ * Third stage (cinatra#5335): `asks` is also true when `cinatra/oas.json` names the
+ * id by `x-renderer` on a start-node input that setup asks for: one that
+ * `metadata.cinatra.required` names and whose `json_schema` is not `x-hidden`,
+ * whatever `inputRenderers` or `hidden` say, as one supported road mounts it
+ * (see `schemaRendererIds`). Stated limit: an optional input is not read,
+ * though the grouped setup form shows optional inputs (execution.ts:4673-4681).
+ * This changes only `asks`; as a changed `asks` is a new item, a recorded
+ * `asks: false` binding that a flow starts to ask through this way fails.
+ * Next stage, not read here: a gate whose own renderer resolves each property
+ * through the registry (the grouped setup form); the first stage's metadata reading, which reads every
+ * `cinatra/*.json` (an old `cinatra/agent.json` beside `cinatra/oas.json` included)
+ * and every object in it; the same rule in the extensions' own manifest check
+ * (`extension-kind-gate.mjs`) and on the install road; bindings declared by
+ * extensions installed after the build.
+ *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
  */
@@ -123,15 +172,33 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+// The UI package list, the agent and role-pack decisions, the test-file
+// predicate and the error class are the shared conformance rules' one copy
+// (cinatra#5331): an extension's own repository runs the same through the
+// reusable workflow. That module imports node built-ins only (it loads the
+// TypeScript parser on demand, never here), so this gate still runs before
+// the install.
+import {
+  AGENT_DEFINITION_PATHS,
+  holdsPath as holds,
+  isAgentPack,
+  isRolePack,
+  isTestFile,
+  ROLE_KINDS,
+  ScannerError,
+  UI_PACKAGES,
+} from "../extensions/lib/conformance-rules.mjs";
+
+export { AGENT_DEFINITION_PATHS, isAgentPack, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
 export const GATE_FILE = "scripts/audit/agent-extension-code-gate.mjs";
 export const FLOOR_BASE_VAR = "AGENT_EXTENSION_CODE_BASE";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"];
+export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "stepRendererComponents", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"];
 /** Classes added after the list was seeded: a list without such a class holds none of its items, and a base list without it seeds it (`listGrowth`). */
-export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
+export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "stepRendererComponents", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
 /** The class whose items are `<file>: <lines>`: compared by number, not as a multiset (`lineDiffWithList`, `listGrowth`). */
 export const LINES_CLASS = "nonContentFileLines";
 /** The class whose items are `<file>: sha256:<hex>`, with optional `reasons` per entry: compared per file (`digestDiffWithList`, `listGrowth`). */
@@ -152,12 +219,7 @@ export const EXTENSION_TOOL = "extension_tool";
  * `cinatra/oas.json` fails this gate with the file to move, so it is never
  * skipped in silence; a pack of kind `agent` stays an agent whatever it holds.
  */
-export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export const OLD_DEFINITION_PATHS = Object.freeze(["cinatra/agent.json", "agent.json"]);
-const holds = (entries, p) => entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
-export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holds(entries, p));
-}
 /** The old definition files of a pack that holds no `cinatra/oas.json` (empty otherwise). */
 export function oldDefinitionFiles(entries) {
   return AGENT_DEFINITION_PATHS.some((p) => holds(entries, p)) ? [] : OLD_DEFINITION_PATHS.filter((p) => holds(entries, p));
@@ -181,14 +243,12 @@ export function oldDefinitionFiles(entries) {
  * `overrides` and `resolutions` declare no dependency of the package (they
  * only pin versions of what something else declares) and are not read; a
  * `file:`, `link:` or URL value names no package and is a stated limit.
+ * The list `UI_PACKAGES`, `ROLE_KINDS` and `isRolePack` (as `isAgentPack` and
+ * `AGENT_DEFINITION_PATHS` above) live in the shared conformance rules
+ * (scripts/extensions/lib/conformance-rules.mjs) and are re-exported here.
  */
-export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
-export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
 export const DEPENDENCY_FIELDS = Object.freeze(["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]);
 export const BUNDLE_FIELDS = Object.freeze(["bundledDependencies", "bundleDependencies"]);
-export function isRolePack(kind, entries) {
-  return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
-}
 
 /**
  * The UI dependencies a manifest declares, as sorted `<field>: <name>` items
@@ -273,6 +333,75 @@ export function isHitlFreePack(kind, entries) {
 }
 export function hitlDeclarationItems(packageJson, label = "package.json") {
   return fieldRendererEntries(packageJson, label).map(({ item }) => item).sort();
+}
+
+/**
+ * THE STEP-SCREEN RULE (cinatra#5289, class 12): the rule and its scope are in
+ * the header of this file. `stepRendererBindings` returns `{ id, entry }` per
+ * `cinatra.fieldRenderers` entry that carries a `component`, any pack kind;
+ * `gateRendererIds` returns the renderer ids the `InputMessageNode`s of one
+ * parsed flow name; `stepRendererItem` joins the two into one item.
+ */
+export function stepRendererBindings(packageJson, label = "package.json") {
+  return fieldRendererEntries(packageJson, label)
+    .filter(({ entry }) => entry.component !== undefined)
+    .map(({ item, entry }) => ({ id: item.slice("fieldRenderers: ".length), entry: typeof entry.component?.entry === "string" ? entry.component.entry : "(no entry)" }));
+}
+export function gateRendererIds(flow) {
+  const ids = new Set();
+  const seen = new WeakSet();
+  const walk = (v) => {
+    if (!v || typeof v !== "object" || seen.has(v)) return;
+    seen.add(v);
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (v.component_type === "InputMessageNode" || v.component_type === "StartNode") {
+      const cin = isPlainObject(v.metadata) && isPlainObject(v.metadata.cinatra) ? v.metadata.cinatra : {};
+      if (v.component_type === "InputMessageNode" && typeof cin.renderer === "string") ids.add(cin.renderer);
+      if (isPlainObject(cin.inputRenderers)) for (const r of Object.values(cin.inputRenderers)) if (typeof r === "string") ids.add(r);
+    }
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(flow);
+  return ids;
+}
+export const stepRendererItem = ({ id, entry }, gateIds) => `${id} -> ${entry} (asks: ${gateIds.has(id)})`;
+
+/**
+ * Third stage (cinatra#5335): the renderer ids a flow names by `x-renderer` inside a
+ * schema, read only where the product mounts a field by that key. One place is read:
+ * the inputs of the flow's start node (`$referenced_components[start_node.$component_ref]`,
+ * as packages/agents/src/oas-compiler.ts:2414 takes it). Two roads build the run's
+ * input form from it: the compiler (oas-compiler.ts:2504-2512, `required` at :2541)
+ * and, for a template stored with an empty input schema, the fallback that reads the
+ * mounted `cinatra/oas.json` (packages/agents/src/input-schema-resolver.ts:131 and
+ * :207-213). Both copy `json_schema`'s `x-` keys and both take `metadata.cinatra.required`.
+ * The fallback applies neither `metadata.cinatra.inputRenderers` nor
+ * `metadata.cinatra.hidden` (it returns the hidden list beside the properties, and
+ * setup does not read it). Setup asks for each required input whose property is not
+ * `x-hidden` (packages/agents/src/execution.ts:4435 and :4507-4509) and mounts it by
+ * its `x-renderer` through the field registry (execution.ts:4538-4541, resolved in
+ * packages/agents/src/agent-hitl-screen-card.tsx:786).
+ * So an input counts when `metadata.cinatra.required` names it and its `json_schema`
+ * is not `x-hidden`, whatever `inputRenderers` or `hidden` say. Not read: an optional
+ * input, and the properties of a gate's schema (a gate is drawn by its own renderer;
+ * the schema fallback draws the properties through the registry-bypassing floor,
+ * schema-field-renderer.tsx:1657).
+ */
+export function schemaRendererIds(flow) {
+  const ids = new Set();
+  if (!isPlainObject(flow) || !isPlainObject(flow.$referenced_components)) return ids;
+  const startId = isPlainObject(flow.start_node) ? flow.start_node.$component_ref : undefined;
+  const start = typeof startId === "string" ? flow.$referenced_components[startId] : undefined;
+  if (!isPlainObject(start) || !Array.isArray(start.inputs)) return ids;
+  const cin = isPlainObject(start.metadata) && isPlainObject(start.metadata.cinatra) ? start.metadata.cinatra : {};
+  const required = Array.isArray(cin.required) ? cin.required : [];
+  for (const input of start.inputs) {
+    if (!isPlainObject(input) || typeof input.title !== "string" || !isPlainObject(input.json_schema)) continue;
+    const xr = input.json_schema["x-renderer"];
+    if (typeof xr !== "string" || input.json_schema["x-hidden"] || !required.includes(input.title)) continue;
+    ids.add(xr);
+  }
+  return ids;
 }
 
 /**
@@ -378,7 +507,6 @@ const ALIAS_RE = /^(?:npm:((?:@[^/@\s]+\/)?[^/@\s]+)(?:@.*)?|workspace:((?:@[^/@
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-export class ScannerError extends Error {}
 const attempt = (fn, onError) => {
   try {
     return fn();
@@ -405,10 +533,6 @@ export function isSkippedDir(rel) {
   return rel.split("/").slice(0, -1).some((d) => d === ".git");
 }
 
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
-export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
-}
 
 /** The non-content files among `files` (`{ rel, link }`) outside `.git` that are not `*.test.*`/`*.spec.*` files, sorted. */
 export function nonContentFiles(files) {
@@ -744,6 +868,8 @@ export function scan(root) {
   const findings = Object.fromEntries(CLASSES.map((c) => [c, Object.create(null)]));
   const oldLayout = [];
   const packs = pinnedPacks(root);
+  const gateIds = new Set();
+  const stepBindings = [];
   for (const { name, sha } of packs) {
     const { dir, rel } = packCheckout(root, name, sha);
     const entries = packFiles(dir, sha, rel);
@@ -755,7 +881,11 @@ export function scan(root) {
     const tools = toolDeclarationKeys(pkg);
     if (tools.length) findings.toolDeclarations[name] = { count: tools.length, items: tools };
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
-      const { steps, unreadable } = flowSteps(readPinnedJson(dir, sha, e, `${rel}/${e.rel}`));
+      const flow = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
+      for (const id of gateRendererIds(flow)) gateIds.add(id);
+      // The product reads only `cinatra/oas.json`; an old file beside it is never read (agent-definition-order.ts).
+      if (e.rel === "cinatra/oas.json") for (const id of schemaRendererIds(flow)) gateIds.add(id);
+      const { steps, unreadable } = flowSteps(flow);
       if (steps.length) findings.extensionToolSteps[`${name} :: ${e.rel}`] = { count: steps.length, items: steps };
       if (unreadable.length) findings.unreadableSteps[`${name} :: ${e.rel}`] = { count: unreadable.length, items: unreadable };
     }
@@ -787,7 +917,11 @@ export function scan(root) {
     // Read for every pinned pack, so a shape the product does not read fails closed in any kind; recorded for a pack that is no agent or artifact.
     const hitl = hitlDeclarationItems(pkg, declaredBy);
     if (hitl.length && isHitlFreePack(kind, entries)) findings.hitlDeclarations[name] = { count: hitl.length, items: hitl };
+    const bound = stepRendererBindings(pkg, declaredBy);
+    if (bound.length) stepBindings.push([name, bound]);
   }
+  // After every flow is read: `asks` needs the gates of all pinned packs.
+  for (const [name, bound] of stepBindings) findings.stepRendererComponents[name] = { count: bound.length, items: bound.map((b) => stepRendererItem(b, gateIds)).sort() };
   return { findings, packCount: packs.length, oldLayout };
 }
 
@@ -812,6 +946,7 @@ const RULE_TEXT = {
   uiDependencies: "an agent, skill or workflow extension depends on no UI package",
   rendererComponents: "an agent, skill or workflow extension declares no field renderer component",
   hitlDeclarations: "a skill, workflow or connector extension declares no HITL field renderer",
+  stepRendererComponents: "an extension of any kind binds no agent step to a screen component: an agent step is drawn by core from the data the step emits; an artifact pack carries only views of artifacts",
   jsxFiles: "an agent, skill or workflow extension tracks no .tsx or .jsx file",
   nonContentFileLines: "a program file of an agent extension under cinatra/ or src/ does not grow: its line count is at most the recorded one; a file with no recorded count is new",
   primitiveCopies: "an agent, skill or workflow extension tracks no file under src/components/ui/",

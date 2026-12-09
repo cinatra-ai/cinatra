@@ -18,6 +18,11 @@ name: extension-conformance-gate (reusable)
 # ARTIFACT_ALLOWED_CINATRA_KEYS, the connector access-config format version)
 # rather than a hand-mirrored copy that can drift between releases.
 #
+# PUBLIC PACKAGE REGISTRY (cinatra#5331): the run also needs the public npm
+# registry for ONE pinned package, the TypeScript parser the UI imports role
+# rule reads code with (the version core's own install resolves). It is
+# installed next to the checker; without it the rule fails closed (exit 2).
+#
 # Usage from a companion extension repo's own workflow:
 #
 #   jobs:
@@ -98,6 +103,9 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+
+      - name: Install the TypeScript parser (the UI-imports role rule reads code with it)
+        run: npm install --prefix cinatra-conformance-gate/scripts/extensions --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@6.0.3
 
       - name: Run the conformance gate
         run: |

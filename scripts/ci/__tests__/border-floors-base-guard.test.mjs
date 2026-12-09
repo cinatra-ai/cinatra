@@ -31,7 +31,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CONFIG_JSON_DIR, PRODUCT_ROOTS, configJsonFiles, rootJsonFiles } from "../core-extension-border-gate.mjs";
+import * as borderGate from "../core-extension-border-gate.mjs";
 import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { globToRegExp } from "../../audit/ci-pinned-tests-exist.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const WORKFLOW = readFileSync(join(REPO_ROOT, ".github", "workflows", "gates.yml"), "utf8");
@@ -251,6 +253,146 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     const configFiles = configJsonFiles(REPO_ROOT);
     expect(configFiles.length).toBeGreaterThan(0);
     for (const file of configFiles) expect(file.startsWith(`${CONFIG_JSON_DIR}/`) && file.endsWith(".json")).toBe(true);
+  });
+
+  it("names the files the border gate reads outside the roots in the path filter (#5360, stage 1)", () => {
+    const { OUTSIDE_ROOTS_JSON_DIR, OUTSIDE_ROOTS_MIGRATIONS_DIR, outsideRootsFiles = () => [] } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    expect(filter).toContain(`- '*.{ts,tsx,mts,cts,mjs,cjs,js,jsx}'`);
+    expect(filter).toContain(`- '${OUTSIDE_ROOTS_MIGRATIONS_DIR}/**'`);
+    expect(filter).toContain(`- '${OUTSIDE_ROOTS_JSON_DIR}/**/*.json'`);
+    const files = outsideRootsFiles(REPO_ROOT);
+    expect(files.length).toBeGreaterThan(0);
+    for (const { file, json } of files) {
+      const inRoot = !file.includes("/") && /\.(ts|tsx|mts|cts|mjs|cjs|js|jsx)$/.test(file);
+      const inMigrations = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`);
+      const inDocker = json && file.startsWith(`${OUTSIDE_ROOTS_JSON_DIR}/`) && file.endsWith(".json");
+      expect(inRoot || inMigrations || inDocker, file).toBe(true);
+    }
+  });
+
+  // Every file the reading rules read outside src/ and packages/ (the check's own list,
+  // readFilesOutsideProductRoots) is matched by a pattern of the path filter, through the glob
+  // converter of scripts/audit/ci-pinned-tests-exist.mjs (the filter action uses picomatch with
+  // `dot: true`). One stated exception: the ledger fragments under migrations/manifest.d (cinatra#5360,
+  // stage 2), which the schema-migration gate lets change only together with a new module under
+  // migrations/core/, which the filter names.
+  it("matches every file the border gate reads outside the roots with a pattern of the path filter (#5360, stage 3)", () => {
+    const { readFilesOutsideProductRoots = () => [], MIGRATION_FRAGMENT_DIR = "migrations/manifest.d" } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const patterns = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => m[1]);
+    const matchers = patterns.map((p) => globToRegExp(p));
+    const files = readFilesOutsideProductRoots(REPO_ROOT);
+    for (const want of ["docker-compose.yml", "pnpm-workspace.yaml", "docker/verdaccio/config.yaml", "config/build-config.manifest.json", "package.json"]) {
+      expect(files, want).toContain(want);
+    }
+    const unmatched = files.filter((f) => !f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`) && !matchers.some((re) => re.test(f)));
+    expect(unmatched).toEqual([]);
+    // The root-only YAML pattern does not match YAML in a subfolder the gate does not read.
+    expect(matchers.some((re) => re.test("scripts/fixtures/made-up.yml"))).toBe(false);
+    // The reverse direction for YAML: every tracked file the two YAML filter lines match is a file the
+    // YAML rule reads, pnpm-lock.yaml excepted.
+    const yamlMatchers = ["*.{yml,yaml}", "docker/**/*.{yml,yaml}"].map((p) => {
+      expect(patterns, p).toContain(p);
+      return globToRegExp(p);
+    });
+    const tracked = spawnSync("git", ["ls-files"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const filtered = tracked.filter((f) => f !== "pnpm-lock.yaml" && yamlMatchers.some((re) => re.test(f)));
+    expect(filtered.length).toBeGreaterThan(0);
+    const { yamlFiles = () => [] } = borderGate;
+    expect(filtered.filter((f) => !yamlFiles(REPO_ROOT).includes(f))).toEqual([]);
+  });
+
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile, read by
+  // buildTextFiles, and the migration ledger fragments of stage 2 are matched by lines of the filter.
+  it("names the Dockerfiles, the Python under docker/, the Makefile and the ledger fragments in the path filter (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [], manifestJsonFiles = () => [], MIGRATION_FRAGMENT_DIR = "migrations/manifest.d" } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const patterns = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => m[1]);
+    const lines = ["Dockerfile", "Dockerfile.*", "docker/**/Dockerfile", "docker/**/Dockerfile.*", ".dockerignore", "docker/**/.dockerignore", "docker/**/*.py", "Makefile", `${MIGRATION_FRAGMENT_DIR}/**`];
+    for (const line of lines) expect(patterns, line).toContain(line);
+    const matchers = lines.map((p) => globToRegExp(p));
+    const files = [...buildTextFiles(REPO_ROOT), ...manifestJsonFiles(REPO_ROOT).filter((f) => f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`))];
+    for (const want of ["Dockerfile", "Makefile", "docker/wayflow/Dockerfile", "docker/wayflow/agent_loader.py"]) expect(files, want).toContain(want);
+    expect(files.some((f) => f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`))).toBe(true);
+    expect(files.filter((f) => !matchers.some((re) => re.test(f)))).toEqual([]);
+    // A made-up file of each new kind is matched; a Python file outside docker/ is not.
+    for (const f of ["Dockerfile.dev", "docker/x/Dockerfile", "docker/x/y/Dockerfile.ci", "docker/x/tests/t.py", "Makefile", `${MIGRATION_FRAGMENT_DIR}/core__9999_x.json`]) {
+      expect(matchers.some((re) => re.test(f)), f).toBe(true);
+    }
+    expect(patterns.map((p) => globToRegExp(p)).some((re) => re.test("scripts/made-up.py"))).toBe(false);
+  });
+
+  // cinatra#5360, stage 4 after its first review: the .dockerignore files are read and named in the
+  // filter, and the script's Dockerfile name rule and the filter lines agree on every name, `Dockerfile.`
+  // included.
+  it("names the .dockerignore files in the path filter, and reads exactly the Dockerfile names the filter matches (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [] } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const patterns = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => m[1]);
+    for (const line of [".dockerignore", "docker/**/.dockerignore"]) expect(patterns, line).toContain(line);
+    expect(buildTextFiles(REPO_ROOT)).toContain(".dockerignore");
+    const dockerLines = ["Dockerfile", "Dockerfile.*", "docker/**/Dockerfile", "docker/**/Dockerfile.*", ".dockerignore", "docker/**/.dockerignore"].map((p) => globToRegExp(p));
+    const root = mkdtempSync(join(tmpdir(), "border-dockerfile-names-"));
+    try {
+      const names = ["Dockerfile", "Dockerfile.", "Dockerfile.dev", "Dockerfile.ci.arm", ".dockerignore", "Dockerfiles", "my.Dockerfile", "dockerfile"];
+      execFileSync("mkdir", ["-p", join(root, "docker", "x")]);
+      for (const n of names) {
+        writeFileSync(join(root, n), "");
+        writeFileSync(join(root, "docker", "x", n), "");
+      }
+      const read = new Set(buildTextFiles(root));
+      for (const n of names) {
+        for (const f of [n, `docker/x/${n}`]) expect(read.has(f), f).toBe(dockerLines.some((re) => re.test(f)));
+      }
+      expect(read.has("Dockerfile.")).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // cinatra#5360, stage 4 after its second review: under docker/ no folder is skipped, node_modules
+  // included, so the script reads every file the filter lines `docker/**/...` match there.
+  it("reads build text files in every folder under docker/, node_modules included, as the filter matches them (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [] } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const matchers = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => globToRegExp(m[1]));
+    const root = mkdtempSync(join(tmpdir(), "border-build-text-folders-"));
+    try {
+      const files = ["docker/x/node_modules/y/Dockerfile", "docker/x/node_modules/y/run.py", "docker/x/tests/fixtures/.dockerignore"];
+      for (const f of files) {
+        execFileSync("mkdir", ["-p", join(root, f, "..")]);
+        writeFileSync(join(root, f), "");
+      }
+      const read = buildTextFiles(root);
+      for (const f of files) {
+        expect(read, f).toContain(f);
+        expect(matchers.some((re) => re.test(f)), f).toBe(true);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // cinatra#5360, stage 4, the reverse direction: every tracked file the new filter lines match is a
+  // file the check reads (the build text files, or a ledger fragment), so the lines name nothing the
+  // script does not read; and the check's own list of files outside the roots holds the build text files.
+  it("reads every tracked file the stage 4 and fragment filter lines match, and lists the build text files among the files it reads outside the roots (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [], manifestJsonFiles = () => [], readFilesOutsideProductRoots = () => [], MIGRATION_FRAGMENT_DIR = "migrations/manifest.d" } = borderGate;
+    const lines = ["Dockerfile", "Dockerfile.*", "docker/**/Dockerfile", "docker/**/Dockerfile.*", ".dockerignore", "docker/**/.dockerignore", "docker/**/*.py", "Makefile", `${MIGRATION_FRAGMENT_DIR}/**`];
+    const matchers = lines.map((p) => globToRegExp(p));
+    const tracked = spawnSync("git", ["ls-files"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const matched = tracked.filter((f) => matchers.some((re) => re.test(f)));
+    expect(matched.length).toBeGreaterThan(0);
+    const read = new Set([...buildTextFiles(REPO_ROOT), ...manifestJsonFiles(REPO_ROOT)]);
+    expect(matched.filter((f) => !read.has(f))).toEqual([]);
+    const outside = new Set(readFilesOutsideProductRoots(REPO_ROOT));
+    expect(buildTextFiles(REPO_ROOT).filter((f) => !outside.has(f))).toEqual([]);
   });
 
   it("adds no job to the workflow", () => {

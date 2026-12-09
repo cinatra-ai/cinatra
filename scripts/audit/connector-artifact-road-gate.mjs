@@ -128,7 +128,7 @@ function unwrap(expr) {
 }
 
 /** The module model: parsing, import resolution and value-import edges, cached per scan. */
-class Modules {
+export class Modules {
   constructor(repoRoot) {
     this.repoRoot = repoRoot;
     this.cache = new Map();

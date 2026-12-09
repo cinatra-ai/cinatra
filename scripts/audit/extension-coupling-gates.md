@@ -24,6 +24,334 @@ and guarded by the stateless `identity-coupling-gate.mjs`. So the strict
 statements in this document are precise under the lexeme reading and are
 EXPLICITLY bounded that way wherever an identity reading would over-claim.
 
+## The six properties of the border and the check that holds each
+
+The border between core and the extensions has six properties. Each one is
+stated here in one sentence, with the checks that hold it today, the recorded
+list each check keeps (named by file, so its size is read from the file) with
+the rule that guards the list, and what is not held yet. The epic is
+cinatra#5056. A comparison of a list with the base runs only when the run
+names a base; a run that names none compares nothing.
+
+Which jobs are required. Branch protection on main requires the jobs `gates`
+and `gates-pnpm` of the jobs named below. Every other job named below is
+listed as an expected check in `.github/merge-readiness.json`, which the merge
+road reads. It is not in the branch protection list. That includes the job
+"Extension conformance gate (materialized tree)" of
+`.github/workflows/extension-conformance-gate.yml` (cinatra#3968).
+
+Where the two checks of cinatra#3968 run (read on main at bde721622):
+
+- `scripts/audit/application-border-gate.mjs` (class 4, `setup`) runs in the
+  required job `gates-pnpm`, step "Border floors — base guard". On a pull
+  request the job runs only when a changed path matches the filter of the job
+  "Detect changed paths (gates-pnpm)" (`.github/workflows/gates.yml`; it names
+  `src/**`, `packages/**`, `scripts/audit/**` and the gate's other inputs);
+  otherwise it reports `skipped`, which branch protection and the merge road
+  (an expected check marked `skippable`) accept.
+- `scripts/extensions/conformance-gate.mjs` (rule
+  `imports.sharing-panels-in-extension`) scans the pinned extensions in the job
+  "Extension conformance gate (materialized tree)" of
+  `.github/workflows/extension-conformance-gate.yml`. That workflow triggers
+  on `push` and `pull_request` with a `paths` list and on `merge_group`. The
+  lists name the root `package.json` (its `cinatra.devExtensions` list is the
+  set of repositories that are cloned) and
+  `packages/cli/src/cinatra-dev-extensions.mjs` and
+  `packages/cli/src/dev-repo-sync.mjs`, which clone them. The step scans
+  the scan set: every package the required lock pins and every declared dev
+  extension, of any scope, where the product clones it (`destDirForExtension`,
+  an entry's own `path` included). `node scripts/ci/sync-dev-extensions.mjs
+  --destinations-file <file>` writes the folders to a file and prints their
+  count, and fails by name when one cannot be scanned (a package the required
+  lock pins with no dev mapping is not materialized by this job); the step
+  fails unless the file's folders, that count and the scan set's own count
+  (`--count-scan-set`) agree and it scanned each folder. The lists also name
+  `packages/cli/src/prod-extension-acquisition.mjs`, whose reader of the
+  required lock the scan set uses, and `scripts/ci/merge-group-path-select.mjs`,
+  which compares both paths of a rename. GitHub applies no
+  `paths` filter to `merge_group`, so the job "Extension conformance queue
+  path selection" (`scripts/ci/merge-group-path-select.mjs`) answers the path
+  question for a queue candidate against the `pull_request` list. The scan is
+  an expected check of the merge road, marked `skippable`: a red or missing
+  scan on a pull request whose paths match holds the merge, and a pull
+  request whose paths do not match does not wait for it. It is not in the
+  branch protection list. The rule's own tests
+  (`scripts/extensions/__tests__/conformance-role-rules.test.mjs`) run in the
+  job "Perpetual core invariants (loops, ratchets, unit tiers)", an expected
+  check of the merge road.
+
+1. **Core contains no identifier an installed extension declares.**
+   - `scripts/ci/core-extension-border-gate.mjs`, job `gates-pnpm`, step
+     "Core/extension border — base guard". The job runs on every event other
+     than a pull request and, on a pull request, when a changed path matches the
+     filter of the job "Detect changed paths (gates-pnpm)" in
+     `.github/workflows/gates.yml` (not for a pull request from a branch of
+     this repository named `merge-queue/` or `merge-batch/`). The gate
+     reads core's product code (`src/` and `packages/`) and its JSON. Its rules
+     include: a short name of a pinned extension (its package name without the
+     scope, taken from the two lock files); an object type id, or a namespace of
+     one, that a pinned manifest claims; and a name in a core step-screen kind
+     table or in a core `…TOOLS` set that carries a word run of a pinned
+     package name. For names and values that core holds for one extension family
+     (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
+     (a kind of a core step-screen kind table that only one extension family
+     uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
+     core registers by a `server.registerTool("<name>", ...)` call under a name
+     that starts with two or more words of a pinned package name),
+     `pack-named-core-tool-table` (the same name rule for a key, in any quote
+     style, of a table that a core registration loop looks its tool names up
+     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     value, `_shape` or `result_shape` of a passthrough step, that only the flow
+     files of one extension family name). For a core page (cinatra#5361),
+     `core-page-imports-vendor-named-module` reads a route entry file's
+     relative or aliased import of a vendor-named module, and
+     `core-page-imports-vendor-named-package-export` a bare import of a
+     workspace package through the two export forms the packages use (an
+     exact key with a string target or a one-level conditions object of
+     strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
+     is seeded once. `core-app-file-imports-vendor-named-module` reads, the
+     same way, the product code files under `src/app` that are no route entry
+     file. Its tests run in the job "Canonical
+     extension invariants".
+     List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
+     new entry, a new recorded file or a raised count fails (a new rule is
+     seeded once).
+   - `src/lib/__tests__/extension-border-tool-names.test.ts`. It starts the
+     host's own registration, reads the tools the pinned extensions register,
+     and fails when a string in core's code, or an unquoted property name of
+     an object literal there, is exactly one of those names, or a prefix of
+     them (such as `gmail_`, also at the head of a template with a
+     substitution), and is not on the list. It runs in the root unit
+     suite, job "Perpetual core invariants (loops, ratchets, unit tiers)",
+     which clones the extensions; its repository case is skipped when the
+     extension tree is not on disk (`CINATRA_REQUIRE_EXTENSIONS=1` makes that a
+     failure), and the prefix reading is judged only with every pinned
+     extension on disk. List:
+     `src/lib/__tests__/extension-border-tool-names.recorded.json`. Against the
+     base, an entry of a reading the base list names, or a raised count, fails;
+     a reading the base list does not name may be seeded once by the change
+     that adds it.
+   - `scripts/audit/core-extension-instance-coupling-ban.mjs` (core names no
+     extension package name and no `extensions/` path outside comments, tests
+     and the generated manifest files) and
+     `scripts/audit/core-extension-import-ban.mjs` (core imports no extension
+     package in `src/` and `packages/*/src/`, outside tests and the generated
+     files), job "Perpetual core invariants (loops, ratchets, unit tiers)".
+     Both lists are pinned empty: a non-empty list fails.
+   - `scripts/audit/core-pack-pin-gate.mjs`: a string in a core test or fixture
+     that holds a pinned package name, its `extensions/` path or the start of a
+     pinned commit (the module specifier of a type-only import is not read). It
+     runs as a unit test in the same job. List:
+     `scripts/audit/core-pack-pin-gate.baseline.json`; a raised count fails and
+     the list is compared with the base.
+   - `scripts/audit/application-border-gate.mjs`, job `gates-pnpm`, step
+     "Border floors — base guard". It reads application code for an object type
+     id that an extension claims, for growth of a listed module and for screen
+     elements placed into a connector's setup page. List:
+     `scripts/audit/application-border-gate.baseline.json`; against the base, a
+     grown list fails, except a new object type key (and the ceiling its module
+     then needs) whose file is byte-identical at the base; a section the base
+     list does not hold yet is not compared.
+   - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
+     invariants (loops, ratchets, unit tiers)". It reads public-route
+     exemptions that name an extension and capability id literals that core
+     re-declares. It has no list.
+   - Type ids are recorded in one place: the rule `pack-type-id-in-core` of
+     `scripts/ci/core-extension-border-gate.mjs`, with its ledger
+     `scripts/ci/core-extension-border-baseline.json`. The application border
+     check keeps no type id list of its own; its ceilings are derived from that
+     ledger.
+   - Not held yet: the short names come from the lock files, not from the
+     manifests. The tool-name test reads a name built at run time only from
+     its fixed head: the head of a template with a substitution
+     (`` `gmail_${verb}` ``) and a string literal of a `+` chain
+     (`"gmail_" + verb`), when that head is a prefix of extension tool names.
+     It does not read a head held in a variable, a prefix built from two
+     parts, a separator inside the substitution, a fixed part after a
+     substitution, or a name assembled by `concat()`, `join()` or `+=`.
+2. **Only connectors talk to outside systems: core names no outside host and
+   depends on no vendor SDK.**
+   - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
+     core's package manifests against an allow list, and the fixed outside
+     URLs in network calls in core's code. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
+     the issue that removes it, and the list is compared with the base.
+   - Not held yet: the limits stated in
+     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
+     the epic is open for this property.
+3. **Every extension point works for an extension core does not know.**
+   - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
+     made-up packages of four kinds through the install road and asks, for each
+     extension point, whether the contribution reaches its consumer in core. A
+     point that does not work stands on the expected-failure list inside the
+     test (today the made-up LLM provider points, with cinatra#5115 and
+     cinatra#5116). It runs in the root unit suite, job "Perpetual core invariants
+     (loops, ratchets, unit tiers)". Against the base, an entry for a point the
+     base already has fails; the entry of a point new in the change is its seed.
+   - `tests/e2e/extensions-upload/upload-any-kind.spec.ts`, job "Extensions
+     upload browser e2e" (`extensions-upload-e2e`) of
+     `.github/workflows/e2e-app-suites.yml`. The job builds the production
+     application, starts it, and uploads a made-up connector, agent, artifact
+     and skill through the Upload Extension screen. The job is listed as an
+     expected check in `.github/merge-readiness.json`; it is not in the branch
+     protection list.
+   - `tests/e2e/extensions-upload/made-up-agent-run.spec.ts`, same job, with
+     the job's flow runtime container over the upload mount (cinatra#5380). A
+     made-up agent built from scratch is uploaded through the screen and the
+     runtime serves its card; it is started from its declared start input, its
+     trigger is chosen on the run page, its schema-only gate is drawn by the
+     generic form and answered, and the run completes with its end outputs
+     stored with the run. Not proven there: the made-up tool offered to a run
+     and called (cinatra#5560) and the stored object of a bound output
+     (cinatra#5559).
+   - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
+     uploaded connector asks for, granted by the operator (cinatra#5546); the
+     stored object of a bound output (cinatra#5559); and the made-up tool
+     offered to a run and called (cinatra#5560).
+4. **Core's own tests and boot pass with only the required extensions
+   present.**
+   - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
+     "Presence-degraded root unit suite, shard 1 of 2 (required-only
+     universe)" and "Presence-degraded root unit suite, shard 2 of 2
+     (required-only universe)" (the job "Presence-degraded root unit suite
+     (required-only universe)" gathers both) and "Presence-degraded agents
+     unit suite (required-only universe)" (the agents suite and the package
+     suites). `scripts/ci/prune-extensions-to-required.mjs` removes the other
+     extensions in those jobs and in "Presence-degraded build (required-only
+     universe)", which also builds.
+   - Six lists, each read by that script (`--suite`):
+     `required-only-root-suite.list.json` (`pnpm test:root`, the two root
+     shard jobs); `required-only-agents-suite.list.json` (the agents unit
+     suite) and `required-only-packages-suite.list.json` (the unit suites of
+     the packages it names), both in the agents unit job;
+     `required-only-agents-integration-suite.list.json` (the agents
+     integration suite, "Presence-degraded agents integration suite", with the
+     gated job's disposable registry); `required-only-root-integration-suite.list.json`
+     (the root integration tiers it names) and
+     `required-only-root-integration-files.list.json` (the root test files a
+     full-tree step runs one by one, each with the environment of the step it
+     declares), both in "Presence-degraded root integration suites". A file
+     added to a list, or to a package, tier or test file that the base
+     already lists, fails, and a listed file that passes fails; a package or
+     tier the base lists cannot leave. A package, tier or test file that the
+     base does not list yet may arrive with its files. All under `scripts/ci/`.
+     `scripts/ci/required-only-tiers-not-yet-run.list.json` is empty: every
+     root tier a workflow runs is run here.
+   - `scripts/ci/prod-boot-e2e.sh`, step "Prod-boot e2e — boot the core
+     without private extensions" of the job `image` in `build-image.yml`. It
+     boots the image that carries only the required extensions on a fresh
+     database, reads the start log for an extension import that fails
+     (`scripts/ci/boot-log-extension-imports.mjs`) and every row the boot wrote
+     for the name of an extension that is not installed, and the database
+     objects (tables, columns, constraints, triggers, schemas, roles and the
+     like) that the boot created with such a name, read from the catalog of
+     the same database
+     (`scripts/ci/boot-rows-absent-extensions.mjs`). List:
+     `scripts/ci/boot-rows-absent-extensions.list.json`; a key added against
+     the base fails.
+   - Not held yet: a row the boot writes after its dump (a later request, a
+     timer) is not read. The files on the lists stand there with the issue
+     that moves each proof into the extension (cinatra#4853, cinatra#5325).
+     No required-only run exists for the flow runtime's pytest
+     (`validate-agents.yml`, which mounts every extension) or for the browser
+     suites (`e2e-rbac`, the chat Playwright run, `steps-browser`,
+     `e2e-app-suites`, `dashboard-live-verify`, `dev-hmr-smoke`). The a2a and
+     dashboards integration suites run in no tree (cinatra#5606,
+     cinatra#5607), nor do the 86 test files of cinatra#5610. A new single
+     root test file that a step pins directly, with no list entry, does not
+     fail CI. The thirteen variables of the root integration job's own `env`
+     that no full-tree step sets stand in `envBeyondFullTree` with their
+     reason.
+   - Where these jobs count. GitHub itself enforces on `main` the 20 contexts
+     of the classic branch protection and the 4 of the active ruleset
+     `baseline-protection`; none is a Presence-degraded context, and
+     `merge-readiness / merge-readiness` is not among them. The ruleset
+     `main-merge-queue`, which names `merge-readiness / merge-readiness`,
+     exists but is disabled. (GitHub settings read on 2026-12-05.)
+     `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
+     waits for every context of `.github/merge-readiness.json` whose paths
+     match the change; the seven Presence-degraded contexts match every path.
+     A failed, cancelled, timed-out or missing context fails it. `skippable`
+     (all seven) accepts one other conclusion: `skipped`, which their `if:`
+     guard gives when the change needs no runtime jobs.
+   - The merge road holds a merge on them, not GitHub: the DevOps merge
+     waiter merges only on the CI controller's `GREEN`, and the controller
+     answers `BLOCKED` for a failed or missing `merge-readiness /
+     merge-readiness` (DevOps `ci-controller.sh`, `waiters/merge-when-green.sh`).
+     Limit: a merge made outside that road, by hand in GitHub, is not held by
+     these jobs.
+5. **The rules for extensions run where every extension meets them: its own CI
+   and the install road.**
+   - `scripts/extensions/conformance-gate.mjs` with its rules in
+     `scripts/extensions/lib/conformance-rules.mjs`. An extension repository
+     runs it once it has a job that calls the reusable workflow
+     `.github/workflows/extension-conformance-gate-reusable.yml` at a pinned
+     commit of core (cinatra#3828 adds a caller
+     `.github/workflows/extension-conformance-gate.yml` with `enforce: true` to
+     each repository). It then runs the rules of that pinned commit, not those
+     of core's main. Read on 2026-12-05: `linkedin-connector`,
+     `github-connector` and `gmail-connector` call it at core commit
+     7ac1f2bb5c8f, which holds the sharing panels rule in its first form (the
+     SDK path only); `blog-pipeline-agent` has no caller yet. The count of
+     pinned extensions without a caller at their pinned commit is in the list
+     named below. Core runs it over the pinned extensions through
+     `.github/workflows/extension-conformance-gate.yml`, job "Extension
+     conformance gate (materialized tree)", which fails on a blocking finding
+     that neither the list nor a floor in `conformance-rules.mjs` records; an
+     advisory finding only warns (`CONFORMANCE_ENFORCE` is "1"). List:
+     `scripts/audit/extension-conformance-known-findings.json`; a recorded
+     finding that is gone fails, and the step "Border floors — base guard" of
+     the job `gates-pnpm` fails a list that grew against the base. An
+     extension repository's own run reads no list.
+   - `scripts/ci/extension-suite-gate.mjs`, job "Perpetual extension suites
+     (discovery gate shard)". It reads each pinned extension's own workflow
+     files at its pinned commit and counts the pinned extensions that have no
+     calling job and, for the best caller of each, those whose caller does not
+     enforce and those whose caller pins a commit more than 30 days older than
+     core's HEAD. Each count must equal the recorded number,
+     and the recorded numbers may not grow against the base. List:
+     `scripts/ci/extension-conformance-caller-baseline.json`.
+   - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
+     `src/lib/extension-install-pipeline.ts`. It refuses a package that breaks
+     one of the six kind role rules of `checkKindRoles` in
+     `scripts/extensions/lib/conformance-rules.mjs` (artifact display, artifact
+     claim, dashboard contribution, setup surface, setup page files, setup page
+     exports). A store directory without `package.json` is left to the
+     skill-packaging verdict. It is a run-time refusal, not a CI job. It does
+     not run the agent role rule or the UI imports rule yet.
+   - The same six decisions also run in core's CI over the pinned extensions,
+     as unit tests in the job "Perpetual core invariants (loops, ratchets, unit
+     tiers)": `scripts/audit/extension-artifact-display-gate.mjs`,
+     `scripts/audit/extension-artifact-claim-gate.mjs`,
+     `scripts/audit/extension-dashboard-contribution-gate.mjs`,
+     `scripts/audit/extension-setup-surface-gate.mjs`,
+     `scripts/audit/extension-setup-page-files-gate.mjs` and
+     `scripts/audit/extension-setup-page-exports-gate.mjs`. Each keeps its list
+     in the file of the same name with the ending `.baseline.json`.
+   - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
+     of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
+     `scripts/audit/agent-extension-code-gate.baseline.json`).
+     `scripts/audit/agent-extension-ui-imports-gate.mjs` (a unit test in that
+     job; list `scripts/audit/agent-extension-ui-imports-gate.baseline.json`)
+     reads the pinned packs with the rule of the conformance gate, which an
+     extension repository also runs (`roles.ui-import-in-agent-skill-or-workflow`).
+     The conformance gate also runs rules on host-run code declared in an
+     agent's manifest (`roles.host-run-code-declared-in-agent`,
+     `roles.migrations-dir-declared-in-agent`).
+   - Not held yet: cinatra#3828 (open) for enforcement in every repository of
+     every kind: the counts in the caller list are not zero.
+6. **Run-time refusals read what a tool declares, not a list of tool names kept
+   in core.**
+   - This section names no check for it. The run-time refusal of a primitive
+     call that the package did not declare is product code in
+     `src/lib/extension-declared-consumes.ts`.
+   - Not held yet: core still names extension tools; each place is recorded
+     with its issue in
+     `src/lib/__tests__/extension-border-tool-names.recorded.json` (today
+     cinatra#4515, #4520, #5102, #5317 and #5365).
+
 ## The gates
 
 | Gate | Direction | Unit | Baseline |
@@ -33,10 +361,10 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3) | `file :: type :: id` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
+| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — growth of a module the core border ledger records under `pack-type-id-in-core` (class 3), an SDK setup-page element it gives setup content (class 4, cinatra#3968); the type ids themselves are recorded once, by the core and extension border gate | a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
-| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -122,15 +450,18 @@ Permanently exempt are ONLY:
 
 1. **The generator-emitted file list** — the exact files
    `scripts/extensions/generate-extension-manifest.mjs` emits (the shared
-   `GENERATED_MANIFEST_FILES` list: `extensions.server.ts`,
-   `connector-setup-pages.ts`, `extensions.client.tsx`,
-   `widget-stream-public-paths.ts`, `agent-bindings.ts` under
-   `src/lib/generated/`, plus the ONE package-local emission
-   `packages/objects/src/generated/artifact-floor.ts` — cinatra#151 Stage 6:
-   the semantic-floor binding lives inside `packages/objects` because that
-   package is consumed from graphs where the host `@/` alias does not
-   resolve; same generator, same byte pin, same explicit-list discipline —
-   the exempt class is the EMITTED LIST, not a directory). Names there
+   `GENERATED_MANIFEST_FILES` list in
+   `scripts/extensions/generated-manifest-files.mjs`, today 16 files:
+   `extensions.server.ts`, `connector-setup-pages.ts`,
+   `extensions.client.tsx`, `agent-bindings.ts`,
+   `widget-stream-public-paths.ts`, `webhooks.server.ts`,
+   `webhook-public-paths.ts`, `webhook-registry-meta.ts`,
+   `streams.server.ts`, `stream-public-paths.ts`, `artifact-renderers.ts`,
+   `artifact-kind-labels.ts`, `extension-short-names.ts`,
+   `field-renderer-components.ts` and
+   `chat-views.ts` under `src/lib/generated/`, and the generated test
+   `src/lib/generated/__tests__/guarded-optional-loaders.test.ts`; the
+   exempt class is the EMITTED LIST, not a directory). Names there
    are generator output — the legitimate data-driven install list, not
    hand-coupling. The owner ruling on #36 made the generator-emitted set
    the ONE permanent-exempt class (the sibling generated maps are part of it,
@@ -157,7 +488,13 @@ Permanently exempt are ONLY:
    began reading that key from the pack's declaration. It grows only when an
    owner ruling mints an entry.
 3. Test files (`*.test.*`, `*.spec.*`, `__tests__/`, `__mocks__/`, `tests/`)
-   and the `extensions/` tree itself (an extension naming itself is fine).
+   and the `extensions/` tree itself (an extension naming itself is fine). A
+   route, page or other framework entry file under `src/app` (`.ts`, `.tsx`,
+   `.js`, `.jsx`) is never left out because of its folder's name (`test`,
+   `vendor` and `dist` included): only a `__tests__`, `__fixtures__`,
+   `__mocks__` or `__stubs__` folder leaves it out
+   (`scripts/audit/lib/app-entry-file.mjs`; cinatra#5363; instance-coupling
+   ban, identity-coupling gate, required-extensions cover).
 
 No facades, no inventories, no dev-name lists are exempt — they are counted
 (`mechanical`) and hard-fail if they ever reappear.
@@ -280,21 +617,105 @@ line; these two gates hold it.
 `packages/*/src`; `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)
 with the TypeScript compiler API and refuses a new occurrence of:
 
-1. **Class 1 (`types`)** — a string literal (or a template literal without
-   substitutions) whose text equals an object type id an extension claims, or
-   has the id shape `<namespace>:<local>` under a namespace a claim declares, in
-   any position — for example as the type of an artifact the application
-   itself creates. Key `file :: type :: id`, with its count.
+1. **Class 1 (`types`)** — removed (cinatra#4531). The check keeps no list of
+   type ids and reads none. A type id spelled in application code is recorded
+   once, by the rule `pack-type-id-in-core` of the core and extension border
+   gate (`scripts/ci/core-extension-border-gate.mjs`).
 2. **Class 2 (`names`)** — removed (cinatra#5060). It read domain words in
    module paths; see "Known domain modules" above.
-3. **Class 3 (`ceilings`)** — growth of a module already on the class 1
-   floor. Each such module carries a ceiling: its count of top-level
-   value declarations (the names of top-level functions, classes and
-   variables, exported or not). A count above the ceiling is refused; a count
-   below it is a stale entry. A new top-level function in
+3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
+   (`scripts/ci/core-extension-border-baseline.json`) records under
+   `pack-type-id-in-core`. Each such module carries a ceiling: its count of
+   top-level value declarations (the names of top-level functions, classes and
+   variables, exported or not). The set of ceilings is derived from that
+   ledger, not listed: every file it records under that rule which is
+   application code in scope, not exempt and present. The floor holds exactly
+   those keys. A missing key fails at any count (a module that measures 0 needs
+   its key too), a key outside the set is stale, a count above the ceiling is
+   refused and a count below it is a stale entry. A new top-level function in
    `src/lib/artifacts/page-capture-policy.ts` is refused; a fix inside
    an existing declaration adds no name, so a listed module stays maintainable
    while its surface cannot widen.
+4. **Class 4 (`setup`, cinatra#3968)** — application code that draws a
+   connector's setup page. A connector draws its own setup page; the
+   application supplies only Sharing. A JSX element whose tag is bound by a
+   static import (named, aliased or through a namespace) from one of the SDK
+   modules a connector draws that page with (`CONNECTOR_SETUP_PAGE_MODULES`:
+   the setup page shell and the setup columns) is a finding when the
+   application gives it setup content through a prop the SDK renders: the
+   page shell's `children` (attribute or nested children) and `actions`, the
+   columns' `fields` and `aside` (the status column). Header text and state
+   copy are not read. The value of such a prop is a finding exactly when it,
+   directly or through a same-module constant, a parenthesis, a cast (`as`,
+   `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
+   syntax a file holding JSX cannot use), a conditional (`a ? b : c`), a logical (`&&`,
+   `||`, `??`) or comma expression (its right operand), an array literal and
+   its spread elements (`[...nodes]`), a fragment, an element's children, or
+   a direct call of a function of the module (stage 2: a function
+   declaration or a `const` arrow function; what it returns, its expression
+   body or the `return` statements that belong to it, as the compiler's
+   `forEachReturnStatement` visits them, never a nested function's; the
+   schema-config form's `renderGroup(...)`),
+   contains a JSX element whose tag is (i) a lower-case HTML tag,
+   (ii) a component imported from application code (`@/`, a relative path, a
+   workspace package) or declared in the module, also through a one-level
+   object-literal registry (a member may be a value, a function or a method),
+   or (iii) a component made by a call given a loader with a literal
+   application import path (inline, or through same-module constants or a
+   function declaration); a component reached through a conditional, logical
+   or comma expression is read in the same way. Names are resolved by the
+   TypeScript compiler (a program of the one file, no library, no type
+   check), so every shadowing form of the language (a static block, a named
+   function or class expression, a catch clause, a loop head, a parameter and
+   its default, a hoisted declaration, a local over an import) binds as
+   JavaScript binds it. A name is followed only when its symbol has exactly
+   one value declaration (type names and overload signatures do not count)
+   and that declaration is an import, a function or class declaration, or a
+   `const` with an initializer; a `let` or `var` binding, a destructured name,
+   a parameter, a catch variable, a global and a value name declared more
+   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
+   cycle: a binding read as a bare value is still judged as a JSX tag
+   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
+   holds no JSX. Nothing else is a finding.
+   Key `file :: setup :: export`, with its count. The floor holds the page shell of the
+   schema-config setup form and the status card the setup route puts into
+   one connector's status column, and (stage 2) the columns the
+   schema-config form fills with `renderGroup(...)`. **Next stage** (not
+   read): any other value that is not a JSX element (strings, numbers, calls
+   of imported functions such as a factory, props and parameters, imported
+   values, string concatenation), an awaited call, `createElement` calls, and
+   content passed through an application wrapper component or forwarded
+   through a parameter (the status column of
+   `src/components/extensions/schema-config-connector-form.tsx`).
+   **Stated limits:** of a call, only a direct call of a function
+   declaration or a `const` arrow function of the module is read (a `const`
+   function expression, a function reached through an alias or held in a
+   property or a parameter, and an array method such as `.map`, `.flatMap`
+   or `[].concat` are not), and a call that leads back into a function
+   already on the call path (recursion) gives no finding from that edge (a
+   call inside a returned value is not read: the reading is one level
+   deep); an
+   alias of an SDK component, spread attributes (also
+   `{...{ fields: <Form /> }}`; an object literal and its spread are not
+   read), a
+   dynamic import or `require` of the SDK modules, a setup page drawn without
+   the SDK modules, a `let` or `var` binding, and an SDK module path spelled
+   with an escaped character (the gate searches the module text for the plain
+   path before parsing it), and a registry reached through an alias (a
+   registry base must be a `const` initialized directly to an object literal;
+   `const Parts = Registry;` then `<Parts.Form />` is not read).
+   **Admitted growth:** the floor admits one growth against the base (the
+   base guard, and `--write-baseline` with `APPLICATION_BORDER_BASE` set): a
+   new `setup` key whose file is byte-identical at the base and whose
+   scanning context is unchanged (the workspace packages the classification
+   reads, each `packages/<dir>/package.json` path with its name, are the same
+   at the base), because then only a wider reading of the gate can make it
+   appear, while a change that adds a setup crossing changes the file or the
+   packages, so its key is not admitted (a raised count, a changed file and a
+   file absent at the base stay refused); the other inputs of the
+   classification are the gate's own scripts, whose change is the wider
+   reading itself.
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.
@@ -336,35 +757,28 @@ module that faces connectors to a module that creates an artifact.
 
 ### The vocabulary is derived, never typed
 
-`scripts/audit/lib/claimed-type-vocabulary.mjs` reads the well-formed
+The connector artifact road gate reads the claimed type ids from
+`scripts/audit/lib/claimed-type-vocabulary.mjs` (the application border gate
+reads no vocabulary; it takes only the namespace helper from that file). The
+module reads the well-formed
 `cinatra.artifact.objectTypes[].type` claims of the extension packages the two
 locks name from the materialized tree (`extensions/<scope>/<name>`, with the
 produces gate's own `discoverExtensionDirs` and `readArtifactClaimIds`). It
 names no extension package. An absent tree, fewer packages than
 `cinatra.devExtensions` declares, a package whose manifest is unreadable or
 names no package, or a tree that claims no id throws a named
-error, which each gate maps to exit 2 (scanner error, never a vacuous pass).
+error, which the road gate maps to exit 2 (scanner error, never a vacuous pass).
 The namespaces of the claims matter as much as the ids: five claimed
 namespaces (the email artifacts pack's `@cinatra-ai/email` among them) are no
 package name, so the instance-coupling ban cannot see them.
-
-### Count once beside the display boundary gate
-
-`artifact-ui-boundary-gate.mjs` (G1) reads a type id only in a `.tsx` module
-and only in a keying position; class 1 reads every other position of every
-module. Class 1 imports G1's own `classifyIdentity` and `keyingKindOf` and
-skips exactly a literal G1 classifies as an object type in a keying position,
-so the partition is G1's definition and cannot drift from it. Nothing on G1's
-floor enters this floor, and a literal G1 counts is still refused by G1.
 
 ### Exemptions, each with its reason
 
 | Exemption | Classes | Why |
 | --- | --- | --- |
 | the generator-emitted files (`PERMANENT_EXEMPT_FILES`, an explicit list) | all | generator output from the manifests, byte-pinned by `generate-extension-manifest.mjs --check`; a hand-added file under `src/lib/generated/` is still counted |
-| tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations | all | the surfaces that police the boundary or declare types only |
+| tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations; a route, page or other framework entry file under `src/app` (`.ts`, `.tsx`, `.js`, `.jsx`) is read whatever its folder is called (`dist` included), and left out only in `__tests__/`, `__fixtures__/`, `__mocks__/` or `__stubs__/` (`lib/app-entry-file.mjs`; cinatra#5363) | all | the surfaces that police the boundary or declare types only |
 | documents (`*.md`) | all | they document the boundary |
-| the owner-ruled `DATA_CONTRACT_ID_ALLOWLIST` ids | class 1 | the one place owner rulings on such ids live; reported apart exactly as the instance-coupling ban reports them, never a second exception list |
 
 ### How the floors move
 
@@ -377,35 +791,30 @@ Both floors only shrink, with the mechanics of the sibling gates:
   fail closed on a flag-like or unresolvable reference and refuse a committed
   floor that grew against the base (no constraint when the base holds no
   floor);
-- one growth of the class 1 floor is admitted, by
-  `--write-baseline` run with `APPLICATION_BORDER_BASE` set and by the base
-  guard: a new class 1 key (and the new ceiling its module then
-  needs) whose file is byte-identical at the base reference — the code did not
-  change, only the vocabulary did (an extension newly claiming an id the
-  application already spells); a key already on
-  the floor never grows this way, and a count that is not a non-negative
-  integer fails;
+- growth is refused by the plain run, by `--write-baseline` and by the base
+  guard: a new key (also at count 0) or a raised count fails, and no growth is
+  admitted for any reason;
+- the application border floor holds the sections `ceilings` and `setup` only;
+  a floor with another section (a `types` section, for example) fails;
 - every entry of the application border floor names its `owner`, the
   extension that will own the code, and every road names `removedBy`, the item
   that removes it; `--write-baseline` writes a new entry as `UNASSIGNED`, and
   the check fails on an `UNASSIGNED` or empty value.
 
-At introduction the application border floor holds 28 class 1 entries in 8
-files, 85 class 2 entries in 84 files (class 2 is removed since cinatra#5060)
-and 89 ceilings; the road floor holds
-four roads (`@cinatra-ai/host:cms-review` to the CMS snapshot capture and to
-the preview capture store, `@cinatra-ai/host:blog-routing` to the artifact
-creation module, `@cinatra-ai/host:email-routing` to its own registering
-module), and the connector handler reaches no creating module. The items that
-empty the floors are filed apart. The baseline files are the authoritative
-current count.
+The application border floor holds the ceilings and the setup entries; the
+road floor holds
+one road, `@cinatra-ai/host:email-routing` to its own registering module
+(`src/lib/register-email-providers.ts`). The item that removes it is filed
+apart. The baseline files are the authoritative current content.
 
 **Enforcement.** The tests of record in
 `scripts/audit/__tests__/application-border-gate.test.mjs` and
 `scripts/audit/__tests__/connector-artifact-road-gate.test.mjs` run each gate's
 own scan and diff over the whole tree in the root suite (`pnpm test:root`), so
 every pull request of the application runs them beside the sibling gates; they
-fail, never skip, when the extension tree is not cloned back. A change that
+fail, never skip, when the extension tree is not cloned back; the application
+border gate needs no extension tree (it reads the core ledger), so its test is
+not on the required-only list. A change that
 adds a violation and adds its entry to the committed floor in the same pull
 request stays green until the base-branch guard of the floors runs in CI,
 which is a later change; the floor file's diff shows such an entry to the
@@ -413,11 +822,10 @@ reviewer.
 
 ### What they cannot see
 
-- a type id assembled at run time or passed in a variable;
-- an id outside the vocabulary, such as one the application registers under
-  its own namespace (`@cinatra-ai/objects:cms-content-snapshot`);
-- a module written for one domain without a claimed type id (class 2 is
-  removed; known ones are tracked by cinatra#4513 to cinatra#4530);
+- a module written for one domain that the core border ledger does not record
+  under `pack-type-id-in-core` (class 2 is removed; known ones are tracked by
+  cinatra#4513 to cinatra#4530); which type ids the ledger records is the
+  limit of the core and extension border gate, not of this check;
 - growth inside an existing declaration, a nested function, a new branch, an
   interface or a type alias;
 - a road through a package root barrel, a registry or a slot that is not
@@ -771,7 +1179,9 @@ connector's code is not judged here).
    workflow has no screen of its own: core draws an agent's HITL step with its
    generic gate from the `cinatra.fieldRenderers` declaration. So such a pack
    declares no dependency on `react`, `react-dom`, `@cinatra-ai/sdk-ui` or
-   `@cinatra-ai/design-primitives` (the constant `UI_PACKAGES`). The class
+   `@cinatra-ai/design-primitives` (the constant `UI_PACKAGES`, kept once in
+   `scripts/extensions/lib/conformance-rules.mjs` with the role-pack decision
+   and the import reading, cinatra#5331). The class
    applies to a pack the agent rule above judges an agent, and to a pack whose
    manifest kind (`cinatra.kind`, as the product reads it) is `skill` or
    `workflow` (the legacy kind the product's record still carries). The rule
@@ -935,6 +1345,42 @@ connector's code is not judged here).
    artifact package; a setup surface declared outside a connector. On the day
    it landed: 2 items in 1 agent package. A list may omit the class as it may
    omit class 5 (`LATER_CLASSES`).
+12. **Class 12 (`stepRendererComponents`, cinatra#5289, first stage)** — an
+   agent step is drawn by core from the data the step emits (A2UI); an
+   artifact pack carries only views of artifacts. **What is read:** for every
+   pinned pack of any kind, `package.json#cinatra.fieldRenderers` at the
+   pinned commit (the one place a renderer binding lives; its id is always an
+   agent step `@<scope>/<agent>:<step>`). An entry that carries a `component`
+   is one item per declaring pack: `<binding id> -> <component.entry> (asks:
+   <true|false>)`. `asks` is true when an `InputMessageNode` of a pinned
+   `cinatra/*.json` flow names the id in `metadata.cinatra.renderer` or
+   `metadata.cinatra.inputRenderers`, or a `StartNode` names it in
+   `metadata.cinatra.inputRenderers` (the user is asked there). **Not read:**
+   `cinatra.artifact.ui` (views of an artifact, allowed). A binding moved to
+   another pack is a new item there and fails. **Stated limits:** a flow
+   outside `cinatra/*.json` or assembled at run time is not read for `asks`; a
+   changed entry or `asks` is a new item. **Third stage (cinatra#5335):**
+   `asks` is also true when `cinatra/oas.json` names the id by `x-renderer`
+   in the `json_schema` of a start-node input that `metadata.cinatra.required`
+   names and whose `json_schema` is not `x-hidden`. Setup asks for every
+   required input that is not `x-hidden` and mounts it by its `x-renderer`
+   through the field registry (`execution.ts`, `pendingFields` and the
+   per-field branch). A `metadata.cinatra.inputRenderers` value or the
+   `metadata.cinatra.hidden` list does not stop the mark: a template stored
+   with an empty input schema is built from the mounted flow, and that road
+   applies neither (`input-schema-resolver.ts`). The check does not read the
+   properties of a gate's schema (the gate's own renderer draws them; the
+   schema fallback draws them through the floor that skips the registry) or
+   an old `cinatra/agent.json` (the product never reads it). **Stated
+   limit:** an optional input is not read, though the grouped setup form
+   shows optional inputs when it opens. **Next stage:** a gate whose own
+   renderer looks up each property in the registry (the grouped setup form);
+   the first stage's metadata reading, which reads every `cinatra/*.json`
+   (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
+   every object in it; the same rule in `extension-kind-gate.mjs` and on
+   the install road.
+   On the day it landed: 12 items in 3 packages (9 in the email artifacts
+   package, 3 in 2 agent packages), 9 of them `asks: true`.
 
 **The recorded list** (`agent-extension-code-gate.baseline.json`) holds per
 class `key -> { count, items }`. The ITEMS are compared, as a multiset:
@@ -950,7 +1396,7 @@ it. `count` is the number of items, kept as information (a list whose
 `count` differs from its items is malformed). That writer refuses a missing
 or malformed list and any item the list does not hold; `--seed` writes the
 first list only when none exists. A class added after the list was seeded
-(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
+(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `stepRendererComponents`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
 holds none of its items; a base list that does not carry such a class seeds
 it once, in the change that adds the class, and a head list that drops it
 after it reached the base fails as a removed class. The list is compared with its copy on the
@@ -972,6 +1418,71 @@ these numbers. The agent rule (kind `agent`, or a pinned tree with
 pinned pack with such a file is of kind `agent` (117 pinned packs: 30 agent,
 30 connector, 30 artifact, 27 skill), so the 254 files stay. The test-file name rule then leaves out the `*.test.*`
 and `*.spec.*` files: the list holds 95.
+
+## An extension package does not import the sharing panels (cinatra#3968)
+
+The application draws a connector's Sharing tab; an extension package draws
+no Sharing page of its own. The shared conformance check
+(`scripts/extensions/conformance-gate.mjs`, rule
+`imports.sharing-panels-in-extension` in
+`scripts/extensions/lib/conformance-rules.mjs`) runs, for a package of any
+kind, in core's enforcing run over every pinned package (see "Where the two
+checks of cinatra#3968 run" above for its trigger) and in each extension
+repository whose own workflow calls the reusable workflow, with the rules of
+the core commit that call pins (cinatra#3828).
+
+The panels live in the application
+(`src/components/extensions/connector-sharing-panels.tsx`, cinatra#5336) and
+the SDK no longer exports them. The rule stays: an extension must never draw
+Sharing, and it reads files and forms the general import rules do not. This
+rule reads ONLY imports of TWO fixed specifiers, in the files and forms listed
+below. Other host-internal `@/` imports are read by `imports.core-internal`, in
+the package's published source files only (its walk skips `dist/`, `build/`,
+`.next/`, `coverage/` and `node_modules/`).
+
+- **The two fixed specifiers** (`SHARING_PANELS_SPECIFIERS`): the SDK path
+  the panels had, `@cinatra-ai/sdk-ui/connector-sharing-panels`, which no SDK
+  export answers any more, and the panels' module in the application in its
+  alias form, `@/components/extensions/connector-sharing-panels`. The SDK's
+  `exports` is not read. A parsed specifier is compared after one
+  normalisation (`normalizedModuleSpecifier`): a query or hash after the path
+  is dropped, then a source extension the product resolves (`.ts .tsx .mts
+  .cts`, `tsconfig.json:15`; `.js .jsx .mjs .cjs`, `tsconfig.json:5`), then a
+  trailing `/index` (`moduleResolution: "bundler"`, `tsconfig.json:12`); so
+  `@/components/extensions/connector-sharing-panels.tsx` in `dist/` is a
+  finding, and `…/connector-sharing-panels-extra` is not. Besides this rule,
+  `imports.undeclared-sdk-subpath`
+  reports the SDK path and `imports.core-internal` reports the alias form, in
+  the files and forms they read.
+- **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
+  every regular file under the package folder, `dist/` and `build/` included;
+  a folder named `.git` or `node_modules` is not entered and a link is not
+  followed. Of those, code files (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`)
+  that are no declaration file (`.d.ts`) and no test file
+  (`*.test.*`, `*.spec.*`). A file whose text holds the specifier is parsed with
+  the TypeScript parser; a finding is a parsed module specifier of a static
+  import (type-only included), `import x = require()`, an export-from, a
+  dynamic `import()`, a `require()` or `module.require()` and a type
+  `import()`, each with a string literal (a template without a substitution
+  included). A string, a comment or `require.resolve` is no finding. A file
+  that holds the specifier and does not parse is an error of the check (exit 2).
+- **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
+  so each crossing has a key of its own in the known-findings list.
+- **Stated limits.** Not followed: a path to the panels' module in the
+  application other than its alias form (a relative or absolute file path); a
+  call through an alias of `require`; an alias in the
+  package's own `imports` field (`#…`); a wildcard (`*`) export pattern of the
+  SDK (none exists on main today); a bundler or `tsconfig` `paths` alias; a
+  specifier built at run time or written with escape sequences; a relative
+  path into `node_modules`.
+- **Next stage.**
+  - Host-internal `@/` imports in a package's published build output:
+    `imports.core-internal` (`scripts/extensions/conformance-gate.mjs`, the
+    `SKIP_DIRS` walk) skips `dist/` and `build/`.
+  - Bundled dependency code under a package's `node_modules/`
+    (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
+    enter it), while installation requires runtime dependencies to be bundled
+    (`src/lib/extension-package-store-core.ts:445`).
 
 ## Floors compared with the base branch (cinatra#3832)
 
@@ -1036,6 +1547,24 @@ The rules the helper holds for every gate:
   base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
+- **A base that moved** (cinatra#5743): growth against the base's head is
+  checked against the merge base of HEAD with the base. When the checkout's
+  floor file is byte-identical to the file at the merge base (the change does
+  not touch the floor), the floor is compared with the merge base, not with
+  the base's newer, smaller copy: the checkout's tree (on a pull request, the
+  platform's merge of the change onto the base at the time of the run) and its
+  floor are one snapshot, and the real merge keeps the base's copy of the
+  untouched file. When the change edits the floor and the base moved, the
+  strict verdict against the base's head stands, with a line that asks for a
+  forward. A merge base that cannot be read fails closed with a line that names
+  what to fetch; when the guard fetched the base into a shallow history, it
+  first deepens it once by 500 commits (`git fetch --deepen=500`, the same
+  anonymous call, a time limit of 120 seconds per attempt). A floor that grew
+  against the merge base never passes. Stated limit: a fix on the base can
+  remove an occurrence while a change cut before it adds one with the same key
+  elsewhere; the change's run cannot see that, the base's run after the merge
+  does. Required checks do not require a branch up to date with the base, so
+  this limit holds for every check.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate
@@ -1101,6 +1630,97 @@ leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
 words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+
+**Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
+gate has the rule `pack-identity-outside-product-roots`. It runs the identity
+readings of the gate, unchanged, over the files outside the two product roots
+that the build, the boot and the migration runner load:
+
+- every code file (`.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js`,
+  `.jsx`) that is a direct child of the repository root: today
+  `next.config.ts`, `vitest.config.ts`, `vitest.placeholder-db-url.ts`,
+  `eslint.config.mjs`, `postcss.config.mjs`, the three `sentry.*.config.ts`,
+  `instrumentation-client.ts` and `.pnpmfile.cjs`; a new one is read by
+  default. Declaration, test and spec files are not read;
+- every code file under `migrations/core/`;
+- every JSON file under `docker/` (today
+  `docker/wayflow/context_subflow_template.json`; `docker/wayflow/tests/` is
+  skipped like every `tests` folder).
+
+A code file gets the text reading (table names, type ids, full package
+names), the declared type id reading and the leaf reading (a pack's name
+without its scope). A JSON file gets the JSON leaf reading. Each finding's
+detail starts with the rule id of the reading that found it. JSON under
+`config/` is already read by `pack-slug-in-core-config-json`. The rule landed
+with 113 entries: 42 in `next.config.ts` (the transpile list and two
+redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
+context subflow template; each names the issue that removes it.
+
+Stated limits: the limits of the readings it runs; JSON under `migrations/`
+(`manifest.d`, read by stage 2 below) and SQL files (the frozen legacy entries 0001 and 0002; every new migration is a module under `migrations/core/`) are not read. The migration reading reports the
+names of extensions the lock files pin (and the names the recorded list holds);
+a name no lock pins (a retired extension) is outside this stage: the retired
+workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
+names is not reported, nor is a new cleanup migration that writes it. A reading
+of every scoped name of a lock's scope that is no workspace package and no
+declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
+the root code files and under `docker/`), 2 are core's reserved identity of the
+built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
+Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
+YAML is read by stage 3, `package.json` by the root JSON rule except its three
+declared lists, and short names without a kind suffix are cinatra#5356's.
+
+**Two hand-written manifests (cinatra#5360, stage 2).** The rule
+`pack-slug-in-core-manifest-json` runs the JSON leaf reading over
+`config/build-config.manifest.json` (the hand-written input of
+`scripts/config/generate-build-config.mjs`) and every `.json` file that is a
+direct child of `migrations/manifest.d/` (the migration ledger fragments that
+`migrations/manifest-reader.mjs` reads). The manifest's `//` lines, the
+`comment` member of a `next*Packages` item and a fragment's `summary` are
+comments for people and are not read. In a key an array index is `[]` and a
+repeat at the same place is an occurrence, so inserting a line moves no key.
+The rule landed with 358 entries, all in the build config manifest (169
+aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
+cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
+`migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
+the limits of the JSON leaf reading. The pull request path filter of the gates
+workflow names `migrations/manifest.d/**`.
+
+**YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
+leaf reading over every `*.yml` and `*.yaml` file at the repository root
+except `pnpm-lock.yaml` (pnpm writes it), and every such file under `docker/`
+(only `node_modules` is not walked), read on the `yaml` package's node tree.
+An alias is never expanded: a name in an anchored node has one place, the
+anchor's, and a merge key `<<` adds none. A `#` comment is no node. Keys are
+those of stage 2. It landed with no entry. `package.json` needs no new reading:
+stage 5 reads all of it except the three declared lists the lock tests hold
+equal to the locks. The pull request filter lines `*.{yml,yaml}` and
+`docker/**/*.{yml,yaml}` match the same file set. Stated limits: YAML under
+`.github/` and `scripts/` and symbolic links are not read.
+
+**Build and boot text (cinatra#5360, stage 4).** The rule
+`pack-slug-in-core-build-text` reads every `Dockerfile`, `Dockerfile.*` and
+`.dockerignore` at the root or under `docker/`, every `*.py` under `docker/`
+(the wayflow image's tests included: its Dockerfile copies them in) and the
+root `Makefile` (no folder under `docker/` skipped), whole and with comments,
+for exactly the package names the two lock files pin (`@<scope>/<name>` or
+`<scope>/<name>`, bounded on both sides); no syntax is interpreted. The rule
+reads the two locks itself (`buildTextLockNames`): every non-empty
+`packageName` as it stands, nothing filtered (not by kind suffix, not by
+workspace package) and nothing added from the recorded list; it calls none of
+the check's shared name helpers. Its reader throws an error naming the rule
+and the lock for a missing or unparsable lock (in a full run the pack universe
+reading, which runs first, already refuses such a tree). It landed with 14 entries, all in
+`docker/wayflow/tests/`, each naming cinatra#4853. The gates workflow's path
+filter names these files. Stated limits, not read: a bare name without its scope (62 places today),
+the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
+scripts, `.env.example`, `patches/`, SQL migration bodies, code under
+`scripts/` (63 findings in 11 of 273 files, mostly the gates' own data), YAML
+under `.github/` and `scripts/`, names no lock pins, and symbolic links.
 
 ### The record road for registers
 

@@ -17,6 +17,8 @@ import {
   insertParkedDecision,
   listDueParked,
   listSettledWithWaitingRun,
+  publishCardRowsOf,
+  publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
@@ -47,6 +49,12 @@ export const PUBLISH_GATE_UNVERIFIED = "publish_gate_unverified";
 export const PUBLISH_DECISION_UNAVAILABLE = "publish_decision_unavailable";
 /** A Publish refused because the review fence of the decision's attempt no longer holds (cinatra#4762). */
 export const PUBLISH_REVIEW_NOT_APPROVED = "publish_review_not_approved";
+/** cinatra#5203: an Allow refused because the card could not show the items of one of the decision's artifacts rows
+ *  (publishDecisionItemsShown, the island's own answer). The decision stays parked and the run held; Do not allow still
+ *  answers it. */
+export const PUBLISH_DECISION_ITEMS_NOT_SHOWN = "publish_decision_items_not_shown";
+export const PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT =
+  "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.";
 /** cinatra#4150 W4: the stop surfaced more than a decision record holds. The run ends failed with this fixed text,
  *  before any record is written: nothing is decided, and the step and every step after it do not run. A pack keeps its
  *  surfaced values small (bounded lists, artifact references, never whole bodies). */
@@ -549,7 +557,11 @@ async function declineWith(access: DecisionAccess, input: DecideInput & { note?:
 export type PublishApproveAnswer =
   | { ok: true; resumed: boolean }
   | { ok: false; code: typeof PUBLISH_REVIEW_NOT_APPROVED }
+  | { ok: false; code: typeof PUBLISH_DECISION_ITEMS_NOT_SHOWN; message: string }
   | Extract<PublishDecisionAnswer, { ok: false }>;
+
+/** The lock callback's answer for an Allow whose items the card could not show (cinatra#5203). */
+const ITEMS_NOT_SHOWN = Symbol("items-not-shown");
 
 /** The text sent into the held gate. The gate's output feeds no step, so it carries no value. */
 const PUBLISH_RESUME_TEXT = "[Publish approved]";
@@ -582,6 +594,10 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * write faults too, the fault surfaces as publish_decision_unavailable. A fault of a read of the authority check or of the install-scope
  * check surfaces as publish_decision_unavailable with a fixed text, as in Do not publish; access and store refusals
  * pass, and a scope refusal is answered as before.
+ * cinatra#5203: in the same transaction, before the parked -> released write, every artifacts row the card declares
+ * must have its items shown (publishDecisionItemsShown, the island's own answer); else the claim is given back, the
+ * decision stays parked and the answer is publish_decision_items_not_shown. An Allow again of an already released
+ * decision writes no release and is not asked again.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -683,14 +699,27 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation ||
           !(await reviewFenceHolds({ runId: run.id, orgId: run.orgId, generation, executor: tx }))) return null;
+        if (!answerOn) return { outcome: "won" as const };
+        // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
+        // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
+        // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
+        const items = await publishDecisionItemsShown({
+          run: { id: run.id, orgId: run.orgId },
+          decision: target,
+          declared: publishCardRowsOf(target, template.publishRows),
+          executor: tx,
+        });
+        if (!items.shown) return ITEMS_NOT_SHOWN;
         // The release records the pause generation its claim holds, in the same write.
-        return answerOn
-          ? decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation, ...answerOn.guard }, tx)
-          : { outcome: "won" as const };
+        return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation, ...answerOn.guard }, tx);
       });
       if (answer === null) {
         await giveBack();
         return { ok: false, code: PUBLISH_REVIEW_NOT_APPROVED };
+      }
+      if (answer === ITEMS_NOT_SHOWN) {
+        await giveBack();
+        return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
       }
       if (answer.outcome !== "won") {
         await giveBack();

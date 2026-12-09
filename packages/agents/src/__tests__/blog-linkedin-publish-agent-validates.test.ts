@@ -158,10 +158,14 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
       "review_answer_wrap->review_answer_check",
       "review_answer_check->review_answer_branch",
       "review_answer_branch[approved]->read_post_text",
-      "review_answer_branch[not-approved]->review_not_approved",
-      "review_answer_branch[other-artifact]->review_approved_other_artifact",
-      "review_answer_branch[no-artifact]->post_under_review_missing",
-      "review_answer_branch[default]->review_names_no_revision",
+      "review_answer_branch[not-approved]->refuse_review_not_approved",
+      "refuse_review_not_approved->review_not_approved",
+      "review_answer_branch[other-artifact]->refuse_review_approved_other_artifact",
+      "refuse_review_approved_other_artifact->review_approved_other_artifact",
+      "review_answer_branch[no-artifact]->refuse_post_under_review_missing",
+      "refuse_post_under_review_missing->post_under_review_missing",
+      "review_answer_branch[default]->refuse_review_names_no_revision",
+      "refuse_review_names_no_revision->review_names_no_revision",
       "review_not_approved->end",
       "review_approved_other_artifact->end",
       "post_under_review_missing->end",
@@ -238,16 +242,25 @@ describe("blog-linkedin-publish-agent — 7 structural pins", () => {
       .filter((e) => e.from_node.$component_ref === "review_answer_branch" && e.from_branch !== "approved")
       .map((e) => e.to_node.$component_ref);
     expect([...refusals].sort()).toEqual([
-      "post_under_review_missing",
-      "review_approved_other_artifact",
-      "review_names_no_revision",
-      "review_not_approved",
+      "refuse_post_under_review_missing",
+      "refuse_review_approved_other_artifact",
+      "refuse_review_names_no_revision",
+      "refuse_review_not_approved",
     ]);
+    // Since 0.7.1 each refusal first fails the run through the host's
+    // run_refuse, then ends on its message node.
     for (const node of refusals) {
-      expect(components[node]?.component_type, node).toBe("OutputMessageNode");
+      expect(components[node]?.component_type, node).toBe("ApiNode");
+      expect((components[node]?.data as { tool?: unknown } | undefined)?.tool, node).toBe("run_refuse");
+      const message = node.slice("refuse_".length);
       expect(
         control.filter((e) => e.from_node.$component_ref === node).map((e) => e.to_node.$component_ref),
         node,
+      ).toEqual([message]);
+      expect(components[message]?.component_type, message).toBe("OutputMessageNode");
+      expect(
+        control.filter((e) => e.from_node.$component_ref === message).map((e) => e.to_node.$component_ref),
+        message,
       ).toEqual(["end"]);
     }
     // No pack code runs in this flow: no extension_tool step, no tool module.

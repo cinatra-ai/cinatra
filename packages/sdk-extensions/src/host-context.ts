@@ -526,7 +526,26 @@ export type HostCapabilitiesPort = {
     capability: Id,
   ): ResolvedCapabilityProvider<Id>[];
   resolveProviders(capability: string): { packageName: string; impl: unknown }[];
+  /**
+   * The provider the host chooses for a capability: the provider configured
+   * for it on this instance when that provider is registered, else the only
+   * registered provider. The answer names the provider by the package name it
+   * registered under (the `packageName` of a `resolveProviders` entry); it
+   * carries nothing else about the instance. Several registered providers and
+   * no valid configured choice is `ambiguous`; none registered is `none`. It
+   * does not throw for these cases. Capability ids are opaque to the host.
+   *
+   * ADDITIVE, OPTIONAL port method (ABI 2.6.0): a host without it is an older
+   * host; a caller feature-detects it.
+   */
+  resolveChosenProvider?(capability: string): HostChosenCapabilityProvider;
 };
+
+/** The answer of `capabilities.resolveChosenProvider`. */
+export type HostChosenCapabilityProvider =
+  | { kind: "chosen"; providerId: string }
+  | { kind: "none" }
+  | { kind: "ambiguous" };
 
 /**
  * A usage/cost telemetry event a connector emits through `ctx.telemetry`. This

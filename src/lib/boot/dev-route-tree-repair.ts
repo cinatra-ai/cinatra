@@ -54,12 +54,20 @@ export const DEV_ROUTE_TREE_MAX_ATTEMPTS = 24;
 export const DEV_ROUTE_TREE_RETRY_MS = 250;
 
 /**
- * How long ONE ask may take. The attempt count alone does not bound this step:
- * a server that accepts the connection and then never answers would hold the
- * ask open for as long as it liked, and the boot behind it with it. Every ask
- * carries its own deadline, so the whole step is bounded in wall-clock time.
+ * How long the WHOLE step may take, in wall-clock time. The attempt count alone
+ * does not bound it: a server that accepts the connection and then answers late
+ * would hold the step open for as long as it liked, and the boot behind it with
+ * it. This is the same order as the step's former worst case — every one of its
+ * asks running into a 2 s deadline, plus the wait after it.
+ *
+ * NO ASK IS EVER CANCELLED, though (cinatra#5458). A client that goes away while
+ * the development runtime is still compiling the route it asked for leaves that
+ * route answering 404 for the rest of the process — the very defect this file
+ * repairs, and the one cinatra#3553 removed from the boot gate's route probes.
+ * So a slow ask is waited for, and when this budget runs out the step stops
+ * WAITING and lets the boot run, while the request is left to finish on its own.
  */
-export const DEV_ROUTE_TREE_ASK_TIMEOUT_MS = 2_000;
+export const DEV_ROUTE_TREE_BUDGET_MS = DEV_ROUTE_TREE_MAX_ATTEMPTS * (2_000 + DEV_ROUTE_TREE_RETRY_MS);
 
 const LOG = "[dev-route-tree]";
 
@@ -86,14 +94,13 @@ export type EnsureDevRouteTreeOptions = {
 /** Read a status without ever throwing: an unreachable server is not an error here. */
 async function defaultFetchStatus(url: string): Promise<number | null> {
   try {
-    const response = await fetch(url, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(DEV_ROUTE_TREE_ASK_TIMEOUT_MS),
-    });
+    // NO ABORT SIGNAL: see DEV_ROUTE_TREE_BUDGET_MS. The step's own budget bounds
+    // how long the boot waits; nothing bounds the request itself.
+    const response = await fetch(url, { cache: "no-store" });
     return response.status;
   } catch {
-    // A refused connection, a reset and an expired deadline are the same thing
-    // here: no answer yet. An unanswered ask is never an error.
+    // A refused connection and a reset are the same thing here: no answer yet.
+    // An unanswered ask is never an error.
     return null;
   }
 }
@@ -139,6 +146,30 @@ function defaultInvalidate(file: string): void {
   }
 }
 
+/**
+ * Wait for one ask, but no longer than what is left of the step's budget. The ask
+ * itself is never cancelled: when the budget runs out first, the request is left
+ * to finish on its own, and whatever it does then — a late answer or a late
+ * rejection — is absorbed here, so it can neither throw unhandled nor change the
+ * step's outcome. The budget timer is cleared when the ask settles and never
+ * holds the process open.
+ */
+function withinBudget(
+  ask: Promise<number | null>,
+  remainingMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; status: number | null }> {
+  const settled = ask.then(
+    (status) => ({ timedOut: false as const, status }),
+    () => ({ timedOut: false as const, status: null }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true as const }), remainingMs);
+    timer.unref?.();
+  });
+  return Promise.race([settled, expired]).finally(() => clearTimeout(timer));
+}
+
 export async function ensureDevRouteTreeResolves(
   options: EnsureDevRouteTreeOptions = {},
 ): Promise<DevRouteTreeOutcome> {
@@ -154,9 +185,17 @@ export async function ensureDevRouteTreeResolves(
   const url = `http://127.0.0.1:${resolveDevProbePort(env, options.argv ?? process.argv)}${DEV_ROUTE_TREE_PROBE_PATH}`;
   const routeSource = path.join(options.cwd ?? process.cwd(), DEV_ROUTE_TREE_ROUTE_SOURCE);
 
+  const deadline = Date.now() + DEV_ROUTE_TREE_BUDGET_MS;
   let repaired = false;
+  // ONE ASK AT A TIME, against the same route: the next ask starts only after the
+  // previous one has answered. Asks that overlap a compiling route gain nothing —
+  // any answer but 404 ends the step — and every extra one is another request the
+  // runtime has to hold while it compiles.
   for (let attempt = 1; attempt <= DEV_ROUTE_TREE_MAX_ATTEMPTS; attempt += 1) {
-    const status = await fetchStatus(url);
+    if (Date.now() >= deadline) break;
+    const asked = await withinBudget(fetchStatus(url), deadline - Date.now());
+    if (asked.timedOut) break;
+    const status = asked.status;
     if (status !== null && status !== 404) {
       if (repaired) {
         log(
@@ -175,7 +214,8 @@ export async function ensureDevRouteTreeResolves(
   }
 
   log(
-    `${LOG} ${DEV_ROUTE_TREE_PROBE_PATH} did not answer within ${DEV_ROUTE_TREE_MAX_ATTEMPTS} attempts. ` +
+    `${LOG} ${DEV_ROUTE_TREE_PROBE_PATH} did not answer within ${DEV_ROUTE_TREE_MAX_ATTEMPTS} attempts ` +
+      `or ${DEV_ROUTE_TREE_BUDGET_MS}ms. ` +
       `Booting anyway — nothing here gates the boot.`,
   );
   return "unresolved";

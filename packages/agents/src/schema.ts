@@ -223,6 +223,13 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // publishingSteps by the same writers. NULLABLE, no default, no backfill:
   // null = unknown, never "no rows".
   publishRows: text("publish_rows"),
+  // seededFlowDigest (cinatra#4903): digestOfStoredFlow (store-template-versions.ts)
+  // of the flow columns as the bundled seed or the package install wrote them, in
+  // the same write. Instance edits (agent_update, recompile) leave it, so a stored
+  // flow that no longer matches it was edited on the installation. NULLABLE, no
+  // default, no backfill: null = unknown (a row written before the column existed,
+  // or by another writer).
+  seededFlowDigest: text("seeded_flow_digest"),
   // lifecycleConfig: the agent-manifest LIFECYCLE declarations (cinatra#2038,
   // epic #2037 S0) compiled onto the template trigger-style (like trigger_mode /
   // gated_steps): requestedSkips / producedTypes / repairCapable as JSON-as-text.

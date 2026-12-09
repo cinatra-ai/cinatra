@@ -1,18 +1,18 @@
 "use client"
 
-import { useTheme } from 'next-themes'
+import { useMode, type Mode } from '@cinatra-ai/sdk-ui/use-mode'
 import { Toaster as Sonner, type ToasterProps } from 'sonner'
 
 type SonnerTheme = NonNullable<ToasterProps['theme']>
 
-// next-themes is configured with the project palette name 'cinatra' (and 'dark').
-// Sonner only knows 'light' | 'dark' | 'system' — passing 'cinatra' through emits
-// data-sonner-theme="cinatra", which matches none of Sonner's bundled CSS rules
-// and leaves --info-bg / --normal-bg undefined (transparent).
-function resolveSonnerTheme(theme: string | undefined): SonnerTheme {
-  if (theme === 'dark') return 'dark'
-  if (theme === 'system') return 'system'
-  return 'light'
+// The toaster follows the MODE (cinatra#4727): the resolved 'light' | 'dark'
+// the document root declares, never the palette's name. Sonner only knows
+// 'light' | 'dark' | 'system'; a palette name such as 'cinatra' would emit
+// data-sonner-theme="cinatra", which matches none of Sonner's bundled CSS
+// rules and leaves --info-bg / --normal-bg undefined (transparent). The mode
+// is already resolved, so 'system' never reaches Sonner.
+function resolveSonnerTheme(mode: Mode): SonnerTheme {
+  return mode === 'dark' ? 'dark' : 'light'
 }
 
 // The typed toasts' glyphs, as the components drawing (Toast / Sonner) draws
@@ -54,11 +54,11 @@ const TYPE_ICONS: NonNullable<ToasterProps['icons']> = {
 }
 
 export function Toaster({ ...props }: ToasterProps) {
-  const { theme = 'system' } = useTheme()
+  const mode = useMode()
 
   return (
     <Sonner
-      theme={resolveSonnerTheme(theme)}
+      theme={resolveSonnerTheme(mode)}
       className='toaster group [&_div[data-content]]:w-full'
       icons={TYPE_ICONS}
       style={

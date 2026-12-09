@@ -242,6 +242,33 @@ entry to aspects, and removing entries/aspects, always passes. To cover a
 surface (or aspect): add the driver + harness mount + testid contract, and
 REMOVE the corresponding exemption in the same PR.
 
+## Packs (cinatra#4728, design#277)
+
+A manifest names the theme pack its drawing is graded in: a `1.0.0` manifest
+carries no `pack` and reads as retro, a `1.1.0` manifest names its pack. The
+committed copies mirror the design source's `conformance/` folder, so a drawing
+of another pack sits in that pack's folder: `manifests/neutral/app.json` is the
+copy of `conformance/neutral/app.json`. A pin or a STAGED record names it by that
+path.
+
+The suite opens every page in the retro pack (the cookie in
+`tests/e2e/config/design.config.ts`). `functional-acceptance.spec.ts` generates
+the batteries of every other pack inside one `pack:<pack>` describe whose
+`test.use` swaps the cookie for that pack (`tests/e2e/design/pack-state.ts`, the
+one function the configuration uses too), and each pack's group first proves
+that the harness opens in that pack (`<html data-theme>`). A surface id is
+unique within one pack, so the same id may be graded once in retro and once in
+neutral; the drivers in `contract.ts` are shared, since the application emits the
+same `data-conformance-id` whichever pack is on. The pack-independent checks
+(allowlist, composer family, pin integrity, duplicate surfaces) run once.
+
+The neutral manifest is **staged, not pinned**: the design owners keep the
+neutral drawing and its manifest unpublished, the pin follows publication (the
+ratified order of the conformance lifecycle: publish, drive, pin), and the
+`design-pin-drift` job is red on `main` for any pin it cannot fetch. Its bytes
+are locked by the STAGED record in
+`scripts/design/__tests__/conformance-manifest-staging.test.mjs`.
+
 ## Workers per family (cinatra#3770)
 
 The functional-acceptance family (`functional-acceptance.spec.ts`) runs with

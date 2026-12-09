@@ -179,12 +179,6 @@ export type OpenAIConnectionConfig = {
 // Dependency-free leaf (NOT ./providers/openai — test mocks of the provider
 // modules must not have to stub it).
 export { SKILL_FILE_READ_TOOL_NAME } from "./tools/skill-read-tool";
-// Per-model capability facts (hosted-shell support) — the single set shared by
-// every shell-skill-delivery surface (chat runner gate, llm-bridge route).
-export {
-  OPENAI_SHELL_INCOMPATIBLE_MODEL_IDS,
-  openAiModelSupportsShell,
-} from "./providers/openai-model-capabilities";
 
 // Skill tools. `createShellTool` (the connector-Docker executor) is RETIRED
 // (exec-plane S2, cinatra#1707): skill execution runs on the execution plane.

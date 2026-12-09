@@ -156,10 +156,16 @@ export function parsePublishDecisionDecideOutcome(data: unknown): PublishDecisio
 /** Every refusal and every run with nothing to decide: the card draws no DOM at all. */
 export const PUBLISH_DECISION_CARD_NONE: PublishDecisionCardState = Object.freeze({ state: "none" });
 
-const scalarText = (raw: unknown): string | null =>
+/** The text the card draws for one surfaced value (a text row's value, a list row's cell): a string as it is, a boolean or
+ *  finite number as its string, null for every other value, which the card does not draw. A host that passes a drawn
+ *  value on (cinatra#4860) reads it through this same function. */
+export const drawnPublishText = (raw: unknown): string | null =>
   typeof raw === "string" ? raw : typeof raw === "boolean" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : null;
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+const scalarText = drawnPublishText;
+/** A list row's entry the card draws: a record (an object that is not a list). */
+export const isDrawnPublishRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+const isRecord = isDrawnPublishRecord;
 /**
  * The declared rows over the surfaced values, in the declared order. A text row whose value is missing, empty or not a
  * plain value (an object, a list) is dropped: a row shows what a reader can judge, never a structure or an identifier.

@@ -652,6 +652,7 @@ export {
   LLM_PROVIDERS,
   LLM_CAPABILITIES,
   ALLOWED_MODEL_IDS,
+  allowedModelIdsFor,
   DEFAULT_OPENAI_MODEL_ID,
   OasCinatraLlmSchema,
   canProviderSatisfyCapability,
@@ -664,10 +665,10 @@ export type {
   OasCinatraLlm,
 } from "./llm-provider-policy";
 
-// llm-providers S1 (#1712) — the versioned provider *declaration* model: the
-// build-known catalog projection (OAS/authoring validation) and the
+// llm-providers S1 (#1712) — the versioned provider *declaration* model and the
 // fail-closed live resolver (declaration ∩ activated surface ∩ adapter
-// readiness) that later slices inject into dispatch/preflight. Lives in
+// readiness). The readers above answer from the ACTIVATED declarations
+// (cinatra#5115). Lives in
 // `llm-provider-policy` (the pure policy leaf) so it adds no new module to a
 // route's reachable first-party graph.
 export {
@@ -675,7 +676,6 @@ export {
   NATIVE_MCP_STATUSES,
   MCP_APPROVAL_MODES,
   LlmProviderDeclarationSchema,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability,
   resolveEffectiveProviderCapability,
 } from "./llm-provider-policy";

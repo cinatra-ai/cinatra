@@ -33,7 +33,7 @@ import {
   readProjectInstance,
   type ProjectInstanceRecord,
 } from "@cinatra-ai/agents/project-instance-store";
-import { checkTemplateWorkerRefsAgainstDependencies } from "@cinatra-ai/sdk-extensions/project-template-contract";
+import { checkTemplateWorkerRefsAgainstDependencies } from "@cinatra-ai/agents/project-template-install-gate";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
 import {
   agentManifestDeclaresPmSeat,

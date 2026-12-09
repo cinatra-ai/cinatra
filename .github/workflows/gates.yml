@@ -85,7 +85,17 @@ jobs:
               # the gate's committed-pack-file rule lists the tracked extensions/ files
               - 'extensions/**'
               - 'scripts/audit/**'
+              # the helper files the border steps import or run outside
+              # scripts/audit (cinatra#5431): scripts/ci (the core/extension
+              # border gate's lib, the clone action's script), scripts/extensions
+              # (the conformance gate, its rules, the claim grammar) and the
+              # local actions the job uses
+              - 'scripts/ci/**'
+              - 'scripts/extensions/**'
+              - 'scripts/build-authz-inventory.mjs'
+              - '.github/actions/**'
               - 'vitest.config.ts'
+              - 'vitest.placeholder-db-url.ts'
               - 'tsconfig.json'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -99,6 +109,24 @@ jobs:
               # stage 5 reads every root JSON file, stage 6 every JSON file under config/
               - '*.json'
               - 'config/**/*.json'
+              # cinatra#5360 stage 1 reads every root code file, migrations/core/ and JSON under docker/
+              - '*.{ts,tsx,mts,cts,mjs,cjs,js,jsx}'
+              - 'migrations/core/**'
+              - 'docker/**/*.json'
+              # cinatra#5360 stage 3 reads every root YAML file and YAML under docker/
+              - '*.{yml,yaml}'
+              - 'docker/**/*.{yml,yaml}'
+              # cinatra#5360 stage 4 reads the Dockerfiles, the .dockerignore files, the Python under docker/ and the root Makefile
+              - 'Dockerfile'
+              - 'Dockerfile.*'
+              - 'docker/**/Dockerfile'
+              - 'docker/**/Dockerfile.*'
+              - '.dockerignore'
+              - 'docker/**/.dockerignore'
+              - 'docker/**/*.py'
+              - 'Makefile'
+              # cinatra#5360 stage 2 reads the migration ledger fragments
+              - 'migrations/manifest.d/**'
               - 'scripts/ci/core-extension-border-gate.mjs'
               - 'cinatra-required-extensions.lock.json'
               - 'cinatra-dev-extensions.lock.json'
@@ -408,10 +436,12 @@ jobs:
           export APPLICATION_BORDER_BASE="$base"
           export CONNECTOR_ARTIFACT_ROAD_BASE="$base"
           export HOST_DISPLAY_FLOOR_BASE="$base"
+          export CONFORMANCE_BASELINE_BASE="$base"
           status=0
           node scripts/audit/application-border-gate.mjs || status=1
           node scripts/audit/connector-artifact-road-gate.mjs || status=1
           node scripts/audit/host-display-floor-gate.mjs || status=1
+          node scripts/extensions/conformance-gate.mjs --list-against-base || status=1
           exit "$status"
 
       # The core/extension border gate (cinatra#3831) compares its ledger with

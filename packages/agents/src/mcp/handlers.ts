@@ -68,7 +68,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { resumeWayflowUnderPauseClaim, stopRunRespectingPauseClaim } from "../run-resume-under-claim";
 import { readdir, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 // Agent-source on-disk path resolution + vendor-segment derivation (extracted
 // from this file to stay under the file-size ratchet; cinatra#537 path-safety).
@@ -77,7 +77,7 @@ import {
   safeVendorSegmentsForRead,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
-  resolveAgentJsonPathForWrite,
+  resolveAgentOasPathForWrite,
 } from "./agent-source-paths";
 import {
   DEFINITION_PLACES,
@@ -3006,7 +3006,7 @@ async function handleAgentBuilderGitWrite(
     return { error: `Validation failed: ${validationErrors.join("; ")}` };
   }
   // defense-in-depth strip of legacy fields that must never appear
-  // in a compact OAS Flow agent.json. The validator also rejects these, but
+  // in a compact OAS Flow document. The validator also rejects these, but
   // strip here in case a future validator bug lets them through.
   // NOTE: top-level `id` is REQUIRED by the OAS Flow schema (flowSchema.id).
   // Do NOT strip it — doing so drops a field the validator just confirmed
@@ -3033,9 +3033,8 @@ async function handleAgentBuilderGitWrite(
       delete metaCinatraForWrite[legacy];
     }
   }
-  // write to agents/{slug}/cinatra/agent.json by default; if a legacy
-  // flat agents/{slug}/agent.json already exists, overwrite
-  // in place to avoid creating a divergent second copy.
+  // Writes <vendor>/<slug>/cinatra/oas.json, the one definition file
+  // (cinatra#4920); an old-layout file is never written or read.
   // writing_files milestone (preflight passed + inputs validated;
   // no-op unless progressContext threaded + HumanUser actor).
   await emitWritingFilesIfThreaded(
@@ -3043,7 +3042,7 @@ async function handleAgentBuilderGitWrite(
     request.actor,
     packageSlug,
 );
-  const target = resolveAgentJsonPathForWrite(packageSlug);
+  const target = resolveAgentOasPathForWrite(packageSlug);
   try {
     await mkdir(target.dir, { recursive: true });
     await writeFile(target.path, JSON.stringify(parsed, null, 2) + "\n", "utf8");
@@ -3058,20 +3057,11 @@ async function handleAgentBuilderGitWrite(
   // The next successful publish (via `materializeAgentPackageToDisk`)
   // atomically replaces the whole slug dir, which removes this marker.
   //
-  // Slug-dir resolution: the canonical layout writes to
-  // `<root>/cinatra/<slug>/cinatra/oas.json` (target.dir ends in `/cinatra`),
-  // so `dirname(target.dir)` is the slug dir. The legacy-flat layout
-  // writes to `<root>/<legacy-slug>/agent.json`, where
-  // `target.dir` IS the slug dir — `dirname` would wrongly point at the
-  // install root. Detect by checking the trailing `cinatra/` segment.
-  // (
-  // by reload discovery, but we want the marker placement correct in case
-  // they ever are, AND to keep the file alongside the agent's own dir.)
-  // Failure is non-fatal — the OAS write itself succeeded.
+  // Slug-dir resolution: the write target is always
+  // `<root>/<vendor>/<slug>/cinatra/oas.json`, so `dirname(target.dir)` is the
+  // slug dir. Failure is non-fatal — the OAS write itself succeeded.
   try {
-    const slugDir = target.dir.endsWith(`${sep}cinatra`)
-      ? dirname(target.dir)
-      : target.dir;
+    const slugDir = dirname(target.dir);
     const inProgressPath = join(slugDir, ".cinatra-in-progress.json");
     const inProgressBody = {
       packageSlug,
@@ -3714,7 +3704,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     const review = runDeterministicReview(agentContent);
     if (review.blockers.length > 0) {
       return {
-        error: `agent.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
+        error: `cinatra/oas.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
         code: "review_blocked",
         blockers: review.blockers,
       };
@@ -3740,7 +3730,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     }
   }
 
-  // compile-and-write is now a sync-to-DB operation. The agent.json
+  // compile-and-write is now a sync-to-DB operation. cinatra/oas.json
   // is authored as compact OAS Flow; the "compile" step is running the OAS
   // compiler to derive legacy graphInput shapes and pushing them to the DB row.
   // Resolve packageName from the sibling package.json so the compiler can find it.
@@ -3753,7 +3743,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   let manifestName: string | null = null;
   let manifestLifecycle: unknown = undefined;
   let pkgRaw: string | null = null;
-  // probe new canonical, then legacy via resolveAgentRootDirForRead.
+  // the directory that holds cinatra/oas.json (resolveAgentRootDirForRead).
   const agentRootForCompile = resolveAgentRootDirForRead(packageSlug);
   if (agentRootForCompile) {
     // One that EXISTS but cannot be read or parsed refuses (cinatra#4264 A1b,
@@ -3765,7 +3755,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     } catch (err) {
       if ((err as { code?: unknown })?.code !== "ENOENT") {
         const message = err instanceof Error ? err.message : String(err);
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} could not be read (${message})` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} could not be read (${message})` };
       }
     }
     if (pkgRaw !== null) {
@@ -3774,10 +3764,10 @@ async function handleAgentBuilderGitCompileAndWrite(
         pkg = JSON.parse(pkgRaw);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} is not valid JSON (${message})` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} is not valid JSON (${message})` };
       }
       if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} is not a JSON object` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} is not a JSON object` };
       }
       manifestRead = true;
       const { name, version, cinatra } = pkg as { name?: unknown; version?: unknown; cinatra?: unknown };
@@ -3813,7 +3803,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     retainedRegenerate = readStoredRegenerate(stored?.lifecycleConfig);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `agent.json could not be compiled: the stored lifecycle declaration could not be read (${message})` };
+    return { error: `cinatra/oas.json could not be compiled: the stored lifecycle declaration could not be read (${message})` };
   }
 
   const compileResult = await compileOasAgentJson({
@@ -3824,7 +3814,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     reportSiblingLifecycle: true,
   });
   if (!compileResult.ok) {
-    return { error: `agent.json could not be compiled: ${compileResult.error}` };
+    return { error: `cinatra/oas.json could not be compiled: ${compileResult.error}` };
   }
   const compiled = compileResult.value;
 
@@ -3836,7 +3826,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   // the row or the file is written; the caller runs the compile again.
   const reading = compileResult.siblingLifecycle;
   const changedWhileCompiling =
-    "agent.json could not be compiled: the package changed while it was being compiled; run agent_source_compile again";
+    "cinatra/oas.json could not be compiled: the package changed while it was being compiled; run agent_source_compile again";
   if (
     !reading ||
     reading.readable !== manifestRead ||
@@ -3896,10 +3886,10 @@ async function handleAgentBuilderGitCompileAndWrite(
     await syncCompiledTemplateToDb(agentPackageName, agentPackageVersion, compiled, reading);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `agent.json was compiled, but the template row could not be updated (${message}); the source file was not written` };
+    return { error: `cinatra/oas.json was compiled, but the template row could not be updated (${message}); the source file was not written` };
   }
 
-  // The agent.json on disk is already canonical OAS; the write-back persists
+  // cinatra/oas.json on disk is already canonical OAS; the write-back persists
   // the  `cinatra_llm` injection above when the OAS declares the
   // policy block. Pre- OAS files round-trip byte-for-byte.
   const updatedRaw = JSON.stringify(agentContent, null, 2);
@@ -3916,7 +3906,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   } catch (err) {
     await rm(tmpSourcePath, { force: true }).catch(() => {});
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `Failed to write updated agent.json: ${message}` };
+    return { error: `Failed to write updated cinatra/oas.json: ${message}` };
   }
 
   // Register agent skills in the skills catalog so they are discoverable via skill_ids.
@@ -4186,9 +4176,9 @@ async function handleAgentBuilderGitPublish(
   // license-detection rejection gives faster, more actionable feedback. The
   // gate is admin-gated (the admin check ran above) so this does not leak
   // privileged info — only admins can reach it. Idempotent —
-  // runDeterministicReview is pure. Failing to locate or parse oas.json is
-  // non-fatal (legacy packages may not carry one yet) — the existing
-  // license + publish-time validators still apply downstream.
+  // runDeterministicReview is pure. Failing to read or parse oas.json here is
+  // non-fatal — the existing license + publish-time validators still apply
+  // downstream.
   {
     try {
       const oasRaw = (await readFile(resolvedOas.path, "utf8")) as string;
@@ -4196,7 +4186,7 @@ async function handleAgentBuilderGitPublish(
       const review = runDeterministicReview(oasParsed);
       if (review.blockers.length > 0) {
         return {
-          error: `agent.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
+          error: `cinatra/oas.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
           code: "review_blocked",
           blockers: review.blockers,
         };
@@ -4212,8 +4202,8 @@ async function handleAgentBuilderGitPublish(
   }
 
   // publish-side sibling-file scan .
-  // The publisher copies the entire package dir into the tarball (verdaccio/
-  // client.ts:393 — copyDir, no skip-list beyond top-level package.json/agent.json),
+  // The publisher copies the entire package dir into the tarball
+  // (verdaccio/client.ts — it leaves out only the old-layout definition files),
   // so we must scan everything that would ship. Blocks .env*, scans SKILL.md /
   // package.json / scripts / etc. for literal credentials. Runs BEFORE the
   // license-detection gate so review_blocked wins (same ordering rationale).
@@ -5903,7 +5893,7 @@ export {
   // cinatra#537 test seams: the single vendor-segment derivation + the on-disk
   // path resolvers, so a test can assert the agent-create writers agree.
   resolveInstanceVendorSegment as __resolveInstanceVendorSegment,
-  resolveAgentJsonPathForWrite as __resolveAgentJsonPathForWrite,
+  resolveAgentOasPathForWrite as __resolveAgentOasPathForWrite,
   resolveAgentOasPathForRead as __resolveAgentOasPathForRead,
 };
 

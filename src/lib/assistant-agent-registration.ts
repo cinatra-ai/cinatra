@@ -36,7 +36,9 @@ import {
   BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME,
 } from "@cinatra-ai/agents/builtin-assistant-template";
 import { serializeAssistantConfig, type AssistantConfig } from "@/lib/assistant-config";
-import { cinatraAssistantConfig } from "@/lib/assistant-runtime/cinatra-assistant-config";
+// The leaf, not the runtime-config seam: this module is reached from every
+// route through auth.ts, and the seam loads the skills resolver.
+import { cinatraAssistantConfig } from "@/lib/assistant-runtime/cinatra-assistant-sidecar";
 import {
   wordpressAssistantConfig,
   drupalAssistantConfig,

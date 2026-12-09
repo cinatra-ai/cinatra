@@ -220,9 +220,11 @@ describe("createTestHostContext — author-facing local test harness", () => {
       expect(() => ctx.objects.registerType({})).toThrow(/non-empty string typeId/);
     });
 
-    it("jobs.registerWorker is unsupported (host parity)", () => {
+    it("jobs.registerWorker takes a local job name and a handler (host parity)", () => {
       const { ctx } = createTestHostContext({ packageName: "@x/y-connector", grants: ["jobs"] });
-      expect(() => ctx.jobs.registerWorker("w", async () => {})).toThrow(/registerWorker is not supported/);
+      expect(() => ctx.jobs.registerWorker("w", async () => {})).not.toThrow();
+      expect(() => ctx.jobs.registerWorker("@x/y-connector/w", async () => {})).toThrow(/is not a local job name/);
+      expect(() => ctx.jobs.registerWorker("w", null as never)).toThrow(/handler must be a function/);
     });
   });
 

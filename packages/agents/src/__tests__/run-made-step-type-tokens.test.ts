@@ -55,7 +55,9 @@ const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), "utf8");
 
 const SURFACE = "packages/agents/src/run-made-step-surface.tsx";
 const DRAWN_TEST = "packages/agents/src/__tests__/run-made-step-drawn.test.tsx";
-const TOKEN_TABLES = ["src/app/globals.css", "packages/design/src/theme.css"];
+// The one token table (cinatra#4726): src/app/globals.css imports it and
+// carries no @theme block of its own.
+const TOKEN_TABLES = ["packages/design/src/theme.css"];
 
 /** The drawing's own size, and the token that must carry it. */
 const DRAWN_SIZES: ReadonlyArray<readonly [token: string, value: string, drawn: string]> = [

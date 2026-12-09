@@ -57,6 +57,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // declares `cinatra.views` (the chart migration).
       "src/lib/generated/chat-views.ts",
       "src/lib/generated/connector-setup-pages.ts",
+      // The short names of the catalogued extensions by kind (cinatra#4519).
+      "src/lib/generated/extension-short-names.ts",
       "src/lib/generated/extensions.client.tsx",
       "src/lib/generated/extensions.server.ts",
       // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 —
@@ -1682,6 +1684,38 @@ describe("the artifact-dashboard-twin role's type is generated, not spelled by c
       "@cinatra-ai/dashboard-artifact:dashboard",
     );
     expect(manifest.roleArtifactTypes).toEqual(generated.GENERATED_ROLE_ARTIFACT_TYPES);
+  });
+});
+
+describe("the agents that review a new agent are generated from their own declarations (cinatra#5378)", () => {
+  it("writes each declaring agent, in the given lane order, into the bindings file", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    const emitted = generator.emitAgentBindings([], {}, {}, [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: true },
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },
+    ]);
+    expect(emitted).toContain(
+      "export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n" +
+        '  { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: true },\n' +
+        '  { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },\n' +
+        "];\n",
+    );
+  });
+
+  it("writes an empty list when no agent declares it", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    expect(generator.emitAgentBindings([], {}, {}, [])).toContain(
+      "export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n];\n",
+    );
+  });
+
+  it("the committed bindings file carries what the pinned packages declare", async () => {
+    const generated = await import("../../../src/lib/generated/agent-bindings.ts");
+    const manifest = await buildManifest();
+    expect(Array.isArray(manifest.newAgentReviewers)).toBe(true);
+    expect(manifest.newAgentReviewers).toEqual(generated.GENERATED_NEW_AGENT_REVIEWERS);
   });
 });
 

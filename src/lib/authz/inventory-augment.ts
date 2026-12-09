@@ -207,27 +207,10 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
-  blog_media_image_save:                     { resourceType: "artifact",           action: "create",  status: "enforced" },
-  blog_media_list:                           { resourceType: "artifact",           action: "list",    status: "enforced" },
-  blog_personal_skill_create:                { resourceType: "skill",              action: "create",  status: "enforced" },
-  blog_post_generate_cancel:                 { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_generate_start:                  { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_ideas_generate_cancel:           { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_ideas_generate_start:            { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_cancel:         { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_publish:        { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_publish_cancel: { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_start:          { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_update:         { resourceType: "agent_run",          action: "update",  status: "enforced" },
-  blog_post_publish_wordpress_cancel:        { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_wordpress_delete:        { resourceType: "artifact",           action: "delete",  status: "enforced" },
-  blog_post_publish_wordpress_start:         { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_wordpress_status:        { resourceType: "agent_run",          action: "read",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
   blog_project_create:                       { resourceType: "project",            action: "create",  status: "enforced" },
   blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
   blog_project_list:                         { resourceType: "project",            action: "list",    status: "enforced" },
-  blog_transcripts_list:                     { resourceType: "artifact",           action: "list",    status: "enforced" },
   blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
@@ -355,8 +338,9 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── appointment schedules (connector_instance) ─────
   // Renamed with the extraction (cinatra#2367): the tool moved off
-  // google-calendar-connector to its own connector, and the primitive it
-  // registers is `appointment_schedule_list` — one name, one owner.
+  // google-calendar-connector to its own connector. Both primitives are
+  // registered by that connector's own MCP module; the add tool moved there
+  // from a core bridge (cinatra#4527) — one name, one owner.
   appointment_schedule_add:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   appointment_schedule_list: { resourceType: "connector_instance", action: "execute", status: "enforced" },
 
@@ -665,9 +649,19 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   // one object of the proven run's lineage, as a module's objects port reads it.
   objects_read:            { resourceType: "object",    action: "read",    status: "passthrough_route" },
   objects_save: viaHostHandler("objects_save"),
+  // The route's own scoped save of many records (extension-scoped-tools.ts →
+  // extension-objects-port.ts): records of a declared type bound to the proven
+  // run, each created as objects_save creates one, so the same resource and action.
+  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route" },
   objects_update: viaHostHandler("objects_update"),
+  // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
+  // a read of the run's own decision and consumption rows; it writes nothing.
+  run_decision_items_used: { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
+  // nothing and acts only inside the bound run's execution, as extension_tool does.
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   trigger_config_set: viaHostHandler("trigger_config_set"),
 };

@@ -2,7 +2,7 @@
 
 Wire-level event and message types for streaming agent runs to a UI. It defines the AG-UI event stream (run lifecycle, text deltas, tool calls, human-in-the-loop interrupts) and A2UI surface messages, plus Redis-backed adapters that publish and subscribe to those events per run.
 
-The package is split into two entry points: a tier-neutral surface (`./src/index.ts`) that is safe to import on the client and exports only types and constants, and a server-only surface (`./src/server.ts`) that carries the Redis publish/subscribe adapters and translators.
+The package's main entry points are a tier-neutral surface (`./src/index.ts`) that is safe to import on the client and exports only types and constants, a server-only surface (`./src/server.ts`) that carries the Redis publish/subscribe adapters and translators, and the pure choice gate translator (`./src/a2ui-choice-translator.ts`, `@cinatra-ai/agent-ui-protocol/choice-translator`). The narrower subpaths listed below (`/stream` and others) keep single contracts off these entries.
 
 ## The unified assistant-stream contract
 
@@ -49,6 +49,16 @@ Server-only (`@cinatra-ai/agent-ui-protocol/server`):
 - `DualAdapterDispatch` — fan an `AgentUIAdapter` call out to AG-UI and A2UI
 - `translateHintToA2UiMessages` and related translators — build A2UI messages from output hints
 - `enrichSchemaWithResolvedData` — resolve dynamic data sources into an interrupt schema
+
+Choice gate translator, exported from the dedicated
+`@cinatra-ai/agent-ui-protocol/choice-translator` subpath (kept off the server
+entry so it does not grow the graph of routes that import that entry):
+
+- `translateChoiceGateToA2Ui`, `CHOICE_SELECTED_PATH`, `CHOICE_ROWS_PATH`, `ChoiceGateInput`, `ChoiceRow`, `ChoiceAction` — build one A2UI `ChoicePicker` surface over a list of rows
+
+Surface reader, exported from the dedicated `@cinatra-ai/agent-ui-protocol/surface-reader` subpath (imported only by the A2UI surface renderer, `@cinatra-ai/agents/a2ui-surface-renderer`):
+
+- `readA2UiSurface`, `resolveA2UiAction`, `A2UI_SURFACE_BOUNDS` — check the unchecked frames of one surface into a model (or "cannot be shown" with a reason) and resolve a button's action against it. The reader takes parsed values: it bounds what it copies and keeps and how deep it recurses, and lists each object's own keys once. The size of a parsed value is bounded where the event is parsed, not here.
 
 ## Usage
 

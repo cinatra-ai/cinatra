@@ -236,6 +236,10 @@ export async function createLocalAgentTemplateVersion(input: {
     // cinatra#4150 — the publishing-step declaration rides the same create.
     publishingSteps: input.seed.publishingSteps ?? null,
     publishRows: checkedPublishRows,
+    // cinatra#4903 — this create serves only the bundled seed and the package
+    // install: the row remembers the digest of the flow it stores, in this same
+    // INSERT (computed by the store from the row's own values, never from input).
+    recordSeededFlowDigest: true,
     status: (input.seed.status as "draft" | "published") ?? "draft",
   });
 

@@ -134,11 +134,14 @@
  *     reads it. Nothing is read from `cinatra/oas.json` or from code: a tool a
  *     flow or code calls without declaring it is outside this rule (the
  *     product's own validator and the run-time check of cinatra#4894);
- *   - OWNER: the file the generated authz inventory
- *     (`src/lib/authz/__generated__/inventory.json`) names for the tool: a file
- *     under `extensions/<scope>/<pack>/` is that pack, any other file is core.
- *     A tool with no inventory row is printed as "owner not recorded" and not
- *     judged (cinatra#4895). A row that names two owners, or a file in no pack
+ *   - OWNER: the file that registers the tool, as the authz inventory builder
+ *     (`scripts/build-authz-inventory.mjs`, its exported `scanRegistrations`)
+ *     reads it from the live tree on every road (`mcp`, `passthrough`,
+ *     `register_ctx`): a file under `extensions/<scope>/<pack>/` is that pack,
+ *     any other file is core. The committed
+ *     `src/lib/authz/__generated__/inventory.json` is not read (cinatra#5325).
+ *     A tool the scan finds no row for is printed as "owner not recorded" and
+ *     not judged (cinatra#4895). A tool with two owners, or a file in no pack
  *     of the tree, contradicts itself and fails (never listed);
  *   - DEPENDENCY: the first entry of the consumer's `cinatra.dependencies`
  *     whose `packageName` is the owner, judged like `validateDependencyDeclarations`
@@ -150,8 +153,9 @@
  * null-prototype object. A NEW or STALE entry fails, an entry needs a reason,
  * the class is never removed, and the list may only shrink against the base
  * branch (the shared `lib/floor-base-guard.mjs`; a class absent from the base
- * copy is the introducing change's one-time seed). A consumes entry or an
- * inventory the rule cannot read fails.
+ * copy is the introducing change's one-time seed). A consumes entry the rule
+ * cannot read fails, and a registration the builder does not read fails the
+ * gate as a scanner error (exit 2).
  *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
@@ -480,9 +484,9 @@ export function classGrowth(baseBaseline, committedBaseline, key) {
 //
 // A pack that declares a use of a host tool (an MCP primitive) registered by
 // ANOTHER pack must declare that pack in its own `cinatra.dependencies`. Read
-// from declarations only: the pack's `package.json` and the authz inventory,
-// which names the file that registers every primitive. No pack and no tool is
-// named here.
+// from declarations only: the pack's `package.json` and the authz inventory
+// builder's scan of the live tree, which names the file that registers every
+// primitive. No pack and no tool is named here.
 
 /** The tool-owner finding classes, in report order. Each is a map
  *  `{ "<consumer>": { "<tool>": "<reason>" } }` in the baseline: every
@@ -504,13 +508,15 @@ export function isInstallBlockingEdge(dep) {
   return dep.requirement === "required" && dep.edgeType !== "peer";
 }
 
-/** The generated authz inventory: every registered primitive and its file. */
+/** The authz inventory the builder writes from the same scan; the rule names
+ *  it in its messages and does not read it. */
 export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
 
 /**
- * Read who owns each primitive from the parsed authz inventory.
+ * Read who owns each primitive from the authz inventory rows.
  *
- *   - `inventory`: the parsed `inventory.json` (`{ primitives: [{ primitiveName, file }] }`).
+ *   - `inventory`: `{ primitives: [{ primitiveName, file }] }`, the rows of the
+ *     builder's scan of the live tree (`scanRegistrations`).
  *   - `packDirToName`: Map from a pack directory, repo-relative with forward
  *     slashes (`extensions/<scope>/<pack>`), to the pack's package name.
  *
@@ -816,7 +822,11 @@ function sortToolMap(map) {
   return out;
 }
 
-function scan() {
+/**
+ * `readRegistrations()` returns the rows of the authz inventory builder's scan
+ * of the live tree; it is called only once the extension tree is read.
+ */
+function scan(readRegistrations) {
   const dirs = discoverExtensionDirs(EXTENSIONS_ROOT);
   if (dirs.length === 0) {
     // FAIL CLOSED. An absent/empty extensions/ tree is not "nothing to check" —
@@ -881,12 +891,9 @@ function scan() {
 
   // Pass 3 — the tool-owner rule (cinatra#4874): every tool a pack declares in
   // cinatra.consumes whose owner is another pack needs that pack in its
-  // cinatra.dependencies.
-  const inventoryPath = join(REPO_ROOT, INVENTORY_REL);
-  if (!existsSync(inventoryPath)) {
-    throw new Error(`the authz inventory ${INVENTORY_REL} is missing, so no tool owner can be read`);
-  }
-  const inventory = readJsonIfPresent(inventoryPath);
+  // cinatra.dependencies. The owners come from the builder's scan of the live
+  // tree, not from the committed inventory file.
+  const inventory = { primitives: readRegistrations() };
   const packDirToName = new Map(
     manifests.map(({ dir, packageJson }) => [relative(REPO_ROOT, dir).split(sep).join("/"), packageJson.name]),
   );
@@ -924,14 +931,17 @@ function reasonFor(reasons, cls, pkg, key) {
 // CLI
 // ---------------------------------------------------------------------------
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   const write = args.includes("--write-baseline");
   const report = args.includes("--report");
 
   let result;
   try {
-    result = scan();
+    // Loaded here, so a script that imports this module's helpers does not
+    // load the builder and its TypeScript dependency.
+    const { scanRegistrations } = await import("../build-authz-inventory.mjs");
+    result = scan(() => scanRegistrations(REPO_ROOT));
   } catch (err) {
     console.error(`[extension-produces-deps] scanner error: ${err?.stack ?? err}`);
     process.exit(2);

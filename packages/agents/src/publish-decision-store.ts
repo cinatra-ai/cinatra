@@ -13,15 +13,22 @@ import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, lte, sql } from "drizzle-orm";
 
+import { pgSchema, text } from "drizzle-orm/pg-core";
+
+import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
+
 import { db } from "./db";
 import {
+  declaredPublishRowsFor,
   isPublishRowDeclaration,
   isPublishRowInput,
+  publishDecisionCardRows,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   PUBLISH_LIST_ROW_ITEMS_MAX,
   PUBLISH_ROW_INPUT_MAX,
   publishRowKind,
   type PublishRowDeclaration,
+  type PublishRowsMap,
 } from "./publish-decision-card";
 import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } from "./schema";
 
@@ -714,4 +721,157 @@ export function releasedDecisionText(input: {
   const drawn = (decision.declaredRows ?? []).some((row) => publishRowKind(row) === "text" && row.input === input.input);
   if (!drawn) return { ok: false, error: `the publish decision surfaced ${input.input}, but no row of its card showed it` };
   return { ok: true, value: raw };
+}
+
+// ---------------------------------------------------------------------------
+// THE PUBLISH CARD'S ITEMS (cinatra#4150 W4 C1b, cinatra#5203). The revision read the island's targets are proven by,
+// and the one answer to "are the items of this row shown?" that the island (publish-decision-island-subject.ts) and the
+// release action (publish-decision-actions.ts, Allow) both ask. Kept in this store, which both already import.
+// ---------------------------------------------------------------------------
+
+// The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
+// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
+// never updated), so the run that created a revision is a fact that cannot change after it is read.
+const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
+const representationRef = appSchema.table("representation", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  artifactId: text("artifact_id").notNull(),
+  createdByRunId: text("created_by_run_id"),
+});
+
+const REVISION_ID_MAX = 256;
+/** The island's bound on a run or organization id (publish-decision-island-subject.ts). */
+const ITEMS_ID_MAX = 128;
+const boundedId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= ITEMS_ID_MAX;
+const ownKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** A reader of the revision rows: the pool, or a transaction (the release action reads in its run-row lock). */
+type RevisionReader = Pick<typeof db, "select">;
+
+/**
+ * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
+ * created by this run. One read keyed by organization and creating run, then the set compared pair by pair, so a
+ * revision of the run that is named with another artifact is not one of the run's targets. Never throws: a store
+ * failure is `false`, which refuses the island.
+ */
+export async function readRevisionsMadeByRun(input: {
+  orgId: string;
+  runId: string;
+  targets: readonly ArtifactReviewTarget[];
+  executor?: RevisionReader;
+}): Promise<boolean> {
+  const { orgId, runId, targets } = input;
+  const reader = input.executor ?? db;
+  if (!boundedId(orgId) || !boundedId(runId) || targets.length === 0) return false;
+  if (!targets.every((t) => t.representationRevisionId.length > 0 && t.representationRevisionId.length <= REVISION_ID_MAX)) {
+    return false;
+  }
+  try {
+    const ids = [...new Set(targets.map((t) => t.representationRevisionId))];
+    const rows = await reader
+      .select({ id: representationRef.id, artifactId: representationRef.artifactId })
+      .from(representationRef)
+      .where(
+        and(
+          eq(representationRef.orgId, orgId),
+          eq(representationRef.createdByRunId, runId),
+          inArray(representationRef.id, ids),
+        ),
+      );
+    const made = new Map<string, string>();
+    for (const row of rows) {
+      if (typeof row.id === "string" && typeof row.artifactId === "string") made.set(row.id, row.artifactId);
+    }
+    return targets.every((t) => made.get(t.representationRevisionId) === t.artifactId);
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#5203 — ARE THE ITEMS OF A PUBLISH ROW SHOWN? The one answer the island (through its subject read) and
+// the release action (publish-decision-actions.ts, Allow) both take, so the card and the server never disagree about
+// what the person saw. It reads only the row's own data: the run, the decision, the rows the card declares. The
+// reader-bound checks (the run access door, the reader's organization, each target's own read access) stay with their
+// callers: the release action has proven its decider before it asks.
+// ---------------------------------------------------------------------------
+
+/** The rows the publish card draws for a decision: the rows it kept at its park, or, for a decision older than that
+ *  record (declaredRows null), the template's current rows for the decision's node, as the card reads them. */
+export function publishCardRowsOf(
+  decision: { declaredRows: readonly PublishRowDeclaration[] | null; nodeId: string },
+  templateRows: PublishRowsMap | null | undefined,
+): readonly PublishRowDeclaration[] {
+  return decision.declaredRows ?? declaredPublishRowsFor(templateRows, decision.nodeId);
+}
+
+/** Why the card draws no items for an artifacts row. */
+export type PublishRowNotShownReason =
+  /** The input names no artifacts row the card declares (a text row, a list row, or no row). */
+  | "row_not_declared"
+  /** The decision was recorded for another organization than the run's. */
+  | "decision_other_org"
+  /** The decision surfaced no value for the row's input (an inherited key is no value). */
+  | "value_missing"
+  /** The value is not a list of 1 to 50 `{artifactId, representationRevisionId}` entries (one malformed entry refuses
+   *  all of them; duplicates are folded, not refused). */
+  | "targets_invalid"
+  /** One revision is missing, of another organization, of another run, named with another artifact, or its id is too
+   *  long, or the revision read failed. */
+  | "revisions_not_made_by_run";
+
+export type PublishRowItemsShown =
+  | { shown: true; targets: ArtifactReviewTarget[] }
+  | { shown: false; reason: PublishRowNotShownReason };
+
+/** The data an items answer reads: the run, its decision and the rows the card declares for the decision's node. */
+export type PublishRowItemsInput = {
+  run: { id: string; orgId: string };
+  decision: { orgId: string | null; surfacedValues: Record<string, unknown> };
+  declared: readonly PublishRowDeclaration[];
+  executor?: RevisionReader;
+};
+
+/**
+ * Does the publish card draw the items of the artifacts row over `input`? Shown only when the card declares an
+ * artifacts row over that input, the decision is of the run's organization (or names none), the decision's frozen value
+ * for that input (own key) is a valid target list (1 to 50, deduped, every entry well formed), and every target's
+ * revision was made by this run in its organization for that artifact (readRevisionsMadeByRun). Never throws: a read
+ * that fails is not shown.
+ */
+export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
+  const { run, decision, declared, input, executor } = args;
+  if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
+  if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
+  const surfaced = decision.surfacedValues;
+  if (!surfaced || typeof surfaced !== "object" || !ownKey(surfaced, input)) return { shown: false, reason: "value_missing" };
+  const targets = normalizeReviewTargets(surfaced[input]);
+  if (!targets.ok) return { shown: false, reason: "targets_invalid" };
+  const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
+  return made === true ? { shown: true, targets: targets.targets } : { shown: false, reason: "revisions_not_made_by_run" };
+}
+
+/**
+ * Are the items of EVERY artifacts row the card DRAWS shown? publishRowItemsShown for each artifacts row the card's own
+ * row builder (publishDecisionCardRows) draws, in order; the first row whose items are not shown answers. A declared
+ * artifacts row the card does not draw at all (the decision surfaced no own value for it) is skipped: the card shows no
+ * line for it, and nothing of it can be sent. A decision with no drawn artifacts row is shown (it has no items to draw).
+ */
+export async function publishDecisionItemsShown(
+  args: PublishRowItemsInput,
+): Promise<{ shown: true } | { shown: false; input: string; reason: PublishRowNotShownReason }> {
+  // The rows the card draws, chosen by the card's own builder so the two never drift; nothing is drawn here.
+  const drawn: string[] = [];
+  const surfaced = args.decision.surfacedValues && typeof args.decision.surfacedValues === "object" ? args.decision.surfacedValues : {};
+  publishDecisionCardRows(args.declared, surfaced, (row) => {
+    drawn.push(row.input);
+    return null;
+  });
+  for (const input of drawn) {
+    const answer = await publishRowItemsShown({ ...args, input });
+    if (!answer.shown) return { shown: false, input, reason: answer.reason };
+  }
+  return { shown: true };
 }
