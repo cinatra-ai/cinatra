@@ -18,8 +18,9 @@
  *      artifact binding match the product shape EXACTLY.
  *  (d) declared tool wiring — the leaf OAS wires no toolbox, no tool-bearing
  *      component and no endpoint outside the LLM/context allowlist (plus the
- *      ONE brand-voice read of cinatra#4314, below), and its inline
- *      configuration instructs the model not to call tools.
+ *      ONE brand-voice read of cinatra#4314, below: since
+ *      blog-draft-writer-agent#56 the host's own typed content read), and its
+ *      inline configuration instructs the model not to call tools.
  *  (e) emitted HITL events — leaf gen agents declare hitlScreens=[] (no HITL);
  *      HITL is the orchestrator's reviewer-gate concern.
  *
@@ -70,6 +71,10 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+// The canonical artifact type id grammar (letters, digits, `_` and `-`; no `.`), the one plain-script
+// mirror of packages/objects/src/claims.ts that the audit scripts use (cinatra#5399, cinatra#5455).
+// The gate is a plain `.mjs` module with no declarations.
+import { CLAIMED_OBJECT_TYPE_ID_RE } from "../../../../scripts/extensions/artifact-objecttypes-claims.mjs";
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai");
 
@@ -89,6 +94,11 @@ const ALLOWED_COMPONENT_TYPES = new Set([
   "FlowNode",
   "InputMessageNode",
   "OutputMessageNode",
+  // The template and extract steps of blog-draft-writer-agent#56's brand-voice
+  // check: they render or pick values from text the flow already holds and
+  // call nothing; an ApiNode they feed is still checked below.
+  "PluginExtractNode",
+  "PluginTemplateNode",
   "StartNode",
 ]);
 
@@ -112,40 +122,58 @@ const ALLOWED_API_URLS = new Set([
 
 /**
  * The ONE further call shape a text leaf may carry (cinatra#4314): a read of the
- * text of the brand voice picked for the run, through `brand_voice_text`. That
- * is a tool module the agent's pack declares; the host runs it on its generic
- * `extension_tool` road (src/lib/extension-scoped-tools.ts:61, :111;
- * src/app/api/agents/passthrough/route.ts:636-659), and the artifact reads it makes
- * are typed by cinatra#4402. A slot binding is only a reference, and the bridge
- * does not resolve it. The pack describes the module as a read; this gate
- * matches the call shape only, and the node attaches no toolbox to the model's
- * turn.
+ * text of the brand voice picked for the run. Since blog-draft-writer-agent#56
+ * it is the host's own content read, `artifact_content_read`, on the
+ * passthrough (src/app/api/agents/passthrough/route.ts), of the artifact and
+ * revision the flow's own pick check answered, bound to one artifact type. The
+ * host admits the read only for a type of a package the leaf declares as an
+ * artifact dependency and refuses a row of any other type
+ * (src/lib/artifacts/extension-artifact-reads.ts). A slot binding is only a
+ * reference, and the bridge does not resolve it. This gate matches the call
+ * shape only, and the node attaches no toolbox to the model's turn.
  *
- * Matched EXACTLY — URL, method and the whole request body — and at most once
- * per leaf: any other passthrough body, tool, tool name, binding source or URL,
- * a toolbox on the node, or a second such read still fails (d). Any other
- * component, of any type, whose `data` is the read's body fails (d): at any
- * other URL or method, an allowlisted URL too.
+ * Matched EXACTLY — URL, method and the whole request body, the type a well-
+ * formed `@scope/package:type` id — and at most once per leaf: any other
+ * passthrough body, tool, input, URL, a toolbox on the node, or a second such
+ * read still fails (d). Any other component, of any type, whose `data` is such
+ * a read's body fails (d): at any other URL or method, an allowlisted URL too.
+ * The synthetic cases below use a type of a made-up package.
  */
 const BRAND_VOICE_READ = {
   url: `${BASE_URL}/api/agents/passthrough`,
   http_method: "POST",
   data: {
-    tool: "extension_tool",
+    tool: "artifact_content_read",
     input: {
-      name: "brand_voice_text",
-      input: { bindings: "{{ brandVoiceContextSlotBindings }}" },
+      artifactId: "{{ artifactId }}",
+      representationRevisionId: "{{ representationRevisionId }}",
+      objectType: "@example-scope/voice-artifact:guide",
     },
     agent_run_id: "{{ cinatra_run_id }}",
   },
 };
+
+const ARTIFACT_TYPE_ID = CLAIMED_OBJECT_TYPE_ID_RE;
+
+/** A brand-voice read's body: the exact read, with any well-formed artifact type id. */
+function isBrandVoiceReadBody(data: unknown): boolean {
+  if (data === null || typeof data !== "object") return false;
+  const input = (data as Ref).input;
+  if (input === null || typeof input !== "object") return false;
+  const objectType = (input as Ref).objectType;
+  if (typeof objectType !== "string" || !ARTIFACT_TYPE_ID.test(objectType)) return false;
+  return isDeepStrictEqual(data, {
+    ...BRAND_VOICE_READ.data,
+    input: { ...BRAND_VOICE_READ.data.input, objectType },
+  });
+}
 
 function isBrandVoiceRead(c: Ref): boolean {
   return (
     c.component_type === "ApiNode" &&
     c.url === BRAND_VOICE_READ.url &&
     c.http_method === BRAND_VOICE_READ.http_method &&
-    isDeepStrictEqual(c.data, BRAND_VOICE_READ.data)
+    isBrandVoiceReadBody(c.data)
   );
 }
 
@@ -162,7 +190,7 @@ function endpointProblems(components: Ref[]): string[] {
     // The read's body is matched with its URL, method and node type, never
     // alone: at an allowlisted URL, or on another node type, it would still
     // be the tool call.
-    if (isDeepStrictEqual(c.data, BRAND_VOICE_READ.data)) {
+    if (isBrandVoiceReadBody(c.data)) {
       problems.push(
         c.component_type === "ApiNode"
           ? `${where} carries the brand-voice read's body outside its exact URL and method`
@@ -434,6 +462,29 @@ for (const p of PRODUCTS) {
 }
 
 /* ------------------------------------------------------------------------- *
+ * The draft writer reads its brand voice through the host (cinatra#4314,
+ * blog-draft-writer-agent#56): no tool module of the pack.
+ * ------------------------------------------------------------------------- */
+describe("blog-text parity (d): the draft writer's brand-voice read is the host's typed content read", () => {
+  const pkgRoot = join(EXT, "blog-draft-writer-agent");
+  const oas = JSON.parse(readFileSync(join(pkgRoot, "cinatra", "oas.json"), "utf8")) as Ref;
+  const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")) as Ref;
+  const components = collectComponents(oas);
+
+  it("reads one brand voice with artifact_content_read, of a type the leaf declares, and calls no extension tool", () => {
+    const reads = components.filter(isBrandVoiceRead);
+    expect(reads.map((c) => c.id)).toEqual(["read_brand_voice"]);
+    const objectType = reads[0].data.input.objectType as string;
+    const declared = ((pkg.cinatra?.dependencies ?? []) as Ref[])
+      .filter((d) => d.kind === "artifact" && d.requirement === "required")
+      .map((d) => d.packageName);
+    expect(declared).toContain(objectType.slice(0, objectType.lastIndexOf(":")));
+    expect(components.filter((c) => c?.data?.tool === "extension_tool").map((c) => c.id)).toEqual([]);
+    expect(pkg.cinatra?.tools).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------------------------- *
  * The one added call shape of (d) still refuses everything else
  * (cinatra#4314). Synthetic components, so the refusals do not move with the
  * pins.
@@ -456,6 +507,17 @@ describe("blog-text parity (d): the brand-voice read is the only added call shap
 
   it("accepts exactly one brand-voice read beside the bridge", () => {
     expect(endpointProblems([bridgeNode, read()])).toEqual([]);
+  });
+
+  it("does not read a dot inside a type id as part of a type id (cinatra#5455)", () => {
+    for (const objectType of [
+      "@example-scope/voice-artifact:guide.draft",
+      "@example.scope/voice-artifact:guide",
+      "@example-scope/voice.artifact:guide",
+    ]) {
+      const dotted = read({}, { input: { ...BRAND_VOICE_READ.data.input, objectType } });
+      expect(isBrandVoiceRead(dotted)).toBe(false);
+    }
   });
 
   it("refuses a second brand-voice read", () => {

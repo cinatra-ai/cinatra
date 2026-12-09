@@ -80,8 +80,10 @@ export type FieldRendererBindingInput = {
 // A repo test pins set-equality between these keys and
 // KNOWN_FIELD_RENDERER_KINDS (scripts/extensions/agent-binding-kinds.mjs) so
 // the validator vocabulary and this table cannot drift.
+// Readonly (cinatra#4852): no entry is added after this declaration (tsc
+// refuses one), so the border gate judges every kind from this literal.
 // ---------------------------------------------------------------------------
-const RENDERER_KIND_TABLE: Record<
+const RENDERER_KIND_TABLE: Readonly<Record<
   string,
   {
     renderer: ComponentType<FieldRendererProps>;
@@ -111,7 +113,7 @@ const RENDERER_KIND_TABLE: Record<
      */
     makeCondition?: (matchIds: readonly string[]) => FieldRendererCondition;
   }
-> = {
+>> = {
   // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
   // shipped by @cinatra-ai/blog-pipeline-agent itself, activated by the binding
   // id `@cinatra-ai/blog-pipeline-agent:idea-selection`. The host's former
@@ -185,12 +187,14 @@ const RENDERER_KIND_TABLE: Record<
     makeCondition: makeGmailSenderCondition,
   },
   // MIGRATED (cinatra#1625 S8/M3): the blog-linkedin draft-review component
-  // moved into @cinatra-ai/blog-linkedin-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review above.
+  // moved into @cinatra-ai/blog-linkedin-publish-agent. The pinned pack no
+  // longer declares this binding (cinatra#4150: the host's review and publish
+  // cards replace that screen). The KIND stays for a workspace that still has
+  // an older version of the pack installed at runtime: its binding is validated
+  // against this vocabulary, so without the kind it is skipped and a run parked
+  // on that screen has no renderer and no Continue. With the kind, that binding
+  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same
+  // shape as final-list-review / scrape-schema-review above.
   "linkedin-draft-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
@@ -230,12 +234,15 @@ const RENDERER_KIND_TABLE: Record<
   "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
   // MIGRATED (cinatra#1625 S8/M3): the blog-wordpress draft-confirm component
-  // moved into @cinatra-ai/blog-wordpress-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review / linkedin-draft-review above.
+  // moved into @cinatra-ai/blog-wordpress-publish-agent. The pinned pack no
+  // longer declares this binding (cinatra#3650, #4150: the host's review and
+  // publish cards replace that screen). The KIND stays for a workspace that
+  // still has an older version of the pack installed at runtime: its binding
+  // is validated against this vocabulary, so without the kind it is skipped
+  // and a run parked on that screen has no renderer and no Continue. With the
+  // kind, that binding degrades to the SchemaFieldRenderer floor here (AC4
+  // never-blank). Same shape as final-list-review / scrape-schema-review /
+  // linkedin-draft-review above.
   "wordpress-draft-confirm": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
 };
 

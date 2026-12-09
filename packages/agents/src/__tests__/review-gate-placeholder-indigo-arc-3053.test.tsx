@@ -51,10 +51,15 @@ import { ReviewGatePlaceholder } from "../review-gate-states";
 
 afterEach(cleanup);
 
-const GLOBALS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 /** The `@theme inline` block is where a `--color-*` utility becomes real. */
 function registersColourToken(name: string): boolean {

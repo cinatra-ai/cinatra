@@ -12,7 +12,11 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 /** The declared value of a custom property, whitespace-normalized. */
 function token(name: string): string | null {

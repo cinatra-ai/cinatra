@@ -9,7 +9,7 @@ for (const palette of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html#Skeleton default corners stay 4px in ${palette}`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem("theme", theme), palette);
     await page.goto("/design-fixtures");
-    await expect(page.locator("html")).toHaveClass(new RegExp(`(?:^|\\s)${palette}(?:\\s|$)`));
+    await expect(page.locator("html")).toHaveAttribute("data-mode", palette === "dark" ? "dark" : "light");
     await page.evaluate(() => document.fonts.ready);
     const row = page.getByRole("heading", { name: "Skeleton + Spinner", exact: true }).locator("../..");
     const bar = row.locator('[data-slot="skeleton"]');

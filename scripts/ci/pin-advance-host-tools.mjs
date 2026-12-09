@@ -23,6 +23,17 @@
 // list. A pack-declared name used DIRECTLY as `data.tool` is compared, and is
 // refused, because the route refuses it.
 //
+// What the flow reader reads (cinatra#4968): every `ApiNode` anywhere in a
+// pinned `cinatra/oas.json` whose `url` ends, once its query (`?`), fragment
+// (`#`) and trailing slashes are cut off, in `/api/agents/passthrough`; the base
+// before the path is not read. Its `data` is read as the product reads it
+// (packages/agents/src/artifact-binding.ts): an object, or a string that parses
+// once to a JSON object; any other string is refused as unreadable, as the
+// product refuses it. Stated limits: a URL that reaches the route only by a
+// disguise (an encoded path, a doubled slash, another host that redirects) is
+// not read; a step at the model bridge (`/api/llm-bridge`) calls no host tool
+// by name and is not read here.
+//
 // The allowlist is read STATICALLY from the route's source, and every entry the
 // reader cannot resolve (a spread of a call, an unknown import, a non-literal)
 // THROWS naming the entry and the file — the reader never guesses.
@@ -39,6 +50,8 @@
 //
 // Usage:
 //   node scripts/ci/pin-advance-host-tools.mjs --base <rev>
+//     (also runs the flow-version check, scripts/ci/pin-advance-flow-version.mjs,
+//     cinatra#4903, in the same step; each reports its own findings)
 //   node scripts/ci/pin-advance-host-tools.mjs --flow <file> --package <name> --tip <sha>
 // Exit 0: no finding. Exit 1: at least one finding. Exit 2: a reader, lock or
 // argument error, with its reason.
@@ -65,9 +78,9 @@ const PASSTHROUGH_PATH = "/api/agents/passthrough";
 const PREFIX = "pin-advance host-tool check:";
 const TOOL_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const SHA_RE = /^[0-9a-f]{40}$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
 // The same package-name rule the pinned sync applies (packages/cli/src/cinatra-dev-extensions.mjs).
-const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+export const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const MODULE_SUFFIXES = ["", ".ts", ".tsx", ".mts", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
 
 // ---------------------------------------------------------------------------
@@ -271,9 +284,56 @@ export function readPassthroughAllowlist(repoRoot, { readText = (abs) => readFil
 // The flow reader.
 
 /**
+ * The URL up to its first `?` or `#`, without trailing slashes: the reading the
+ * validator applies to the model bridge route (urlPathOf in
+ * packages/agents/src/validate-oas-runtime-invariants.ts). Plain index work.
+ */
+function urlPathOf(url) {
+  const query = url.indexOf("?");
+  const fragment = url.indexOf("#");
+  let end = url.length;
+  if (query !== -1) end = query;
+  if (fragment !== -1 && fragment < end) end = fragment;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
+  return url.slice(0, end);
+}
+
+/**
+ * A step calls the passthrough when its URL's path, without the query, the
+ * fragment and the trailing slashes, ends at the route path. The base before
+ * the path (the `{{CINATRA_BASE_URL}}` template, an absolute address, or none)
+ * is not read. A route whose path only continues past the route path
+ * (`/api/agents/passthrough/status`, `/api/agents/passthrough-other`) is another
+ * route, and so is a URL that names the route path only inside its query.
+ */
+export function isPassthroughUrl(url) {
+  return typeof url === "string" && urlPathOf(url.trim()).endsWith(PASSTHROUGH_PATH);
+}
+
+/**
+ * A step's `data` block as the product reads it (collectArtifactMaterializeNodesFromOasDocument
+ * in packages/agents/src/artifact-binding.ts): an object as it is, a string that
+ * parses once to a JSON object as that object, anything else is no object.
+ */
+function readStepData(data) {
+  if (data && typeof data === "object" && !Array.isArray(data)) return { data };
+  if (typeof data === "string") {
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { data: parsed };
+    } catch {
+      // not JSON: handled as text below
+    }
+    return { data: null, text: true };
+  }
+  return { data: null, text: false };
+}
+
+/**
  * Every passthrough ApiNode of a flow: `{ nodeId, tool }`, or, when `data.tool`
- * is missing, not a string or a template, `{ nodeId, tool: null, unreadable }`.
- * The extension tool's inner `input.name` is never read.
+ * is missing, not a string or a template, or `data` is text that is not a JSON
+ * object, `{ nodeId, tool: null, unreadable }`. The extension tool's inner
+ * `input.name` is never read.
  */
 export function collectPassthroughHostTools(flow) {
   const calls = [];
@@ -286,13 +346,14 @@ export function collectPassthroughHostTools(flow) {
     if (!value || typeof value !== "object") return;
     if (
       value.component_type === "ApiNode" &&
-      typeof value.url === "string" &&
-      value.url.trim().endsWith(PASSTHROUGH_PATH)
+      isPassthroughUrl(value.url)
     ) {
       const nodeId = typeof value.id === "string" && value.id ? value.id : String(value.name ?? "(no id)");
-      const tool = value.data && typeof value.data === "object" ? value.data.tool : undefined;
+      const reading = readStepData(value.data);
+      const tool = reading.data ? reading.data.tool : undefined;
       let call;
-      if (typeof tool !== "string" || tool === "") call = { nodeId, tool: null, unreadable: "data.tool is missing or not a string" };
+      if (reading.text) call = { nodeId, tool: null, unreadable: "data is text that is not a JSON object" };
+      else if (typeof tool !== "string" || tool === "") call = { nodeId, tool: null, unreadable: "data.tool is missing or not a string" };
       else if (tool.includes("{{")) call = { nodeId, tool: null, unreadable: `data.tool is the template ${JSON.stringify(tool)}` };
       else call = { nodeId, tool };
       const key = `${nodeId}\u0000${call.tool}\u0000${call.unreadable ?? ""}`;
@@ -411,7 +472,7 @@ export function packRouteReading({ packageName, tip, routes }) {
 // ---------------------------------------------------------------------------
 // The command line.
 
-const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 function parseArgs(argv) {
   const args = {};
@@ -434,7 +495,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function readJson(text, label) {
+export function readJson(text, label) {
   try {
     return JSON.parse(text);
   } catch (e) {
@@ -468,12 +529,17 @@ function runFlowForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-function runBaseForm(args, repoRoot, log) {
+/**
+ * The base commit and the pins a tree moves against it: the commit `base`
+ * resolves to, and the changed, new, removed and unchanged pins of the lock files
+ * in this tree against that commit. Shared with the flow-version check.
+ */
+export function readPinMoves(base, repoRoot) {
   let baseSha;
   try {
-    baseSha = git(["rev-parse", "--verify", `${args.base}^{commit}`], repoRoot).trim();
+    baseSha = git(["rev-parse", "--verify", `${base}^{commit}`], repoRoot).trim();
   } catch {
-    throw new Error(`the base ${args.base} is not a commit in this checkout`);
+    throw new Error(`the base ${base} is not a commit in this checkout`);
   }
   const baseLocks = LOCK_FILES.map((f) => {
     let text;
@@ -485,7 +551,11 @@ function runBaseForm(args, repoRoot, log) {
     return readJson(text, `${f} at ${baseSha}`);
   });
   const headLocks = LOCK_FILES.map((f) => readJson(readFileSync(path.join(repoRoot, f), "utf8"), `${f} in this tree`));
-  const { changed, added, removed } = changedPins(baseLocks, headLocks);
+  return { baseSha, ...changedPins(baseLocks, headLocks) };
+}
+
+function runBaseForm(args, repoRoot, log) {
+  const { baseSha, changed, added, removed } = readPinMoves(args.base, repoRoot);
   const allowlist = readPassthroughAllowlist(repoRoot);
 
   const results = [];
@@ -546,10 +616,34 @@ function runBaseForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
+/**
+ * The flow-version check (scripts/ci/pin-advance-flow-version.mjs) runs in the
+ * same step as the base form, after the host-tool check. Each reports its own
+ * findings; a failure or an error of one never hides the other. Exit 2 if either
+ * hit an error, else 1 if either has a finding, else 0.
+ */
+async function runBaseFormChecks(args, repoRoot, log) {
+  const codes = [];
+  try {
+    codes.push(runBaseForm(args, repoRoot, log));
+  } catch (e) {
+    console.error(`${PREFIX} error — ${e.message}`);
+    codes.push(2);
+  }
+  try {
+    const flowVersion = await import("./pin-advance-flow-version.mjs");
+    codes.push(flowVersion.runFlowVersionCheck(args.base, repoRoot, log));
+  } catch (e) {
+    console.error(`pin-advance flow-version check: error — ${e.message}`);
+    codes.push(2);
+  }
+  return codes.includes(2) ? 2 : codes.includes(1) ? 1 : 0;
+}
+
+export async function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
   try {
     const args = parseArgs(argv);
-    return args.base !== undefined ? runBaseForm(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
+    return args.base !== undefined ? await runBaseFormChecks(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
   } catch (e) {
     console.error(`${PREFIX} error — ${e.message}`);
     return 2;
@@ -557,5 +651,9 @@ export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.me
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv.slice(2));
+  // Not a top-level await: the flow-version check imports this module, and an
+  // await here would wait on an import that waits on this module.
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }

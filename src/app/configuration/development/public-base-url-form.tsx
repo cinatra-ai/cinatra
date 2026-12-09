@@ -108,7 +108,7 @@ export function PublicBaseUrlForm({
                 name="publicBaseUrl"
                 type="text"
                 aria-label="Public base URL"
-                placeholder="https://my-tunnel.example.ts.net"
+                placeholder="https://my-host.example.com"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 onFocus={() => setFlyoutOpen(true)}
@@ -171,7 +171,7 @@ export function PublicBaseUrlForm({
         {!valid && (
           <span className="text-sm text-destructive">
             URL must be origin-only — protocol + host (no path, query, or fragment).
-            Example: <code>https://my-tunnel.example.ts.net</code>.
+            Example: <code>https://my-host.example.com</code>.
           </span>
         )}
       </CardContent>

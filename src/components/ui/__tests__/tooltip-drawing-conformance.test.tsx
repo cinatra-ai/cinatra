@@ -169,10 +169,18 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   // Compile the shipped stylesheet, as the dialog check does, so the classes are read as the declarations
   // Tailwind generates for them rather than as strings jsdom never styles.
   let globals: string;
+  /** The palette as the app composes it: the one token source
+   *  (the design package, cinatra#4726), then the host's own rules. */
+  let palette: string;
   let compiled: Awaited<ReturnType<typeof compile>>;
   beforeAll(async () => {
     const stylesheet = resolve(process.cwd(), "src/app/globals.css");
     globals = await readFile(stylesheet, "utf8");
+    palette = [
+      await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
+      await readFile(resolve(process.cwd(), "packages/design/src/theme.css"), "utf8"),
+      globals,
+    ].join("\n");
     const require = createRequire(resolve(process.cwd(), "package.json"));
     compiled = await compile(globals, {
       base: dirname(stylesheet),
@@ -195,9 +203,11 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   function shadowsByPalette(tokens: string[]) {
     const css = compiled.build(tokens);
     const found: Record<"light" | "dark", string[]> = { light: [], dark: [] };
+    // The dark variant is `&:is(.dark *, [data-mode="dark"] *)` since cinatra#4727
+    // (part 1); before it was `&:is(.dark *)`. Both carry `.dark *`.
     for (const rule of css.matchAll(/\n {2}(\.[^\n{]+) \{\n([\s\S]*?)\n {2}\}/g)) {
       const value = rule[2].match(/--tw-shadow:\s*([^;]+);/)?.[1];
-      if (value) found[rule[2].includes("&:is(.dark *)") ? "dark" : "light"].push(value);
+      if (value) found[rule[2].includes(".dark *") ? "dark" : "light"].push(value);
     }
     return found;
   }
@@ -217,7 +227,7 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   });
 
   it("takes the dark value from the dark palette's strong elevation shadow", () => {
-    const dark = globals.match(/\.dark\s*\{([^}]+)\}/)?.[1];
+    const dark = palette.match(/\.dark\s*\{([^}]+)\}/)?.[1];
     const strong = dark?.match(/--cinatra-shadow-strong:\s*([^;]+);/)?.[1];
     expect(strong?.replace(/\s+/g, "")).toBe("0 4px 8px rgba(0,0,0,0.5)".replace(/\s+/g, ""));
   });

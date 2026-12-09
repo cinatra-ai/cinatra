@@ -15,7 +15,7 @@ import "server-only";
 
 import type { BlogSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
@@ -32,12 +32,11 @@ function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
   );
 }
 
-/** The live blog-system facade, or null when the blog-connector is absent. */
+/** The live blog-system facade: the configured choice (pm-work-store-selection)
+ *  among several providers, else the only registered provider, else null (no
+ *  provider, or several and no valid choice). */
 export function resolveBlogSystem(): BlogSystemProvider | null {
-  const match = resolveCapabilityProviders(BLOG_SYSTEM_CAPABILITY).find((p) =>
-    isBlogSystemProvider(p.impl),
-  );
-  return match?.impl ?? null;
+  return chooseCapabilityProvider(BLOG_SYSTEM_CAPABILITY, isBlogSystemProvider);
 }
 
 /** Fail-loud resolution for features that cannot proceed without the facade. */
@@ -45,8 +44,8 @@ export function requireBlogSystem(): BlogSystemProvider {
   const provider = resolveBlogSystem();
   if (!provider) {
     throw new Error(
-      "Blog system unavailable — the blog connector extension is not installed/active. " +
-        "Install/activate it to build blog drafts or materialize blog images.",
+      "Blog system unavailable — no blog connector extension is installed/active, or several are " +
+        "and none is chosen. Install/activate one (or choose one) to build blog drafts or materialize blog images.",
     );
   }
   return provider;

@@ -192,7 +192,7 @@ vi.mock("../bound-turn-actor", () => ({
       : null,
 }));
 vi.mock("@/lib/assistant-runtime/cinatra-assistant-config", () => ({
-  buildCinatraAssistantRuntimeConfig: () => ({ skillIdNamespace: "@cinatra-ai/chat" }),
+  getCinatraAssistantRuntimeConfig: async () => ({ skillIdNamespace: "@cinatra-ai/chat" }),
 }));
 vi.mock("@/lib/assistant-runtime/runtime", () => ({
   runAssistantTurn: async (_cfg: unknown, args: Record<string, unknown>) => {

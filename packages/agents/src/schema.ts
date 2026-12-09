@@ -223,6 +223,13 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // publishingSteps by the same writers. NULLABLE, no default, no backfill:
   // null = unknown, never "no rows".
   publishRows: text("publish_rows"),
+  // seededFlowDigest (cinatra#4903): digestOfStoredFlow (store-template-versions.ts)
+  // of the flow columns as the bundled seed or the package install wrote them, in
+  // the same write. Instance edits (agent_update, recompile) leave it, so a stored
+  // flow that no longer matches it was edited on the installation. NULLABLE, no
+  // default, no backfill: null = unknown (a row written before the column existed,
+  // or by another writer).
+  seededFlowDigest: text("seeded_flow_digest"),
   // lifecycleConfig: the agent-manifest LIFECYCLE declarations (cinatra#2038,
   // epic #2037 S0) compiled onto the template trigger-style (like trigger_mode /
   // gated_steps): requestedSkips / producedTypes / repairCapable as JSON-as-text.
@@ -1023,23 +1030,6 @@ export const runSelectedSkillRevisions = cinatraSchema.table("run_selected_skill
 }, (t) => ({
   runSkillUniq: uniqueIndex("run_selected_skill_revisions_uniq").on(t.runId, t.skillId),
   runIdx:       index("run_selected_skill_revisions_run_idx").on(t.runId),
-}));
-
-/** DECIDED SCHEMA (S5): a CMS snapshot-as-target + its apply binding. */
-export const cmsSnapshotTargets = cinatraSchema.table("cms_snapshot_targets", {
-  id:                   text("id").primaryKey(),
-  artifactId:           text("artifact_id").notNull(),
-  snapshotRevisionId:   text("snapshot_revision_id").notNull(),
-  scopeManifest:        jsonb("scope_manifest").notNull().default(sql`'{"paths":[]}'::jsonb`),
-  connectorInstance:    text("connector_instance").notNull(),
-  resourceType:         text("resource_type").notNull(),
-  resourceId:           text("resource_id"),
-  baseRemoteRevisionRef:text("base_remote_revision_ref"),
-  operationId:          text("operation_id").notNull(),
-  createdAt:            timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  operationUniq: uniqueIndex("cms_snapshot_targets_operation_uniq").on(t.operationId),
-  artifactIdx:   index("cms_snapshot_targets_artifact_idx").on(t.artifactId),
 }));
 
 /** DECIDED SCHEMA (S4 auditor re-home): gate-bound immutable suggestion snapshots. */

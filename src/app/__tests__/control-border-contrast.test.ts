@@ -11,7 +11,8 @@
  * measured about 13 to 1 for the same token, so nothing in a light review ever
  * showed it.
  *
- * This suite reads the SHIPPED token layer (src/app/globals.css), resolves the
+ * This suite reads the SHIPPED token layer (packages/design/src/tokens.css, the
+ * one token source src/app/globals.css imports since cinatra#4726), resolves the
  * `--input` chain per theme block exactly as the cascade does, composites any
  * alpha over each ground a control actually sits on, and pins the ratio at the
  * 3:1 non-text floor — in BOTH themes, so the value cannot regress silently the
@@ -28,12 +29,20 @@ import { contrastAgainst } from "@/lib/color-contrast";
 /** The WCAG floor for a boundary that carries meaning but is not text. */
 const NON_TEXT_FLOOR = 3;
 
-const CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 /** The declaration body of a top-level block, by its selector. */
 function block(selector: string): string {
   const open = CSS.indexOf(`\n${selector} {\n`);
-  if (open === -1) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (open === -1) throw new Error(`no \`${selector}\` block in the token source`);
   const start = open + `\n${selector} {\n`.length;
   const end = CSS.indexOf("\n}\n", start);
   if (end === -1) throw new Error(`unterminated \`${selector}\` block`);
@@ -57,7 +66,8 @@ const DARK = declarations(block(".dark"));
 
 /**
  * Resolve a token through its `var()` chain within a theme, falling back to
- * `:root` for anything the theme does not re-declare — the cascade's own rule.
+ * `:root` for the radius and type names the pack blocks share (cinatra#5613:
+ * `:root` declares no colour, so every palette reading comes from a pack block).
  */
 function resolve(theme: Map<string, string>, token: string, seen = new Set<string>()): string {
   if (seen.has(token)) throw new Error(`cyclic token chain at ${token}`);
@@ -78,7 +88,6 @@ function grounds(theme: Map<string, string>) {
 }
 
 const THEMES: Array<[string, Map<string, string>]> = [
-  ["light (:root)", ROOT],
   ["light (.cinatra)", CINATRA],
   ["dark (.dark)", DARK],
 ];
@@ -99,10 +108,9 @@ describe("--input, the resting outline of every form control", () => {
   }
 
   it("keeps the light reading at the full-navy value it always had", () => {
-    expect(resolve(ROOT, "--input")).toBe("#15213a");
     expect(resolve(CINATRA, "--input")).toBe("#15213a");
     expect(
-      contrastAgainst(resolve(ROOT, "--input"), resolve(ROOT, "--background")),
+      contrastAgainst(resolve(CINATRA, "--input"), resolve(CINATRA, "--background")),
     ).toBeGreaterThan(12);
   });
 
@@ -117,13 +125,13 @@ describe("--input, the resting outline of every form control", () => {
 
 describe("the tokens that must NOT move with it", () => {
   it("leaves the section-divider hairline untouched in both themes", () => {
-    expect(ROOT.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
+    expect(ROOT.has("--line"), ":root carries no colour (cinatra#5613)").toBe(false);
     expect(CINATRA.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
     expect(DARK.get("--line")).toBe("oklch(1 0 0 / 10%)");
   });
 
   it("keeps the light section rule and uses the approved dark palette ink", () => {
-    expect(ROOT.get("--line-strong")).toBe("#15213a");
+    expect(ROOT.has("--line-strong"), ":root carries no colour (cinatra#5613)").toBe(false);
     expect(CINATRA.get("--line-strong")).toBe("#15213a");
     expect(
       DARK.get("--line-strong"),

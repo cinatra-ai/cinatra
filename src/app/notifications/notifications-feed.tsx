@@ -507,7 +507,7 @@ function FilterCount({ value, active }: { value: number; active: boolean }): Rea
     <span
       className={cn(
         "ml-1.5 rounded-full px-1.5 py-px font-mono text-badge-xs leading-none",
-        active ? "bg-white/20 text-background" : "bg-surface-strong text-muted-foreground",
+        active ? "bg-background/20 text-background" : "bg-surface-strong text-muted-foreground",
       )}
     >
       {value}

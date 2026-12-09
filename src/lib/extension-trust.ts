@@ -34,8 +34,9 @@
 //
 // A signed marketplace artifact verified against a host-configured key is NOT
 // untrusted code — the signature is the boundary that lets ANY marketplace vendor
-// activate in-process WITHOUT container isolation. Isolation remains required only
-// for unsigned / non-marketplace / instance-local code, which stays DENIED.
+// activate in-process. There is no sandbox for any vendor (cinatra#5063): the
+// marketplace's review and signature, or the admin's own supply, is the trust
+// boundary. Code that meets neither is DENIED.
 // In prod an UNTRUSTED package is NEVER imported in-process (fail-closed).
 //
 // IMPORT-trust here is DECOUPLED from privileged host capability (ports + DDL):

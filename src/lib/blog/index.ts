@@ -6,8 +6,7 @@ export * from "./generation";
 // time. The old re-exports here had NO core/packages consumers and were
 // removed with the lazy/guarded host-access cutover — a
 // new converter registration belongs in a BlogConnector registered via the
-// `blog-connector` capability, never a host-side re-export.
-export { contentBlogPlugin } from "./plugin/definition";
+// `blog-provider` capability, never a host-side re-export.
 export { createBlogContentModule } from "./integration/module";
 export { registerBlogContentPrimitives } from "./mcp/registry";
 export { createBlogContentPrimitiveHandlers } from "./mcp/handlers";

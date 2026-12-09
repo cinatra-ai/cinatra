@@ -1037,6 +1037,19 @@ export type HostGoogleOAuthService = {
     options?: Record<string, unknown>,
   ): Promise<T>;
   refreshAccessTokenIfNeeded(opts?: unknown): Promise<unknown>;
+  /**
+   * Whether the application's Google OAuth client is configured (SDK ABI
+   * 2.8.0). It takes no argument, so a caller cannot name another
+   * configuration. The answer is always a new object with the one key
+   * `state`, never a client id, a secret or a stored value: `present` (a
+   * client is configured), `absent` (it is known that none is configured) or
+   * `unknown` (the sources could not be read, or answered in any other
+   * form). It is read the way the host's connection preflight reads it. A
+   * connector registers it as its own
+   * `connection-configuration-presence` reader (cinatra#5319). Optional:
+   * a host older than 2.8.0 does not publish it, so feature-detect it.
+   */
+  readConfigurationPresence?(): Promise<{ state: "present" | "absent" | "unknown" }>;
 };
 
 /** AES-256-GCM secret codec over the host instance key (storage stays in the
@@ -1273,13 +1286,19 @@ export const SOCIAL_POST_CAPABILITY = "social-post";
 export const CRM_PROVIDER_CAPABILITY = "crm-provider";
 
 /** The pm-provider capability id concrete PM (project-management) providers
- *  register under (plane-connector today). The host PM bridge
+ *  register under (a PM provider extension). The host PM bridge
  *  (src/lib/register-pm-providers.ts) feeds the SDK PM provider registry's
  *  external resolver from this capability — same shape as crm-provider. */
 export const PM_PROVIDER_CAPABILITY = "pm-provider";
 
+/** The blog-provider capability id concrete blog site connectors register
+ *  under. The host binds the SDK blog provider slot to this capability
+ *  (src/lib/register-blog-providers.ts), and the blog facade reads its site
+ *  connectors from it — same shape as crm-provider and pm-provider. */
+export const BLOG_PROVIDER_CAPABILITY = "blog-provider";
+
 /** The pm-work-store capability id concrete PM work-item STORE providers register
- *  under (the "PmConnector v2" typed CRUD surface; plane-connector today). A
+ *  under (the "PmConnector v2" typed CRUD surface). A
  *  SEPARATE id from `pm-provider` so the trigger-mirror seam (`PmConnector`) and
  *  the work-item CRUD seam (`PmWorkStore`) evolve independently and a CRUD-only
  *  provider need not implement the mirror. The host store bridge

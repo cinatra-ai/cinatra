@@ -4,7 +4,6 @@ import type { OrchestrateStreamInput } from "../types";
 import {
   UAT_SENTINEL,
   assertScriptedProviderNotProduction,
-  buildScriptedContentEditorReplyText,
   isScriptedTestProviderEnabled,
   runScriptedChatAssistantTurn,
   runScriptedStream,
@@ -41,6 +40,11 @@ function makeInput(
 }
 
 describe("scripted-test-provider", () => {
+  it("carries no stand-in for the deleted widget-stream relay (cinatra#1991, cinatra#4520)", async () => {
+    const mod = await import("../scripted-test-provider");
+    expect(mod).not.toHaveProperty("buildScriptedContentEditorReplyText");
+  });
+
   it("isScriptedTestProviderEnabled reflects the env flag", () => {
     expect(isScriptedTestProviderEnabled({ CINATRA_TEST_LLM_PROVIDER: "scripted" })).toBe(true);
     expect(isScriptedTestProviderEnabled({})).toBe(false);
@@ -277,58 +281,6 @@ describe("a turn that NAMES a lifecycle card ref (cinatra#2683, S8f)", () => {
     });
     expect(captured.toolResults).toHaveLength(1);
     expect(captured.toolResults[0].result).toBe("That is not available to you.");
-  });
-});
-
-describe("buildScriptedContentEditorReplyText (widget-relay stand-in)", () => {
-  // The widget stream route calls this INSTEAD of the A2A dispatch under the
-  // scripted provider; the return value must be shaped exactly like a real
-  // content-editor agent's final text so the route's one JSON→SSE frame
-  // mapping is exercised unchanged (cinatra#1137).
-
-  it("an edit intent returns the agent's structured changes JSON (→ `changes` frame)", () => {
-    const text = buildScriptedContentEditorReplyText({
-      instructions: "Please rewrite the title to be punchier.",
-      idKey: "postId",
-      idValue: "42",
-    });
-    const parsed = JSON.parse(text);
-    expect(parsed.postId).toBe("42");
-    expect(Array.isArray(parsed.changes)).toBe(true);
-    expect(parsed.changes[0]).toMatchObject({ field: "title" });
-  });
-
-  it("a drupal edit intent keys the JSON on nodeId", () => {
-    const parsed = JSON.parse(
-      buildScriptedContentEditorReplyText({
-        instructions: "Add a short summary.",
-        idKey: "nodeId",
-        idValue: "7",
-      }),
-    );
-    expect(parsed.nodeId).toBe("7");
-    expect(parsed.changes).toHaveLength(1);
-  });
-
-  it("a conversational prompt returns sentinel-bearing plain text (→ `text` frame), never JSON", () => {
-    const text = buildScriptedContentEditorReplyText({
-      instructions: "Hello, what can you do here?",
-      idKey: "postId",
-      idValue: "42",
-    });
-    expect(text).toContain(UAT_SENTINEL);
-    expect(text).toContain("WordPress");
-    expect(() => JSON.parse(text)).toThrow();
-  });
-
-  it("intent is matched on the instructions only — an empty instruction is conversational", () => {
-    const text = buildScriptedContentEditorReplyText({
-      instructions: "",
-      idKey: "nodeId",
-      idValue: "",
-    });
-    expect(text).toContain(UAT_SENTINEL);
-    expect(text).toContain("Drupal");
   });
 });
 

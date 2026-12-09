@@ -12,14 +12,14 @@
     {
       "packageName": "@cinatra-ai/audio-artifact",
       "repo": "cinatra-ai/audio-artifact",
-      "resolvedSha": "19c0b86b2a6c43b8d1d10b11c9495677ae2a22b0",
+      "resolvedSha": "6b094f6be9a1e6d7bb5a132c9dd48f0a196d2a4d",
       "packageVersion": "0.1.1",
       "treeSha256": "5f2e5d71f45f378b70746f63dbf915cd4b16a9481550e963daa38a09155eccc6"
     },
     {
       "packageName": "@cinatra-ai/author-agent",
       "repo": "cinatra-ai/author-agent",
-      "resolvedSha": "d46034f54e002b03d29d5016876064a8690f9202",
+      "resolvedSha": "16bea93eea43202654fce0600587d31b0c001587",
       "packageVersion": "0.1.2",
       "treeSha256": "1a25cab353568bb251de61a90fcb12ce2b2d4df9480b82bf368a0e09c9f31dae"
     },
@@ -33,7 +33,7 @@
     {
       "packageName": "@cinatra-ai/binary-artifact",
       "repo": "cinatra-ai/binary-artifact",
-      "resolvedSha": "b9375ec828d8cce53b9330545c6663763c36b2f7",
+      "resolvedSha": "70d7b8f3524506e251f4511625816d6cb125d117",
       "packageVersion": "0.1.0",
       "treeSha256": "493c46e938bd3034732ce7e73103d29db5c7d60c81ccb3a0d7bcd8041f7f516a"
     },
@@ -47,16 +47,16 @@
     {
       "packageName": "@cinatra-ai/chart-artifact",
       "repo": "cinatra-ai/chart-artifact",
-      "resolvedSha": "bec51583cf9182e01a339f5eb30aaa480e37eefb",
+      "resolvedSha": "4486a279e637e5a164c3274d6ce7ce0ec70db6b9",
       "packageVersion": "0.1.0",
       "treeSha256": "030801b211645d64fa4f0cf1b5e08a3520ab83f917f34981547d3753a7dcbcf8"
     },
     {
       "packageName": "@cinatra-ai/chat-assistant-core-skill",
       "repo": "cinatra-ai/chat-assistant-core-skill",
-      "resolvedSha": "ec584587d06dc33ca904dff91e6e369a4a847def",
-      "packageVersion": "0.1.2",
-      "treeSha256": "03a5b53570f4f2c713be324c625d689dcefa7d88ceb3966a4adbf305ad62cb3e"
+      "resolvedSha": "4e30d6ea3494e03b815cea08838b5d11484785d8",
+      "packageVersion": "0.1.4",
+      "treeSha256": "d790f1de30e453626f3ca260c8995291b6f165992ae33fa81e4ceb9fa08e3f4d"
     },
     {
       "packageName": "@cinatra-ai/code-reviewer-agent",
@@ -75,14 +75,14 @@
     {
       "packageName": "@cinatra-ai/dashboard-artifact",
       "repo": "cinatra-ai/dashboard-artifact",
-      "resolvedSha": "9032d8b51bcbb940711d7973ac82fdf6933c6855",
+      "resolvedSha": "ba0f09b1bdc11d65d99507733a59a3826fecd70b",
       "packageVersion": "0.1.0",
-      "treeSha256": "aa18d2de52e97906aebcab2a997ae647917059703ff83aa307bd69ef073939a2"
+      "treeSha256": "949f7d18ad50dd5c4b58275ccc7283cc3494db1ab7ddaf48ec080e2cf8355f3d"
     },
     {
       "packageName": "@cinatra-ai/document-artifact",
       "repo": "cinatra-ai/document-artifact",
-      "resolvedSha": "320c3d2d7cda2b2b953922e301ad4ef5f8ed323c",
+      "resolvedSha": "82c4d5420ae19b644cab486780c015f9bbdf0371",
       "packageVersion": "0.1.0",
       "treeSha256": "6799d7335ac9cc10cc9a5c71509a631c8f559866854329bf92588c24f4576ed8"
     },
@@ -110,14 +110,14 @@
     {
       "packageName": "@cinatra-ai/image-artifact",
       "repo": "cinatra-ai/image-artifact",
-      "resolvedSha": "52d9265c6789a6b5ee2eae7f339469c7de6bd5f2",
+      "resolvedSha": "3e11772f90bd3bc0024f29e5dd8359e892bf22cf",
       "packageVersion": "0.1.1",
       "treeSha256": "dac6ccf396418343a0f5b22a6dac92fed85b4026c62716ffbf7d7d8bf99de4d3"
     },
     {
       "packageName": "@cinatra-ai/json-artifact",
       "repo": "cinatra-ai/json-artifact",
-      "resolvedSha": "eeec22a53ef2c23342e81e0b0ded16ccb0eac75a",
+      "resolvedSha": "22a8d723f2a66cd92df13fe00b872b37156500d6",
       "packageVersion": "0.1.1",
       "treeSha256": "f57d67c0e829dc1d865b8ed5fd36e2f82373cc81b6f8a603b8fc845e689d6cc5"
     },
@@ -131,28 +131,28 @@
     {
       "packageName": "@cinatra-ai/markdown-artifact",
       "repo": "cinatra-ai/markdown-artifact",
-      "resolvedSha": "4ed0f6f4f94e78199a25777668d13d0a914cf534",
+      "resolvedSha": "e01d71e51da96a2023d2f6399bec8efca616eed8",
       "packageVersion": "0.1.0",
       "treeSha256": "ee8d4320ccb495b32b7a118fb7b830bd13234689604e3ef93ae5dcf2cac5010f"
     },
     {
       "packageName": "@cinatra-ai/nango-connector",
       "repo": "cinatra-ai/nango-connector",
-      "resolvedSha": "cb06457c0d28776df806fd20ea6a0b6fe20ae519",
+      "resolvedSha": "6ca1c1cbc1a3d19b6289bf5b8c71960171b69802",
       "packageVersion": "0.1.8",
       "treeSha256": "d0d778c99041a8f4d29466e922ee033ac8cb7f4c3ca17a5e054c7f14e2722455"
     },
     {
       "packageName": "@cinatra-ai/openai-connector",
       "repo": "cinatra-ai/openai-connector",
-      "resolvedSha": "4b07c958d59d7e588d27d363f287e9137bbd8df0",
+      "resolvedSha": "a895e0a3f0c5ecc6a24ab74dbb367c2e776678e5",
       "packageVersion": "0.1.10",
       "treeSha256": "966e177e3321b5133e895a8d1a0aa50b1d32880e80a2536b639cfa2160b666e0"
     },
     {
       "packageName": "@cinatra-ai/pdf-artifact",
       "repo": "cinatra-ai/pdf-artifact",
-      "resolvedSha": "6a490721446018d87cd2ea218780dea0c8108f83",
+      "resolvedSha": "d4f40f1e7631d3a154c6df87a0647514f3dc3e95",
       "packageVersion": "0.1.1",
       "treeSha256": "d1a870e92cb54ef96f82d3da4e6c20c7c943f2ed2b2a11603b714a24a1774996"
     },
@@ -166,7 +166,7 @@
     {
       "packageName": "@cinatra-ai/resend-connector",
       "repo": "cinatra-ai/resend-connector",
-      "resolvedSha": "cbc5d1ba3dbb45ef2e03281ed1d4b1a8e06691f2",
+      "resolvedSha": "0aa3f9b597cce7e1dfb5f18769cfb76df864c50a",
       "packageVersion": "0.1.3",
       "treeSha256": "f518064466be7326a5ec16293fa3b00e81397968892a8c6d5d0d2a489abe6027"
     },
@@ -180,21 +180,21 @@
     {
       "packageName": "@cinatra-ai/text-artifact",
       "repo": "cinatra-ai/text-artifact",
-      "resolvedSha": "3f7d278d7f93b986fe472cefa398cb4d9ce85262",
+      "resolvedSha": "924b2fe350ea82868aa552a7eedfb2cffb5c88b9",
       "packageVersion": "0.1.0",
       "treeSha256": "0b27c9531015caa9965445295c6878ef6b0f12f243d242162c5305c95def71eb"
     },
     {
       "packageName": "@cinatra-ai/video-artifact",
       "repo": "cinatra-ai/video-artifact",
-      "resolvedSha": "c0ac718a299881f7d4ec30f3c0582065b7de91af",
+      "resolvedSha": "cf76db3e8adee7cabcdc2a0ee471fd4897effbb4",
       "packageVersion": "0.1.1",
       "treeSha256": "fcf70ab364cea8673ab62d09b703b5a58dacf26998e8d28b178207a0be8d0489"
     },
     {
       "packageName": "@cinatra-ai/zip-artifact",
       "repo": "cinatra-ai/zip-artifact",
-      "resolvedSha": "c841ee4ed0d97a0e5445de78f614c5fc9cb88f92",
+      "resolvedSha": "814348304016b634a15347c463b920e16f9893c2",
       "packageVersion": "0.1.0",
       "treeSha256": "4d80ede66e2384a91080b1db5acc423e155b8dd082bb77774e3dde0819658b54"
     }

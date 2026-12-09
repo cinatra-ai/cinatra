@@ -36,8 +36,18 @@ import type { ExtensionHostContext } from "./host-context";
  *   how it means to be used on the delegated chat surface
  *   (`read`/`discovery`/`dispatch`/`none`). NARROW-ONLY: it is never
  *   authorization, and the host's deny rules stay authoritative
- *   (cinatra#2771). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.5.0" as const;
+ *   (cinatra#2771).
+ * 2.6.0: added optional `capabilities.resolveChosenProvider` — the provider
+ *   id the host chooses for a capability (the configured one, else the only
+ *   registered one), or `none` / `ambiguous` (cinatra#5120).
+ * 2.7.0: added transport-named `SkillDeliveryMode` members — `hosted_shell`,
+ *   `system_prompt_inline`, `provider_container`. The vendor-named members
+ *   stay as deprecated legacy names until the next major (cinatra#5111,
+ *   cinatra#5128).
+ * 2.8.0: added optional `readConfigurationPresence` on the host Google OAuth
+ *   service — whether the application's Google OAuth client is configured,
+ *   as presence only (cinatra#5319). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.8.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

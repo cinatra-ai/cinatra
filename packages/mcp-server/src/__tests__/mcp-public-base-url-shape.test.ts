@@ -74,6 +74,20 @@ describe("normaliseMcpPublicBaseUrl", () => {
     expect(() => normaliseMcpPublicBaseUrl("https://h/api/mcp")).toThrow(/origin without a path/);
   });
 
+  it("names a reserved documentation host as the example in the path error", () => {
+    let message = "";
+    try {
+      normaliseMcpPublicBaseUrl("https://h/api/mcp");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    const example = /e\.g\. https:\/\/(\S+)/.exec(message)?.[1] ?? "";
+    // A neutral example host is example.com, example.org, example.net or a
+    // name under the `.example` top-level domain (RFC 2606), never a real
+    // service's domain.
+    expect(example).toMatch(/^([a-z0-9-]+\.)*example(\.(com|org|net))?$/);
+  });
+
   it("rejects URLs with query strings", () => {
     expect(() => normaliseMcpPublicBaseUrl("https://h?token=x")).toThrow(/query string or fragment/);
   });

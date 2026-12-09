@@ -1,13 +1,13 @@
 // Pure Node.js module — no "use server". Safe to import from instrumentation.node.ts.
 // Reads a system-provided agent ZIP from data/downloads/, injects the
 // packageName/packageVersion via a synthetic sibling package.json (NOT into
-// agent.json — the compiler reads identity from the sibling package.json), and
+// cinatra/oas.json — the compiler reads identity from the sibling package.json), and
 // upserts the template via importAgentTemplate. The git-file loader
 // (ensureAgentPackageFromGitFile) resolves the version solely from the sibling
 // package.json#version.
 
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import * as semver from "semver";
 import { readAgentTemplateByPackageName, setAgentTemplatePackageName } from "./store";
 import {
@@ -273,13 +273,13 @@ export async function ensureAgentPackage(opts: {
   const zipBuf = await readFile(zipPath);
 
   // --- Inject packageName/packageVersion via a synthetic package.json ---
-  // packageName / packageVersion live in package.json, not agent.json;
+  // packageName / packageVersion live in package.json, not cinatra/oas.json;
   // the OAS compiler reads them from the sibling package.json. If the input ZIP
   // doesn't already carry a package.json, synthesize one from opts.
   const files = readZipFiles(zipBuf);
-  const agentRaw = files.get("agent.json");
+  const agentRaw = files.get("cinatra/oas.json");
   if (!agentRaw) {
-    throw new Error(`[ensureAgentPackage] ${opts.zipFileName}: agent.json not found in ZIP`);
+    throw new Error(`[ensureAgentPackage] ${opts.zipFileName}: cinatra/oas.json not found in ZIP`);
   }
 
   const agentJson = JSON.parse(agentRaw) as Record<string, unknown>;
@@ -291,8 +291,8 @@ export async function ensureAgentPackage(opts: {
     2,
   );
 
-  // Rebuild ZIP — keep every non-agent.json / non-package.json file verbatim;
-  // inject the synthetic package.json and the (possibly renamed) agent.json.
+  // Rebuild ZIP — keep every non-oas.json / non-package.json file verbatim;
+  // inject the synthetic package.json and the (possibly renamed) cinatra/oas.json.
   const allFiles: { name: string; content: string }[] = [];
   let packageJsonInjected = false;
   // Did the ZIP carry a REAL, parseable author manifest — or is the
@@ -304,7 +304,7 @@ export async function ensureAgentPackage(opts: {
   // synthesis below.
   let authorManifestPresent = false;
   for (const [fileName, content] of files.entries()) {
-    if (fileName === "agent.json") {
+    if (fileName === "cinatra/oas.json") {
       allFiles.push({ name: fileName, content: JSON.stringify(agentJson, null, 2) });
     } else if (fileName === "package.json") {
       // Prefer opts' packageName/packageVersion but keep any extra metadata.
@@ -383,37 +383,22 @@ type SiblingIdentity = {
 };
 type SiblingRead =
   | { status: "ok"; identity: SiblingIdentity }
-  /** No `package.json` beside the agent, on either supported layout (ENOENT). */
+  /** No `package.json` above `cinatra/` (ENOENT). */
   | { status: "absent" }
   /** Present but unusable — EACCES, a truncated/invalid JSON body, etc. */
   | { status: "unreadable"; reason: string };
 
-// The manifest location is DERIVED FROM THE LAYOUT, never guessed. Both shapes
-// the dev-boot scan (src/lib/boot/phases/dev-boot.ts) hands this loader are
-// distinguishable from the OAS path alone:
-//   agents/<slug>/cinatra/{oas,agent}.json -> ../package.json  (canonical)
-//   agents/<slug>/agent.json               -> ./package.json   (legacy flat,
-//                                                               dev-boot.ts:150)
+// The manifest location is DERIVED FROM THE LAYOUT, never guessed: every caller
+// (the dev-boot ingest, the hot-reload watcher, the supplied install) hands this
+// loader `<vendor>/<slug>/cinatra/oas.json`, so the manifest is the one
+// `package.json` above `cinatra/`. A flat `<slug>/agent.json` layout is not
+// loaded (cinatra#4920), so there is no adjacent-manifest rung.
 //
-// Resolving to ONE path rather than probing a candidate LIST is deliberate
-// (codex round 1). A list ordered [parent, adjacent] is ambiguous in both
-// directions: for the flat layout the parent candidate is an unrelated
-// VENDOR-level `package.json` (e.g. `extensions/<vendor>/package.json`) that
-// would silently shadow the agent's real adjacent manifest, and an unreadable
-// unrelated candidate would even refuse the import. No such file exists in the
-// tree today, so this was latent rather than live — but the layout is knowable,
-// so it is read directly instead of relying on that absence.
-//
-// Probing only the canonical location (the behaviour before cinatra#2044 GAP 2)
-// left the flat layout with NO manifest at all. That merely lost
-// `description`/`produces` before; WITH the version-skip drift check below it
-// would turn destructive — "declares nothing" would re-import on every boot and
-// CLEAR a legitimately-installed `lifecycle_config` (codex round 0).
+// ONE path, not a candidate LIST, is deliberate (codex round 1): a list would
+// let an unrelated `package.json` shadow the agent's real one, and an unreadable
+// unrelated candidate would even refuse the import.
 function siblingManifestPath(oasSourcePath: string): string {
-  const oasDir = dirname(oasSourcePath);
-  return basename(oasDir) === "cinatra"
-    ? join(oasDir, "..", "package.json")
-    : join(oasDir, "package.json");
+  return join(dirname(oasSourcePath), "..", "package.json");
 }
 
 async function readSiblingPackageJsonIdentity(oasSourcePath: string): Promise<SiblingRead> {
@@ -515,8 +500,8 @@ async function readSiblingPackageJsonIdentity(oasSourcePath: string): Promise<Si
 // ---------------------------------------------------------------------------
 // ensureAgentPackageFromGitFile — load a git-native agent JSON into the DB
 // ---------------------------------------------------------------------------
-// Reads an agents/<slug>/cinatra/oas.json file (canonical; legacy
-// flat agents/<slug>/agent.json also supported — callers resolve the path)
+// Reads a <vendor>/<slug>/cinatra/oas.json file (callers resolve the path;
+// a flat <slug>/agent.json is not loaded, cinatra#4920)
 // directly from the repo, builds an in-memory ZIP envelope, and upserts via
 // importAgentTemplate. This git-native path keeps the DB as a derived cache
 // of the files committed under agents/.
@@ -745,15 +730,15 @@ export async function ensureAgentPackageFromGitFile(opts: {
   }
 
   // --- Inject sibling description into in-memory content for DB storage ---
-  // description is sourced from package.json, not agent.json.
+  // description is sourced from package.json, not cinatra/oas.json.
   // agentDependencies / packageName / packageVersion are NOT injected into
-  // agent.json — the compiler reads them from the sibling package.json.
+  // cinatra/oas.json — the compiler reads them from the sibling package.json.
   if (sibling?.description && !content.description) {
     content.description = sibling.description;
   }
   const agentJsonForZip = JSON.stringify(content, null, 2);
 
-  // --- Build an in-memory ZIP containing agent.json + manifest.json + package.json ---
+  // --- Build an in-memory ZIP containing cinatra/oas.json + manifest.json + package.json ---
   // importAgentTemplate expects a base64-encoded ZIP with a manifest at v1.
   // Include the sibling package.json in the ZIP so importAgentTemplateCore
   // can read packageName, packageVersion, and agentDependencies from it (the compiler
@@ -802,7 +787,7 @@ export async function ensureAgentPackageFromGitFile(opts: {
       );
       licenseEntries.push({ name: licenseFile, content: licenseContent });
     } catch {
-      // try sibling-dir variant (flat layout: agent.json next to LICENSE)
+      // try a license file beside oas.json inside cinatra/ (not a flat-layout rung)
       try {
         const licenseContent = await readFile(
           join(/* turbopackIgnore: true */ dirname(opts.oasSourcePath), licenseFile),
@@ -815,7 +800,7 @@ export async function ensureAgentPackageFromGitFile(opts: {
     }
   }
   const zipBuf = createZipBuffer([
-    { name: "agent.json", content: agentJsonForZip },
+    { name: "cinatra/oas.json", content: agentJsonForZip },
     { name: "manifest.json", content: manifestJson },
     { name: "package.json", content: packageJsonForZip },
     ...licenseEntries,

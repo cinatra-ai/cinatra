@@ -23,6 +23,8 @@ import { redactSensitive } from "@/lib/redact-sensitive";
 import { BACKGROUND_JOB_NAMES, enqueueBackgroundJob } from "@/lib/background-jobs";
 import { runRegistryPollJob } from "@/lib/registry-poll-job";
 
+import { REMOTE_REGISTRY_URL } from "./constants";
+
 const SETTINGS_PATH = "/configuration/environment?tab=registries";
 const SETTINGS_REVALIDATE_PATH = "/configuration/environment";
 
@@ -35,8 +37,6 @@ function settingsRedirectUrl(param: "ok" | "error", code: string): string {
   const netParam = param === "ok" ? "net_ok" : "net_error";
   return `${SETTINGS_PATH}&${netParam}=${code}`;
 }
-
-const REMOTE_REGISTRY_URL = "https://registry.cinatra.ai";
 
 const DEFAULT_LOCAL_REGISTRY_URL = "http://127.0.0.1:4873";
 void DEFAULT_LOCAL_REGISTRY_URL;

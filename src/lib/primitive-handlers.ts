@@ -27,26 +27,10 @@ import { createSkillsPrimitiveHandlers } from "@cinatra-ai/skills/mcp-handlers";
 // create*PrimitiveHandlers() factory on its `mcp-handlers` subpath) — see
 // loadConnectorPrimitiveHandlers (src/lib/connector-mcp-registration.server.ts).
 import { loadConnectorPrimitiveHandlers } from "@/lib/connector-mcp-registration.server";
-import { addAppointmentScheduleForUser } from "@/lib/appointment-schedule-add.server";
 import { createPermissionsPrimitiveHandlers } from "@cinatra-ai/permissions/mcp-handlers";
 // Trigger handlers exposed for the deterministic passthrough.
 import { createTriggerHandlers } from "@cinatra-ai/trigger";
 import { createExtensionsPrimitiveHandlers } from "@cinatra-ai/extensions/mcp-handlers";
-
-// The appointment-schedule ADD bridge. Its implementation is SHARED with the
-// MCP registration (`@/lib/appointment-schedule-add-mcp`), because the
-// primitive is reachable on two host surfaces — this deterministic
-// passthrough registry and the MCP registration pass the chat catalog is
-// derived from — and two surfaces must never become two implementations.
-//
-// ONE NAME, ONE OWNER: the connector owns `appointment_schedule_list` (its own
-// MCP tool, spread in below through loadConnectorPrimitiveHandlers). The core
-// keeps exactly ONE bridge — `appointment_schedule_add` — as an
-// extension-backed facade, because the assistant's add flow needs the
-// invoking-user identity the host holds. There is deliberately no core list
-// bridge: a second registration under an `appointment_schedule_*` name would be
-// silently overwritten by the spread order below
-// (appointment-schedule-primitive-ownership.test.ts pins that).
 
 export async function collectAllPrimitiveHandlers() {
   return {
@@ -84,30 +68,5 @@ export async function collectAllPrimitiveHandlers() {
     ...(await loadConnectorPrimitiveHandlers()),
     ...createPermissionsPrimitiveHandlers(),
     ...createTriggerHandlers(),
-    // The ONE retained core appointment-schedule bridge (cinatra#2367). The
-    // list side is the connector's own tool, spread in above — do NOT add a
-    // core `appointment_schedule_list` back.
-    //
-    // `calendarId` is OPTIONAL: omitted, the connector resolves the account's
-    // PRIMARY calendar (the ratified default-calendar exception); supplied, the
-    // connector validates it against a fresh account-scoped calendar list and
-    // derives `calendarSummary` server-side. Neither the calendar name nor the
-    // user id is ever taken from agent input.
-    "appointment_schedule_add": async (request: unknown) => {
-      const { input, actor } = (request ?? {}) as {
-        input?: Record<string, unknown>;
-        actor?: { userId?: string } | null;
-      };
-      // Schedules are stored PER USER, so the invoking human must be known.
-      // `actor` is the TRUSTED host-built context (the run row / session), never
-      // agent-supplied `input` — there is no spoofing surface here. The MCP
-      // registration resolves the same identity from ITS trusted frame and calls
-      // the same implementation.
-      return addAppointmentScheduleForUser({
-        invokingUserId: actor?.userId,
-        url: input?.url,
-        calendarId: input?.calendarId,
-      });
-    },
   };
 }

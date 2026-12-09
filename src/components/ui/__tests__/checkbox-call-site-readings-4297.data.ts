@@ -369,6 +369,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/a2ui-surface-renderer.tsx",
+    tokens: 3,
+    sites: [
+      {
+        anchor: "checked={selected.includes(o.value)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "one option of a several-pick choice on an A2UI surface: a tick only marks the option in the renderer's local selection, and the surface's button sends the picks",
+        tagIncludes: ["onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}"],
+        fileIncludes: ["const press = () => {", "onClick={press}"],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/context-selector-renderer.tsx",
     tokens: 3,
     sites: [
@@ -499,6 +515,12 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/lib/scope-filter.ts",
     tokens: 1,
     mentions: "a comment on the box state of one scope-filter row; the row is drawn by the access picker",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
+    tokens: 1,
+    mentions: "the display style literal of the mirrored upstream choice component type; no checkbox is drawn here",
     sites: [],
   },
 
@@ -726,11 +748,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   // ---- G1: module objects handed on whole, and loads of modules outside the tree ----------------------------------
   {
-    file: "packages/agents/src/cli/extract-agent-package-cli.ts",
-    tokens: 0,
-    sites: [{ anchor: "createRedactingPacote(pacoteImpl)", tag: "pacoteImpl", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['import * as pacoteImpl from "pacote";'] }],
-  },
-  {
     file: "packages/agents/src/regenerate-segment.ts",
     tokens: 0,
     sites: [],
@@ -790,8 +807,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "packages/cli/src/prod-extension-acquisition.mjs",
     tokens: 0,
     sites: [
-      { anchor: "inspectTarball(tarBuffer, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar }) {"] },
-      { anchor: "extractVerifiedTarball(tarBuffer, tmpDir, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {"] },
+      { anchor: "inspectTarball(tarBuffer, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {"] },
+      { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
@@ -815,7 +832,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/lib/generated/field-renderer-components.ts",
     tokens: 0,
     sites: [],
-    loads: { count: 14, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
+    loads: { count: 12, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
   },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];

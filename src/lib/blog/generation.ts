@@ -591,7 +591,6 @@ export async function runLinkedInDraftPublishJob(input: { projectId: string; pos
         content: draftContentBytes?.body ?? "",
       },
       {
-        connectorId: "linkedin",
         userId: draft.linkedinUserId,
       },
     );

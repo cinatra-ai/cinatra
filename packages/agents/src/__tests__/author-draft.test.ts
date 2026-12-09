@@ -181,6 +181,35 @@ describe("extractAuthorDraftFromText — rejection paths (typed-artifact gate)",
     }
   });
 
+  // cinatra#5466: the kind of an extension is read from its manifest, never
+  // from the ending of its name.
+  // red-first-pin: takes the kind the manifest declares when the name ending says another kind
+  // red-first-pin: still refuses a manifest that declares no kind, whatever the name says
+  function kindOutcome(name: string, kind: string): { kind: string } | { error: string } {
+    const text = jsonEnvelope({
+      ...VALID_DRAFT,
+      package: { ...VALID_PACKAGE, name, cinatra: { apiVersion: "cinatra.ai/v1", kind } },
+    });
+    try {
+      return { kind: extractAuthorDraftFromText(text).package.cinatra.kind };
+    } catch (err) {
+      return { error: (err as AuthorDraftExtractionError).code };
+    }
+  }
+
+  it("accepts a made-up package whose name has no known ending, with the kind its manifest declares", () => {
+    expect(kindOutcome("@example-org/vellith", "connector")).toEqual({ kind: "connector" });
+    expect(kindOutcome("@example-org/vellith-notes", "artifact")).toEqual({ kind: "artifact" });
+  });
+
+  it("takes the kind the manifest declares when the name ending says another kind", () => {
+    expect(kindOutcome("@example-org/vellith-agent", "skill")).toEqual({ kind: "skill" });
+  });
+
+  it("still refuses a manifest that declares no kind, whatever the name says", () => {
+    expect(kindOutcome("@example-org/vellith-agent", "")).toEqual({ error: "invalid_kind" });
+  });
+
   it("rejects skills as non-array (invalid_skills_shape)", () => {
     const text = JSON.stringify({ draft: { ...VALID_DRAFT, skills: "not an array" } });
     try {

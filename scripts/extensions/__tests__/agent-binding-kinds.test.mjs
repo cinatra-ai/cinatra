@@ -15,6 +15,7 @@ import {
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
 } from "../agent-binding-kinds.mjs";
+import * as bindingKinds from "../agent-binding-kinds.mjs";
 
 const PKG = "@cinatra-ai/some-agent";
 const VALID = { id: `${PKG}:thing`, kind: "cta", priority: 90 };
@@ -206,5 +207,193 @@ describe("mergeRoleDeclarations", () => {
       { packageName: "p2", roles: ["Bad Role!"] },
     ]);
     expect(errors).toHaveLength(2);
+  });
+});
+
+// cinatra#4849: the type that twins a core dashboard record is found through
+// the `artifact-dashboard-twin` ROLE (one claimant, like every role), never
+// through the dashboard representation form, which any number of packs may
+// accept.
+describe("resolveRoleArtifactTypes + the artifact-dashboard-twin role", () => {
+  const resolve = (bindings, types) => {
+    expect(typeof bindingKinds.resolveRoleArtifactTypes).toBe("function");
+    return bindingKinds.resolveRoleArtifactTypes(bindings, types);
+  };
+  const BOARD = "@example-org/board-artifact";
+  const PANEL = "@example-org/panel-artifact";
+  const TYPES = {
+    [BOARD]: [{ type: `${BOARD}:board`, claim: "dedicated" }],
+    // A second pack that ACCEPTS the dashboard form, without the role.
+    [PANEL]: [{ type: `${PANEL}:panel`, claim: "dedicated" }],
+  };
+
+  it("maps the role to the one type its claimant owns; a second form-accepting pack without the role generates fine", () => {
+    const { roles, errors } = mergeRoleDeclarations([
+      { packageName: BOARD, roles: ["artifact-dashboard-twin"] },
+      { packageName: PANEL, roles: undefined },
+    ]);
+    expect(errors).toEqual([]);
+    expect(resolve(roles, TYPES)).toEqual({
+      types: { "artifact-dashboard-twin": `${BOARD}:board` },
+      errors: [],
+    });
+  });
+
+  it("FAILS when two packs claim the artifact-dashboard-twin role", () => {
+    const { errors } = mergeRoleDeclarations([
+      { packageName: BOARD, roles: ["artifact-dashboard-twin"] },
+      { packageName: PANEL, roles: ["artifact-dashboard-twin"] },
+    ]);
+    expect(errors.join("\n")).toMatch(
+      /role "artifact-dashboard-twin" claimed by BOTH @example-org\/board-artifact and @example-org\/panel-artifact/,
+    );
+  });
+
+  it("gives no type to a claimant that owns none or several (foreign claims do not count)", () => {
+    // A role core reads a type from FAILS generation instead; any other role
+    // simply has no entry.
+    const result = resolve(
+      { "artifact-dashboard-twin": BOARD, "artifact-other": PANEL },
+      {
+        [BOARD]: [{ type: "@example-org/other-artifact:thing", claim: "dedicated" }],
+        [PANEL]: [
+          { type: `${PANEL}:a`, claim: "dedicated" },
+          { type: `${PANEL}:b`, claim: "dedicated" },
+        ],
+      },
+    );
+    expect(result.types).toEqual({});
+    expect(result.errors).toEqual([
+      'role "artifact-dashboard-twin" is claimed by @example-org/board-artifact, which owns 0 ' +
+        "object types (a role that carries a type must resolve to exactly one)",
+    ]);
+  });
+
+  it("FAILS generation when the type-bearing role's claimant owns two types, naming role, pack and count", () => {
+    const { types, errors } = resolve(
+      { "artifact-dashboard-twin": PANEL },
+      {
+        [PANEL]: [
+          { type: `${PANEL}:a`, claim: "dedicated" },
+          { type: `${PANEL}:b`, claim: "dedicated" },
+        ],
+      },
+    );
+    expect(types).toEqual({});
+    expect(errors.join("\n")).toMatch(
+      /role "artifact-dashboard-twin" is claimed by @example-org\/panel-artifact, which owns 2 object types/,
+    );
+  });
+
+  it("FAILS generation when the type-bearing role's claimant owns no type", () => {
+    const { types, errors } = resolve({ "artifact-dashboard-twin": BOARD }, { [BOARD]: [] });
+    expect(types).toEqual({});
+    expect(errors.join("\n")).toMatch(
+      /role "artifact-dashboard-twin" is claimed by @example-org\/board-artifact, which owns 0 object types/,
+    );
+  });
+
+  it("still generates for a role that carries no type, claimed by a pack with two types", () => {
+    expect(
+      resolve(
+        { "artifact-other": PANEL },
+        {
+          [PANEL]: [
+            { type: `${PANEL}:a`, claim: "dedicated" },
+            { type: `${PANEL}:b`, claim: "dedicated" },
+          ],
+        },
+      ),
+    ).toEqual({ types: {}, errors: [] });
+  });
+
+  it("still generates when no pack claims the type-bearing role (a presence-degraded universe)", () => {
+    expect(resolve({}, {})).toEqual({ types: {}, errors: [] });
+  });
+});
+
+// cinatra#5378: an agent declares in its own manifest that it reviews a newly
+// created agent. Proven with made-up agents of scope example-org only.
+describe("mergeNewAgentReviewDeclarations (cinatra.newAgentReview)", () => {
+  const merge = (decls) => {
+    expect(bindingKinds.mergeNewAgentReviewDeclarations).toBeTypeOf("function");
+    return bindingKinds.mergeNewAgentReviewDeclarations(decls);
+  };
+  const STYLE = "@example-org/style-check-agent";
+  const COST = "@example-org/cost-check-agent";
+
+  it("lists a declared agent with its lane and its one-step flag", () => {
+    expect(
+      merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", skipOneStepFlow: true } }]),
+    ).toEqual({
+      reviewers: [{ lane: "style-check", packageName: STYLE, skipOneStepFlow: true }],
+      errors: [],
+    });
+  });
+
+  it("reads an absent skipOneStepFlow as false", () => {
+    expect(
+      merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } }]).reviewers,
+    ).toEqual([{ lane: "style-check", packageName: STYLE, skipOneStepFlow: false }]);
+  });
+
+  it("lists two declaring agents, both, sorted by lane whatever the input order", () => {
+    const decls = [
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } },
+      { packageName: COST, kind: "agent", newAgentReview: { lane: "cost-check", skipOneStepFlow: true } },
+    ];
+    const expected = [
+      { lane: "cost-check", packageName: COST, skipOneStepFlow: true },
+      { lane: "style-check", packageName: STYLE, skipOneStepFlow: false },
+    ];
+    expect(merge(decls)).toEqual({ reviewers: expected, errors: [] });
+    expect(merge([...decls].reverse())).toEqual({ reviewers: expected, errors: [] });
+  });
+
+  it("gives an empty list when no package declares it", () => {
+    expect(merge([])).toEqual({ reviewers: [], errors: [] });
+    expect(merge([{ packageName: STYLE, kind: "agent", newAgentReview: undefined }])).toEqual({
+      reviewers: [],
+      errors: [],
+    });
+  });
+
+  it.each([
+    ["not an object", "style-check", /cinatra\.newAgentReview: must be an object/],
+    ["null", null, /cinatra\.newAgentReview: must be an object/],
+    ["an array", [{ lane: "style-check" }], /cinatra\.newAgentReview: must be an object/],
+    ["no lane", {}, /lane must be kebab-case/],
+    ["a lane with capitals", { lane: "Style-Check" }, /lane must be kebab-case/],
+    ["a lane that is a package name", { lane: "@example-org/style-check-agent" }, /lane must be kebab-case/],
+    ["a lane of 65 characters", { lane: `a${"b".repeat(64)}` }, /lane must be kebab-case/],
+    ["a non-boolean skipOneStepFlow", { lane: "style-check", skipOneStepFlow: "yes" }, /skipOneStepFlow must be a boolean/],
+    ["an unknown key", { lane: "style-check", order: 1 }, /unknown key\(s\) order/],
+  ])("refuses a malformed declaration: %s", (_label, newAgentReview, message) => {
+    const { reviewers, errors } = merge([{ packageName: STYLE, kind: "agent", newAgentReview }]);
+    expect(reviewers).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`${STYLE} cinatra.newAgentReview`);
+    expect(errors[0]).toMatch(message);
+  });
+
+  it.each(["connector", "artifact", "skill", undefined])(
+    "refuses the declaration on a package of kind %s",
+    (kind) => {
+      const { reviewers, errors } = merge([
+        { packageName: "@example-org/style-check-thing", kind, newAgentReview: { lane: "style-check" } },
+      ]);
+      expect(reviewers).toEqual([]);
+      expect(errors.join("\n")).toMatch(/only a package of kind "agent" may declare it/);
+    },
+  );
+
+  it("refuses one lane declared by two agents, naming both", () => {
+    const { errors } = merge([
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } },
+      { packageName: COST, kind: "agent", newAgentReview: { lane: "style-check" } },
+    ]);
+    expect(errors.join("\n")).toMatch(
+      /lane "style-check" declared by BOTH @example-org\/style-check-agent and @example-org\/cost-check-agent/,
+    );
   });
 });

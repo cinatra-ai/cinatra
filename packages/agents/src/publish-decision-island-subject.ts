@@ -8,28 +8,23 @@ import "server-only";
 // own read takes (publish-decision-card-core.ts). The targets come from the decision's surfaced values, which are frozen
 // at park, so the reader sees the exact revisions the decision is about; they are NEVER taken from a caller.
 //
-// The subject read proves the row; `readRevisionsMadeByRun` proves the targets. The island loader (src/lib/lifecycle/
-// publish-decision-island.ts) runs both, in that order with the reader's organization check between them, and prepares
-// the proven set through the one review core, which applies the reader's own read access to each artifact.
+// The subject read proves the row and, since cinatra#5203, its targets too: it asks `publishRowItemsShown` (the decision
+// store), the same answer the release action asks before an Allow. The island loader (src/lib/lifecycle/
+// publish-decision-island.ts) then checks the reader's organization, proves the targets again with
+// `readRevisionsMadeByRun`, and prepares the proven set through the one review core, which applies the reader's own read
+// access to each artifact.
 //
 // EVERY REFUSAL IS `null`, with no reason, and a read that throws is a refusal: the island draws one empty document for
 // "you may not read this" and "there is nothing here".
 // ---------------------------------------------------------------------------
 
-import { and, eq, inArray } from "drizzle-orm";
-import { pgSchema, text } from "drizzle-orm/pg-core";
-
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
-import {
-  normalizeReviewTargets,
-  type ArtifactReviewTarget,
-} from "@/lib/artifacts/artifact-review-target";
+import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 import type { ActorRoleHints } from "./auth-policy";
-import { db } from "./db";
-import { declaredPublishRowsFor, publishRowKind } from "./publish-decision-card";
-import { readLatestDecisionForRun } from "./publish-decision-store";
+import { publishRowKind } from "./publish-decision-card";
+import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
 /** The proven row: the run's organization, whether the decision is settled, and the frozen targets (1 to 50). */
@@ -43,7 +38,6 @@ export type PublishDecisionIslandSubject = {
 const ID_MAX = 128;
 const boundedId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= ID_MAX;
-const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 type Who = { actor: PrimitiveActorContext; roleHints?: ActorRoleHints };
 
@@ -69,8 +63,7 @@ async function openCardOfRun(runId: string, who: Who) {
   //    record (declaredRows null) reads the template's current rows, as the card does.
   const template = await readAgentTemplateById(run.templateId);
   if (!template) return null;
-  const declared = decision.declaredRows ?? declaredPublishRowsFor(template.publishRows, decision.nodeId);
-  return { run: { id: run.id, orgId: run.orgId }, decision, declared };
+  return { run: { id: run.id, orgId: run.orgId }, decision, declared: publishCardRowsOf(decision, template.publishRows) };
 }
 
 /**
@@ -90,16 +83,11 @@ export async function readPublishDecisionIslandSubject(input: {
     const card = await openCardOfRun(input.runId, input.who);
     if (!card || card.decision.id !== input.decisionId) return null;
     const { run, decision, declared } = card;
-    // The declared row: an artifacts row over the named input, on the decision's own node (own keys only).
-    const row = declared.find((r) => publishRowKind(r) === "artifacts" && r.input === input.input);
-    if (!row) return null;
-    // 4. The frozen targets, read by own key. Normalized as a review gate's set is: 1 to 50, deduped, and one entry that
-    //    is not `{artifactId, representationRevisionId}` refuses all of them rather than drawing the rest.
-    const surfaced = decision.surfacedValues;
-    if (!own(surfaced, input.input)) return null;
-    const targets = normalizeReviewTargets(surfaced[input.input]);
-    if (!targets.ok) return null;
-    return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: targets.targets };
+    // 4.-5. The row's items, through the ONE answer the release action asks too (publishRowItemsShown): the declared
+    //    artifacts row, its frozen targets, and every target made by this run.
+    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input });
+    if (!shown.shown) return null;
+    return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets };
   } catch {
     return null;
   }
@@ -125,53 +113,14 @@ export async function readPublishDecisionIslandRows(input: {
   }
 }
 
-// The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
-// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
-// never updated), so the run that created a revision is a fact that cannot change after it is read.
-const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
-const representationRef = appSchema.table("representation", {
-  id: text("id").primaryKey(),
-  orgId: text("org_id").notNull(),
-  artifactId: text("artifact_id").notNull(),
-  createdByRunId: text("created_by_run_id"),
-});
-
-const REVISION_ID_MAX = 256;
-
-/**
- * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
- * created by this run. One read keyed by organization and creating run, then the set compared pair by pair, so a
- * revision of the run that is named with another artifact is not one of the run's targets. Never throws: a store
- * failure is `false`, which refuses the island.
- */
-export async function readRevisionsMadeByRun(input: {
-  orgId: string;
-  runId: string;
-  targets: readonly ArtifactReviewTarget[];
-}): Promise<boolean> {
-  const { orgId, runId, targets } = input;
-  if (!boundedId(orgId) || !boundedId(runId) || targets.length === 0) return false;
-  if (!targets.every((t) => t.representationRevisionId.length > 0 && t.representationRevisionId.length <= REVISION_ID_MAX)) {
-    return false;
-  }
-  try {
-    const ids = [...new Set(targets.map((t) => t.representationRevisionId))];
-    const rows = await db
-      .select({ id: representationRef.id, artifactId: representationRef.artifactId })
-      .from(representationRef)
-      .where(
-        and(
-          eq(representationRef.orgId, orgId),
-          eq(representationRef.createdByRunId, runId),
-          inArray(representationRef.id, ids),
-        ),
-      );
-    const made = new Map<string, string>();
-    for (const row of rows) {
-      if (typeof row.id === "string" && typeof row.artifactId === "string") made.set(row.id, row.artifactId);
-    }
-    return targets.every((t) => made.get(t.representationRevisionId) === t.artifactId);
-  } catch {
-    return false;
-  }
-}
+// cinatra#5203: the revision read and the one "are the items shown?" answer live in the decision store, which the island
+// and the release action (publish-decision-actions.ts) both import, so the card and the server ask the same function.
+export {
+  publishCardRowsOf,
+  publishDecisionItemsShown,
+  publishRowItemsShown,
+  readRevisionsMadeByRun,
+  type PublishRowItemsInput,
+  type PublishRowItemsShown,
+  type PublishRowNotShownReason,
+} from "./publish-decision-store";

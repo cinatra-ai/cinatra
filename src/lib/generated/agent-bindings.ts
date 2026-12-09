@@ -27,9 +27,7 @@ export type GeneratedFieldRendererBinding = {
 };
 
 export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRendererBinding> = [
-  { id: "@cinatra-ai/blog-linkedin-publish-agent:draft-review", kind: "linkedin-draft-review", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/blog-linkedin-publish-agent" },
   { id: "@cinatra-ai/blog-pipeline-agent:idea-selection", kind: "blog-idea-selection", priority: 80, midRunHitl: true, params: {"question":"Which stored blog idea should this run draft?","emptyStateMessage":"There is no blog idea left to draft: every stored idea already has a draft or is reserved by another run. This list was read when the run reached this step, and it does not change while the run waits here. Generate new ideas; the next run of this pipeline offers them."}, declaredBy: "@cinatra-ai/blog-pipeline-agent" },
-  { id: "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm", kind: "wordpress-draft-confirm", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/blog-wordpress-publish-agent" },
   { id: "@cinatra-ai/context-selection-agent:context-selector", kind: "context-selector", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/context-selection-agent" },
   { id: "@cinatra-ai/email-delivery-agent:output", kind: "send-confirmation", priority: 80, a2uiTranslator: "send-output", declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-delivery-agent:send-confirmation", kind: "send-confirmation", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
@@ -38,7 +36,6 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
   { id: "@cinatra-ai/email-drafting-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "drafts-output", declaredBy: "@cinatra-ai/email-drafting-agent" },
   { id: "@cinatra-ai/email-follow-up-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-follow-up-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-follow-up-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "followups-output", declaredBy: "@cinatra-ai/email-follow-up-agent" },
   { id: "@cinatra-ai/email-outreach-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
   { id: "@cinatra-ai/email-outreach-agent:cta", kind: "cta", priority: 90, declaredBy: "@cinatra-ai/email-outreach-agent" },
   { id: "@cinatra-ai/email-outreach-agent:email-drafts-review", kind: "email-drafts-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
@@ -70,4 +67,32 @@ export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {
   "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact",
   "artifact-blog-image": "@cinatra-ai/blog-image-artifact",
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact",
+  "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact",
 };
+
+// The object type each role's claimant OWNS (cinatra#4849): role name ->
+// the one type id namespaced by the claimant's own package. A claimant
+// that owns none or several types has no entry, except that a claimed
+// role core reads a type from fails generation. Host code that needs the
+// claimant's TYPE (the dashboards twin) reads it here through
+// src/lib/extension-roles.ts instead of spelling a pack type id.
+export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {
+  "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact:blog-idea",
+  "artifact-blog-image": "@cinatra-ai/blog-image-artifact:blog-image",
+  "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact:post",
+  "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact:dashboard",
+};
+
+// The agents that review a newly created agent (cinatra#5378): each
+// PRESENT agent package that declares `cinatra.newAgentReview`, with
+// its lane id and whether it is skipped for a one-step flow, sorted by
+// lane. Validated fail-closed at generation (one declarer per lane, agent
+// packages only). Read through packages/agents/src/agent-roles.ts.
+export type GeneratedNewAgentReviewer = {
+  readonly lane: string;
+  readonly packageName: string;
+  readonly skipOneStepFlow: boolean;
+};
+
+export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [
+];

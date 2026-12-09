@@ -5,18 +5,42 @@ import {
   invokePrimitive,
   type PrimitiveActorContext,
 } from "@cinatra-ai/mcp-client";
+import { deriveSkillRegistration } from "@cinatra-ai/skills";
 import { createSkillsPrimitiveHandlers } from "@cinatra-ai/skills/mcp-handlers";
+import { getAuthSession } from "@/lib/auth-session";
 
 const ACTOR: PrimitiveActorContext = { actorType: "human", source: "ui" };
 
 type SkillItem = { id: string; name: string; description: string; packageName?: string };
 
-async function callSkills<T>(primitiveName: string, input: Record<string, unknown>): Promise<T> {
+/**
+ * The signed-in caller as the actor of a skills read (cinatra#5313).
+ *
+ * The access check of the read decides per user, so the actor must carry the
+ * caller's user id: without it the check sees no user and hides every skill a
+ * member may read. The id comes from the session only, never from a caller.
+ * No session (or a session read that fails) keeps the actor without a user,
+ * which the check treats as before.
+ */
+async function sessionActor(): Promise<PrimitiveActorContext> {
+  try {
+    const userId = (await getAuthSession())?.user?.id;
+    return typeof userId === "string" && userId.length > 0 ? { ...ACTOR, userId } : ACTOR;
+  } catch {
+    return ACTOR;
+  }
+}
+
+async function callSkills<T>(
+  primitiveName: string,
+  input: Record<string, unknown>,
+  actor: PrimitiveActorContext = ACTOR,
+): Promise<T> {
   const transport = createInProcessPrimitiveTransport(createSkillsPrimitiveHandlers());
   return invokePrimitive<Record<string, unknown>, T>(transport, {
     primitiveName,
     input,
-    actor: ACTOR,
+    actor,
     mode: "deterministic",
   });
 }
@@ -28,16 +52,49 @@ export async function fetchPersonalSkillsForAgent(agentId: string): Promise<Skil
 }
 
 /**
- * Fetches a step-specific system skill by slug + optional packageSlug.
- * Constructs the canonical skill ID (@cinatra/<packageSlug>:<slug>) and calls
+ * The skill id the catalog knows `<slug>` of the package the step names by.
+ *
+ * There is ONE derivation of a registered skill id: `deriveSkillRegistration`
+ * in `@cinatra-ai/skills` (the same call registration makes). It decides the id
+ * from the package's manifest name and its directory name, so a few packages
+ * register under another id than their own name; this function calls it and
+ * keeps no rule of its own. Its two inputs come from the step's package
+ * reference: the full scoped package name (`@vendor/name`, or `vendor/name`)
+ * of ANY scope as it is, or a bare scope-less slug, the legacy spelling
+ * written before steps named a scope, which is read as a package of the first
+ * vendor scope ONLY as that fallback. The directory name is the last segment
+ * of the package name (the only directory `deriveSkillRegistration` treats
+ * specially is named exactly so).
+ *
+ * `null` when registration refuses the package (a reserved namespace).
+ */
+function stepSkillId(slug: string, packageSlug: string): string | null {
+  const fullName = packageSlug.includes("/") ? packageSlug : `@cinatra-ai/${packageSlug}`;
+  const packageName = fullName.startsWith("@") ? fullName : `@${fullName}`;
+  const pkgDirName = packageName.split("/").pop() ?? packageName;
+  try {
+    return deriveSkillRegistration(packageName, pkgDirName, slug).skillId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches a step-specific system skill by slug + optional package.
+ * Looks up the skill id registration derives (`stepSkillId`) and calls
  * skills_installed_get directly — this surfaces system/monorepo skills that
  * skills_installed_list omits due to catalog sync filtering.
  */
 export async function fetchSkillsBySlug(slug: string, packageSlug?: string): Promise<SkillItem[]> {
   if (!packageSlug) return [];
-  const skillId = `@cinatra-ai/${packageSlug}:${slug}`;
+  const skillId = stepSkillId(slug, packageSlug);
+  if (!skillId) return [];
   try {
-    const result = await callSkills<Record<string, unknown>>("skills_installed_get", { skillId });
+    const result = await callSkills<Record<string, unknown>>(
+      "skills_installed_get",
+      { skillId },
+      await sessionActor(),
+    );
     if (!result?.id) return [];
     return [{
       id: String(result.id),

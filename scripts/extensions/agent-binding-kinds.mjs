@@ -1,8 +1,8 @@
 // Agent UI binding kinds + shared fail-closed validation (cinatra#151 Stage 5).
 //
 // The SINGLE definition of the neutral renderer/translator KIND vocabulary and
-// the validator for the `cinatra.fieldRenderers` / `cinatra.roles` manifest
-// metadata. Consumed by:
+// the validator for the `cinatra.fieldRenderers` / `cinatra.roles` /
+// `cinatra.newAgentReview` manifest metadata. Consumed by:
 //   - scripts/extensions/generate-extension-manifest.mjs (build-time: validates
 //     every on-disk manifest FAIL-CLOSED before emitting
 //     src/lib/generated/agent-bindings.ts — an invalid declaration fails
@@ -41,7 +41,6 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
 
 export const KNOWN_A2UI_TRANSLATOR_KINDS = Object.freeze([
   "drafts-output",
-  "followups-output",
   "recipients-output",
   "send-output",
 ]);
@@ -291,4 +290,108 @@ export function mergeRoleDeclarations(declarations) {
     [...claims.entries()].sort(([a], [b]) => a.localeCompare(b)),
   );
   return { roles, errors };
+}
+
+// A new-agent review lane id (cinatra#5378): kebab-case, chosen by the
+// declaring agent, at most 64 characters. A lane id is not a package name.
+export const NEW_AGENT_REVIEW_LANE_RE = /^[a-z][a-z0-9-]{0,63}$/;
+
+/**
+ * Validate + merge `cinatra.newAgentReview` declarations (cinatra#5378): an
+ * agent package states that it takes part in the review of a newly created
+ * agent, in the form `{ lane: <lane id>, skipOneStepFlow?: <boolean> }`.
+ * Input: array of { packageName, kind, newAgentReview } (raw). Output:
+ * `{ reviewers: [{ lane, packageName, skipOneStepFlow }] (sorted by lane),
+ * errors }`. Only a `kind:"agent"` package may declare it, unknown keys are
+ * refused, and a lane declared by two packages is an ERROR (each lane has one
+ * declarer).
+ */
+export function mergeNewAgentReviewDeclarations(declarations) {
+  const errors = [];
+  const byLane = new Map();
+  for (const { packageName, kind, newAgentReview } of declarations) {
+    if (newAgentReview === undefined) continue;
+    const where = `${packageName} cinatra.newAgentReview`;
+    if (kind !== "agent") {
+      errors.push(
+        `${where}: only a package of kind "agent" may declare it (this package is of kind ${JSON.stringify(kind)})`,
+      );
+      continue;
+    }
+    if (!isPlainObject(newAgentReview)) {
+      errors.push(`${where}: must be an object { lane, skipOneStepFlow? }`);
+      continue;
+    }
+    const { lane, skipOneStepFlow, ...rest } = newAgentReview;
+    const unknownKeys = Object.keys(rest);
+    if (unknownKeys.length > 0) {
+      errors.push(`${where}: unknown key(s) ${unknownKeys.join(", ")}`);
+      continue;
+    }
+    if (typeof lane !== "string" || !NEW_AGENT_REVIEW_LANE_RE.test(lane)) {
+      errors.push(
+        `${where}: lane must be kebab-case, 1 to 64 characters, starting with a letter (got ${JSON.stringify(lane)})`,
+      );
+      continue;
+    }
+    if (skipOneStepFlow !== undefined && typeof skipOneStepFlow !== "boolean") {
+      errors.push(`${where}: skipOneStepFlow must be a boolean when present`);
+      continue;
+    }
+    const prev = byLane.get(lane);
+    if (prev && prev.packageName !== packageName) {
+      errors.push(
+        `new-agent review lane "${lane}" declared by BOTH ${prev.packageName} and ${packageName} (a lane has exactly one declarer)`,
+      );
+      continue;
+    }
+    byLane.set(lane, { lane, packageName, skipOneStepFlow: skipOneStepFlow === true });
+  }
+  const reviewers = [...byLane.values()].sort((a, b) => a.lane.localeCompare(b.lane));
+  return { reviewers, errors };
+}
+
+/**
+ * The roles host code reads a TYPE from (cinatra#4849): the dashboards twin
+ * writes the type the `artifact-dashboard-twin` claimant owns. A claimed role
+ * in this list must resolve to exactly one owned type, or generation fails.
+ */
+export const TYPE_BEARING_ROLES = Object.freeze(["artifact-dashboard-twin"]);
+
+/**
+ * The object type each role's claimant OWNS (cinatra#4849), for host code that
+ * needs the claimant's TYPE rather than its package.
+ * Input: the merged `{ role -> packageName }` map and
+ * `{ packageName -> declared objectTypes }`. Output: `{ types, errors }`, where
+ * `types` is `{ role -> type }` (sorted keys) for every role whose claimant owns
+ * exactly ONE type (an id namespaced by the claimant's own package; a foreign
+ * claim is not owned). A claimant that owns none or several has no entry; for a
+ * role in TYPE_BEARING_ROLES that is an ERROR naming the role, the claimant and
+ * the count, while any other role still binds its package with no type. An
+ * unclaimed role has no entry and no error: a presence-degraded universe (a
+ * fresh clone without the extension tree) still generates. Single claimant per
+ * role is enforced by `mergeRoleDeclarations`; what a pack accepts plays no part.
+ */
+export function resolveRoleArtifactTypes(roleBindings, objectTypesByPackage) {
+  const out = [];
+  const errors = [];
+  for (const [role, packageName] of Object.entries(roleBindings)) {
+    const declared = objectTypesByPackage[packageName];
+    const owned = [
+      ...new Set(
+        (Array.isArray(declared) ? declared : [])
+          .map((t) => (t && typeof t.type === "string" ? t.type : null))
+          .filter((type) => type !== null && type.startsWith(`${packageName}:`)),
+      ),
+    ];
+    if (owned.length === 1) {
+      out.push([role, owned[0]]);
+    } else if (TYPE_BEARING_ROLES.includes(role)) {
+      errors.push(
+        `role "${role}" is claimed by ${packageName}, which owns ${owned.length} object types ` +
+          `(a role that carries a type must resolve to exactly one)`,
+      );
+    }
+  }
+  return { types: Object.fromEntries(out.sort(([a], [b]) => a.localeCompare(b))), errors };
 }

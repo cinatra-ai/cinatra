@@ -256,16 +256,27 @@ export function summarizeSamples(text, startedAt, finishedAt) {
     maximumSwapUsedMiB: Math.max(...rows.map((row) => row.swapUsedMiB)) };
 }
 
-export async function stopSampler(pid, file) {
+// `io` replaces the operating-system reads and the stop signal, so a test can
+// script each read of the process table.
+export async function stopSampler(pid, file, io = {}) {
+  const readFile = io.readFile || fs.readFileSync;
+  const kill = io.kill || ((target, signal) => process.kill(target, signal));
+  const sleep = io.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   require(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && path.isAbsolute(file),
     "sampler identity invalid");
+  let signalled = false;
   const alive = () => {
     try {
-      const command = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0");
-      // A zombie has stopped executing and cannot append further observations.
+      const command = readFile("/proc/" + pid + "/cmdline", "utf8").split("\0");
       if (command.length === 1 && command[0] === "") {
-        const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+        const stat = readFile("/proc/" + pid + "/stat", "utf8");
+        // A zombie has stopped executing and cannot append further observations.
         if (stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z ")) return false;
+        // A process the script itself has just signalled gives up its command
+        // line before it becomes a zombie. That empty read is the exit under
+        // way, not another identity: keep waiting for it to end. Before the
+        // signal an unreadable identity still fails below.
+        if (signalled) return true;
       }
       require(command[1] === CODE && command[2] === "sample" && command[3] === file,
         "sampler process identity differs");
@@ -276,11 +287,12 @@ export async function stopSampler(pid, file) {
     }
   };
   if (!alive()) return;
-  process.kill(pid, "SIGTERM");
+  kill(pid, "SIGTERM");
+  signalled = true;
   const deadline = Date.now() + 3000;
   while (alive()) {
     require(Date.now() < deadline, "owned sampler did not stop");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await sleep(25);
   }
 }
 

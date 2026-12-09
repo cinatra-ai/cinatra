@@ -12,7 +12,7 @@ export type {
   CapturedMcpToolHandler,
   ReplayedExtensionRegistration,
 } from "./extension-mcp-registry";
-import type { CapabilityPlan, PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
+import { plannedServableNames, type CapabilityPlan, type PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import {
   resolveDurableRunContext,
@@ -36,7 +36,6 @@ import { createBoundScreenFillMcpModule } from "@/lib/lifecycle/bound-screen-fil
 import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-proposal-mcp";
 import { createProjectSeamMcpModule } from "@/lib/project-seam-mcp";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
-import { createAppointmentScheduleAddMcpModule } from "@/lib/appointment-schedule-add-mcp";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
 import { createBlogContentModule } from "@/lib/blog/integration/module";
@@ -135,18 +134,6 @@ const preConnectorPlatformModules = [
   // would fail the registration pass loudly rather than shadow the host tool,
   // and the ownership test pins the single owner against the real tree.
   createConnectorInventoryMcpModule(),
-  // cinatra#2368 acceptance item 3 — `appointment_schedule_add`, the host's
-  // own extension-backed add bridge. It MUST be registered on this pass and
-  // not only in the deterministic passthrough registry: the delegated-chat
-  // catalog is derived from `plan.servable` (the set this pass registered),
-  // so a primitive absent here is never offered to the assistant however the
-  // host declares it in capability-plan.ts. PRE-connector, like the inventory
-  // module above: the add bridge is a HOST capability (it needs the
-  // invoking-user identity the host holds), so the host claims the name
-  // before the manifest-discovered connector modules register — the
-  // connector owns `appointment_schedule_list` and nothing in this family
-  // besides.
-  createAppointmentScheduleAddMcpModule(),
 ];
 
 const postConnectorPlatformModules = [
@@ -365,13 +352,18 @@ export async function registerAllCapabilities(
     // (convergence round 0 #3 — input validated against one version's schema must
     // never reach another version's handler).
     const registration = entry.tool;
+    // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The default dispatch invokes
+    // this very entry's handler; the versioned dispatch re-reads the retained
+    // entry and refuses unless it is this very object. The replayed config plans
+    // the declaration and stamps the loaded identity from the same object.
     const dispatchPlanned =
       entry.mode === "default"
         ? (input: unknown) =>
             dispatchPlannedExtensionMcpTool({ expected: "default", tool: entry.tool }, input)
         : (input: unknown) =>
             dispatchPlannedExtensionMcpTool(
-              { expected: "versioned", packageName: entry.packageName, name, version: entry.version },
+              { expected: "versioned", packageName: entry.packageName, name, version: entry.version,
+                registration: entry.tool },
               input,
             );
     // cinatra#2817 slice 1 — the PROVENANCE the choke point plans this
@@ -498,6 +490,27 @@ export async function buildDelegatedChatCapabilityPlan(input?: {
   return captured;
 }
 
+/**
+ * cinatra#4150: the tool names this server serves an agent run's on-behalf-of
+ * request, from the same pass and plan its `tools/list` comes from (the
+ * `unrestricted` mode and the verified run id the transport uses for that
+ * delegation). A ceiling for an offer, never a grant: every call is still
+ * authorized by the server. No plan reads as no tool.
+ */
+export async function listAgentRunServedToolNames(verifiedAgentRunId: string): Promise<string[]> {
+  let captured: CapabilityPlan | undefined;
+  await createMcpRuntimeServer({
+    name: "cinatra-mcp-server",
+    version: "0.2.0",
+    registerCapabilities: registerAllCapabilities,
+    registerRequestContext: { verifiedAgentRunId },
+    onCapabilityPlan: (plan) => {
+      captured = plan;
+    },
+  });
+  return captured ? plannedServableNames(captured) : [];
+}
+
 /** A captured MCP tool handler — the SDK callback `(args, extra) => CallToolResult`. */
 
 /**
@@ -598,17 +611,22 @@ export async function buildHostSelfPrimitiveHandlers(): Promise<Map<string, Capt
   // #3 — a stale attribution must not survive it); an extension-extension
   // dedupe (the default replay or an earlier retained sibling already serves
   // the name) preserves the WINNING registration + attribution.
-  const retainedUnion = planSelfInvokerRetainedUnion(listServableVersionKeyedMcpTools(), {
+  const servableRetained = listServableVersionKeyedMcpTools();
+  const retainedUnion = planSelfInvokerRetainedUnion(servableRetained, {
     hostClaimedNames,
     extensionClaimedNames: new Set(unionEffective.map((t) => t.name)),
   });
   for (const entry of retainedUnion.register) {
     const target = { packageName: entry.packageName, name: entry.name };
+    // cinatra#3745: the retained entry itself (same object the union read), so
+    // the pinned dispatch runs the handler whose declaration was planned.
+    const retained = servableRetained.find((r) =>
+      r.packageName === entry.packageName && r.version === entry.version && r.tool.name === entry.name)?.tool;
     (recordingServer.registerTool as (...a: unknown[]) => unknown)(
       entry.name,
       buildReplayedExtensionToolConfig(
         entry.name,
-        { delegatedChat: entry.delegatedChat, outward: entry.outward },
+        retained ?? { delegatedChat: entry.delegatedChat, outward: entry.outward },
         {
           ownerPackage: entry.packageName,
           resolvedVersion: entry.version,

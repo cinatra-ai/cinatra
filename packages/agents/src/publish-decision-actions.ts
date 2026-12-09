@@ -17,6 +17,8 @@ import {
   insertParkedDecision,
   listDueParked,
   listSettledWithWaitingRun,
+  publishCardRowsOf,
+  publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
@@ -36,7 +38,7 @@ import {
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
 import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
-import { isHumanDecisionFingerprint, isPersonDecider } from "./declared-review-pause";
+import { personApproved } from "./declared-review-pause";
 
 /** The id prefix of the gate the flow runtime inserts in front of a publishing step. The
  *  compiler reserves the same prefix (oas-compiler.ts, PUBLISH_GATE_ID_PREFIX). */
@@ -47,6 +49,12 @@ export const PUBLISH_GATE_UNVERIFIED = "publish_gate_unverified";
 export const PUBLISH_DECISION_UNAVAILABLE = "publish_decision_unavailable";
 /** A Publish refused because the review fence of the decision's attempt no longer holds (cinatra#4762). */
 export const PUBLISH_REVIEW_NOT_APPROVED = "publish_review_not_approved";
+/** cinatra#5203: an Allow refused because the card could not show the items of one of the decision's artifacts rows
+ *  (publishDecisionItemsShown, the island's own answer). The decision stays parked and the run held; Do not allow still
+ *  answers it. */
+export const PUBLISH_DECISION_ITEMS_NOT_SHOWN = "publish_decision_items_not_shown";
+export const PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT =
+  "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.";
 /** cinatra#4150 W4: the stop surfaced more than a decision record holds. The run ends failed with this fixed text,
  *  before any record is written: nothing is decided, and the step and every step after it do not run. A pack keeps its
  *  surfaced values small (bounded lists, artifact references, never whole bodies). */
@@ -201,13 +209,6 @@ function reviewSeam(): ReviewSeamReads {
   }
   return { listReviews: seam.listReviews, hasPendingProducedReview: seam.hasPendingProducedReview };
 }
-
-/** A review a person approved: settled 'approve' with a decision fingerprint AND a person as its decider of record.
- *  Every terminal decision carries a fingerprint, also one a non-human carrier submits (it records no decider); the
- *  optional review's expiry settles 'approve' with a synthetic fingerprint and no decider. Neither is a person's. */
-const personApproved = (g: ReviewOfRun): boolean =>
-  g.status === "resolved" && g.disposition === "approve" && isHumanDecisionFingerprint(g.fingerprint)
-    && isPersonDecider(g.resolvedBy);
 
 /**
  * cinatra#4762 (design app-lifecycle-cards §XV): did an approved review card (§II) come earlier in the attempt that
@@ -556,7 +557,11 @@ async function declineWith(access: DecisionAccess, input: DecideInput & { note?:
 export type PublishApproveAnswer =
   | { ok: true; resumed: boolean }
   | { ok: false; code: typeof PUBLISH_REVIEW_NOT_APPROVED }
+  | { ok: false; code: typeof PUBLISH_DECISION_ITEMS_NOT_SHOWN; message: string }
   | Extract<PublishDecisionAnswer, { ok: false }>;
+
+/** The lock callback's answer for an Allow whose items the card could not show (cinatra#5203). */
+const ITEMS_NOT_SHOWN = Symbol("items-not-shown");
 
 /** The text sent into the held gate. The gate's output feeds no step, so it carries no value. */
 const PUBLISH_RESUME_TEXT = "[Publish approved]";
@@ -589,6 +594,10 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * write faults too, the fault surfaces as publish_decision_unavailable. A fault of a read of the authority check or of the install-scope
  * check surfaces as publish_decision_unavailable with a fixed text, as in Do not publish; access and store refusals
  * pass, and a scope refusal is answered as before.
+ * cinatra#5203: in the same transaction, before the parked -> released write, every artifacts row the card declares
+ * must have its items shown (publishDecisionItemsShown, the island's own answer); else the claim is given back, the
+ * decision stays parked and the answer is publish_decision_items_not_shown. An Allow again of an already released
+ * decision writes no release and is not asked again.
  */
 export async function approvePublishDecision(input: DecideInput): Promise<PublishApproveAnswer> {
   return approveWith(enforcePublishDecisionAccess, input);
@@ -690,14 +699,27 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation ||
           !(await reviewFenceHolds({ runId: run.id, orgId: run.orgId, generation, executor: tx }))) return null;
+        if (!answerOn) return { outcome: "won" as const };
+        // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
+        // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
+        // transaction; one artifacts row whose items are not shown refuses the Allow. The decision stays parked.
+        const items = await publishDecisionItemsShown({
+          run: { id: run.id, orgId: run.orgId },
+          decision: target,
+          declared: publishCardRowsOf(target, template.publishRows),
+          executor: tx,
+        });
+        if (!items.shown) return ITEMS_NOT_SHOWN;
         // The release records the pause generation its claim holds, in the same write.
-        return answerOn
-          ? decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation, ...answerOn.guard }, tx)
-          : { outcome: "won" as const };
+        return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation, ...answerOn.guard }, tx);
       });
       if (answer === null) {
         await giveBack();
         return { ok: false, code: PUBLISH_REVIEW_NOT_APPROVED };
+      }
+      if (answer === ITEMS_NOT_SHOWN) {
+        await giveBack();
+        return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
       }
       if (answer.outcome !== "won") {
         await giveBack();
@@ -906,6 +928,29 @@ async function resolvePublishingStep(
   if (await readDecisionForRunNode(runId, stepId)) return { step: stepId, publishing: true };
   if (listed.length > 0 || (await readLatestDecisionForRun(runId))) return null;
   return { step: stepId, publishing: false };
+}
+
+/**
+ * The decision that governs a call of the verified step `verifiedStepId` in run `runId` (cinatra#3089): the newest
+ * decision of the publishing step that resolvePublishingStep resolves the step to, which is the one resolution
+ * publishCallAllowed fences and claims a call under. A step nested in a publishing node, or signed with the publishing
+ * component's own id, thus reads the decision stored under that node's name. null: the step is unrelated to any
+ * publishing step and holds no decision row of its own. Throws when the run is not found, when the governing step
+ * cannot be told (a step that may lie inside a publishing node, or lies inside two), when the step is a publishing step
+ * (or lies inside one) that holds no decision (so a publishing-step call never reads as one with no decision), or when
+ * a read fails.
+ */
+export async function readGoverningPublishDecision(runId: string, verifiedStepId: string): Promise<PublishDecisionRow | null> {
+  const run = await readAgentRunById(runId);
+  if (!run) throw new Error("the run of the call is not found");
+  const template = await readAgentTemplateById(run.templateId);
+  // A template that is not found cannot prove that the run publishes nothing: refused, as the publish-call guard refuses.
+  if (!template) throw new Error("the template of the call's run is not found");
+  const resolved = await resolvePublishingStep(runId, verifiedStepId, template.publishingSteps ?? []);
+  if (resolved === null) throw new Error("which publishing step governs the call cannot be told");
+  const row = await readDecisionForRunNode(runId, resolved.step);
+  if (!row && resolved.publishing) throw new Error("the publishing step that governs the call holds no decision");
+  return row;
 }
 
 /** The release of a publishing call's claim: it resolves once the release is written, or logged as not written. */

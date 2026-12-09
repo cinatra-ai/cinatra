@@ -5,41 +5,40 @@
 // loader shape). The first claimant migration (list-curator-agent) populated the
 // map, so the byte-proxy now reflects those two entries; the empty-input unit
 // case below still holds independently.
+//
+// The committed file is generated for the extensions present (cinatra#5324): a
+// job with only the required extensions writes it again for that set. The
+// byte-proxy therefore emits the recorded entries whose declaring package is
+// present on disk: every recorded entry except one whose package a lock pins
+// and the disk lacks (absentPinnedPackages and entriesExcludingAbsentPins in
+// generated-readings.mjs; a package no lock names is never left out). With every extension
+// present (the full tree) that is the whole record, so a stale committed file
+// or a wrong record still fails here; the generator's `--check` in "Perpetual
+// core invariants" pins the committed full-set file as well.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { emitFieldRendererComponents } from "../generate-extension-manifest.mjs";
+import { absentPinnedPackages, entriesExcludingAbsentPins, readAbsentPinnedPackages } from "../generated-readings.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const COMMITTED = join(REPO_ROOT, "src/lib/generated/field-renderer-components.ts");
 
-// The migrated S8/M3 claimant entries (cinatra#1625) — blog-linkedin-publish-agent
-// + blog-wordpress-publish-agent + list-curator-agent (the retiring auditor
-// claimant left this set with the cinatra#1796 teardown) —
+// The migrated S8/M3 claimant entries (cinatra#1625) — list-curator-agent (the
+// retiring auditor claimant left this set with the cinatra#1796 teardown;
+// blog-wordpress-publish-agent left it with cinatra#3650 and
+// blog-linkedin-publish-agent with cinatra#4150, and their pinned packs declare
+// no field renderer at all) —
 // in the generator's bindingId-sorted order. This mirrors what
 // generate-extension-manifest derives from the extensions'
 // cinatra.fieldRenderers[].component declarations. Append the next claimant here.
 const MIGRATED_ENTRIES = [
   {
-    bindingId: "@cinatra-ai/blog-linkedin-publish-agent:draft-review",
-    packageName: "@cinatra-ai/blog-linkedin-publish-agent",
-    specifier: "@cinatra-ai/blog-linkedin-publish-agent/src/renderers/draft-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
     bindingId: "@cinatra-ai/blog-pipeline-agent:idea-selection",
     packageName: "@cinatra-ai/blog-pipeline-agent",
     specifier: "@cinatra-ai/blog-pipeline-agent/src/renderers/idea-selection",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm",
-    packageName: "@cinatra-ai/blog-wordpress-publish-agent",
-    specifier: "@cinatra-ai/blog-wordpress-publish-agent/src/renderers/draft-confirm",
     resolution: "guardedOptional",
     propsApiVersion: 1,
   },
@@ -124,7 +123,21 @@ const MIGRATED_ENTRIES = [
 
 describe("emitFieldRendererComponents", () => {
   it("emits the current presence universe byte-identical to the committed generated file (--check proxy)", () => {
-    expect(emitFieldRendererComponents(MIGRATED_ENTRIES)).toBe(readFileSync(COMMITTED, "utf8"));
+    const entries = entriesExcludingAbsentPins(MIGRATED_ENTRIES, readAbsentPinnedPackages(REPO_ROOT));
+    expect(emitFieldRendererComponents(entries)).toBe(readFileSync(COMMITTED, "utf8"));
+  });
+
+  it("leaves out only the entries whose package a lock pins and the disk lacks (cinatra#5324)", () => {
+    expect(typeof entriesExcludingAbsentPins).toBe("function");
+    const names = [...new Set(MIGRATED_ENTRIES.map((e) => e.packageName))];
+    const locks = [{ packages: names.map((packageName) => ({ packageName })) }];
+    // The full tree: nothing is absent, every entry stays.
+    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(locks, new Set(names)))).toEqual(MIGRATED_ENTRIES);
+    // A pinned package missing on disk: its entries leave.
+    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(locks, new Set()))).toEqual([]);
+    // A package retired from every lock and from disk: its entries stay, so a stale record still fails.
+    const otherLocks = [{ packages: [{ packageName: "@example-org/other" }] }];
+    expect(entriesExcludingAbsentPins(MIGRATED_ENTRIES, absentPinnedPackages(otherLocks, new Set(["@example-org/other"])))).toEqual(MIGRATED_ENTRIES);
   });
 
   it("emits an empty object literal (no entries) for the empty presence universe", () => {

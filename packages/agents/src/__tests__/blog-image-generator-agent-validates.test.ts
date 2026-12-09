@@ -12,7 +12,9 @@
  * placement is the featured image and is fixed by schema, it returns ONE image
  * record rather than a list, and its bridge node attaches no toolbox. Beside
  * the bridge node it has exactly one other ApiNode: the brand-voice read
- * `read_brand_voice` of blog-image-generator-agent#6. The
+ * `read_brand_voice` of blog-image-generator-agent#6, which since
+ * blog-image-generator-agent#9 is the host's own typed content read
+ * (artifact_content_read), not a tool module of the pack. The
  * predecessor of this package — `blog-image-prompt-agent` — wrote LISTS of
  * prompts; it is retired from the blog flow, and stays pinned only until the
  * pipeline package that still requires it is re-pinned.
@@ -31,31 +33,49 @@ import {
   validateOasAgentJson,
 } from "../validate-agent-json";
 
-// The brand-voice read that blog-draft-writer-agent#50 and
-// blog-image-generator-agent#6 add (cinatra#4314): one more ApiNode, the typed
-// extension-tool read of the brand voice picked for the run. Its URL, method and
+// The brand-voice read (cinatra#4314). Since blog-image-generator-agent#9 the
+// flow checks the pick with its own steps and reads the ONE picked brand voice
+// through the host's own content read, artifact_content_read, typed to the
+// brand-voice type; the pack ships no tool module for it. Its URL, method and
 // body are the one further call shape that the text-leaf parity gate admits
 // beside its allowlisted endpoints (the bridge, /api/context-resolve and
 // /api/context-finalize): packages/extensions/src/__tests__/blog-text-parity.test.ts,
 // ALLOWED_API_URLS and BRAND_VOICE_READ.
 const BRIDGE_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const BRAND_VOICE_READ_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
-const BRAND_VOICE_READ_DATA = {
-  tool: "extension_tool",
-  input: { name: "brand_voice_text", input: { bindings: "{{ brandVoiceContextSlotBindings }}" } },
-  agent_run_id: "{{ cinatra_run_id }}",
-};
 
 const expectBrandVoiceRead = (node: Record<string, unknown>): void => {
   expect(node.id).toBe("read_brand_voice");
   expect(node.url).toBe(BRAND_VOICE_READ_URL);
   expect(node.http_method).toBe("POST");
-  // The exact body: the one read-only tool, its bindings from the brand-voice
-  // slot, and no toolbox_ids key (no toolbox joins a passthrough read).
-  expect(node.data).toEqual(BRAND_VOICE_READ_DATA);
+  // The exact body: the host's content read of the artifact and revision the
+  // pick check answered, bound to one artifact type, and no toolbox_ids key
+  // (no toolbox joins a passthrough read).
+  const data = node.data as { input?: { objectType?: unknown } };
+  const objectType = data.input?.objectType;
+  expect(typeof objectType).toBe("string");
+  expect(node.data).toEqual({
+    tool: "artifact_content_read",
+    input: {
+      artifactId: "{{ artifactId }}",
+      representationRevisionId: "{{ representationRevisionId }}",
+      objectType,
+    },
+    agent_run_id: "{{ cinatra_run_id }}",
+  });
   expect(node).not.toHaveProperty("toolbox_ids");
+  // The type it reads belongs to a package the pack declares as a required
+  // artifact dependency: the host admits the read by that declaration.
+  const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(oasPath), "..", "package.json"), "utf8")) as {
+    cinatra?: { dependencies?: Array<{ packageName?: string; kind?: string; requirement?: string }> };
+  };
+  const typePackage = (objectType as string).slice(0, (objectType as string).lastIndexOf(":"));
+  const declared = (pkg.cinatra?.dependencies ?? [])
+    .filter((d) => d.kind === "artifact" && d.requirement === "required")
+    .map((d) => d.packageName);
+  expect(declared).toContain(typePackage);
   const inputs = (node.inputs as Array<Record<string, unknown>>).map((i) => i.title);
-  expect(inputs).toContain("brandVoiceContextSlotBindings");
+  expect(inputs).toEqual(expect.arrayContaining(["artifactId", "representationRevisionId"]));
 };
 
 const oasPath = path.resolve(

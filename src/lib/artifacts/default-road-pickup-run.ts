@@ -221,7 +221,35 @@ export async function runDefaultRoadPickup(input: {
     const ctx = await loadRunDerivationContext({
       templateId: input.templateId,
       packageVersion: input.packageVersion,
+      run: { runId: input.runId, orgId: input.orgId },
     });
+    if (ctx.declarationUnknown === true) {
+      // cinatra#5629 — the run binds nothing, and the registry definitively
+      // cannot say what the package declares. A write target chosen without that
+      // answer could differ on a redrive (the ledger identity includes the
+      // extension), so NOTHING is written: no end output, no emitted file, and
+      // the folder keeps no pickup receipt. A redrive with the registry answering
+      // writes once with the declared target. An uploaded package that was never
+      // published therefore gets no default-road artifacts until its own
+      // declaration is available locally (cinatra#5630); the run's end outputs
+      // stay stored with the run.
+      console.warn(
+        `[default-road] run=${input.runId} wrote nothing: the package's declaration is not available ` +
+          `(no registry identity, or the package is not in the registry; cinatra#5630)`,
+      );
+      return [
+        {
+          ok: false,
+          outputId: "(default-road)",
+          ledgerOutputId: "(default-road)",
+          rung: null,
+          mime: null,
+          extension: null,
+          skipped: "declaration_unknown",
+          bytes: 0,
+        },
+      ];
+    }
     // THE RUN FOLDER, listed where it lives (cinatra#3030, item 0.22). A
     // listing failure is a warning and never a run failure: the end-node half
     // of the road still runs, and a folder that could not be read is a fact on

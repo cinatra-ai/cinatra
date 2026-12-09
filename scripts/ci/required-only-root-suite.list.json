@@ -1,0 +1,253 @@
+{
+  "note": "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
+  "countsNothingAnywhere": {
+    "packages/sdk-extensions/src/__tests__/capability-contract-map.test.ts": {
+      "CapabilityContractMap (typed capability-id -> contract surface) HostCapabilitiesPort.resolveProviders: known id -> typed impl; open string -> unknown; register stays open": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) KnownCapabilityId is the union of the mapped first-party ids (open string is NOT collapsed into it)": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) ResolvedCapabilityProvider narrows impl for known ids and stays unknown otherwise": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) maps known capability ids to their contract surface types": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/sdk-extensions/src/__tests__/connector-vendor-key.test.ts": {
+      "ConnectorVendorKey (open vendor-key shape + branded cast) a bare string is NOT a ConnectorVendorKey without the cast (the brand narrows one direction)": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/sdk-extensions/src/__tests__/dev-setup.test.ts": {
+      "isExtensionDevSetupModule narrows the type for a passing module": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/sdk-ui/src/__tests__/field-renderer-props.test.ts": {
+      "@cinatra-ai/sdk-ui field-renderer props contract RendererMode is the closed edit|view union": "a type-level check (expectTypeOf), no runtime assertion",
+      "@cinatra-ai/sdk-ui field-renderer props contract root and leaf export the identical props/context/mode/alias types": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "scripts/__tests__/prepare-dev-database.test.mjs": {
+      "a failed authentication migration stops before the baseline and hides connection credentials": "asserts through node:assert, no expect call",
+      "database preparation refuses production runtime before connecting": "asserts through node:assert, no expect call",
+      "database preparation refuses staging runtime before connecting": "asserts through node:assert, no expect call",
+      "database preparation refuses undeclared runtime before connecting": "asserts through node:assert, no expect call",
+      "database preparation reports missing configuration without connecting": "asserts through node:assert, no expect call"
+    },
+    "scripts/__tests__/provision-dev-instance-args.test.mjs": {
+      "parseProvisionInstanceArgs accepts the non-secret arguments the command documents": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs has no secret-bearing flag at all, and REFUSES one": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs has no value-bearing flag whose NAME could be read as a secret": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs refuses an unknown flag rather than dropping it": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs refuses a provider it cannot provision": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs never echoes an ARGUMENT VALUE in a refusal — the command prints these messages": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs drops a bare `--` in the FIRST position, where a package manager puts it": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs reads a lone `--` as no arguments at all": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs refuses a `--` anywhere but the first position": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs still refuses a secret-bearing flag behind a leading separator": "asserts through node:assert, no expect call",
+      "parseProvisionInstanceArgs leaves a `--` standing in a VALUE position exactly as it was": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload reads the secrets from a stdin JSON document": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload stores the administrator password EXACTLY as given, whitespace and all": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload refuses a whitespace-only or empty administrator password instead of calling it absent": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload never echoes the administrator password in that refusal": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload treats an empty stdin as no secrets rather than as a parse error": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload refuses a payload that is not a JSON object": "asserts through node:assert, no expect call",
+      "parseProvisionSecretsPayload refuses an unknown key so a typo never silently drops a secret": "asserts through node:assert, no expect call",
+      "summarizeSecretsForLog reports PRESENCE only — never a character of a value": "asserts through node:assert, no expect call",
+      "summarizeRunForExit reports a provisioned instance as a success": "asserts through node:assert, no expect call",
+      "summarizeRunForExit reports an untouched instance as a success": "asserts through node:assert, no expect call",
+      "summarizeRunForExit reports a SEATED administrator as a success": "asserts through node:assert, no expect call",
+      "summarizeRunForExit an instance that already had one is still a success": "asserts through node:assert, no expect call",
+      "summarizeRunForExit FAILS when the account was created but never promoted": "asserts through node:assert, no expect call",
+      "isCommandEntryPoint says yes for the command's own file, however the path was spelled": "asserts through node:assert, no expect call",
+      "isCommandEntryPoint says no for anything else, and never throws on a path that is not there": "asserts through node:assert, no expect call",
+      "the command uses that summary rather than a closing line of its own prints it and takes its exit code": "asserts through node:assert, no expect call",
+      "the command uses that summary rather than a closing line of its own asks the strict gate BEFORE it drains stdin or reports what arrived": "asserts through node:assert, no expect call",
+      "the command states the secret-travel rule in its own header names stdin and all three prohibitions": "asserts through node:assert, no expect call"
+    },
+    "scripts/__tests__/provision-dev-instance-command.test.mjs": {
+      "importing the command does not run it left no exit code behind when this file imported it": "asserts through node:assert, no expect call",
+      "the command refuses an administrator BEFORE it reads stdin does not touch stdin when the runtime is developement": "asserts through node:assert, no expect call",
+      "the command refuses an administrator BEFORE it reads stdin does not touch stdin when the runtime is staging": "asserts through node:assert, no expect call",
+      "the command refuses an administrator BEFORE it reads stdin does not touch stdin when the runtime is undeclared": "asserts through node:assert, no expect call",
+      "the command refuses an administrator BEFORE it reads stdin leaves a run that seats nobody exactly as it was": "asserts through node:assert, no expect call",
+      "the command refuses an administrator BEFORE it reads stdin reads the document as usual once the runtime is declared": "asserts through node:assert, no expect call",
+      "the command refuses unsupported providers before it reads stdin does not read secrets or write any setup leg for Anthropic": "asserts through node:assert, no expect call",
+      "the command reports a failure as a non-zero exit rather than a throw carries the summary's exit code out of a completed run": "asserts through node:assert, no expect call",
+      "the command reports a failure as a non-zero exit rather than a throw turns a refusal from the provisioning call into exit 1": "asserts through node:assert, no expect call"
+    },
+    "scripts/__tests__/provision-dev-instance-runtime.test.mjs": {
+      "development provisioning in the actual tsx runtime refuses Anthropic before handling secrets or making setup writes": "asserts through node:assert, no expect call"
+    },
+    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": {
+      "core-extension-instance-coupling-ban gate does NOT scan the extensions/ tree, the generated manifest TREE, or tests (unified exempt set, #36)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "scripts/audit/__tests__/run-surface-drawing-pin.test.mjs": {
+      "the merge-forward keeps both of the file's pins does not claim the anchor pin stands where it stood before the forward": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "scripts/audit/__tests__/skill-packaging-gate.test.mjs": {
+      "legacy exception ledger every entry names the issue that will delete it": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "scripts/audit/__tests__/toolbar-tokens.test.mjs": {
+      "NONCANONICAL_TOOLBAR_ALLOWLIST every entry names a tracked file and a reason": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "scripts/ci/__tests__/chat-hitl-evidence-gate.test.mjs": {
+      "partitionFindings — grandfathering by identity every known finding names the slice that clears it": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "scripts/ci/__tests__/renovate-artifact-status-off.test.mjs": {
+      "renovate.json disables the renovate/artifacts status check (statusCheckNames.artifactError is null)": "asserts through node:assert, no expect call"
+    },
+    "scripts/ci/__tests__/trusted-read-scale-smoke-workflow.test.mjs": {
+      "dispatch binding precedes install and fixture boot without changing hosted admission or permissions": "asserts through node:assert, no expect call",
+      "pull_request always runs one complete harness despite dispatch-shaped data": "asserts through node:assert, no expect call",
+      "schedule always runs one complete harness despite dispatch-shaped data": "asserts through node:assert, no expect call",
+      "manual defaults preserve one execution and separate ordered processes": "asserts through node:assert, no expect call",
+      "manual twenty reports precisely forty sequential file processes on one unchanged fixture": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: 0": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: 21": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: 2": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: 1.5": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: twenty": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: 20; touch injected": "asserts through node:assert, no expect call",
+      "reject invalid requested count before proof setup: $(touch injected)": "asserts through node:assert, no expect call",
+      "twenty refuses missing, malformed or different expected head: ": "asserts through node:assert, no expect call",
+      "twenty refuses missing, malformed or different expected head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "asserts through node:assert, no expect call",
+      "twenty refuses missing, malformed or different expected head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "asserts through node:assert, no expect call",
+      "twenty refuses missing, malformed or different expected head: $(touch injected)": "asserts through node:assert, no expect call",
+      "tracked worktree drift refuses before setup": "asserts through node:assert, no expect call",
+      "tracked staged drift refuses before setup": "asserts through node:assert, no expect call",
+      "unknown events and malformed internal series binding refuse": "asserts through node:assert, no expect call",
+      "first failure stops all later files/iterations at invocation 1": "asserts through node:assert, no expect call",
+      "first failure stops all later files/iterations at invocation 14": "asserts through node:assert, no expect call",
+      "post-iteration head drift refuses a pass and further calls": "asserts through node:assert, no expect call",
+      "post-iteration tracked drift refuses a pass and further calls": "asserts through node:assert, no expect call",
+      "head movement after binding but before tests refuses without starting a proof": "asserts through node:assert, no expect call"
+    },
+    "src/__tests__/llm-usage-ledger-chokepoint.test.ts": {
+      "known-open paths are recorded, not hidden every registered open path still exists and still does what it claims": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "known-open paths are recorded, not hidden names the issue that owns each still-uncounted path": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/app/artifacts/__tests__/library-import-actions.test.ts": {
+      "createArtifactFromTemplate rejects malformed package shape: @cinatra-ai/foo--artifact": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/__tests__/connector-config-secret-at-rest.test.ts": {
+      "connector-config at-rest orchestration — nango secretKey (e3) MF#1 cache integrity: a failed migration leaves no plaintext in cache across reads": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/__tests__/launch-scope-anchor-immutability-2809.test.ts": {
+      "no update path writes the anchor src/lib/assistant-thread-schema.ts carries the column in no SET list": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/__tests__/llm-purpose-policy-inventory.test.ts": {
+      "LLM purpose-policy inventory — the gate (cinatra#2093 AC3) every explicit-pin names the provider it pins (except the agent-declared pass-through)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/__tests__/wordpress-trusted-read-capture-consistency.test.ts": {
+      "descriptor set ⇄ committed capture consistency (cinatra#2019 S4) (b) every entry is re-derivable from the DEFAULT server capture: first-class row + tsr1 fingerprint equality": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "descriptor set ⇄ committed capture consistency (cinatra#2019 S4) (d) every entry's CAPTURED annotations classify read and miss the destructive floor": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/lifecycle/__tests__/held-turn-card-contract.test.ts": {
+      "the per-kind table keeps the ruled root declaration OUT of the enforced anchors while it is owed": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "src/lib/objects/__tests__/surface-inventory.test.ts": {
+      "surface inventory consistency SKILL/OAS refs are classified": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "tests/e2e/__tests__/dev-hmr-server-monitor.test.ts": {
+      "stat parser ignores command text (including parentheses), uses correct kernel fields": "asserts through node:assert, no expect call",
+      "group membership survives leader exit; known escaped children retain identity": "asserts through node:assert, no expect call",
+      "peak keeps samples distinct from per-process kernel high waters and counts identities": "asserts through node:assert, no expect call",
+      "absent readings do not masquerade as a zero-byte successful proof": "asserts through node:assert, no expect call",
+      "kernel HWM corroborates but does not change the authorized sampled-only criterion": "asserts through node:assert, no expect call",
+      "first route compile parser takes only first response, converts units, strips no secrets into output": "asserts through node:assert, no expect call",
+      "teardown sends TERM then bounded KILL to surviving owned identities, excluding reused/unrelated PIDs": "asserts through node:assert, no expect call",
+      "teardown reports a surviving owned process after its fixed bound": "asserts through node:assert, no expect call",
+      "reused group number without an original identity is never a cleanup target": "asserts through node:assert, no expect call",
+      "failed process enumeration cannot report successful teardown": "asserts through node:assert, no expect call",
+      "partial process enumeration never proves successful teardown": "asserts through node:assert, no expect call",
+      "cleanup runs when initialization fails immediately after spawning": "asserts through node:assert, no expect call",
+      "missing compile data on the first response cannot be replaced by a later response": "asserts through node:assert, no expect call",
+      "stored attribution cannot be relabeled as another head or run attempt": "asserts through node:assert, no expect call",
+      "same-cadence available memory keeps the lowest observed value": "asserts through node:assert, no expect call",
+      "the held supervisor anchors children even when pnpm exits before their first observation": "asserts through node:assert, no expect call",
+      "loss of ownership cannot report an unanchored live group as stopped": "asserts through node:assert, no expect call",
+      "incomplete stat rows prevent a complete inventory, while kernel/PID1 rows are valid": "asserts through node:assert, no expect call",
+      "public high-water corroboration is numeric, bounded, and retains the largest values": "asserts through node:assert, no expect call",
+      "malformed or overflowing compile durations are unavailable rather than a successful null reading": "asserts through node:assert, no expect call",
+      "the valid matched main tree peak fits its measured 20 percent margin without GB rounding": "asserts through node:assert, no expect call",
+      "a stat error proven outside the tree is recorded separately and cannot invalidate the tree reading": "asserts through node:assert, no expect call",
+      "recovered owned, unresolved identity and unresolved ancestor stat errors stay invalidating": "asserts through node:assert, no expect call",
+      "a recovered stat's parse-null reason and conservative unanchored group ownership are explicit": "asserts through node:assert, no expect call",
+      "listing failures retain a sanitized reason and cannot certify cleanup": "asserts through node:assert, no expect call",
+      "owned status and meminfo failures remain explicit invalid reads while exit races do not": "asserts through node:assert, no expect call",
+      "teardown signal errors remain invalidating and expose no exception text": "asserts through node:assert, no expect call",
+      "a recovered reused PID cannot recast a previously owned read failure as outside-tree": "asserts through node:assert, no expect call",
+      "a complete sample with an outside stat error retains its valid tree and headroom reading": "asserts through node:assert, no expect call",
+      "owned-stat failures, meminfo read failures and teardown identity failures are separately named": "asserts through node:assert, no expect call",
+      "reason records stay bounded while every outside-tree failure remains counted": "asserts through node:assert, no expect call",
+      "an exited task's descriptor cannot recover a replacement PID as an outside-tree process": "asserts through node:assert, no expect call",
+      "every opened inventory descriptor is closed after valid, malformed, failed and racing reads": "asserts through node:assert, no expect call",
+      "a real descriptor read error cannot reopen a replaced pathname and misclassify an owned identity": "asserts through node:assert, no expect call",
+      "an inventory OPEN failure or a path-only reader has no stable outside-tree identity": "asserts through node:assert, no expect call",
+      "oversized descriptor data and descriptor-close failures remain explicit invalid reads": "asserts through node:assert, no expect call"
+    }
+  },
+  "fullySkipped": [
+    "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
+    "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
+  ],
+  "ceiling": 58,
+  "skippedInBothTrees": {
+    "src/lib/__tests__/agent-templates-schema.test.ts": "needs a real SUPABASE_DB_URL; no root unit job has a database",
+    "src/lib/__tests__/connector-instance-invoker-live-scale-smoke.test.ts": "needs WP_BASE_URL and WP_MCP_BASIC_AUTH (a live WordPress)",
+    "src/lib/__tests__/connector-instance-mcp-wire-negotiation.manual.test.ts": "manual: needs RUN_CONNECTOR_WIRE_PROOF=1 and a live WordPress",
+    "src/lib/notifications/__tests__/agent-creation-progress.test.ts": "describe.skip (TODO: host-adapter mock migration)",
+    "tests/e2e/steps/__tests__/browser-control-names.test.mjs": "needs E2E_STEPS_UNIT_BROWSER=1, set by the step tests job, which runs it"
+  },
+  "files": {
+    "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-artifact-claim-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-artifact-display-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-dashboard-contribution-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-import-ban.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-rendering-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-setup-page-exports-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-setup-page-files-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/extension-setup-surface-gate.test.mjs": "cinatra#4853",
+    "scripts/audit/__tests__/required-extensions-cover-host-imports.test.mjs": "cinatra#4853",
+    "scripts/design/__tests__/surface-readiness.test.mjs": "cinatra#4853",
+    "scripts/extensions/__tests__/connector-known-findings-fleet.test.mjs": "cinatra#4853",
+    "scripts/extensions/__tests__/generate-extension-manifest.test.mjs": "cinatra#4853",
+    "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": "cinatra#4853",
+    "src/app/api/agents/[agentSlug]/stream/__tests__/widget-stream-require-user-token-policy.test.ts": "cinatra#4853",
+    "src/app/artifacts/[id]/__tests__/review-target-display-parity-3033.test.ts": "cinatra#4853",
+    "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": "cinatra#4853",
+    "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": "cinatra#4853",
+    "src/app/design-fixtures/conformance/__tests__/gate-field-fixtures.test.tsx": "cinatra#4853",
+    "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
+    "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
+    "src/lib/__tests__/auth-route-guard-public-paths.test.ts": "cinatra#4853",
+    "src/lib/__tests__/connector-dispatch-route.test.ts": "cinatra#4853",
+    "src/lib/__tests__/connector-instance-invoker-chat-actor.test.ts": "cinatra#4853",
+    "src/lib/__tests__/connector-settings-exports.test.ts": "cinatra#4853",
+    "src/lib/__tests__/connector-setup-pages-parity.test.ts": "cinatra#4853",
+    "src/lib/__tests__/connectors-registry-schema-config.test.ts": "cinatra#4853",
+    "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts": "cinatra#4853",
+    "src/lib/__tests__/extension-capability-surfaces-ops.test.ts": "cinatra#4853",
+    "src/lib/__tests__/extension-host-context-reserved-system-capabilities.test.ts": "cinatra#4853",
+    "src/lib/__tests__/extension-roles.test.ts": "cinatra#4853",
+    "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts": "cinatra#4853",
+    "src/lib/__tests__/external-mcp-managed-endpoint-containment-2015.test.ts": "cinatra#4853",
+    "src/lib/__tests__/in-admin-cms-egress-guard.test.ts": "cinatra#4853",
+    "src/lib/__tests__/register-blog-providers-capability-bridge.test.ts": "cinatra#4853",
+    "src/lib/__tests__/saved-drafts-tool-resolves-3089.test.ts": "cinatra#4853",
+    "src/lib/__tests__/schema-config-generated-map-sync.test.ts": "cinatra#4853",
+    "src/lib/__tests__/static-extension-manifest-required-closure.test.ts": "cinatra#4853",
+    "src/lib/__tests__/widget-auth-provider.test.ts": "cinatra#4853",
+    "src/lib/__tests__/widget-stream-runtime-slug-snapshot.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/artifact-kind-label.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/artifact-pack-label-surfaces-3527.test.tsx": "cinatra#4853",
+    "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/installed-type-picker.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/lifecycle-d-w5-dataset-decision.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/seed-pack-content-matcher.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": "cinatra#4853",
+    "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts": "cinatra#4853",
+    "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853"
+  }
+}

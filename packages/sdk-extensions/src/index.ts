@@ -45,6 +45,7 @@ export type {
   HostRuntimePort,
   HostDevInstanceIsolation,
   HostCapabilitiesPort,
+  HostChosenCapabilityProvider,
   HostTelemetryPort,
   HostUsageEvent,
   HostLlmUsageEvent,
@@ -169,7 +170,7 @@ export type { CrmRequestActor, CrmRequestActorResolver } from "./crm-request-act
 
 // PM (project-management) connector→SDK decouple (cinatra#317): provider-agnostic
 // PM contract types + the host-shared provider registry, so the host PM bridge
-// and PM provider extensions (plane-connector) depend only on the SDK, not on
+// and PM provider extensions (a PM provider extension) depend only on the SDK, not on
 // each other. Same shape as the CRM provider registry above.
 export type {
   PmConnector,
@@ -477,6 +478,8 @@ export type {
   // The typed delegated-chat declaration carried by BOTH registration paths
   // (cinatra#2771). Narrow-only; never authorization on its own.
   DelegatedChatToolClass,
+  // How the chat shows a call of a tool as a step (cinatra#5102). Presentation only.
+  ExtensionToolChatStep,
 } from "./mcp-connector-contract";
 
 // The SEMANTIC-ARTIFACT manifest contract (the `./artifact-contract` subpath) so
@@ -734,6 +737,7 @@ export type {
   InstanceToolPolicyMode,
   InstanceToolPolicyRecord,
   SiteToolCallInput,
+  GuardedSiteToolCallInput,
   SiteToolsListInput,
   SiteToolDerivedClass,
   SiteToolPolicyStatus,

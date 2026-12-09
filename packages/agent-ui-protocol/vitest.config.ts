@@ -13,6 +13,12 @@ const a2aStub = path.join(
 
 export default defineConfig({
   resolve: {
+    // Vite 8 native: resolve workspace specifiers through the root
+    // tsconfig.json `paths` (generated from config/build-config.manifest.json),
+    // the same mapping real callers use, so a test that imports a public
+    // subpath exercises the production mapping. The `alias` block below runs
+    // first, so the stubs still win.
+    tsconfigPaths: true,
     alias: {
       // "server-only" is a Next.js-only package — stub it in the test environment
       "server-only": serverOnlyStub,

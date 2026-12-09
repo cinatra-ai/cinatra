@@ -172,7 +172,9 @@ import {
   invalidateProvidersForPackage,
 } from "@/lib/extension-capabilities-registry";
 import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
-import { BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS } from "@cinatra-ai/agents/llm-provider-policy";
+// cinatra#5115: core keeps no hand-written copy of the provider declarations;
+// the matrix is the declarations the provider connectors ship (generated map).
+import { generatedLlmProviderDeclarationEntries } from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 import { coreDelegatedChatAdmittedNames } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
 import { delegatedWidgetAllowedToolNames } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
 // The connectors' REAL adapter factories. Imported by path (the packages'
@@ -563,10 +565,14 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 const COVERED_PROVIDERS = new Set(["openai", "anthropic", "gemini"]);
+const CONNECTOR_DECLARATIONS = Object.fromEntries(
+  (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
+);
 
 describe("provider coverage is driven by the declared capability matrix", () => {
+  // red-first-pin: every provider in the matrix has a case in this gate
   it("every provider in the matrix has a case in this gate", () => {
-    const declared = Object.keys(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS);
+    const declared = Object.keys(CONNECTOR_DECLARATIONS);
     const uncovered = declared.filter((p) => !COVERED_PROVIDERS.has(p));
     expect(
       uncovered,
@@ -574,8 +580,9 @@ describe("provider coverage is driven by the declared capability matrix", () => 
     ).toEqual([]);
   });
 
+  // red-first-pin: the matrix still classifies the three providers this gate encodes
   it("the matrix still classifies the three providers this gate encodes", () => {
-    const m = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS;
+    const m = CONNECTOR_DECLARATIONS;
     expect(m.openai.capabilities.native_mcp).toMatchObject({ status: "native" });
     expect(m.anthropic.capabilities.native_mcp).toMatchObject({ status: "native" });
     expect(m.gemini.capabilities.native_mcp).toMatchObject({ status: "unsupported" });

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Application border gate — classes 1, 2 and 3 (cinatra#3821).
+// Application border gate — classes 3 and 4 (cinatra#3821, cinatra#3968; class 1 moved to one place,
+// cinatra#4531).
 //
 // THE RULE. The application offers the same roads to every extension. What an
 // artifact holds is the work of the agent extension whose flow creates it; a
@@ -9,33 +10,95 @@
 //
 // WHAT THIS GATE REFUSES, over application code (`src/` and every
 // `packages/*/src`; .ts .tsx .mts .cts .js .jsx .mjs .cjs):
-//   CLASS 1 (`types`)  — a string literal (or a template literal without
-//     substitutions) whose text EQUALS an object type id an extension claims,
-//     or has the id shape `<namespace>:<local>` under a namespace a claim
-//     declares, in any position. Key `<file> :: type :: <id>`, with its count.
-//     COUNT ONCE beside the display boundary gate (G1,
-//     artifact-ui-boundary-gate.mjs): G1 reads a type id only in a `.tsx`
-//     module and only in a keying position; this gate reads every other
-//     position of every module. It imports G1's own classifyIdentity and
-//     keyingKindOf and skips exactly a literal G1 classifies as an object type
-//     in a keying position, so the partition is G1's definition and cannot
-//     drift from it; a literal G1 counts is still refused by G1.
-//   CLASS 2 (`names`)  — a module whose path carries, as a whole sub-token of
-//     a directory or file segment (split on non-alphanumerics and camelCase,
-//     the vendor gate's subTokens), a word of the FROZEN DOMAIN_TOKENS set. The
-//     segments read are those after `src/`; for a package, its directory name
-//     plus those after `packages/<name>/src/`. Key `<file> :: name :: <token>`,
-//     with the number of segments.
-//   CLASS 3 (`ceilings`) — every module on the class 1 or class 2 floor
-//     carries a CEILING: its count of top-level value declarations (the names
-//     of top-level functions, classes and variables, exported or not). A count
-//     above the ceiling is refused; a count below it is a stale entry. A fix
-//     inside an existing declaration adds no name, so a listed module stays
-//     maintainable while its surface cannot widen.
-//
-// THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
-// the claims of the extension packages the two locks name from the
-// materialized tree, and throws (exit 2) on an absent or under-populated tree.
+//   CLASS 1 (`types`) was a stored list of the object type ids an extension
+//     claims, spelled in application code. It was removed (cinatra#4531): the
+//     same crossings are recorded ONCE, by the rule `pack-type-id-in-core` of
+//     the core/extension border gate (scripts/ci/core-extension-border-gate.mjs),
+//     which reads the type ids under the lock-derived namespaces and the ids
+//     and the namespaces the pinned extensions declare. A type id held in core
+//     is reported by that gate only.
+//   CLASS 2 (`names`) was a module whose path carried a word of a hand-kept
+//     word list. It was removed (cinatra#5060): an extension may have any
+//     name, so a list of words cannot be the border. The domain modules that
+//     list found are tracked by their clean-up issues (cinatra#4513 to
+//     cinatra#4530), not by a check.
+//   CLASS 3 (`ceilings`) — every module the core/extension border ledger
+//     (scripts/ci/core-extension-border-baseline.json) records under
+//     `pack-type-id-in-core` carries a CEILING: its count of top-level value
+//     declarations (the names of top-level functions, classes and variables,
+//     exported or not). The set of ceilings is DERIVED, not listed: every file
+//     that ledger records under that rule which is application code in scope,
+//     not exempt and present. The floor must hold exactly the keys of that set,
+//     whatever their counts (a module that measures 0 needs its key too): a
+//     measured module without a ceiling key (a deleted ceiling, a renamed or
+//     new module) is MISSING and refused, as is a count above the ceiling; a
+//     count below it is a stale entry, and so is a ceiling key whose module the
+//     core ledger no longer records (the module left the border debt) or that
+//     is gone. So a ceiling leaves the floor only when its reason is gone. A
+//     fix inside an existing declaration adds no name, so a listed module stays
+//     maintainable while its surface cannot widen. The gate reads the core
+//     ledger, never scans for type ids itself, so it needs no extension tree.
+//   CLASS 4 (`setup`, cinatra#3968) — application code that draws a
+//     connector's setup page. A connector draws its own setup page; the
+//     application supplies only Sharing. The SDK modules a connector draws that
+//     page with (CONNECTOR_SETUP_PAGE_MODULES) are read by import: a JSX element
+//     whose tag is bound by a static import from one of them (named, aliased or
+//     through a namespace import) is a finding when the application gives it
+//     setup content through a prop the SDK renders (SETUP_CONTENT_PROPS, read
+//     from the SDK source): the page shell's `children` (as an attribute or as
+//     nested children) and `actions`; the columns' `fields` and `aside` (the
+//     status column; nested children do not reach a rendered prop there).
+//     Header text (`title`, `label`, `description`) and state copy
+//     (`loadingLabel`, `errorLabel`) are not read.
+//     The value of such a prop is a finding exactly when it, directly or
+//     through a same-module constant, a parenthesis, a cast (`as`,
+//     `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
+//     syntax a file holding JSX cannot use), a conditional, a logical (`&&`,
+//     `||`, `??`) or comma expression (its right operand), an array literal
+//     and its spread elements, a fragment, an element's children, or a DIRECT
+//     CALL of a function of the module (stage 2: a function declaration or a
+//     `const` arrow function; what it returns, its expression body or the
+//     `return` statements that belong to it, as the compiler's
+//     forEachReturnStatement visits them, never a nested function's; the
+//     schema-config form's `renderGroup(...)`), CONTAINS A JSX ELEMENT whose tag is (i) a lower-case HTML tag, (ii) a component
+//     imported from application code (the `@/` alias, a relative path, a
+//     workspace package) or declared in the module, also through a one-level
+//     object-literal registry (member access; a member may be a value, a
+//     function or a method), or (iii) a component made by a call given a
+//     loader with a literal application import path (`lazy(() =>
+//     import("@/…"))`; the loader inline or reached through same-module
+//     constants or a function declaration); a component reached through a
+//     conditional, logical or comma expression is read in the same way.
+//     Names are resolved by the TypeScript compiler over the one file
+//     (moduleBindings), so every shadowing form of the language binds as
+//     JavaScript binds it: a name is followed only when it has exactly one
+//     value declaration that is an import, a function or class declaration,
+//     or a `const` with an initializer; a `let` or `var` binding, a
+//     destructured name, a parameter, a catch variable and a global are values
+//     the gate cannot tell, and give no finding. Cycle bookkeeping only stops
+//     a cycle: a binding read as a bare value is still judged as a JSX tag.
+//     Every JavaScript file is read with JSX, as Next's build reads it.
+//     Nothing else is a finding.
+//     Key `<file> :: setup :: <SDK export name>`, with its count.
+//     NEXT STAGE (not read): any other value that is not a JSX element
+//     (strings, numbers, calls of imported functions such as a factory,
+//     props and parameters, imported values, string concatenation); an
+//     awaited call; `createElement` calls; content passed through an
+//     application wrapper component or forwarded through a parameter (the
+//     schema-config form's status column).
+//     STATED LIMITS: of a call, only a direct call of a function declaration
+//     or a `const` arrow function of the module is read: a `const` function
+//     expression, a function reached through an alias or held in a property
+//     or a parameter, and an array method (`.map`, `.flatMap`, `[].concat`)
+//     are not; a call that leads back into a function already on the call
+//     path (recursion) gives no finding from that edge (a call inside a
+//     returned value is not read: the reading is one level deep); an alias of an SDK
+//     component (`const Page = ConnectorSetupPage`), spread attributes, a dynamic import or require of
+//     the SDK modules, a setup page drawn without the SDK modules, a `let` or
+//     `var` binding (not followed, see above), a registry reached through an
+//     alias (a registry base must be a `const` initialized directly to an
+//     object literal), and an SDK module path spelled with an escaped character
+//     (the module text is searched for the plain path before it is parsed).
 //
 // EXEMPT, each with its reason (also in scripts/audit/extension-coupling-gates.md):
 //   - the generator-emitted files (PERMANENT_EXEMPT_FILES): generator output
@@ -45,55 +108,49 @@
 //   - tests, specs, `__tests__`, `__fixtures__`, `__mocks__` (the test
 //     doubles), `test/` and `tests/`, stories and `.d.ts` declarations: the
 //     surfaces that police the boundary or declare types only;
-//   - documents (`.md`);
-//   - class 1 only: the owner-ruled DATA_CONTRACT_ID_ALLOWLIST ids, reported
-//     apart exactly as the instance-coupling ban reports them (the one place
-//     owner rulings on such ids live — no second exception list);
-//   - class 2 only: SANCTIONED_MODULES, exact paths, each with its reason,
-//     growing only by a reviewed change to this gate.
+//   - documents (`.md`).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
-// mechanics of the sibling gates: a new key or a grown count fails; a key whose
-// count fell is STALE and fails until `--write-baseline` ratchets it down;
-// `--write-baseline` refuses to write a grown floor; APPLICATION_BORDER_BASE
-// fails closed on a flag-like or unresolvable reference and refuses a committed
-// floor that grew against the base (no constraint when the base holds no
-// floor). ONE growth is admitted, by `--write-baseline` and by the base guard:
-// a new class 1 key (and the class 3 ceiling its module then needs) whose file
-// is BYTE-IDENTICAL at the base reference — the code did not change, only the
-// vocabulary did (an extension newly claiming an id the application already
-// spells). Every entry names its `owner`, the extension that will own the
-// code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
+// mechanics of the sibling gates: a new key, a grown count or a missing ceiling
+// key fails; a key whose count fell, or a ceiling whose module left the core
+// ledger, is STALE and fails until `--write-baseline` ratchets it down;
+// `--write-baseline` refuses to write a grown floor and never writes a new key
+// (also at count 0); APPLICATION_BORDER_BASE fails closed on a flag-like or
+// unresolvable reference and refuses a committed floor that grew against the
+// base (a new key, also at count 0, or a raised count; no constraint when the
+// base holds no floor; a section the base floor does not hold yet is being
+// introduced and is not constrained). ONE growth is admitted, by the base guard
+// and by `--write-baseline` with APPLICATION_BORDER_BASE set: a NEW `setup` key
+// whose file is byte-identical at the base AND whose scanning context is
+// unchanged (the workspace packages the classification reads, each
+// `packages/<dir>/package.json` path with its name, are the same at the base),
+// because then only a wider reading of the gate can make it appear, while a
+// change that ADDS a setup crossing changes the file or the packages, so its
+// key is not admitted (a raised count, a changed file and a file absent at the
+// base stay refused). The other inputs of the classification are the gate's
+// own scripts (the `@/` alias, the SDK module list, the props), whose change
+// is the wider reading itself. A floor that carries a section other
+// than `ceilings` and `setup` fails (a `types` section is class 1, recorded by
+// the core ledger). Every entry names its `owner`, the extension that will own
+// the code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
 // check fails on any UNASSIGNED or empty owner.
 //
 // Usage:
 //   node scripts/audit/application-border-gate.mjs                  # check (default)
 //   node scripts/audit/application-border-gate.mjs --write-baseline # ratchet the floor down
 //   APPLICATION_BORDER_BASE=<ref> node ...   # also fail if the committed floor GREW vs <ref>
-// Exit 0 = clean, 1 = findings, 2 = scanner error.
+// Exit 0 = clean, 1 = findings, 2 = scanner error (a file or the core ledger cannot be read).
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { subTokens } from "./vendor-token-core-gate.mjs";
-import {
-  PERMANENT_EXEMPT_FILES,
-  DATA_CONTRACT_ID_ALLOWLIST,
-} from "./lib/extension-reference-classification.mjs";
-import {
-  classifyIdentity,
-  keyingKindOf,
-  IDENTITY_CLASS,
-  OBJECT_TYPE_ID_RE,
-} from "./lib/artifact-presentation-identity.mjs";
-import {
-  ClaimedTypeVocabularyError,
-  loadClaimedTypeVocabulary,
-  namespaceOf,
-} from "./lib/claimed-type-vocabulary.mjs";
-
+import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
+import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
+import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
+import { FLOOR_FILE as CORE_LEDGER_REL, readBaseline as readCoreLedger } from "../ci/core-extension-border-gate.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -101,41 +158,36 @@ const BASELINE_REL = "scripts/audit/application-border-gate.baseline.json";
 const BASELINE_PATH = join(REPO_ROOT, BASELINE_REL);
 const TAG = "[application-border-gate]";
 
-export const SECTIONS = Object.freeze(["types", "names", "ceilings"]);
+export const SECTIONS = Object.freeze(["ceilings", "setup"]);
+/** The rule of the core/extension border gate that records a type id held in core. */
+export const TYPE_ID_RULE = "pack-type-id-in-core";
 export const UNASSIGNED_OWNER = "UNASSIGNED";
-
+/** The sections the reading-born admission applies to (a new key of an unchanged file). */
+const ADMITTED_SECTIONS = new Set(["setup"]);
+/** The SDK modules a connector draws its own setup page with (class 4). */
+export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
+  "@cinatra-ai/sdk-ui/connector-setup-page",
+  "@cinatra-ai/sdk-ui/connector-setup-columns",
+]);
 /**
- * The FROZEN, REVIEWED domain words of class 2. Each names one domain the
- * application must not be written for. Vendor words stay the vendor-token
- * gate's frozen set (none is here), so one path segment is counted by one gate.
- * Growing or shrinking this set is a reviewed change to this gate and its tests.
+ * The props through which each class 4 SDK component renders caller content,
+ * read from the SDK source: the page shell renders `children` in its content
+ * region and `actions` in its header; the columns render `fields` and `aside`
+ * (the status column). `childSyntax` says whether nested JSX children reach a
+ * rendered prop (the columns omit `children` from their props). The page
+ * shell's `title`, `label` and `description` are header text typed as
+ * strings, and the columns' `loadingLabel` and `errorLabel` are state copy;
+ * they are not read. An export of the SDK modules not listed here is read
+ * through every listed prop and its nested children.
  */
-export const DOMAIN_TOKENS = Object.freeze([
-  "appointment",
-  "blog",
-  "campaign",
-  "campaigns",
-  "cms",
-  "crm",
-  "email",
-  "icp",
-  "mail",
-  "newsletter",
-  "outreach",
-  "playbook",
-  "podcast",
-  "portfolio",
-  "prospecting",
-  "social",
+const SETUP_CONTENT_PROPS = new Map([
+  ["ConnectorSetupPage", { props: ["children", "actions"], childSyntax: true }],
+  ["ConnectorSetupColumns", { props: ["fields", "aside"], childSyntax: false }],
 ]);
-
-/** Class 2 sanctioned modules: exact paths, each with its written reason. */
-export const SANCTIONED_MODULES = new Map([
-  [
-    "src/lib/org-invitation-email.ts",
-    "the platform's own member-invitation mail, written for no artifact type, agent or connector",
-  ],
-]);
+const ANY_SETUP_EXPORT = {
+  props: [...new Set([...SETUP_CONTENT_PROPS.values()].flatMap((entry) => entry.props))],
+  childSyntax: true,
+};
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
@@ -145,8 +197,10 @@ const DECLARATION_RE = /\.d\.[mc]?ts$/;
 
 /** Is `rel` exempt (generated, test, fixture, double, story, declaration, document)? */
 export function isExemptFile(rel) {
+  if (PERMANENT_EXEMPT_FILES.has(rel)) return true;
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
-    PERMANENT_EXEMPT_FILES.has(rel) ||
     TEST_PATH_RE.test(rel) ||
     STORY_RE.test(rel) ||
     DECLARATION_RE.test(rel) ||
@@ -160,29 +214,12 @@ export function isInScope(rel) {
   return rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel);
 }
 
-/** The path segments class 2 reads (after `src/`; a package's directory name plus those after its `src/`). */
-export function classTwoSegments(rel) {
-  const pkg = rel.match(/^packages\/([^/]+)\/src\/(.+)$/);
-  if (pkg) return [pkg[1], ...pkg[2].split("/")];
-  if (rel.startsWith("src/")) return rel.slice(4).split("/");
-  return [];
-}
-
-/** Domain tokens in a path, with the number of segments carrying each (whole sub-tokens only). */
-export function domainTokenHits(rel, tokens = DOMAIN_TOKENS) {
-  const hits = new Map();
-  const segments = classTwoSegments(rel).map((seg) => new Set(subTokens(seg)));
-  for (const token of tokens) {
-    const n = segments.filter((set) => set.has(token)).length;
-    if (n > 0) hits.set(token, n);
-  }
-  return hits;
-}
-
+// Every JavaScript file is read with JSX, as the product's build reads it: Next's SWC options
+// turn the `jsx` syntax on for every file that is not TypeScript (next/dist/build/swc/options.js,
+// `jsx: !isTSFile`), so a `page.js` may hold JSX (cinatra#3968).
 function scriptKindOf(rel) {
   if (/\.tsx$/.test(rel)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/.test(rel)) return ts.ScriptKind.JSX;
-  if (/\.[mc]?js$/.test(rel)) return ts.ScriptKind.JS;
+  if (/\.(?:jsx|[mc]?js)$/.test(rel)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
 }
 
@@ -210,30 +247,545 @@ export function countTopLevelValueNames(text, rel) {
   return names.size;
 }
 
-/** Is `value` a class 1 id: a claimed id, or the id shape under a claimed namespace? */
+/** Is `rel` byte-identical in the worktree and at `ref`? */
+export function fileUnchangedAtRef(repoRoot, ref, rel) {
+  let atRef;
+  try {
+    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return false;
+  }
+  const path = join(repoRoot, rel);
+  if (!existsSync(path)) return false;
+  return Buffer.compare(atRef, readFileSync(path)) === 0;
+}
+
+/** Is `value` a claimed id, or the id shape under a claimed namespace? (Read by
+ *  connector-artifact-road-gate.mjs for its `typeHint` form; this gate no longer reads type ids.) */
 export function isVocabularyId(value, vocabulary) {
   if (typeof value !== "string" || value.length === 0) return false;
   if (vocabulary.ids.has(value)) return true;
   return OBJECT_TYPE_ID_RE.test(value) && vocabulary.namespaces.has(namespaceOf(value));
 }
 
-/** Class 1 literals in one module, as Map<id, count>; allowlisted ids go to `allowlistHits`. */
-export function typeIdLiterals(rel, text, vocabulary, { allowlist = DATA_CONTRACT_ID_ALLOWLIST, allowlistHits } = {}) {
-  const found = new Map();
-  if (!text.includes(":")) return found;
-  const sf = parse(rel, text);
+function unwrapExpression(node) {
+  while (
+    node &&
+    (ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isTypeAssertionExpression(node))
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+/** Does a declaration carry no value (a type name or an overload signature without a body)? */
+function isTypeOnlyDeclaration(decl) {
+  return (
+    ts.isTypeAliasDeclaration(decl) ||
+    ts.isInterfaceDeclaration(decl) ||
+    ts.isTypeParameterDeclaration(decl) ||
+    (ts.isFunctionDeclaration(decl) && !decl.body)
+  );
+}
+
+/** The binding entry one value declaration gives, or null when the gate does not follow it. */
+function entryOfDeclaration(decl) {
+  if (ts.isImportSpecifier(decl)) {
+    const clause = decl.parent.parent;
+    const specifier = clause.parent.moduleSpecifier;
+    if (!ts.isStringLiteral(specifier)) return null;
+    return {
+      kind: "import",
+      specifier: specifier.text,
+      exported: (decl.propertyName ?? decl.name).text,
+      typeOnly: clause.isTypeOnly || decl.isTypeOnly,
+    };
+  }
+  if (ts.isImportClause(decl) && ts.isStringLiteral(decl.parent.moduleSpecifier)) {
+    return { kind: "import", specifier: decl.parent.moduleSpecifier.text, exported: "default", typeOnly: decl.isTypeOnly };
+  }
+  if (ts.isNamespaceImport(decl) && ts.isStringLiteral(decl.parent.parent.moduleSpecifier)) {
+    return { kind: "namespace", specifier: decl.parent.parent.moduleSpecifier.text, typeOnly: decl.parent.isTypeOnly };
+  }
+  if (ts.isFunctionDeclaration(decl) || ts.isClassDeclaration(decl)) return { kind: "declared", node: decl };
+  if (
+    ts.isVariableDeclaration(decl) &&
+    ts.isIdentifier(decl.name) &&
+    decl.initializer &&
+    ts.isVariableDeclarationList(decl.parent) &&
+    decl.parent.flags & ts.NodeFlags.Const
+  ) {
+    return { kind: "variable", initializer: decl.initializer };
+  }
+  return null;
+}
+
+/**
+ * The bindings of one module, resolved by the TypeScript compiler, not by a
+ * scope walk of the gate's own: a program of this one file (no other file, no
+ * library, no type check) gives each identifier the symbol JavaScript's
+ * scoping binds it to, so a static block, a named function or class
+ * expression, a catch clause, a loop head, a parameter and its default, a
+ * hoisted declaration and a local that shadows an import resolve as the
+ * language resolves them. `get(identifier)` returns the one entry the gate
+ * follows, or none: a name is followed only when its symbol has exactly one
+ * value declaration and that declaration is an import, a function or class
+ * declaration, or a `const` with an initializer. Anything else (a `let`, a
+ * `var`, a parameter, a destructured name, a catch variable, a merged or
+ * overloaded name, a global) gives no finding (cinatra#3968).
+ */
+function moduleBindings(sf) {
+  const fileName = sf.fileName;
+  const host = {
+    getSourceFile: (name) => (name === fileName ? sf : undefined),
+    fileExists: (name) => name === fileName,
+    readFile: (name) => (name === fileName ? sf.text : undefined),
+    getDefaultLibFileName: () => "no-library",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    getDirectories: () => [],
+    directoryExists: () => false,
+  };
+  const options = { noResolve: true, noLib: true, allowJs: true, jsx: ts.JsxEmit.Preserve, types: [], noEmit: true };
+  const checker = ts.createProgram({ rootNames: [fileName], options, host }).getTypeChecker();
+  // One entry object per declaration, so the cycle guard sees the same binding again.
+  const entries = new Map();
+  return {
+    get(identifier) {
+      const parent = identifier.parent;
+      const symbol =
+        parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+          ? checker.getShorthandAssignmentValueSymbol(parent)
+          : checker.getSymbolAtLocation(identifier);
+      const decls = (symbol?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+      if (decls.length !== 1) return [];
+      if (!entries.has(decls[0])) entries.set(decls[0], entryOfDeclaration(decls[0]));
+      const entry = entries.get(decls[0]);
+      return entry ? [entry] : [];
+    },
+  };
+}
+
+/**
+ * Follow `entry` once on the current path: the set holds only the bindings the
+ * reading is inside, so it guards against a cycle and nothing else. A binding
+ * read before as a bare value is still judged when it appears as a JSX tag
+ * (cinatra#3968).
+ */
+function followOnce(path, entry, read) {
+  if (path.has(entry)) return false;
+  path.add(entry);
+  try {
+    return read();
+  } finally {
+    path.delete(entry);
+  }
+}
+
+/** Is `expr` a logical `&&`, `||` or `??` expression? */
+function isLogical(expr) {
+  if (!ts.isBinaryExpression(expr)) return false;
+  const op = expr.operatorToken.kind;
+  return (
+    op === ts.SyntaxKind.AmpersandAmpersandToken ||
+    op === ts.SyntaxKind.BarBarToken ||
+    op === ts.SyntaxKind.QuestionQuestionToken
+  );
+}
+
+/** Is `expr` a comma expression? Its value is its right operand. */
+function isComma(expr) {
+  return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.CommaToken;
+}
+
+function isImportBinding(entry) {
+  return entry.kind === "import" || entry.kind === "namespace";
+}
+
+/** The package name of a bare module specifier (`@scope/name/...` or `name/...`). */
+function packageNameOf(specifier) {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+}
+
+/**
+ * Is a module specifier application code? The `@/` alias, a relative path, or
+ * a package of the workspace (`packages/<dir>/package.json` names it).
+ * Libraries outside the workspace are not.
+ */
+export function isApplicationSpecifier(specifier, workspacePackages) {
+  if (specifier.startsWith("@/") || specifier.startsWith(".")) return true;
+  return workspacePackages.has(packageNameOf(specifier));
+}
+
+/**
+ * The workspace packages the classification reads, as Map<manifest path, name>:
+ * every `packages/<dir>/package.json` that declares a non-empty string name.
+ * `listDirs()` gives the entries of `packages/`, `readManifest(path)` a
+ * manifest's text or null, so the working tree and a base reference are read
+ * by the same rule.
+ */
+function readWorkspacePackages(listDirs, readManifest) {
+  const packages = new Map();
+  for (const dir of listDirs()) {
+    const path = `packages/${dir}/package.json`;
+    const text = readManifest(path);
+    if (text === null) continue;
+    try {
+      const name = JSON.parse(text).name;
+      if (typeof name === "string" && name) packages.set(path, name);
+    } catch {
+      // an unreadable manifest names no package
+    }
+  }
+  return packages;
+}
+
+/** The workspace packages of the working tree (Map<manifest path, name>). */
+export function workspacePackageManifests(repoRoot) {
+  return readWorkspacePackages(
+    () => {
+      try {
+        return readdirSync(join(repoRoot, "packages"));
+      } catch {
+        return [];
+      }
+    },
+    (path) => (existsSync(join(repoRoot, path)) ? readFileSync(join(repoRoot, path), "utf8") : null),
+  );
+}
+
+/** The workspace packages at the reference `ref` (Map<manifest path, name>), read with git. */
+export function workspacePackageManifestsAtRef(repoRoot, ref) {
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  return readWorkspacePackages(
+    () => {
+      try {
+        return git(["ls-tree", "--name-only", `${ref}:packages`]).split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+    (path) => {
+      try {
+        return git(["show", `${ref}:${path}`]);
+      } catch {
+        return null;
+      }
+    },
+  );
+}
+
+/** The names the workspace packages declare. */
+export function workspacePackageNames(repoRoot) {
+  return new Set(workspacePackageManifests(repoRoot).values());
+}
+
+/** Are the workspace packages (each manifest path with its name) the same at `ref` as in the working tree? */
+export function workspacePackagesUnchangedAtRef(repoRoot, ref) {
+  const now = workspacePackageManifests(repoRoot);
+  const atRef = workspacePackageManifestsAtRef(repoRoot, ref);
+  if (now.size !== atRef.size) return false;
+  for (const [path, name] of now) if (atRef.get(path) !== name) return false;
+  return true;
+}
+
+/** The refusal note when the scanning context changed against the base. */
+export const PACKAGES_CHANGED_NOTE =
+  "the workspace packages changed against the base: a new setup key cannot be told from a new crossing; " +
+  "land the wider reading and the package change apart";
+
+/**
+ * The admission against the base reference `ref`: a key's file must be
+ * byte-identical at `ref` AND the workspace packages the classification reads
+ * must be the same there; if they are not, nothing is admitted
+ * (`packagesChanged`). Without a reference nothing is admitted.
+ */
+export function baseAdmission(repoRoot, ref) {
+  if (!ref) return { packagesChanged: false, isUnchangedAtBase: () => false };
+  if (!workspacePackagesUnchangedAtRef(repoRoot, ref)) return { packagesChanged: true, isUnchangedAtBase: () => false };
+  return { packagesChanged: false, isUnchangedAtBase: (rel) => fileUnchangedAtRef(repoRoot, ref, rel) };
+}
+
+function isFunctionLike(node) {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isClassExpression(node);
+}
+
+/** The property `name` of an object literal, as its value expression, or null. */
+function objectLiteralMember(objectLiteral, name) {
+  for (const prop of objectLiteral.properties) {
+    if (ts.isPropertyAssignment(prop) && prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === name) {
+      return prop.initializer;
+    }
+    if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === name) return prop.name;
+    if (ts.isMethodDeclaration(prop) && prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === name) {
+      return prop;
+    }
+  }
+  return null;
+}
+
+/**
+ * Is a component an APPLICATION component (class 4, reading (ii) and (iii))?
+ * It is when it resolves, through same-module constants and a one-level
+ * object-literal registry (member access), to: a binding imported from
+ * application code (isApplicationSpecifier); a function or class declared in
+ * the module or written in place; or the result of a call given a loader
+ * function whose body imports an application module by a literal specifier
+ * (`lazy(() => import("@/…"))`). Nothing else is.
+ */
+function componentIsApplication(node, ctx, seen) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (isFunctionLike(expr) || ts.isMethodDeclaration(expr)) return true;
+  if (ts.isConditionalExpression(expr)) {
+    return componentIsApplication(expr.whenTrue, ctx, seen) || componentIsApplication(expr.whenFalse, ctx, seen);
+  }
+  if (isLogical(expr)) return componentIsApplication(expr.left, ctx, seen) || componentIsApplication(expr.right, ctx, seen);
+  if (isComma(expr)) return componentIsApplication(expr.right, ctx, seen);
+  if (ts.isIdentifier(expr)) {
+    const entries = ctx.bindings.get(expr);
+    if (!entries) return false;
+    return entries.some((entry) => {
+      if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
+      if (entry.kind === "declared") return true;
+      return entry.initializer ? followOnce(seen, entry, () => componentIsApplication(entry.initializer, ctx, seen)) : false;
+    });
+  }
+  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+    const base = unwrapExpression(expr.expression);
+    const key = ts.isPropertyAccessExpression(expr)
+      ? expr.name.text
+      : ts.isStringLiteralLike(expr.argumentExpression)
+        ? expr.argumentExpression.text
+        : null;
+    if (!base || !ts.isIdentifier(base)) return false;
+    return (ctx.bindings.get(base) ?? []).some((entry) => {
+      if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
+      const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+      if (key === null || !init || !ts.isObjectLiteralExpression(init)) return false;
+      const member = objectLiteralMember(init, key);
+      return member ? followOnce(seen, member, () => componentIsApplication(member, ctx, seen)) : false;
+    });
+  }
+  if (ts.isCallExpression(expr)) {
+    return expr.arguments.some((arg) => isApplicationLoader(arg, ctx, new Set()));
+  }
+  return false;
+}
+
+/**
+ * Is a call argument a loader that imports an application module by a literal
+ * specifier? An inline function, or one reached through same-module
+ * constants or a function declaration.
+ */
+function isApplicationLoader(node, ctx, seen) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return importsApplicationModule(expr.body, ctx);
+  if (!ts.isIdentifier(expr)) return false;
+  return (ctx.bindings.get(expr) ?? []).some((entry) => {
+    if (entry.kind === "declared") return ts.isFunctionDeclaration(entry.node) && importsApplicationModule(entry.node.body, ctx);
+    return (
+      entry.kind === "variable" &&
+      Boolean(entry.initializer) &&
+      followOnce(seen, entry, () => isApplicationLoader(entry.initializer, ctx, seen))
+    );
+  });
+}
+
+/** Does a function body import an application module by a literal specifier? */
+function importsApplicationModule(body, ctx) {
+  let found = false;
   const visit = (node) => {
-    if (ts.isStringLiteralLike(node)) {
-      const value = node.text;
-      if (isVocabularyId(value, vocabulary)) {
-        const leftToG1 =
-          classifyIdentity(value, rel) === IDENTITY_CLASS.OBJECT_TYPE && keyingKindOf(node, ts) !== null;
-        if (!leftToG1) {
-          if (allowlist.has(value)) {
-            if (allowlistHits) allowlistHits.set(value, (allowlistHits.get(value) ?? 0) + 1);
-          } else {
-            found.set(value, (found.get(value) ?? 0) + 1);
-          }
+    if (found) return;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const spec = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      if (spec && ts.isStringLiteralLike(spec) && isApplicationSpecifier(spec.text, ctx.workspacePackages)) found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  if (body) visit(body);
+  return found;
+}
+
+/**
+ * The compiler's own visit of the `return` statements that belong to one
+ * function body: it descends only into statements that can hold such a
+ * `return` (blocks, `if`, loops, `switch`, `try`, labels) and never into an
+ * expression or a declaration, so the returns of a nested function, method,
+ * accessor, constructor or class are never reached. It is not in the
+ * compiler's public typings, so its absence fails the scan closed.
+ */
+function forEachOwnReturn(body, visit) {
+  if (typeof ts.forEachReturnStatement !== "function") {
+    throw new Error("the TypeScript compiler no longer offers forEachReturnStatement; the setup call reading cannot read a function's returns");
+  }
+  ts.forEachReturnStatement(body, (statement) => {
+    visit(statement);
+    return undefined;
+  });
+}
+
+/**
+ * The function a direct call names in the module, or null: a function
+ * declaration with a body, or a `const` initialized to an arrow function.
+ */
+function moduleFunctionOfCall(call, ctx) {
+  const callee = unwrapExpression(call.expression);
+  if (!callee || !ts.isIdentifier(callee)) return null;
+  for (const entry of ctx.bindings.get(callee) ?? []) {
+    if (entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) return entry.node;
+    const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+    if (init && ts.isArrowFunction(init)) return init;
+  }
+  return null;
+}
+
+/** The values a function returns: an arrow function's expression body, or the values of its own `return` statements. */
+function ownReturnedValues(fn) {
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const values = [];
+  forEachOwnReturn(fn.body, (statement) => {
+    if (statement.expression) values.push(statement.expression);
+  });
+  return values;
+}
+
+/**
+ * Does a direct call of a function of the module give content that contains
+ * an application element (stage 2, the call reading)? What the function
+ * returns is read by the content reading, ONE level deep: a call inside the
+ * returned value is not read again, so a call never leads back into a
+ * function being read (no recursion). The one-level state is the call
+ * reading's own and never decides whether a binding is judged as a JSX tag.
+ */
+function callContainsApplicationElement(call, ctx, seen) {
+  if (ctx.readingCall) return false;
+  const fn = moduleFunctionOfCall(call, ctx);
+  if (!fn) return false;
+  ctx.readingCall = true;
+  try {
+    return ownReturnedValues(fn).some((value) => containsApplicationElement(value, ctx, seen));
+  } finally {
+    ctx.readingCall = false;
+  }
+}
+
+/** Is a JSX tag (i) a lower-case HTML tag or an application component (ii, iii)? */
+function tagIsApplication(tag, ctx, seen) {
+  if (ts.isIdentifier(tag)) {
+    const first = tag.text.charAt(0);
+    if (first !== first.toUpperCase() || tag.text.includes("-")) return true;
+  }
+  return componentIsApplication(tag, ctx, seen);
+}
+
+/**
+ * Does a content value CONTAIN a JSX element the application draws? The value
+ * is read directly or through a same-module constant, a parenthesis, a cast
+ * (`as`, `satisfies`, `!`, `<T>`), a conditional, a logical (`&&`, `||`, `??`)
+ * or comma expression, an array literal and its spread elements, a fragment or
+ * an element's children; a JSX element counts when its tag is (i) a lower-case
+ * HTML tag, (ii) a component imported from application code or declared in
+ * the module (also through a one-level registry), or (iii) a component made by
+ * a call given a loader with a literal application import. Any other value is
+ * not read here (next stage).
+ */
+export function containsApplicationElement(node, ctx, seen = new Set()) {
+  if (!node) return false;
+  if (ts.isJsxExpression(node)) return node.expression ? containsApplicationElement(node.expression, ctx, seen) : false;
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (ts.isJsxElement(expr)) {
+    return (
+      tagIsApplication(expr.openingElement.tagName, ctx, seen) ||
+      expr.children.some((c) => containsApplicationElement(c, ctx, seen))
+    );
+  }
+  if (ts.isJsxSelfClosingElement(expr)) return tagIsApplication(expr.tagName, ctx, seen);
+  if (ts.isJsxFragment(expr)) return expr.children.some((c) => containsApplicationElement(c, ctx, seen));
+  if (ts.isConditionalExpression(expr)) {
+    return containsApplicationElement(expr.whenTrue, ctx, seen) || containsApplicationElement(expr.whenFalse, ctx, seen);
+  }
+  if (isLogical(expr)) {
+    return containsApplicationElement(expr.left, ctx, seen) || containsApplicationElement(expr.right, ctx, seen);
+  }
+  if (isComma(expr)) return containsApplicationElement(expr.right, ctx, seen);
+  if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
+  if (ts.isSpreadElement(expr)) return containsApplicationElement(expr.expression, ctx, seen);
+  if (ts.isCallExpression(expr)) return callContainsApplicationElement(expr, ctx, seen);
+  if (ts.isIdentifier(expr)) {
+    return (ctx.bindings.get(expr) ?? []).some(
+      (entry) =>
+        entry.kind === "variable" &&
+        Boolean(entry.initializer) &&
+        followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
+    );
+  }
+  return false;
+}
+
+/** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
+function setupModuleExportOf(tag, bindings) {
+  if (ts.isIdentifier(tag)) {
+    const entry = (bindings.get(tag) ?? []).find(
+      (e) => e.kind === "import" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
+    );
+    return entry ? entry.exported : null;
+  }
+  if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
+    const ns = (bindings.get(tag.expression) ?? []).find(
+      (e) => e.kind === "namespace" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
+    );
+    return ns ? tag.name.text : null;
+  }
+  return null;
+}
+
+/** Class 4 elements in one module that the application gives setup content, as Map<SDK export, count>. */
+export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {}) {
+  const found = new Map();
+  if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
+  const sf = parse(rel, text);
+  const bindings = moduleBindings(sf);
+  const ctx = { bindings, workspacePackages, readingCall: false };
+  const visit = (node) => {
+    let opening = null;
+    let children = [];
+    if (ts.isJsxElement(node)) {
+      opening = node.openingElement;
+      children = node.children;
+    } else if (ts.isJsxSelfClosingElement(node)) {
+      opening = node;
+    }
+    if (opening) {
+      const exported = setupModuleExportOf(opening.tagName, bindings);
+      if (exported) {
+        const reads = SETUP_CONTENT_PROPS.get(exported) ?? ANY_SETUP_EXPORT;
+        const fromAttribute = opening.attributes.properties.some(
+          (p) =>
+            ts.isJsxAttribute(p) &&
+            ts.isIdentifier(p.name) &&
+            reads.props.includes(p.name.text) &&
+            Boolean(p.initializer) &&
+            containsApplicationElement(p.initializer, ctx),
+        );
+        const fromChildren = reads.childSyntax && children.some((child) => containsApplicationElement(child, ctx));
+        if (fromAttribute || fromChildren) {
+          found.set(exported, (found.get(exported) ?? 0) + 1);
         }
       }
     }
@@ -243,7 +795,8 @@ export function typeIdLiterals(rel, text, vocabulary, { allowlist = DATA_CONTRAC
   return found;
 }
 
-function walk(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walk(dir, acc, rel, entriesOnly = false) {
   let entries;
   try {
     entries = readdirSync(dir);
@@ -251,11 +804,16 @@ function walk(dir, acc) {
     return acc;
   }
   for (const entry of entries) {
-    if (entry === "node_modules" || entry === ".next" || entry === "dist") continue;
+    const pruned = entry === "node_modules" || entry === ".next" || entry === "dist";
     const full = join(dir, entry);
+    const relPath = `${rel}/${entry}`;
     const st = statSync(full);
-    if (st.isDirectory()) walk(full, acc);
-    else acc.push(full);
+    if (st.isDirectory()) {
+      const how = appDirWalk(relPath, pruned);
+      if (how !== "skip") walk(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (!pruned && (!entriesOnly || appEntryReading(relPath) === "read")) {
+      acc.push(full);
+    }
   }
   return acc;
 }
@@ -272,45 +830,80 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
   }
   const files = [];
   for (const top of ["src", "packages"]) {
-    for (const abs of walk(join(repoRoot, top), [])) files.push(relative(repoRoot, abs).split("\\").join("/"));
+    for (const abs of walk(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
+  }
+  return files;
+}
+
+/** The files the core/extension border ledger records under TYPE_ID_RULE (its key is `<file>::<id>`).
+ *  Throws when the ledger is absent: the ceilings cannot be judged without it. */
+export function recordedTypeIdFiles(repoRoot = REPO_ROOT) {
+  const files = new Set();
+  for (const entry of readCoreLedger(join(repoRoot, CORE_LEDGER_REL)).entries) {
+    if (entry?.rule === TYPE_ID_RULE) files.add(String(entry.key).split("::")[0]);
   }
   return files;
 }
 
 /**
- * Scan the application for classes 1, 2 and 3. Returns
- * { types: {key: count}, names: {key: count}, ceilings: {file: count}, vocabulary }.
- * Options (injectable for tests): `files` (repo-relative), `vocabulary`
- * (default: derived from `repoRoot`'s materialized tree — throws
- * ClaimedTypeVocabularyError when absent), `allowlist`, `allowlistHits`.
+ * Scan the application for classes 3 and 4. Returns
+ * { ceilings: {file: count}, setup: {key: count}, recordedFiles }. THE SET OF
+ * CEILINGS is derived, never listed: every file the core ledger records under
+ * TYPE_ID_RULE (recordedTypeIdFiles) that is application code in scope
+ * (isInScope), not exempt (isExemptFile) and present on disk. The floor does not
+ * choose the set: a recorded module with no ceiling in the floor is measured all
+ * the same, so the check reads its ceiling as MISSING and fails (ceilingFindings);
+ * a ceiling whose module is no longer recorded, or is gone, is left out and is stale.
+ * Options (injectable for tests): `files` (repo-relative, class 4), `recordedFiles`
+ * (default: recordedTypeIdFiles), `workspacePackages`.
  */
 export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
-  const vocabulary = options.vocabulary ?? loadClaimedTypeVocabulary(repoRoot);
+  const recordedFiles = options.recordedFiles ?? recordedTypeIdFiles(repoRoot);
   const files = options.files ?? listScanFiles(repoRoot);
-  const allowlist = options.allowlist ?? DATA_CONTRACT_ID_ALLOWLIST;
-  const allowlistHits = options.allowlistHits;
-  const types = {};
-  const names = {};
   const ceilings = {};
+  const setup = {};
+  for (const rel of [...recordedFiles].sort()) {
+    if (!isInScope(rel) || isExemptFile(rel)) continue;
+    if (!existsSync(join(repoRoot, rel))) continue;
+    ceilings[rel] = countTopLevelValueNames(readFileSync(join(repoRoot, rel), "utf8"), rel);
+  }
+  const workspacePackages = options.workspacePackages ?? workspacePackageNames(repoRoot);
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
     if (!existsSync(join(repoRoot, rel))) continue;
-    let onFloor = false;
-    if (!SANCTIONED_MODULES.has(rel)) {
-      for (const [token, n] of domainTokenHits(rel)) {
-        names[`${rel} :: name :: ${token}`] = n;
-        onFloor = true;
-      }
-    }
     const text = readFileSync(join(repoRoot, rel), "utf8");
-    for (const [id, n] of typeIdLiterals(rel, text, vocabulary, { allowlist, allowlistHits })) {
-      types[`${rel} :: type :: ${id}`] = n;
-      onFloor = true;
-    }
-    if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
+    for (const [name, n] of setupPageMounts(rel, text, { workspacePackages })) setup[`${rel} :: setup :: ${name}`] = n;
   }
-  return { types, names, ceilings, vocabulary };
+  return { ceilings, setup, recordedFiles };
+}
+
+/**
+ * The findings of the plain run over the ceilings. The floor must hold exactly the
+ * KEYS of the derived set (scanApplicationBorder), whatever their counts, so a
+ * module that measures 0 needs its key too:
+ *   `missing` — a measured module with no ceiling key (a deleted ceiling whose
+ *               module the core ledger still records, a renamed or a new module);
+ *   `grown`   — a key in both whose count is above its ceiling;
+ *   `stale`   — a key in both whose count is below its ceiling, or a ceiling key
+ *               whose module is not measured (no longer recorded, gone, renamed away).
+ * Every one fails the run.
+ */
+export function ceilingFindings(committedDoc, live) {
+  const floor = sectionCounts(committedDoc, "ceilings");
+  const measured = live.ceilings;
+  const missing = [];
+  const grown = [];
+  const stale = [];
+  for (const [k, c] of Object.entries(measured)) {
+    if (!Object.hasOwn(floor, k)) missing.push(`${k} (no ceiling; the module measures ${c})`);
+    else if (c > floor[k]) grown.push(`${k} (${floor[k]} -> ${c})`);
+  }
+  for (const [k, c] of Object.entries(floor)) {
+    if (!Object.hasOwn(measured, k)) stale.push(`${k} (${c} -> not measured: no longer recorded under ${TYPE_ID_RULE}, or gone)`);
+    else if (measured[k] < c) stale.push(`${k} (${c} -> ${measured[k]})`);
+  }
+  return { missing: missing.sort(), grown: grown.sort(), stale: stale.sort() };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -338,6 +931,12 @@ export function sectionCounts(doc, section) {
   return Object.fromEntries(Object.entries(doc?.[section] ?? {}).map(([k, v]) => [k, Number(v?.count ?? 0)]));
 }
 
+/** Does a floor document hold `section` (as an object)? */
+export function holdsSection(doc, section) {
+  const value = doc?.[section];
+  return typeof value === "object" && value !== null;
+}
+
 /** The file a floor key names. */
 export function fileOfKey(key) {
   return key.split(" :: ")[0];
@@ -359,15 +958,13 @@ export function countProblems(doc) {
   return problems.sort();
 }
 
-/**
- * The vocabulary-born admission: a NEW `types` key (absent from `previousDoc`),
- * or the NEW ceiling its module then needs, whose file is byte-identical at the
- * base. A key already on the previous floor is never admitted to grow.
- */
-function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
-  if (section === "names") return false;
-  if (Object.prototype.hasOwnProperty.call(previousDoc?.[section] ?? {}, key)) return false;
-  return isUnchangedAtBase(fileOfKey(key));
+/** Every section of a floor document other than `note` and SECTIONS: a `types` section is class 1,
+ *  which the core/extension border ledger records (cinatra#4531), so a floor that carries one fails. */
+export function sectionProblems(doc) {
+  return Object.keys(doc ?? {})
+    .filter((k) => k !== "note" && !SECTIONS.includes(k))
+    .map((k) => `the floor carries the section "${k}", which this gate does not read (type ids are recorded by ${TYPE_ID_RULE})`)
+    .sort();
 }
 
 /** Every entry whose owner is empty or UNASSIGNED. */
@@ -383,40 +980,46 @@ export function ownerProblems(doc) {
 }
 
 /**
- * Growth of `committed` against `base`, section by section, minus the one
- * admitted growth: a NEW `types` key, or the new ceiling its module then needs,
- * whose file is byte-identical at the base (`isUnchangedAtBase(file)`) — the
- * vocabulary moved, the code did not. An invalid count on either side fails.
+ * Growth of `committed` against `base`, section by section: a new key (also at
+ * count 0) or a raised count. A section the base floor does not hold yet is
+ * introduced by this change and is not constrained. An invalid count on either
+ * side fails.
  */
-export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase }) {
+/**
+ * The reading-born admission (`setup` only): a NEW key (absent from
+ * `previousDoc`) whose file is byte-identical at the base. The code did not
+ * change, only the gate's reading did; a key already on the previous floor is
+ * never admitted to grow.
+ */
+function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
+  if (!ADMITTED_SECTIONS.has(section)) return false;
+  if (Object.hasOwn(previousDoc?.[section] ?? {}, key)) return false;
+  return isUnchangedAtBase(fileOfKey(key));
+}
+
+/** The key of a `diffGrown` entry (`<key> (<from> -> <to>)`). */
+function keyOfGrownEntry(entry) {
+  return entry.slice(0, entry.lastIndexOf(" ("));
+}
+
+export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => false } = {}) {
   const grown = [
     ...countProblems(baseDoc).map((p) => `base floor: ${p}`),
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
   ];
   for (const section of SECTIONS) {
-    for (const entry of diffGrown(sectionCounts(baseDoc, section), sectionCounts(committedDoc, section))) {
-      const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
-      if (!admittedGrowth(section, key, baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+    if (!holdsSection(baseDoc, section)) continue;
+    const base = sectionCounts(baseDoc, section);
+    const committed = sectionCounts(committedDoc, section);
+    for (const entry of diffGrown(base, committed)) {
+      if (!admittedGrowth(section, keyOfGrownEntry(entry), baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+    }
+    // A new key is growth even at count 0 (diffGrown sees no rise from an absent 0).
+    for (const [k, c] of Object.entries(committed)) {
+      if (c === 0 && !Object.hasOwn(base, k)) grown.push(`${section}: ${k} (new key at count 0)`);
     }
   }
   return grown.sort();
-}
-
-/** Is `rel` byte-identical in the worktree and at `ref`? */
-export function fileUnchangedAtRef(repoRoot, ref, rel) {
-  let atRef;
-  try {
-    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
-      cwd: repoRoot,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return false;
-  }
-  const path = join(repoRoot, rel);
-  if (!existsSync(path)) return false;
-  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Why a base reference cannot be used (flag-like, unresolvable), or null. */
@@ -435,10 +1038,12 @@ export function baseRefProblem(ref, repoRoot, variable) {
 
 /**
  * The floor document `--write-baseline` writes. Refuses (throws) a floor that
- * grew against `committedDoc`, except the vocabulary-born admission. Existing
- * owners are kept; a new entry is written with owner UNASSIGNED.
+ * grew against `committedDoc` (a new key, also at count 0, or a raised count),
+ * except the reading-born admission (a new `setup` key whose file is unchanged
+ * at the base); a section `committedDoc` does not hold yet is introduced. Existing owners are
+ * kept; a new entry is written with owner UNASSIGNED.
  */
-export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
+export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase = () => false } = {}) {
   if (committedDoc) {
     const invalid = countProblems(committedDoc);
     if (invalid.length) {
@@ -446,16 +1051,20 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
     }
     const grown = [];
     for (const section of SECTIONS) {
-      for (const entry of diffGrown(sectionCounts(committedDoc, section), live[section])) {
-        const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
-        if (admittedGrowth(section, key, committedDoc, isUnchangedAtBase)) continue;
-        grown.push(`${section}: ${entry}`);
+      if (!holdsSection(committedDoc, section)) continue;
+      const counts = live[section] ?? {};
+      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) {
+        if (!admittedGrowth(section, keyOfGrownEntry(entry), committedDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+      }
+      // A new key is never written, also at count 0.
+      for (const [k, c] of Object.entries(counts)) {
+        if (c === 0 && !Object.hasOwn(committedDoc[section], k)) grown.push(`${section}: ${k} (new key at count 0)`);
       }
     }
     if (grown.length) {
       const err = new Error(
         `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead; a new ` +
-          `class 1 key born of a vocabulary change is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
+          `setup key of a file unchanged since the base is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
           grown.map((g) => `  + ${g}`).join("\n"),
       );
       err.grown = grown;
@@ -465,33 +1074,31 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   const doc = {
     note:
       "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, " +
-      "agent or connector. types = a claimed object type id spelled in application code (class 1); names = a module named " +
-      "for one domain (class 2); ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
+      "agent or connector. ceilings = the top-level value declarations of each module that the core/extension " +
+      "border ledger records under pack-type-id-in-core (class 3; the type ids themselves are recorded there once, " +
+      "cinatra#4531); " +
+      "setup = an SDK setup-page element the application gives setup content (class 4, cinatra#3968). Each entry " +
       "names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with " +
       "`node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See " +
       "scripts/audit/extension-coupling-gates.md.",
   };
   for (const section of SECTIONS) {
     const out = {};
-    for (const key of Object.keys(live[section]).sort()) {
+    const counts = live[section] ?? {};
+    for (const key of Object.keys(counts).sort()) {
       const owner = committedDoc?.[section]?.[key]?.owner;
-      out[key] = { count: live[section][key], owner: typeof owner === "string" && owner ? owner : UNASSIGNED_OWNER };
+      out[key] = { count: counts[key], owner: typeof owner === "string" && owner ? owner : UNASSIGNED_OWNER };
     }
     doc[section] = out;
   }
   return doc;
 }
 
-function summarize(live, allowlistHits) {
-  const files = (o) => new Set(Object.keys(o).map(fileOfKey)).size;
-  const allowlisted = [...allowlistHits.values()].reduce((a, b) => a + b, 0);
+function summarize(live) {
   return (
-    `class 1: ${Object.keys(live.types).length} type-id entr(ies) in ${files(live.types)} file(s) ` +
-    `[data-contract allowlisted (reported apart, not counted): ${allowlisted}]; ` +
-    `class 2: ${Object.keys(live.names).length} name entr(ies) in ${files(live.names)} file(s); ` +
-    `class 3: ${Object.keys(live.ceilings).length} ceiling(s); ` +
-    `vocabulary: ${live.vocabulary.ids.size} claimed id(s) under ${live.vocabulary.namespaces.size} namespace(s) ` +
-    `from ${live.vocabulary.extensionCount} extension package(s)`
+    `class 3: ${Object.keys(live.ceilings).length} ceiling(s) over the modules of ${live.recordedFiles.size} file(s) ` +
+    `the core/extension border ledger records under ${TYPE_ID_RULE} (class 1 is recorded there, cinatra#4531); ` +
+    `class 4: ${Object.keys(live.setup).length} setup-page entr(ies)`
   );
 }
 
@@ -505,19 +1112,18 @@ function main() {
       process.exit(1);
     }
   }
-  const allowlistHits = new Map();
   let live;
   try {
-    live = scanApplicationBorder(REPO_ROOT, { allowlistHits });
+    live = scanApplicationBorder(REPO_ROOT);
   } catch (err) {
-    const why = err instanceof ClaimedTypeVocabularyError ? err.message : err?.stack ?? String(err);
-    console.error(`${TAG} scanner error: ${why}`);
+    console.error(`${TAG} scanner error: ${err?.message ?? String(err)}`);
     process.exit(2);
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
   // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
-  // nothing is admitted (a file committed with a new literal is identical at HEAD).
-  const isUnchangedAtBase = baseRef ? (rel) => fileUnchangedAtRef(REPO_ROOT, baseRef, rel) : () => false;
+  // nothing is admitted (a file committed with a new crossing is identical at HEAD);
+  // nor when the workspace packages the classification reads changed against the base.
+  const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
 
   if (args.includes("--write-baseline")) {
     let doc;
@@ -525,16 +1131,23 @@ function main() {
       doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
+      if (packagesChanged && err.grown) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
       process.exit(1);
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(doc, null, 2) + "\n");
     const unassigned = ownerProblems(doc).length;
-    console.log(`${TAG} floor written — ${summarize(live, allowlistHits)}; ${unassigned} entr(ies) without an owner.`);
+    console.log(`${TAG} floor written — ${summarize(live)}; ${unassigned} entr(ies) without an owner.`);
     return;
   }
 
   if (!committed) {
     console.error(`${TAG} FAIL — no floor at ${BASELINE_REL}. Run with --write-baseline first.`);
+    process.exit(1);
+  }
+  const sections = sectionProblems(committed);
+  if (sections.length) {
+    console.error(`${TAG} FAIL — ${sections.length} unknown floor section(s):`);
+    sections.forEach((e) => console.error(`  ! ${e}`));
     process.exit(1);
   }
   const invalidCounts = countProblems(committed);
@@ -561,14 +1174,24 @@ function main() {
       if (grew.length) {
         console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
         grew.forEach((g) => console.error(`  + ${g}`));
+        if (packagesChanged) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
         process.exit(1);
       }
     }
   }
 
   let failed = false;
+  const ceilings = ceilingFindings(committed, live);
+  if (ceilings.missing.length) {
+    failed = true;
+    console.error(
+      `${TAG} FAIL — ${ceilings.missing.length} MISSING ceiling(s): a module the core ledger records under ${TYPE_ID_RULE} ` +
+        "has no ceiling key in the floor (a ceiling leaves the floor only when its module leaves that ledger or is gone):",
+    );
+    ceilings.missing.forEach((e) => console.error(`  + ${e}`));
+  }
   for (const section of SECTIONS) {
-    const grown = diffGrown(sectionCounts(committed, section), live[section]);
+    const grown = section === "ceilings" ? ceilings.grown : diffGrown(sectionCounts(committed, section), live[section]);
     if (grown.length) {
       failed = true;
       console.error(`${TAG} FAIL — ${grown.length} NEW ${section} finding(s) in application code:`);
@@ -580,12 +1203,13 @@ function main() {
       "\nThe application offers the same roads to every extension and gains no function for one artifact type, one\n" +
         "agent or one connector (cinatra#3821). Write the code in the extension that owns it: the agent extension\n" +
         "creates an artifact and its content, a connector gives tools, an artifact extension declares and draws its\n" +
-        "type. The committed floor cannot grow. See scripts/audit/extension-coupling-gates.md.",
+        "type; a connector draws its own setup page and the application supplies only Sharing (cinatra#3968).\n" +
+        "The committed floor cannot grow. See scripts/audit/extension-coupling-gates.md.",
     );
     process.exit(1);
   }
   for (const section of SECTIONS) {
-    const stale = diffShrunk(sectionCounts(committed, section), live[section]);
+    const stale = section === "ceilings" ? ceilings.stale : diffShrunk(sectionCounts(committed, section), live[section]);
     if (stale.length) {
       failed = true;
       console.error(
@@ -603,7 +1227,7 @@ function main() {
   }
   if (failed) process.exit(1);
 
-  console.log(`${TAG} OK — ${summarize(live, allowlistHits)}; 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
+  console.log(`${TAG} OK — ${summarize(live)}; 0 missing, 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

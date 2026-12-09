@@ -207,27 +207,10 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
-  blog_media_image_save:                     { resourceType: "artifact",           action: "create",  status: "enforced" },
-  blog_media_list:                           { resourceType: "artifact",           action: "list",    status: "enforced" },
-  blog_personal_skill_create:                { resourceType: "skill",              action: "create",  status: "enforced" },
-  blog_post_generate_cancel:                 { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_generate_start:                  { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_ideas_generate_cancel:           { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_ideas_generate_start:            { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_cancel:         { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_publish:        { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_publish_cancel: { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_start:          { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_update:         { resourceType: "agent_run",          action: "update",  status: "enforced" },
-  blog_post_publish_wordpress_cancel:        { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_wordpress_delete:        { resourceType: "artifact",           action: "delete",  status: "enforced" },
-  blog_post_publish_wordpress_start:         { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_wordpress_status:        { resourceType: "agent_run",          action: "read",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
   blog_project_create:                       { resourceType: "project",            action: "create",  status: "enforced" },
   blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
   blog_project_list:                         { resourceType: "project",            action: "list",    status: "enforced" },
-  blog_transcripts_list:                     { resourceType: "artifact",           action: "list",    status: "enforced" },
   blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
@@ -328,6 +311,10 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // read-tier deterministic parse of the gate envelope + ledger send-count.
   email_test_delivery_parse_action: { resourceType: "agent_run", action: "read",    status: "enforced" },
   email_test_delivery_run_send:      { resourceType: "agent_run", action: "execute", status: "enforced" },
+  // cinatra#4150: the pinned plan of a campaign test send. Sends nothing; under
+  // the send's own execute-tier run authz, since a refusal it answers is recorded
+  // on the run's test-send ledger exactly as the send records it.
+  campaign_test_send_plan:           { resourceType: "agent_run", action: "execute", status: "enforced" },
 
   // ───── extensions ─────
   extensions_archive:             { resourceType: "extension_registry", action: "uninstall", status: "enforced" },
@@ -351,8 +338,9 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── appointment schedules (connector_instance) ─────
   // Renamed with the extraction (cinatra#2367): the tool moved off
-  // google-calendar-connector to its own connector, and the primitive it
-  // registers is `appointment_schedule_list` — one name, one owner.
+  // google-calendar-connector to its own connector. Both primitives are
+  // registered by that connector's own MCP module; the add tool moved there
+  // from a core bridge (cinatra#4527) — one name, one owner.
   appointment_schedule_add:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   appointment_schedule_list: { resourceType: "connector_instance", action: "execute", status: "enforced" },
 
@@ -598,3 +586,82 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 export function lookupPrimitiveClassification(name: string): PrimitiveClassification | undefined {
   return PRIMITIVE_CLASSIFICATIONS[name];
 }
+
+// ---------------------------------------------------------------------------
+// PASSTHROUGH CLASSIFICATIONS (cinatra#4895) — the inventory rows whose road is
+// "passthrough": every name the deterministic passthrough route
+// (src/app/api/agents/passthrough/route.ts) admits. The route admits them by
+// its allow list, the bridge token and the proven run; the MCP boundary does
+// not run on that road. So this map is SEPARATE from PRIMITIVE_CLASSIFICATIONS
+// and nothing at the MCP boundary reads it.
+//   - "passthrough_route": the route dispatches the name to its own scoped
+//     implementation; the resource and action are what that implementation does.
+//   - "host_handler_via_passthrough": the route calls the same host handler the
+//     MCP road registers, as the proven run's actor and without the MCP
+//     boundary; the handler's own authorization applies. Its resource and action
+//     are read from the name's host classification, never copied.
+// KEEP ALPHABETICAL by key.
+// ---------------------------------------------------------------------------
+
+export type PassthroughToolClassification = {
+  resourceType: ResourceType;
+  action: Action;
+  /** Where the tool is enforced on this road (see above); never the MCP boundary. */
+  status: "passthrough_route" | "host_handler_via_passthrough";
+};
+
+/**
+ * A name the route forwards to its host handler: the host classification's
+ * resource and action. Only an OWN entry of the host map counts: an inherited
+ * key (`constructor`, `toString`, `__proto__`) is no host classification.
+ */
+export function viaHostHandler(name: string): PassthroughToolClassification {
+  const host = Object.hasOwn(PRIMITIVE_CLASSIFICATIONS, name) ? PRIMITIVE_CLASSIFICATIONS[name] : undefined;
+  return {
+    resourceType: host?.resourceType as ResourceType,
+    action: host?.action as Action,
+    status: "host_handler_via_passthrough",
+  };
+}
+
+export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolClassification> = {
+  agent_run_hitl_prompts_exclude: viaHostHandler("agent_run_hitl_prompts_exclude"),
+  agent_run_hitl_prompts_list: viaHostHandler("agent_run_hitl_prompts_list"),
+  artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
+  artifact_image_generate: { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
+  artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
+  artifact_page_capture:   { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
+  // The route's own scoped reads (extension-scoped-tools.ts → extension-artifact-reads.ts),
+  // limited to the artifact types the calling extension declares.
+  artifacts_get:           { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
+  artifacts_list:          { resourceType: "artifact",  action: "list",    status: "passthrough_route" },
+  campaign_test_send_plan: viaHostHandler("campaign_test_send_plan"),
+  // The route's own branch (run-dashboard-create.ts) calls the host dashboards_create handler.
+  dashboards_create: viaHostHandler("dashboards_create"),
+  email_outreach_initial_drafts_update: viaHostHandler("email_outreach_initial_drafts_update"),
+  email_outreach_recipients_update: viaHostHandler("email_outreach_recipients_update"),
+  email_test_delivery_parse_action: viaHostHandler("email_test_delivery_parse_action"),
+  email_test_delivery_run_send: viaHostHandler("email_test_delivery_run_send"),
+  extension_data:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  extension_tool:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  objects_classify: viaHostHandler("objects_classify"),
+  // The route's own scoped read (extension-scoped-tools.ts → extension-objects-port.ts):
+  // one object of the proven run's lineage, as a module's objects port reads it.
+  objects_read:            { resourceType: "object",    action: "read",    status: "passthrough_route" },
+  objects_save: viaHostHandler("objects_save"),
+  // The route's own scoped save of many records (extension-scoped-tools.ts →
+  // extension-objects-port.ts): records of a declared type bound to the proven
+  // run, each created as objects_save creates one, so the same resource and action.
+  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route" },
+  objects_update: viaHostHandler("objects_update"),
+  // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
+  // a read of the run's own decision and consumption rows; it writes nothing.
+  run_decision_items_used: { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
+  run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
+  run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
+  run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
+  // nothing and acts only inside the bound run's execution, as extension_tool does.
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  trigger_config_set: viaHostHandler("trigger_config_set"),
+};

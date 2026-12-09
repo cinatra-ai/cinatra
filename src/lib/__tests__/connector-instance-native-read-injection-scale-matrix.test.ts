@@ -24,9 +24,16 @@ import {
 } from "@cinatra-ai/llm/mcp-materializer";
 import { checkMcpApprovalVocabulary } from "@/lib/mcp-approval-vocabulary";
 import {
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability,
 } from "@cinatra-ai/agents/llm-provider-policy";
+import { generatedLlmProviderDeclarationEntries } from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy of the provider declarations.
+// The build-known declarations are the generated map (written from the
+// connectors' manifests at build time), by provider.
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
+);
 
 // cinatra#2019 — the provider-scale proof harness, builder-level half (the
 // live-fixture half runs in a dedicated capture workflow; see

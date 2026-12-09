@@ -1,0 +1,4 @@
+{
+  "note": "Extension dashboard contribution gate (cinatra#4532): per pinned package of a kind other than artifact, the dashboard contribution it declares (`cinatra.dashboardContribution`), a list that may only shrink. Shrink it with `node scripts/audit/extension-dashboard-contribution-gate.mjs --write-baseline` once the declaration leaves the package.",
+  "items": {}
+}

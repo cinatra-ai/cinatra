@@ -300,6 +300,8 @@ describe("agent_source_compile / agent_source_publish — review_blocked gate", 
     };
     expect(result.code).toBe("review_blocked");
     expect(result.error).toEqual(expect.any(String));
+    // cinatra#4920: the message names the definition file, cinatra/oas.json.
+    expect(result.error).toMatch(/^cinatra\/oas\.json failed review \(/);
     expect(Array.isArray(result.blockers)).toBe(true);
     expect(result.blockers!.length).toBeGreaterThan(0);
   });
@@ -313,6 +315,7 @@ describe("agent_source_compile / agent_source_publish — review_blocked gate", 
       blockers?: unknown[];
     };
     expect(result.code).toBe("review_blocked");
+    expect(result.error).toMatch(/^cinatra\/oas\.json failed review \(/);
     expect(Array.isArray(result.blockers)).toBe(true);
     expect(result.blockers!.length).toBeGreaterThan(0);
     expect(mockPublishAgentPackageFromGitDir).not.toHaveBeenCalled();

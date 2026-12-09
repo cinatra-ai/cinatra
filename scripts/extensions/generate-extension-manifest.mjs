@@ -54,6 +54,8 @@ import {
   validateFieldRendererDeclarations,
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
+  mergeNewAgentReviewDeclarations,
+  resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 // Assistant declaration (`cinatra/config.json` `assistant` block) build-time
@@ -126,6 +128,44 @@ function readCinatraManifest(dir) {
   } catch {
     return {};
   }
+}
+
+// The RAW `cinatra.consumes` declaration of one manifest, in the manifest's own
+// shape (cinatra#4894): `{ consumes: <raw> }` when the key is present (carried
+// UNVALIDATED, a malformed value included), `{}` when it is absent. The host
+// parses it at call time with the SDK's `parseConsumedPrimitives` — the reader
+// the CI check follows — and refuses a `ctx.mcp.callPrimitive` call of any
+// primitive it does not name (src/lib/extension-declared-consumes.ts).
+export function consumesDeclarationOf(cin) {
+  if (!isObj(cin) || !Object.prototype.hasOwnProperty.call(cin, "consumes")) return {};
+  return { consumes: cin.consumes };
+}
+
+// The generated `package → ConsumesDeclaration` map body (one line per record,
+// every record listed, so a compiled-in pack is never "unknown" to the host).
+export function emitConsumesDeclarations(records) {
+  return records
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.consumesDeclaration ?? {})},`)
+    .join("\n");
+}
+
+// The RAW `cinatra.llmProvider` block of one manifest (cinatra#5115), carried
+// UNVALIDATED (a malformed value included), or `undefined` when the manifest
+// declares none. The host parses it with the SDK's `parseLlmProvider` when the
+// connector registers its LLM provider adapter, and records the declaration of
+// the ACTIVATED connector (src/lib/extension-host-context.ts).
+export function llmProviderDeclarationOf(cin) {
+  if (!isObj(cin) || !Object.prototype.hasOwnProperty.call(cin, "llmProvider")) return undefined;
+  return cin.llmProvider;
+}
+
+// The generated `package → raw cinatra.llmProvider` map body: only the records
+// that declare the block are listed (one line each, in record order).
+export function emitLlmProviderDeclarations(records) {
+  return records
+    .filter((r) => r.llmProviderDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.llmProviderDeclaration)},`)
+    .join("\n");
 }
 
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
@@ -1824,6 +1864,14 @@ export async function buildManifest() {
       // via `parseExecutionEnvironment` before any environment build. INERT
       // until a bundled agent ships a declaration.
       executionEnvironment: resolveExecutionEnvironmentClaim(x.kind, cin),
+      // RAW `cinatra.consumes` pass-through (cinatra#4894) — emitted as its own
+      // core-side map (GENERATED_EXTENSION_CONSUMES_DECLARATIONS), never on the
+      // SDK record type; the host parses it at call time.
+      consumesDeclaration: consumesDeclarationOf(cin),
+      // RAW `cinatra.llmProvider` pass-through (cinatra#5115) — emitted as its
+      // own core-side map (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS), never
+      // on the SDK record type; the host parses it when the adapter registers.
+      llmProviderDeclaration: llmProviderDeclarationOf(cin),
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -2457,6 +2505,7 @@ export async function buildManifest() {
   const bindingErrors = [];
   const allFieldRendererEntries = [];
   const roleDeclarations = [];
+  const newAgentReviewDeclarations = [];
   for (const r of records) {
     const cin = readCinatraManifest(r.sourceDir);
     const { entries, errors } = validateFieldRendererDeclarations(r.packageName, cin.fieldRenderers);
@@ -2464,6 +2513,16 @@ export async function buildManifest() {
     allFieldRendererEntries.push(...entries);
     if (cin.roles !== undefined) {
       roleDeclarations.push({ packageName: r.packageName, roles: cin.roles });
+    }
+    // New-agent review declarations (cinatra#5378): an agent states that it
+    // takes part in the review of a newly created agent. Validated FAIL-CLOSED
+    // below; a package of another kind that carries it fails generation.
+    if (cin.newAgentReview !== undefined) {
+      newAgentReviewDeclarations.push({
+        packageName: r.packageName,
+        kind: cin.kind,
+        newAgentReview: cin.newAgentReview,
+      });
     }
     // objectTypes claims gate (cinatra#1432): a present `kind:"artifact"`
     // extension's manifest claims are validated FAIL-CLOSED at generation —
@@ -2499,6 +2558,18 @@ export async function buildManifest() {
   const { roles: agentRoleBindings, errors: roleErrors } =
     mergeRoleDeclarations(roleDeclarations);
   bindingErrors.push(...mergeErrors, ...roleErrors);
+  const { reviewers: newAgentReviewers, errors: newAgentReviewErrors } =
+    mergeNewAgentReviewDeclarations(newAgentReviewDeclarations);
+  bindingErrors.push(...newAgentReviewErrors);
+  // The type each role's claimant owns (cinatra#4849): host code that needs
+  // the claimant's TYPE reads it here instead of spelling a pack type id. A
+  // claimed type-bearing role that does not resolve to exactly one type is a
+  // generation error (TYPE_BEARING_ROLES in agent-binding-kinds.mjs).
+  const { types: roleArtifactTypes, errors: roleTypeErrors } = resolveRoleArtifactTypes(
+    agentRoleBindings,
+    Object.fromEntries(records.map((r) => [r.packageName, r.artifactObjectTypes ?? []])),
+  );
+  bindingErrors.push(...roleTypeErrors);
 
   // Field-renderer COMPONENT map (cinatra#1625, epic #1620 S8 — M3 spine): the
   // literal-import BUILD table of extension-shipped field-renderer components,
@@ -2610,6 +2681,8 @@ export async function buildManifest() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
+    roleArtifactTypes,
+    newAgentReviewers,
   };
 }
 
@@ -2801,6 +2874,18 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `${body}\n};\n\n` +
     `export const STATIC_EXTENSION_RECORDS: NormalizedExtensionRecord[] =\n` +
     `  Object.values(STATIC_EXTENSION_MANIFEST);\n\n` +
+    `// package → its RAW cinatra.consumes declaration ({ consumes } or {} when\n` +
+    `// absent), cinatra#4894. The host parses it at call time with\n` +
+    `// parseConsumedPrimitives and refuses ctx.mcp.callPrimitive of any primitive\n` +
+    `// it does not name (src/lib/extension-declared-consumes.ts).\n` +
+    `export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonly consumes?: unknown }> = {\n` +
+    `${emitConsumesDeclarations(records)}\n};\n\n` +
+    `// package → its RAW cinatra.llmProvider block (only packages that declare\n` +
+    `// one), cinatra#5115. The host parses it with parseLlmProvider when the\n` +
+    `// package registers its LLM provider adapter and records the declaration of\n` +
+    `// the activated connector (src/lib/extension-host-context.ts).\n` +
+    `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
+    `${emitLlmProviderDeclarations(records)}\n};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +
@@ -3188,6 +3273,45 @@ export function emitArtifactKindLabels(records) {
   );
 }
 
+// The short names of the catalogued extensions, by declared kind (cinatra#4519).
+// The short name is the package name after its scope (`@scope/<short>`). Each
+// kind lists its names once, sorted; the kinds are sorted. A record without a
+// declared kind or without a scoped package name carries nothing.
+export function extensionShortNamesByKind(records) {
+  const byKind = new Map();
+  for (const record of records) {
+    const kind = typeof record.kind === "string" ? record.kind.trim() : "";
+    const name = typeof record.packageName === "string" ? record.packageName : "";
+    const slash = name.indexOf("/");
+    if (!kind || !name.startsWith("@") || slash < 2 || slash === name.length - 1) continue;
+    if (!byKind.has(kind)) byKind.set(kind, new Set());
+    byKind.get(kind).add(name.slice(slash + 1));
+  }
+  const sorted = (xs) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return sorted(byKind.keys()).map((kind) => ({ kind, shortNames: sorted(byKind.get(kind)) }));
+}
+
+// Import-free pure data with no `server-only` guard, so a plain Node module
+// (the boot path, for example) may import it as well as any bundle.
+export function emitExtensionShortNames(records) {
+  const script = "scripts/extensions/generate-extension-manifest.mjs";
+  const body = extensionShortNamesByKind(records)
+    .map(({ kind, shortNames }) =>
+      `  ${JSON.stringify(kind)}: [\n${shortNames.map((n) => `    ${JSON.stringify(n)},\n`).join("")}  ],`,
+    )
+    .join("\n");
+  return (
+    `// @generated by ${script} — DO NOT EDIT BY HAND.\n` +
+    `// Regenerate: node ${script}\n` +
+    `// The short names of the catalogued extensions (the package name after its\n` +
+    `// scope), by declared kind (cinatra#4519). Import-free pure data with no\n` +
+    `// server-only guard: plain Node modules and every bundle may import it.\n` +
+    `export const GENERATED_EXTENSION_SHORT_NAMES_BY_KIND: Readonly<Record<string, readonly string[]>> = {\n` +
+    (body ? `${body}\n` : "") +
+    `};\n`
+  );
+}
+
 function emitConnectorSetupPages(setupPages, settingsPages, skillsSettingsTabs = []) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const setupBody = setupPages
@@ -3538,7 +3662,12 @@ function emitClient() {
 // and server code (role resolution, a2ui translator wiring). Validated
 // fail-closed at generation by the shared validator
 // (scripts/extensions/agent-binding-kinds.mjs).
-function emitAgentBindings(fieldRendererBindings, roleBindings) {
+export function emitAgentBindings(
+  fieldRendererBindings,
+  roleBindings,
+  roleArtifactTypes = {},
+  newAgentReviewers = [],
+) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const entryLines = fieldRendererBindings
     .map((b) => {
@@ -3557,6 +3686,16 @@ function emitAgentBindings(fieldRendererBindings, roleBindings) {
   const roleLines = Object.entries(roleBindings)
     .map(([role, pkg]) => `  ${JSON.stringify(role)}: ${JSON.stringify(pkg)},`)
     .join("\n");
+  const roleTypeLines = Object.entries(roleArtifactTypes)
+    .map(([role, type]) => `  ${JSON.stringify(role)}: ${JSON.stringify(type)},`)
+    .join("\n");
+  const newAgentReviewerLines = newAgentReviewers
+    .map(
+      (r) =>
+        `  { lane: ${JSON.stringify(r.lane)}, packageName: ${JSON.stringify(r.packageName)}, ` +
+        `skipOneStepFlow: ${r.skipOneStepFlow === true} },\n`,
+    )
+    .join("");
   return (
     `${HEADER(script)}\n` +
     `// Agent UI bindings (cinatra#151 Stage 5): which x-renderer ID activates\n` +
@@ -3593,7 +3732,29 @@ function emitAgentBindings(fieldRendererBindings, roleBindings) {
     `// state in reduced universes).\n` +
     `export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {\n` +
     `${roleLines}\n` +
-    `};\n`
+    `};\n\n` +
+    `// The object type each role's claimant OWNS (cinatra#4849): role name ->\n` +
+    `// the one type id namespaced by the claimant's own package. A claimant\n` +
+    `// that owns none or several types has no entry, except that a claimed\n` +
+    `// role core reads a type from fails generation. Host code that needs the\n` +
+    `// claimant's TYPE (the dashboards twin) reads it here through\n` +
+    `// src/lib/extension-roles.ts instead of spelling a pack type id.\n` +
+    `export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {\n` +
+    `${roleTypeLines}\n` +
+    `};\n\n` +
+    `// The agents that review a newly created agent (cinatra#5378): each\n` +
+    `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
+    `// its lane id and whether it is skipped for a one-step flow, sorted by\n` +
+    `// lane. Validated fail-closed at generation (one declarer per lane, agent\n` +
+    `// packages only). Read through packages/agents/src/agent-roles.ts.\n` +
+    `export type GeneratedNewAgentReviewer = {\n` +
+    `  readonly lane: string;\n` +
+    `  readonly packageName: string;\n` +
+    `  readonly skipOneStepFlow: boolean;\n` +
+    `};\n\n` +
+    `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
+    `${newAgentReviewerLines}` +
+    `];\n`
   );
 }
 
@@ -3735,6 +3896,7 @@ const OUT_STREAM_PATHS = generatedOutPath("stream-public-paths.ts");
 const OUT_GUARDED_TEST = generatedOutPath("guarded-optional-loaders.test.ts");
 const OUT_ARTIFACT_RENDERERS = generatedOutPath("artifact-renderers.ts");
 const OUT_ARTIFACT_KIND_LABELS = generatedOutPath("artifact-kind-labels.ts");
+const OUT_EXTENSION_SHORT_NAMES = generatedOutPath("extension-short-names.ts");
 const OUT_FIELD_RENDERER_COMPONENTS = generatedOutPath("field-renderer-components.ts");
 const OUT_CHAT_VIEWS = generatedOutPath("chat-views.ts");
 const OUT_AGENT_BINDINGS = generatedOutPath("agent-bindings.ts");
@@ -3771,11 +3933,13 @@ async function main() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
+    roleArtifactTypes,
+    newAgentReviewers,
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient()],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],
@@ -3784,6 +3948,7 @@ async function main() {
     [OUT_STREAM_PATHS, emitStreamPublicPaths(streamDeclarations)],
     [OUT_ARTIFACT_RENDERERS, emitArtifactRenderers(artifactRenderers)],
     [OUT_ARTIFACT_KIND_LABELS, emitArtifactKindLabels(records)],
+    [OUT_EXTENSION_SHORT_NAMES, emitExtensionShortNames(records)],
     [OUT_FIELD_RENDERER_COMPONENTS, emitFieldRendererComponents(fieldRendererComponents)],
     [OUT_CHAT_VIEWS, emitChatViews(chatViews)],
     [

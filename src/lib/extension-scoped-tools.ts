@@ -33,13 +33,13 @@ import {
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import {
   ExtensionToolRefusal,
-  dispatchExtensionTool,
+  dispatchExtensionTool, statedStepRefusal,
   type ExtensionToolPorts,
 } from "@/lib/extension-tool-dispatch";
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
-import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -47,14 +47,14 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import {
-  ArtifactContentRefusal,
-  extensionArtifactContentRead,
+  ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
+  extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList,
+  extensionArtifactsList, extensionArtifactsWalk,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
-  PASSTHROUGH_UNEXPECTED_ERROR,
+  PASSTHROUGH_UNEXPECTED_ERROR, passthroughFailureText,
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
 import { logFixedLine } from "@/lib/failure-log";
@@ -72,7 +72,41 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   "artifacts_list",
   "artifacts_get",
   "artifact_content_read",
+  // THE OBJECT READ OF A FLOW STEP (cinatra#5107): the objects port's own read,
+  // built for this run as `extension_tool` builds it for a module, so a flow
+  // step reads exactly what a module of the run's package reads: one object of
+  // the run's organisation whose run is this run or an ancestor of it.
+  "objects_read",
+  // A flow step's stated refusal (cinatra#5107): the run fails with the step's
+  // one sentence, answered exactly as a module's named refusal is.
+  "run_refuse",
+  // WHICH ITEMS OF THE RUN'S RELEASED DECISION WERE USED (cinatra#4860): for a
+  // publishing step of this run, named by the flow, each item its card drew and
+  // whether an outward call used it. A read of the run's own record; it writes
+  // and consumes nothing.
+  "run_decision_items_used",
+  // MANY RECORDS OF ONE DECLARED TYPE FROM A FLOW STEP (cinatra#5668): the
+  // objects port's single save once per record, every record checked before
+  // the first write, each written under the actor the route built for
+  // `objects_save`.
+  "objects_save_many",
 ]);
+
+/**
+ * The route's input shaper for `objects_save_many`: a flow fills placeholders
+ * only inside text values, so a list it builds at run time arrives as JSON
+ * TEXT. It is parsed here, before the route's argument preparation, so the
+ * parsed list meets that preparation's rules exactly as a list sent as one
+ * does. Text that does not parse stays text and is refused as no list.
+ */
+export function shapeObjectsSaveManyInput(raw: Record<string, unknown>): Record<string, unknown> {
+  if (typeof raw.items !== "string") return raw;
+  try {
+    return { ...raw, items: JSON.parse(raw.items) as unknown };
+  } catch {
+    return raw;
+  }
+}
 
 export type ExtensionScopedToolRun = {
   id: string;
@@ -120,6 +154,8 @@ export async function dispatchExtensionScopedTool(input: {
   input: Record<string, unknown>;
   run: ExtensionScopedToolRun;
   actor?: ActorContext;
+  /** The primitive actor the route built for `objects_save`; `objects_save_many` and a module's `objects.save` write under it. */
+  saveActor?: ExtensionObjectsPortInput["saveActor"];
 }): Promise<ExtensionScopedToolOutcome> {
   // ONE `extension_tool.dispatch` EVENT PER CALL (cinatra#4154), allowed and
   // refused alike. The dispatch reads `input.tool` and `input.run` exactly as
@@ -127,6 +163,8 @@ export async function dispatchExtensionScopedTool(input: {
   // what those reads saw, and the event is built from that alone. The event is
   // handed to the audit sink before the answer returns; the answer never waits
   // for the write itself, and the writes still pending are bounded (below).
+  // A flow step's stated refusal (`run_refuse`, cinatra#5145) writes the same
+  // event a module's refusal with that sentence writes, the sentence left out.
   const trail: DispatchTrail = {
     runPackage: null,
     codePackage: null,
@@ -139,7 +177,9 @@ export async function dispatchExtensionScopedTool(input: {
   };
   const outcome = await dispatchScopedTool(input, trail);
   try {
-    if (trail.tool === "extension_tool") await auditToolDispatch(trail, outcome);
+    if (trail.tool === "extension_tool" || trail.tool === "run_refuse") {
+      await auditToolDispatch(trail, outcome);
+    }
   } finally {
     // A slot no write took over (the event was not handed over) is freed here.
     releaseDispatchAuditSlot(trail);
@@ -329,6 +369,7 @@ async function dispatchScopedTool(
     input: Record<string, unknown>;
     run: ExtensionScopedToolRun;
     actor?: ActorContext;
+    saveActor?: ExtensionObjectsPortInput["saveActor"];
   },
   trail: DispatchTrail,
 ): Promise<ExtensionScopedToolOutcome> {
@@ -353,6 +394,25 @@ async function dispatchScopedTool(
     if (seenTool(trail, input.tool) === "extension_tool") {
       trail.branched = true;
       return { ok: true, result: await runExtensionTool(context, input, trail) };
+    }
+    if (seenTool(trail, input.tool) === "objects_read") {
+      trail.branched = true;
+      return { ok: true, result: await runObjectsRead(context, input) };
+    }
+    if (seenTool(trail, input.tool) === "run_refuse") {
+      trail.branched = true;
+      // The run package's own step refuses: its code is the run package's.
+      trail.runPackage = context.packageName;
+      trail.codePackage = context.packageName;
+      throw runRefusal(context, input);
+    }
+    if (seenTool(trail, input.tool) === "run_decision_items_used") {
+      trail.branched = true;
+      return { ok: true, result: await runDecisionItemsUsed(input) };
+    }
+    if (seenTool(trail, input.tool) === "objects_save_many") {
+      trail.branched = true;
+      return await runObjectsSaveMany(context, input);
     }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
@@ -503,6 +563,7 @@ async function runExtensionTool(
     input: Record<string, unknown>;
     run: ExtensionScopedToolRun;
     actor?: ActorContext;
+    saveActor?: ExtensionObjectsPortInput["saveActor"];
   },
   trail: DispatchTrail,
 ): Promise<unknown> {
@@ -554,6 +615,9 @@ async function runExtensionTool(
       cinatra: context.cinatra,
       run: input.run,
       actor: input.actor,
+      // cinatra#5694: a module's save writes under the actor the route built
+      // for `objects_save`, its org role and the run's OBO ceiling included.
+      ...(input.saveActor ? { saveActor: input.saveActor } : {}),
       attribution,
     }),
   };
@@ -568,6 +632,136 @@ async function runExtensionTool(
     // A development child loads from the source it proved, and only from it.
     ...(origin.kind === "development-child" ? { developmentSource: origin.source } : {}),
   });
+}
+
+/**
+ * ONE OBJECT OF THE RUN'S LINEAGE, read for a flow step (cinatra#5107).
+ *
+ * The read is the objects port's own `read`, created exactly as
+ * `runExtensionTool` creates it for a module of the run's package: the same
+ * package, version and declaration, the same run and the same actor. So the
+ * port's rules hold unchanged: the caller must be an agent package, the run
+ * must carry an actor, and the object must be of the run's organisation and of
+ * the run or an ancestor of it, under the port's size cap; a missing object and
+ * one outside the lineage are refused in one sentence. Nothing is written and
+ * nothing is listed.
+ *
+ * `objectType`, when named, is the type the caller expects: an object of any
+ * other type is refused, and a type field this cannot read is refused rather
+ * than dropped, as the artifact reads do.
+ */
+async function runObjectsRead(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+): Promise<unknown> {
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const expected: unknown = raw.objectType;
+  if (expected !== undefined && (typeof expected !== "string" || expected.trim() === "")) {
+    throw new ExtensionToolRefusal("objects_read: `objectType` must name an object type");
+  }
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const read = (await port.read({ objectId: raw.objectId })) as {
+    objectId: string;
+    type: string;
+    data: unknown;
+  };
+  if (expected !== undefined && read.type !== expected) {
+    throw new ExtensionToolRefusal(
+      `objects_read: ${read.objectId} is not an object of the type ${expected}`,
+    );
+  }
+  return { objectId: read.objectId, type: read.type, data: read.data };
+}
+
+/**
+ * MANY RECORDS OF ONE DECLARED TYPE, saved for a flow step (cinatra#5668), by
+ * the objects port built exactly as `runObjectsRead` builds it, writing under
+ * the actor the route built for `objects_save`. A refused record refuses the
+ * call before anything is written (403, its sentence). A write that fails is
+ * answered as the route answers a failed `objects_save` (500, that text), and
+ * names the item and how many records before it were written.
+ */
+async function runObjectsSaveMany(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext; saveActor?: ExtensionObjectsPortInput["saveActor"] },
+): Promise<ExtensionScopedToolOutcome> {
+  if (!input.saveActor) {
+    throw new ExtensionToolRefusal("objects_save_many: the run carries no actor to save under");
+  }
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const saveMany = createExtensionObjectsSaveMany({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+    saveActor: input.saveActor,
+  });
+  try {
+    return { ok: true, result: await saveMany({ type: raw.type, items: raw.items }) };
+  } catch (e) {
+    if (!(e instanceof ExtensionObjectsSaveManyWriteFailure)) throw e;
+    const where = { ...diagnosticFields({ tool: "objects_save_many", run: input.run }), stage: "tool call" };
+    const text = passthroughFailureText(e.failure, where);
+    return {
+      ok: false,
+      status: 500,
+      error: `objects_save_many: item ${e.index} was not saved, the ${e.saved.length} before it were: ${text}`,
+    };
+  }
+}
+
+/**
+ * THE RUN FAILS WITH THE STEP'S SENTENCE (cinatra#5107). The tool reads nothing
+ * and writes nothing: it is the refusal a module declared as `run_refuse` gives
+ * for the same sentence, thrown to the dispatch's classifier like every refusal.
+ * So the answer (403 and the sentence, or the fixed failure for a sentence
+ * outside the bounds) and the run that fails on it are those of a module's own.
+ */
+function runRefusal(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown> },
+): Error {
+  const sentence: unknown = isPlainObject(input.input) ? input.input.sentence : undefined;
+  return statedStepRefusal(sentence, {
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    toolName: "run_refuse",
+  });
+}
+
+/**
+ * WHICH ITEMS OF THE RUN'S RELEASED DECISION WERE USED (cinatra#4860), for a flow
+ * step after a publishing step. The run and its organisation are the bound run's
+ * (the route bound `agent_run_id` to the executing run); the only request field
+ * is `stepId`, the publishing step's node id, which the flow's author writes as
+ * a fixed argument. The decision is the newest released one of that step in the
+ * run's current attempt, found by the store, never named by the caller. The
+ * answer carries the ids the run's own card drew and booleans, nothing else.
+ * A step with no released decision in this run is refused in one sentence.
+ */
+async function runDecisionItemsUsed(input: { input: Record<string, unknown>; run: ExtensionScopedToolRun }): Promise<unknown> {
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const { readRunDecisionItemsUsed, RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store");
+  try {
+    return await readRunDecisionItemsUsed({ orgId: input.run.orgId, runId: input.run.id, stepId: raw.stepId });
+  } catch (e) {
+    if (e instanceof RunStepToolPolicyRefusal && e.code === "run_decision_step_invalid") {
+      throw new ExtensionToolRefusal("run_decision_items_used: `stepId` must name a publishing step of this flow");
+    }
+    if (e instanceof RunStepToolPolicyRefusal && e.code === "run_decision_not_released") {
+      throw new ExtensionToolRefusal(
+        "run_decision_items_used: this run has no released decision of that step in its current attempt",
+      );
+    }
+    throw e;
+  }
 }
 
 async function runArtifactRead(
@@ -591,11 +785,30 @@ async function runArtifactRead(
   };
   const raw = input.input;
   if (input.tool === "artifacts_list") {
-    return extensionArtifactsList(ctx, {
+    const listRequest = {
       ...(Array.isArray(raw.types) ? { types: raw.types as string[] } : {}),
       ...(typeof raw.cursor === "string" ? { cursor: raw.cursor } : {}),
       ...(typeof raw.limit === "number" ? { limit: raw.limit } : {}),
-    });
+    };
+    if (raw.pages === undefined) return extensionArtifactsList(ctx, listRequest);
+    // A bounded walk (cinatra#5107). A page count this cannot read is refused,
+    // never dropped: a dropped count would answer one page as if it were all.
+    const pages = raw.pages;
+    if (
+      typeof pages !== "number" ||
+      !Number.isInteger(pages) ||
+      pages < 1 ||
+      pages > EXTENSION_ARTIFACT_LIST_MAX_PAGES
+    ) {
+      throw new ArtifactContentRefusal(
+        "invalid-request",
+        `artifacts_list: \`pages\` must be a whole number from 1 to ${EXTENSION_ARTIFACT_LIST_MAX_PAGES}`,
+      );
+    }
+    return extensionArtifactsWalk(ctx, { ...listRequest, pages });
+  }
+  if (input.tool === "artifact_content_read" && raw.references !== undefined) {
+    return extensionArtifactContentsRead(ctx, batchContentRequest(raw));
   }
   const artifactId = typeof raw.artifactId === "string" ? raw.artifactId : "";
   if (!artifactId) {
@@ -624,4 +837,69 @@ async function runArtifactRead(
     ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
     ...objectType,
   });
+}
+
+/**
+ * The longest `references` text a batch parses: the hundred references the batch
+ * takes, at 512 characters each. One `{ "artifactId": …, "representationRevisionId": … }`
+ * of two ids is about a hundred characters, so this is generous for any real
+ * list and still bounds what one call makes the host parse.
+ */
+const BATCH_REFERENCES_TEXT_MAX_CHARS = 100 * 512;
+
+/**
+ * The batch form of the content read (cinatra#5107), read off the request. A
+ * field this cannot read is refused, never dropped: a dropped type would read
+ * any admitted type, and a dropped reference would shrink the answer silently.
+ * The batch NAMES its type, and takes `references` in place of `artifactId`,
+ * as a list or as the JSON text of one.
+ */
+function batchContentRequest(raw: Record<string, unknown>): Parameters<
+  typeof extensionArtifactContentsRead
+>[1] {
+  const refuse = (detail: string) =>
+    new ArtifactContentRefusal("invalid-request", `artifact_content_read: ${detail}`);
+  if (raw.artifactId !== undefined) {
+    throw refuse("name either `artifactId` or `references`, not both");
+  }
+  if (typeof raw.objectType !== "string" || raw.objectType.trim() === "") {
+    throw refuse("`objectType` must name the object type every reference is read as");
+  }
+  const notAList = "`references` must be a list of `{ artifactId, representationRevisionId? }`";
+  // A flow fills placeholders only inside text values, so a list it builds at
+  // run time arrives as JSON TEXT; it is parsed strictly and then held to
+  // exactly the rules of the list form. The length is bounded before parsing.
+  let list: unknown = raw.references;
+  if (typeof list === "string") {
+    if (list.length > BATCH_REFERENCES_TEXT_MAX_CHARS) {
+      throw refuse(
+        `\`references\` as text may be at most ${BATCH_REFERENCES_TEXT_MAX_CHARS} characters, ` +
+          `got ${list.length}`,
+      );
+    }
+    try {
+      list = JSON.parse(list);
+    } catch {
+      throw refuse(notAList);
+    }
+  }
+  if (!Array.isArray(list)) throw refuse(notAList);
+  const references = list.map((entry: unknown, index: number) => {
+    if (!isPlainObject(entry) || typeof entry.artifactId !== "string" || entry.artifactId === "") {
+      throw refuse(`reference ${index} names no \`artifactId\``);
+    }
+    const revision = entry.representationRevisionId;
+    if (revision !== undefined && revision !== null && typeof revision !== "string") {
+      throw refuse(`reference ${index} has a \`representationRevisionId\` that is not text`);
+    }
+    return {
+      artifactId: entry.artifactId,
+      ...(typeof revision === "string" && revision !== "" ? { representationRevisionId: revision } : {}),
+    };
+  });
+  return {
+    references,
+    objectType: raw.objectType,
+    ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
+  };
 }

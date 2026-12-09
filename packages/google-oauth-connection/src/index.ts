@@ -639,11 +639,18 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
   };
 }
 
+/**
+ * `options.signal`, when given, rides on the Google request: a caller that
+ * limits its own work in time can cancel it (cinatra#5169). An already aborted
+ * signal starts neither the token refresh nor the request. Without a signal the
+ * request is unchanged.
+ */
 export async function googleApiFetch<T>(input: {
   url: string;
   method?: string;
   body?: unknown;
-}, options?: { userId?: string; connectorKey?: GoogleScopedConnectorKey }) {
+}, options?: { userId?: string; connectorKey?: GoogleScopedConnectorKey; signal?: AbortSignal }) {
+  options?.signal?.throwIfAborted();
   const settings = await refreshGoogleOAuthAccessTokenIfNeeded(options);
   const response = await fetch(input.url, {
     method: input.method ?? "GET",
@@ -653,8 +660,11 @@ export async function googleApiFetch<T>(input: {
     },
     body: input.body ? JSON.stringify(input.body) : undefined,
     cache: "no-store",
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   const payload = (await response.json().catch(() => null)) as T & { error?: { message?: string } };
+  // An abort while the body was being read must not look like an empty answer.
+  options?.signal?.throwIfAborted();
   if (!response.ok) {
     throw new Error(payload?.error?.message ?? "Google API request failed.");
   }

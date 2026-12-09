@@ -1,0 +1,4 @@
+{
+  "note": "Extension artifact display gate (cinatra#4532): per pinned package of a kind other than artifact, the artifact display it declares (`cinatra.artifact.ui`), a list that may only shrink. Shrink it with `node scripts/audit/extension-artifact-display-gate.mjs --write-baseline` once the declaration leaves the package.",
+  "items": {}
+}

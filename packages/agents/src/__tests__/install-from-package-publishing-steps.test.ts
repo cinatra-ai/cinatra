@@ -312,19 +312,28 @@ const TEMPLATE_WRITERS: Record<string, number> = {
   "packages/agents/src/import-export-actions.ts": 1,
   "packages/agents/src/install-from-package.ts": 3,
   "packages/agents/src/seed-bundled-agent-template.ts": 1,
-  "packages/agents/src/store-template-versions.ts": 2,
+  // The third pair is the seeded-flow digest (cinatra#4903), which digests both columns as the row stores them.
+  "packages/agents/src/store-template-versions.ts": 3,
 };
 /** READERS: `hasArtifactBindings:` sites that read a template and write no template column. */
 const TEMPLATE_READERS: Record<string, number> = {
   "packages/agents/src/lifecycle-review-orchestration-store.ts": 4,
   "src/lib/artifacts/run-artifact-materializer.ts": 1,
 };
+/** RUN RECORD (cinatra#5629): sites that neither read nor write a template. They carry the dispatch compile's
+ *  fact about the source mounted for ONE run into that run's binding row (agent_run_outward_action_policies). */
+const RUN_DISPATCH_RECORD: Record<string, number> = {
+  // compileMountedPauseSteps: the presence the compile of the run's mounted source found.
+  "packages/agents/src/execution.ts": 1,
+  // bindRunStepToolPolicy: stores that presence beside the pause steps in the run's binding row.
+  "packages/agents/src/agent-run-serde.ts": 1,
+};
 
 describe("cinatra#4150 — the grep-pinned writer list", () => {
   const files = productSources();
 
   it("every hasArtifactBindings: site is classified (a new one must be added here as writer or reader)", () => {
-    expect(propertyCounts("hasArtifactBindings", files)).toEqual({ ...TEMPLATE_WRITERS, ...TEMPLATE_READERS });
+    expect(propertyCounts("hasArtifactBindings", files)).toEqual({ ...TEMPLATE_WRITERS, ...TEMPLATE_READERS, ...RUN_DISPATCH_RECORD });
   });
 
   it("every template writer writes publishingSteps: as often as hasArtifactBindings:", () => {

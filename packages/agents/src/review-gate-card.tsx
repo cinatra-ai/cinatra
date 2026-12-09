@@ -50,12 +50,16 @@
 // authenticated, DISPLAY-ONLY island that renders the ladder server-side.
 //
 // THE FRAME IS A RENDERING MECHANISM, NOT AN ISOLATION BOUNDARY, and nothing
-// here relies on it being one. `sandbox="allow-scripts allow-same-origin"` with
-// BOTH tokens set is not isolation: the framed document shares this origin, can
-// reach the parent DOM, and could remove its own sandbox and reload. What the
-// tokens do buy is the withholding of the capabilities the island has no use
-// for — top-level navigation, form submission, popups, pointer lock — so a fault
-// inside a type renderer cannot navigate the app away from the conversation.
+// here relies on it being one. `sandbox="allow-scripts allow-same-origin
+// allow-downloads"` with the first two tokens set is not isolation: the framed
+// document shares this origin, can reach the parent DOM, and could remove its
+// own sandbox and reload. What the sandbox does buy is the withholding of the
+// capabilities the island has no use for — top-level navigation, form
+// submission, popups, pointer lock — so a fault inside a type renderer cannot
+// navigate the app away from the conversation. `allow-downloads` is the one
+// capability the island does use: the download links its targets draw (the pdf
+// shell's download floor, the download card) are dead without it. The owner
+// decided that one permission and nothing more (cinatra#3459).
 // The renderer trust model is UNCHANGED from the review page: the island runs
 // the same first-party code the page runs, against the same authorization. If
 // renderer isolation ever becomes a requirement, it needs a separate origin, not
@@ -2291,6 +2295,7 @@ function ReviewTargetIsland({
   onRetryResolve,
   inPanel = false,
   onSettledEmpty,
+  onLoadState,
 }: {
   src: string;
   /** True when this `src` carries a server-minted, expiring credential. */
@@ -2311,6 +2316,8 @@ function ReviewTargetIsland({
   /** See `ReviewTargetFrame`: the host draws the island's empty document as
    *  an empty panel, and is told when the island settles that way. */
   onSettledEmpty?: (empty: boolean) => void;
+  /** Told the island's reading each time it changes (the publish card's Allow waits for it, cinatra#5203). */
+  onLoadState?: (state: "loading" | "loaded" | "timed-out" | "empty") => void;
 }): ReactElement {
   // One state bag KEYED BY `src`, reset IN-RENDER rather than in an effect —
   // the same shape `useLifecycleCardState` uses above for the identical
@@ -2443,12 +2450,13 @@ function ReviewTargetIsland({
   // document navigating, so the height it already reported still describes the
   // work on screen and must survive the repaint. A genuinely new target starts
   // from the floor again and reports its own.
-  const [measured, setMeasured] = useState<{ identity: string; height: number | null }>({
+  const [measured, setMeasured] = useState<{ identity: string; height: number | null; fits: boolean }>({
     identity,
     height: null,
+    fits: false,
   });
   if (measured.identity !== identity) {
-    setMeasured({ identity, height: null });
+    setMeasured({ identity, height: null, fits: false });
   }
 
   const palette = useLifecycleCardColorScheme();
@@ -2479,8 +2487,11 @@ function ReviewTargetIsland({
       if (!current || !current.contentWindow || event.source !== current.contentWindow) return;
       const reported = islandReportedHeight(event.data);
       if (reported === null) return;
+      const fits = islandFrameDrawsThePdfFloor(current);
       setMeasured((held) =>
-        held.identity === identity && held.height === reported ? held : { identity, height: reported },
+        held.identity === identity && held.height === reported && held.fits === fits
+          ? held
+          : { identity, height: reported, fits },
       );
     };
     window.addEventListener("message", onMessage);
@@ -2496,7 +2507,13 @@ function ReviewTargetIsland({
       : load.timedOut
         ? "timed-out"
         : "loading";
-  const height = Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
+  // A document that draws the pdf floor is exactly as tall as it reports: the
+  // floor is a short block that ends the panel, and the box below it would be a
+  // blank plate. Every other document keeps the floor height beneath it.
+  const height =
+    measured.fits && measured.height !== null
+      ? measured.height
+      : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
   // The host learns ONE bit: the island stands settled empty, or it does not.
   // The empty document is the same element for every denial and every absence,
   // so this tells the host nothing about why.
@@ -2533,7 +2550,13 @@ function ReviewTargetIsland({
   // Read after every hook of this component, so the hook order is the same
   // on every render.
   const cookieSession = useCookieSessionSurface();
-  if (!credentialed && !cookieSession && !refused && !awaiting) {
+  // What is DRAWN is what the host is told: an address with no credential off a cookie session draws the empty region.
+  const unframed = !credentialed && !cookieSession && !refused && !awaiting;
+  const drawnState: IslandLoadState = unframed ? "empty" : state;
+  useEffect(() => {
+    onLoadState?.(drawnState);
+  }, [onLoadState, drawnState]);
+  if (unframed) {
     return (
       <div
         data-conformance-id="review-target-island"
@@ -2578,8 +2601,9 @@ function ReviewTargetIsland({
           title="Review target"
           // NOT an isolation boundary — see the module header. These tokens
           // withhold top-navigation, form submission and popups from a document
-          // that needs none of them; the authorization is the island's own.
-          sandbox="allow-scripts allow-same-origin"
+          // that needs none of them, and grant the downloads its links offer;
+          // the authorization is the island's own.
+          sandbox="allow-scripts allow-same-origin allow-downloads"
           referrerPolicy="same-origin"
           // A CREDENTIALED src is a perishable bearer: it is minted by the resolve
           // this render came from and dies shortly after, so it cannot wait for a
@@ -2709,6 +2733,31 @@ export function islandFrameServedTheDenial(frame: HTMLIFrameElement | null): boo
     if (!doc) return false;
     // Single-quoted: this READS the island's marker; it renders no anchor of this card.
     return doc.querySelector(`[data-conformance-id='${REVIEW_ISLAND_EMPTY_MARKER}']`) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does the frame's own document draw the shared pdf shell's DOWNLOAD FLOOR?
+ *
+ * The review island never runs the browser's PDF viewer (its frame is
+ * sandboxed), so a pdf target there is always the floor: a sentence and a
+ * download, a short block that ends the panel (specs/app-artifact-review.html
+ * §XI preamble: "only an embedded viewer takes its height from the surface",
+ * and "never a blank plate"). Such a document is sized to exactly the height it
+ * reports instead of the frame's floor height.
+ *
+ * The same one-marker question as the denial reading above, and the same
+ * failure direction: anything unreadable answers `false` and keeps the frame's
+ * floor height.
+ */
+function islandFrameDrawsThePdfFloor(frame: HTMLIFrameElement | null): boolean {
+  try {
+    const doc = frame?.contentDocument;
+    if (!doc) return false;
+    // Single-quoted: this READS the shell's marker; it renders no anchor of this card.
+    return doc.querySelector("[data-artifact-renderer='pdf-shell'][data-floor]") !== null;
   } catch {
     return false;
   }
@@ -2942,6 +2991,7 @@ export function ReviewTargetFrame({
   awaiting = false,
   paired = false,
   onSettledEmpty,
+  onLoadState,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
   islandSrc: string;
@@ -2953,6 +3003,8 @@ export function ReviewTargetFrame({
    *  island currently stands settled empty. Absent (the review gate), that
    *  document stays a preview that did not arrive, as it always was. */
   onSettledEmpty?: (empty: boolean) => void;
+  /** Told the island's reading as it changes (loading, loaded, timed-out, empty). */
+  onLoadState?: (state: "loading" | "loaded" | "timed-out" | "empty") => void;
   /** This pair's own address is missing, failed or bound to another target
    *  (cinatra#4129): its island draws the failed state and frames nothing. */
   refused?: boolean;
@@ -2996,6 +3048,7 @@ export function ReviewTargetFrame({
         onRetryResolve={onRetryResolve}
         inPanel={Boolean(only)}
         onSettledEmpty={onSettledEmpty}
+        onLoadState={onLoadState}
       />
     </div>
   );

@@ -235,13 +235,14 @@ const CORE_EXACT = {
   dashboards_cube_chart: "read",
 
   // The assistant add flow for appointment schedules (cinatra#2368 acceptance
-  // item 3). The core registers ONE bridge under this name because the flow
-  // needs the invoking-user identity the host holds; without a declaration
-  // here the evaluator refuses it as "undeclared", so the primitive is
-  // registered, dispatchable, and yet never offered to the model at all. The
-  // live acceptance round caught exactly that: asked to use the tool, the
-  // assistant answered from guesswork, contradicting itself across turns,
-  // because the tool was absent from its surface.
+  // item 3). The tool is registered by its connector's own MCP module
+  // (cinatra#4527; before that by a core bridge). A manifest-discovered
+  // connector module registers on the host's registration pass WITHOUT a
+  // provenance stamp, so the planner reads the primitive as host-owned and
+  // takes its class from THIS table, the same as `gmail_aliases_list` and
+  // `linkedin_accounts_list` above. Without this declaration the evaluator
+  // refuses the tool as "undeclared" and the assistant is never offered it
+  // (`appointment_schedule_list`, which has no line here, is not offered).
   //
   // `dispatch` is the honest class of the three on offer: the primitive hands
   // work to a path that runs under the invoking person's OWN Google
@@ -399,6 +400,22 @@ export type PrimitiveDispatchTarget = {
   readonly version: string;
   /** The primitive name the dispatch resolves against (normalized). */
   readonly name: string;
+  /**
+   * cinatra#3745: the loaded identity of the very registration the dispatch
+   * invokes (its install id and digest, as the host's loader minted it), taken
+   * from the same registry entry as the handler. Carried by reference and never
+   * read here (the host's outward run action reads it, and accepts only the
+   * minted, current object). Absent for a registration the loader stamped no
+   * identity for.
+   */
+  readonly loadedIdentity?: object;
+  /**
+   * cinatra#3745: the registration object (the registry or retained entry)
+   * whose declaration was planned and whose handler the host's pinned
+   * dispatch invokes, carried by reference so the dispatch never looks the
+   * registration up again by name and version. Never read here.
+   */
+  readonly registration?: object;
 };
 
 /** Why a registration could not be given a trustworthy identity. */
@@ -422,8 +439,88 @@ export type PrimitiveIdentityFailure =
  * carry the stored item the call acts on and its revision, or is `null`.
  */
 export type PlannedOutwardDeclaration = {
-  readonly subject: { readonly artifactId: string; readonly representationRevisionId: string } | null;
+  /**
+   * The two input fields that carry the item the tool acts on and its revision;
+   * `null` when the tool declares no subject (absent or null `outward.subject`);
+   * `MALFORMED_OUTWARD_SUBJECT` when a subject is present but cannot be read as
+   * those two fields (cinatra#3745: such a tool is never bound to a decision
+   * alone, so its outward run call is refused).
+   */
+  readonly subject:
+    | { readonly artifactId: string; readonly representationRevisionId: string }
+    | typeof MALFORMED_OUTWARD_SUBJECT
+    | null;
+  /**
+   * cinatra#4860: present only beside a readable subject, when the tool declares
+   * that the HOST fills its arguments from the released publish decision. The
+   * call then carries only the two subject fields, and the item must be one the
+   * card's island drew (a revision this run made, in its organization).
+   *
+   * Limits, stated as they are today:
+   * - The binding holds on a RUN FRAME only. A call outside a run is not
+   *   prepared at all (as for every outward tool today), so it is neither
+   *   filled nor refused by this declaration.
+   * - The fixed-step road (the agents passthrough route) prepares a call
+   *   without the outward declaration and dispatches the host primitive map
+   *   (core handlers and connectors' `create*PrimitiveHandlers` factories),
+   *   not the registered tools that carry `outward`. It reaches a bound tool
+   *   only if its connector also exports a primitive handler of the same
+   *   name, which a bound tool's connector must not do; that road must refuse
+   *   a tool that declares `bind` before it can ever reach one.
+   * Note for tool authors: the tool server checks a call against the tool's
+   * input schema BEFORE the host fills it, so a bound tool's schema must not
+   * make a bound argument required (declare only the two subject fields).
+   */
+  readonly bind?: PlannedOutwardBind;
 };
+
+/**
+ * One bound source: a publish row the card draws, named by the row's input. A
+ * source without `field` is a text row's value. A source with `field` is that
+ * column of a list row and must name its `key`: the record's field that holds
+ * the item's artifact id. The host takes the record at the item's position in
+ * the decision's artifacts row AND refuses unless that record's `key` value is
+ * the item's artifact id: same position and matching key, never a search, so a
+ * shifted list is refused and never paired again silently. Pairing by position
+ * alone is never available. The key field need not be a drawn column; the
+ * value's `field` must be.
+ */
+export type PlannedOutwardRowSource =
+  | { readonly input: string; readonly field?: never; readonly key?: never }
+  | { readonly input: string; readonly field: string; readonly key: string };
+
+/**
+ * What the host fills (cinatra#4860): `fromRow` maps a tool argument to the
+ * drawn row it is taken from; `revisionText` names the tool argument that
+ * receives the text of the item's pinned revision (null: none).
+ */
+export type PlannedOutwardBind = {
+  readonly fromRow: Readonly<Record<string, PlannedOutwardRowSource>>;
+  readonly revisionText: string | null;
+};
+
+/**
+ * How the chat shows a call of a tool as a step, as the plan carries it
+ * (cinatra#5102): the label of a completed call (`null`: none stated) and
+ * whether a call gets no step (`null`: not stated). Presentation only; nothing
+ * that decides admission or what the model sees reads it.
+ */
+export type PlannedChatStep = {
+  readonly label: string | null;
+  readonly hidden: boolean | null;
+};
+
+/** The longest chat step label the plan carries. */
+const CHAT_STEP_LABEL_MAX = 120;
+
+/** The most arguments a bind may fill, and the longest name or input it may hold. */
+const OUTWARD_BIND_MAX_ARGUMENTS = 16;
+const OUTWARD_BIND_MAX_NAME = 256;
+/** Argument names a bind may never fill: they name an object's prototype machinery. */
+const OUTWARD_BIND_RESERVED_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+/** The planned subject of an `outward` declaration whose subject is present but unreadable. */
+export const MALFORMED_OUTWARD_SUBJECT = "malformed" as const;
 
 /**
  * One planned primitive: everything an admission decision needs about ONE
@@ -461,6 +558,13 @@ export type PlannedPrimitive = {
    * tool server's boundary reads it from this entry.
    */
   readonly declaredOutward: PlannedOutwardDeclaration | null;
+  /**
+   * What this registration declared with `chatStep` (cinatra#5102), read once
+   * with `readDeclaredChatStep` when the registration happened. Absent or
+   * `null`: it declared nothing readable, and the chat keeps its own
+   * presentation for the tool.
+   */
+  readonly declaredChatStep?: PlannedChatStep | null;
   /** The package that owns the primitive. `null` when identity failed. */
   readonly ownerPackage: string | null;
   /** The EXACT resolved package version. `null` when identity failed. */
@@ -605,7 +709,9 @@ export function readPrimitiveProvenance(config: unknown): PrimitiveProvenanceRea
     const pkg = readGuarded(target.value, "packageName");
     const ver = readGuarded(target.value, "version");
     const nm = readGuarded(target.value, "name");
-    if (!kind.ok || !pkg.ok || !ver.ok || !nm.ok) {
+    const loaded = readGuarded(target.value, "loadedIdentity");
+    const reg = readGuarded(target.value, "registration");
+    if (!kind.ok || !pkg.ok || !ver.ok || !nm.ok || !loaded.ok || !reg.ok) {
       return { kind: "failed", failure: "provenance_unreadable" };
     }
     if (
@@ -613,7 +719,9 @@ export function readPrimitiveProvenance(config: unknown): PrimitiveProvenanceRea
       !DISPATCH_KINDS.has(kind.value) ||
       !nonEmptyString(pkg.value) ||
       !nonEmptyString(ver.value) ||
-      !nonEmptyString(nm.value)
+      !nonEmptyString(nm.value) ||
+      (loaded.value !== undefined && loaded.value !== null && typeof loaded.value !== "object") ||
+      (reg.value !== undefined && reg.value !== null && typeof reg.value !== "object")
     ) {
       return { kind: "failed", failure: "provenance_malformed" };
     }
@@ -622,6 +730,8 @@ export function readPrimitiveProvenance(config: unknown): PrimitiveProvenanceRea
       packageName: pkg.value,
       version: ver.value,
       name: nm.value.toLowerCase(),
+      ...(typeof loaded.value === "object" && loaded.value !== null ? { loadedIdentity: loaded.value } : {}),
+      ...(typeof reg.value === "object" && reg.value !== null ? { registration: reg.value } : {}),
     };
   }
 
@@ -663,9 +773,20 @@ function readDeclarationIsMalformed(config: unknown): boolean {
  *
  * TOTAL, and a declaration can only add a tool to what the host holds. A config
  * that is not an object, or an `outward` that is `undefined` or `null`, reads
- * as `null`. A plain object whose `subject` is a plain object naming two
- * non-empty input fields reads as those two names, copied. Every other present
- * value, and any accessor that throws, reads as outward without a subject.
+ * as `null`. A primitive `outward` (`true`, a string, a number) and a plain
+ * object with no own key but `subject`, whose `subject` is `undefined` or
+ * `null`, read as outward without a subject. A plain object whose `subject` is
+ * a plain object naming two non-empty input fields reads as those two names,
+ * copied. Every other present subject (a missing or empty name, a non-plain
+ * object), a plain object with any other own key (a misspelt `subjects`,
+ * `Subject` or `item`), a function or other non-plain object as `outward`, and
+ * any accessor that throws read as outward with a malformed subject
+ * (`MALFORMED_OUTWARD_SUBJECT`), never as no subject.
+ * cinatra#4860: the one other key is `bind`, read only beside a readable
+ * subject (`readDeclaredOutwardBind`); a `bind` without one, or one the reader
+ * cannot read, is a malformed subject too. Any key this reader does not know
+ * stays malformed, so a host that predates a key refuses the tool rather than
+ * ignoring what the key asks for.
  * Each property is read once.
  */
 export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration | null {
@@ -674,23 +795,126 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
   try {
     outward = (config as { outward?: unknown }).outward;
   } catch {
-    return { subject: null };
+    return { subject: MALFORMED_OUTWARD_SUBJECT };
   }
   if (outward === undefined || outward === null) return null;
+  if (typeof outward !== "object" && typeof outward !== "function") return { subject: null };
   try {
-    if (!isPlainObject(outward)) return { subject: null };
+    if (!isPlainObject(outward)) return { subject: MALFORMED_OUTWARD_SUBJECT };
+    const keys = Reflect.ownKeys(outward as object);
+    if (keys.some((key) => key !== "subject" && key !== "bind")) {
+      return { subject: MALFORMED_OUTWARD_SUBJECT };
+    }
+    const declaresBind = keys.includes("bind");
     const subject: unknown = (outward as { subject?: unknown }).subject;
-    if (!isPlainObject(subject)) return { subject: null };
+    if (subject === undefined || subject === null) {
+      return declaresBind ? { subject: MALFORMED_OUTWARD_SUBJECT } : { subject: null };
+    }
+    if (!isPlainObject(subject)) return { subject: MALFORMED_OUTWARD_SUBJECT };
     const artifactId: unknown = (subject as { artifactId?: unknown }).artifactId;
     const representationRevisionId: unknown = (subject as { representationRevisionId?: unknown })
       .representationRevisionId;
     if (!nonEmptyString(artifactId) || !nonEmptyString(representationRevisionId)) {
-      return { subject: null };
+      return { subject: MALFORMED_OUTWARD_SUBJECT };
     }
-    return { subject: { artifactId, representationRevisionId } };
+    if (!declaresBind) return { subject: { artifactId, representationRevisionId } };
+    const bind = readDeclaredOutwardBind((outward as { bind?: unknown }).bind, [artifactId, representationRevisionId]);
+    if (bind === null) return { subject: MALFORMED_OUTWARD_SUBJECT };
+    return { subject: { artifactId, representationRevisionId }, bind };
   } catch {
-    return { subject: null };
+    return { subject: MALFORMED_OUTWARD_SUBJECT };
   }
+}
+
+/**
+ * Read a registration's `chatStep` (cinatra#5102), or null when it declares
+ * nothing readable. `label` counts only as a non-empty string of at most
+ * `CHAT_STEP_LABEL_MAX` characters after trimming; `hidden` only as a boolean.
+ * A member of any other kind reads as not stated, and a field with no readable
+ * member, a non-plain object or a throwing accessor reads as null. Each
+ * property is read once. The result is a frozen copy.
+ */
+export function readDeclaredChatStep(config: unknown): PlannedChatStep | null {
+  if (typeof config !== "object" || config === null) return null;
+  try {
+    const chatStep: unknown = (config as { chatStep?: unknown }).chatStep;
+    if (!isPlainObject(chatStep)) return null;
+    const rawLabel: unknown = (chatStep as { label?: unknown }).label;
+    const rawHidden: unknown = (chatStep as { hidden?: unknown }).hidden;
+    const trimmed = typeof rawLabel === "string" ? rawLabel.trim() : "";
+    const label = trimmed.length > 0 && trimmed.length <= CHAT_STEP_LABEL_MAX ? trimmed : null;
+    const hidden = typeof rawHidden === "boolean" ? rawHidden : null;
+    if (label === null && hidden === null) return null;
+    return Object.freeze({ label, hidden });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read an outward declaration's `bind` (cinatra#4860), or null when it cannot be
+ * read. A plain object with only `fromRow` and `revisionText`, at least one
+ * argument in all. `fromRow` is a plain object whose every own key is a tool
+ * argument and whose every value is a plain object of exactly `{input}` (a text
+ * row's value) or `{input, field, key}` (a list row's column, and the record
+ * field that holds the item's artifact id): nothing else names a value the
+ * publish card draws. A list source without `key` is unreadable, so pairing by
+ * position alone is never declared; `key` is not `__proto__`, `constructor` or
+ * `prototype`, and two sources over one input name the same key.
+ * `revisionText` is one argument name. No argument is a subject field,
+ * `__proto__`, `constructor` or `prototype`, or named twice. The result is a
+ * frozen copy.
+ */
+function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[]): PlannedOutwardBind | null {
+  const name = (v: unknown): v is string => nonEmptyString(v) && v.length <= OUTWARD_BIND_MAX_NAME;
+  // An argument name that names an object's own machinery is never a tool argument.
+  const argument = (v: unknown): v is string => name(v) && !OUTWARD_BIND_RESERVED_NAMES.has(v);
+  if (!isPlainObject(value)) return null;
+  const keys = Reflect.ownKeys(value as object);
+  if (keys.some((key) => key !== "fromRow" && key !== "revisionText")) return null;
+  const used = new Set<string>(subjectFields);
+  const fromRow: Record<string, PlannedOutwardRowSource> = Object.create(null);
+  // The key each list source over an input names: all sources over one input name the same key.
+  const keyOfInput = new Map<string, string>();
+  if (keys.includes("fromRow")) {
+    const map: unknown = (value as { fromRow?: unknown }).fromRow;
+    if (!isPlainObject(map)) return null;
+    const argumentNames = Reflect.ownKeys(map as object);
+    if (argumentNames.length > OUTWARD_BIND_MAX_ARGUMENTS) return null;
+    for (const argumentName of argumentNames) {
+      if (!argument(argumentName) || used.has(argumentName)) return null;
+      const descriptor = Object.getOwnPropertyDescriptor(map, argumentName);
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return null;
+      const source: unknown = descriptor.value;
+      if (!isPlainObject(source)) return null;
+      const sourceKeys = Reflect.ownKeys(source as object);
+      const input: unknown = (source as { input?: unknown }).input;
+      if (!name(input)) return null;
+      if (sourceKeys.length === 1 && sourceKeys[0] === "input") {
+        fromRow[argumentName] = Object.freeze({ input });
+      } else if (sourceKeys.length === 3 && sourceKeys.includes("input") && sourceKeys.includes("field") &&
+          sourceKeys.includes("key")) {
+        const field: unknown = (source as { field?: unknown }).field;
+        const key: unknown = (source as { key?: unknown }).key;
+        if (!name(field) || !argument(key)) return null;
+        const keyBefore = keyOfInput.get(input);
+        if (keyBefore !== undefined && keyBefore !== key) return null;
+        keyOfInput.set(input, key);
+        fromRow[argumentName] = Object.freeze({ input, field, key });
+      } else {
+        return null;
+      }
+      used.add(argumentName);
+    }
+  }
+  let revisionText: string | null = null;
+  if (keys.includes("revisionText")) {
+    const argumentName: unknown = (value as { revisionText?: unknown }).revisionText;
+    if (!argument(argumentName) || used.has(argumentName)) return null;
+    revisionText = argumentName;
+  }
+  if (Object.keys(fromRow).length === 0 && revisionText === null) return null;
+  return Object.freeze({ fromRow: Object.freeze(fromRow), revisionText });
 }
 
 /** An object literal: its prototype is `Object.prototype` or `null`. */
@@ -729,6 +953,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
   const registrationDeclaredClass = readDeclaredDelegatedChatClass(input.config);
   const declarationMalformed = readDeclarationIsMalformed(input.config);
   const declaredOutward = readDeclaredOutward(input.config);
+  const declaredChatStep = readDeclaredChatStep(input.config);
   const provenance = readPrimitiveProvenance(input.config);
 
   if (provenance.kind === "failed") {
@@ -739,6 +964,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
       capabilityKey: null,
@@ -768,6 +994,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
       capabilityKey: null,
@@ -820,6 +1047,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declaredClass,
     declarationMalformed,
     declaredOutward,
+    declaredChatStep,
     ownerPackage,
     resolvedVersion,
     capabilityKey,

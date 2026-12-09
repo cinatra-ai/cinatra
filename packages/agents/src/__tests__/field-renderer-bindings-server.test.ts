@@ -174,16 +174,13 @@ describe("resolveRendererIdForKind", () => {
 });
 
 describe("buildA2UiMidRunTranslatorResolver", () => {
-  it("maps the four email :output gates to their translator kinds", () => {
+  it("maps the three email :output gates to their translator kinds", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/email-recipient-selection-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"],
     );
     expect(resolve("@cinatra-ai/email-drafting-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["drafts-output"],
-    );
-    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["followups-output"],
     );
     expect(resolve("@cinatra-ai/email-delivery-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["send-output"],
@@ -194,5 +191,42 @@ describe("buildA2UiMidRunTranslatorResolver", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/agent-builder:grouped-setup-form")).toBeUndefined();
     expect(resolve("@cinatra-ai/blog-pipeline-agent:idea-selection")).toBeUndefined();
+    // cinatra#5444: the follow-up agent no longer declares its unused `:output` binding.
+    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBeUndefined();
+  });
+
+  it("a package installed at run time selects only a translator core still has (cinatra#5444)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    writePkg("example-org", "follow-up-agent", {
+      name: "@example-org/follow-up-agent",
+      cinatra: {
+        fieldRenderers: [
+          {
+            id: "@example-org/follow-up-agent:output",
+            kind: "email-drafts-review",
+            priority: 80,
+            a2uiTranslator: "followups-output",
+          },
+          {
+            id: "@example-org/follow-up-agent:drafts",
+            kind: "email-drafts-review",
+            priority: 80,
+            a2uiTranslator: "drafts-output",
+          },
+        ],
+      },
+    });
+    const resolve = buildA2UiMidRunTranslatorResolver();
+    // The retired follow-up translator is not a declarable kind: the binding
+    // is skipped with a warning and resolves to nothing.
+    expect(resolve("@example-org/follow-up-agent:output")).toBeUndefined();
+    expect(
+      warn.mock.calls.some((c) => String(c[0]).includes('unknown a2uiTranslator "followups-output"')),
+    ).toBe(true);
+    // A kept translator kind still resolves through the same run-time road.
+    expect(resolve("@example-org/follow-up-agent:drafts")).toBe(
+      A2UI_MID_RUN_TRANSLATOR_KINDS["drafts-output"],
+    );
+    warn.mockRestore();
   });
 });

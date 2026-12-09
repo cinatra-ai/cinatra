@@ -1,0 +1,437 @@
+{
+  "note": "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, a gone item is stale (shrink with --write-baseline); `count` is information. Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.",
+  "nonContentFiles": {
+    "@cinatra-ai/apollo-prospecting-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/author-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-draft-writer-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-idea-generator-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-image-generator-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-image-prompt-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-linkedin-publish-agent": {
+      "count": 4,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs",
+        "test/__tests__/contract-readers.mjs",
+        "vitest.config.ts"
+      ]
+    },
+    "@cinatra-ai/blog-linkedin-writer-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 4,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs",
+        "renderer-binding-gate.mjs",
+        "src/renderers/idea-selection.ts"
+      ]
+    },
+    "@cinatra-ai/blog-wordpress-publish-agent": {
+      "count": 4,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs",
+        "test/__tests__/oas-contract.mjs",
+        "vitest.config.ts"
+      ]
+    },
+    "@cinatra-ai/code-reviewer-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/company-discovery-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/contact-discovery-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/context-selection-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/drupal-agent": {
+      "count": 3,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs",
+        "tests/run.mjs"
+      ]
+    },
+    "@cinatra-ai/email-delivery-agent": {
+      "count": 3,
+      "items": [
+        ".npmrc",
+        "cinatra/tools/recipient-records.mjs",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent": {
+      "count": 3,
+      "items": [
+        ".npmrc",
+        "cinatra/tools/saved-drafts.mjs",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/email-follow-up-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 6,
+      "items": [
+        ".npmrc",
+        "cinatra/tools/recipient-records.mjs",
+        "cinatra/tools/saved-drafts.mjs",
+        "extension-kind-gate.mjs",
+        "scripts/embedded-copies.mjs",
+        "tests/run.mjs"
+      ]
+    },
+    "@cinatra-ai/email-recipient-selection-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/email-test-delivery-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/lint-policy-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 8,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs",
+        "src/__tests__/fixtures/design-primitives.d.ts",
+        "src/__tests__/fixtures/standalone-typecheck.d.ts",
+        "src/list-curator-final-list-renderer.tsx",
+        "src/list-curator-scrape-schema-renderer.tsx",
+        "tests/doubles/design-primitives.tsx",
+        "vitest.config.ts"
+      ]
+    },
+    "@cinatra-ai/media-feed-lister-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/media-transcript-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/planner-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/security-reviewer-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/web-research-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/web-scrape-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    },
+    "@cinatra-ai/wordpress-agent": {
+      "count": 2,
+      "items": [
+        ".npmrc",
+        "extension-kind-gate.mjs"
+      ]
+    }
+  },
+  "toolDeclarations": {
+    "@cinatra-ai/email-delivery-agent": {
+      "count": 1,
+      "items": [
+        "recipient_records"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent": {
+      "count": 1,
+      "items": [
+        "saved_drafts"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 2,
+      "items": [
+        "recipient_records",
+        "saved_drafts"
+      ]
+    }
+  },
+  "extensionToolSteps": {
+    "@cinatra-ai/email-delivery-agent :: cinatra/oas.json": {
+      "count": 1,
+      "items": [
+        "file_recipients -> recipient_records"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent :: cinatra/oas.json": {
+      "count": 1,
+      "items": [
+        "read_drafts -> saved_drafts"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent :: cinatra/oas.json": {
+      "count": 2,
+      "items": [
+        "drafts-read_drafts -> saved_drafts",
+        "sender-file_recipients -> recipient_records"
+      ]
+    }
+  },
+  "unreadableSteps": {},
+  "uiDependencies": {
+    "@cinatra-ai/blog-linkedin-publish-agent": {
+      "count": 3,
+      "items": [
+        "devDependencies: react",
+        "peerDependencies: @cinatra-ai/sdk-ui",
+        "peerDependencies: react"
+      ]
+    },
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 3,
+      "items": [
+        "devDependencies: react",
+        "devDependencies: react-dom",
+        "peerDependencies: react"
+      ]
+    },
+    "@cinatra-ai/blog-wordpress-publish-agent": {
+      "count": 1,
+      "items": [
+        "peerDependencies: @cinatra-ai/sdk-ui"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 3,
+      "items": [
+        "peerDependencies: @cinatra-ai/sdk-ui",
+        "peerDependencies: react",
+        "peerDependencies: react-dom"
+      ]
+    }
+  },
+  "rendererComponents": {
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "fieldRenderers: @cinatra-ai/blog-pipeline-agent:idea-selection"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 2,
+      "items": [
+        "fieldRenderers: @cinatra-ai/list-curator-agent:final-list-review",
+        "fieldRenderers: @cinatra-ai/list-curator-agent:scrape-schema-review"
+      ]
+    }
+  },
+  "hitlDeclarations": {},
+  "stepRendererComponents": {
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "@cinatra-ai/blog-pipeline-agent:idea-selection -> ./src/renderers/idea-selection.ts (asks: true)"
+      ]
+    },
+    "@cinatra-ai/email-artifacts": {
+      "count": 9,
+      "items": [
+        "@cinatra-ai/email-delivery-agent:output -> ./src/renderers/send-confirmation.tsx (asks: false)",
+        "@cinatra-ai/email-delivery-agent:send-confirmation -> ./src/renderers/send-confirmation.tsx (asks: true)",
+        "@cinatra-ai/email-drafting-agent:email-drafts-review -> ./src/renderers/email-drafts-review.tsx (asks: true)",
+        "@cinatra-ai/email-drafting-agent:follow-up-cadence -> ./src/renderers/follow-up-cadence.tsx (asks: false)",
+        "@cinatra-ai/email-follow-up-agent:email-drafts-review -> ./src/renderers/email-drafts-review.tsx (asks: false)",
+        "@cinatra-ai/email-follow-up-agent:follow-up-cadence -> ./src/renderers/follow-up-cadence.tsx (asks: true)",
+        "@cinatra-ai/email-outreach-agent:gmail-sender -> ./src/renderers/gmail-sender.tsx (asks: true)",
+        "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review -> ./src/renderers/campaign-recipients-review.tsx (asks: true)",
+        "@cinatra-ai/email-test-delivery-agent:input -> ./src/renderers/test-delivery-input.tsx (asks: true)"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 2,
+      "items": [
+        "@cinatra-ai/list-curator-agent:final-list-review -> ./src/list-curator-final-list-renderer.tsx (asks: true)",
+        "@cinatra-ai/list-curator-agent:scrape-schema-review -> ./src/list-curator-scrape-schema-renderer.tsx (asks: true)"
+      ]
+    }
+  },
+  "jsxFiles": {
+    "@cinatra-ai/list-curator-agent": {
+      "count": 3,
+      "items": [
+        "src/list-curator-final-list-renderer.tsx",
+        "src/list-curator-scrape-schema-renderer.tsx",
+        "tests/doubles/design-primitives.tsx"
+      ]
+    }
+  },
+  "nonContentFileLines": {
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "src/renderers/idea-selection.ts: 407"
+      ]
+    },
+    "@cinatra-ai/email-delivery-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: 97"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/saved-drafts.mjs: 189"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 2,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: 97",
+        "cinatra/tools/saved-drafts.mjs: 189"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 4,
+      "items": [
+        "src/__tests__/fixtures/design-primitives.d.ts: 87",
+        "src/__tests__/fixtures/standalone-typecheck.d.ts: 103",
+        "src/list-curator-final-list-renderer.tsx: 235",
+        "src/list-curator-scrape-schema-renderer.tsx: 264"
+      ]
+    }
+  },
+  "primitiveCopies": {},
+  "nonContentFileDigests": {
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "src/renderers/idea-selection.ts: sha256:7e6316730381e4811ce7e186ba39d4b315d47f4b430b8873c0e3e8b15e79812a"
+      ]
+    },
+    "@cinatra-ai/email-delivery-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: sha256:a3590b0327183d56042698f1fe34cfa910628ab1ec8bacb9afb3399ca408d1f8"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/saved-drafts.mjs: sha256:6e3c87c995590d68bc0f118f4bc1474aa6e0a1468109a3f3274107da6904e7c2"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 2,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: sha256:a3590b0327183d56042698f1fe34cfa910628ab1ec8bacb9afb3399ca408d1f8",
+        "cinatra/tools/saved-drafts.mjs: sha256:6e3c87c995590d68bc0f118f4bc1474aa6e0a1468109a3f3274107da6904e7c2"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 4,
+      "items": [
+        "src/__tests__/fixtures/design-primitives.d.ts: sha256:55d57ac4520dc90cbf8454d613ea2732bd2280d43daaf2fb48dd1c1a207d6021",
+        "src/__tests__/fixtures/standalone-typecheck.d.ts: sha256:3f2eeb3ae227ce8d41b4eff68cc795a438acb4567b663c5475de1180a79aebea",
+        "src/list-curator-final-list-renderer.tsx: sha256:b565704a60b70399473fc2dce431f982f4f4a960468017545425bc4de6ee7265",
+        "src/list-curator-scrape-schema-renderer.tsx: sha256:817c0e663ecece80cbfbb72171c56fc4f1c613aa567d105611f5a3fd54a0149e"
+      ]
+    }
+  }
+}

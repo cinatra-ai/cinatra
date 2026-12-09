@@ -1,0 +1,8 @@
+{
+  "_doc": "The raw-colour inventory (cinatra#5614): one entry per production source file under src/, packages/ and extensions/ (tests, fixtures and the allowlist excluded, comments stripped) with its count of colour literals (hex, colour functions, raw Tailwind palette utilities), and the total. Shrink-only: `node scripts/design/scan-raw-colors.mjs --check` fails when a count grows and when the file is stale; `--write` refreshes it. The counting method is in the script header; the cleanup is cinatra#5613.",
+  "total": 26,
+  "files": {
+    "packages/sdk-ui/src/lib/extension-accent.ts": 13,
+    "src/lib/extension-accent.ts": 13
+  }
+}
