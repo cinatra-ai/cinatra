@@ -208,7 +208,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
           return (
             <div key={node.id} className="flex flex-col gap-3">
               {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
-              <Alert variant="destructive">
+              {/* The design keeps the message in ink; only the icon and the border are red. */}
+              <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
                 <CircleAlert aria-hidden="true" />
                 <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
                   <span className="min-w-0 flex-1">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
