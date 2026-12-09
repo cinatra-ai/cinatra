@@ -93,7 +93,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // surface). Used by agent_run to tag the new agent_runs row's projectId
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
   validateOasAgentJson,
   type ReviewFinding,
