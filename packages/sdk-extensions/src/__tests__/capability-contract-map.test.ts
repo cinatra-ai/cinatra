@@ -102,7 +102,7 @@ describe("CapabilityContractMap (typed capability-id -> contract surface)", () =
 describe("HostGoogleOAuthService.apiFetch options name the abort signal", () => {
   type ApiFetchOptions = NonNullable<Parameters<HostGoogleOAuthService["apiFetch"]>[1]>;
 
-  it("source: the options type of apiFetch declares `signal?: AbortSignal`", () => {
+  it("the options of apiFetch declare `signal?: AbortSignal` in the source and in the type", () => {
     const source = readFileSync(
       resolve(__dirname, "../host-connector-services-contract.ts"),
       "utf8",
@@ -110,9 +110,8 @@ describe("HostGoogleOAuthService.apiFetch options name the abort signal", () => 
     const block = source.slice(source.indexOf("export type HostGoogleOAuthService"));
     const apiFetch = block.slice(block.indexOf("apiFetch<"), block.indexOf("refreshAccessTokenIfNeeded"));
     expect(apiFetch).toMatch(/signal\?: AbortSignal/);
-  });
 
-  it("type: `signal` is an optional AbortSignal and the other option keys stay open", () => {
+    // The type reading: `signal` is an optional AbortSignal and the other option keys stay open.
     expectTypeOf<ApiFetchOptions["signal"]>().toEqualTypeOf<AbortSignal | undefined>();
     expectTypeOf<{ userId: string; signal: AbortSignal }>().toMatchTypeOf<ApiFetchOptions>();
     expectTypeOf<{ userId: string }>().toMatchTypeOf<ApiFetchOptions>();
