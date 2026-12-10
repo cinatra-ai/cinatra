@@ -24,6 +24,7 @@ vi.mock("@cinatra-ai/mcp-server", () => ({
 import { registerBlogContentPrimitives } from "../mcp/registry";
 import { createBlogContentPrimitiveHandlers } from "../mcp/handlers";
 import { createDeterministicBlogContentClient } from "../mcp/client/deterministic-client";
+import { lookupPrimitiveClassification } from "@/lib/authz/inventory-augment";
 
 const KEPT = [
   "blog_post_update",
@@ -83,6 +84,13 @@ describe("core's blog tool registry", () => {
     for (const name of REMOVED) {
       // red-first-expect: blog_project_get: expected [ 'blog_project_get'
       expect(handlerNames, name).not.toContain(name);
+    }
+  });
+
+  it("holds no access classification for an unused tool", () => {
+    for (const name of REMOVED) {
+      // red-first-expect: blog_project_get: expected {
+      expect(lookupPrimitiveClassification(name), name).toBeUndefined();
     }
   });
 
