@@ -70,7 +70,6 @@ const CALLABLE_BEFORE_2817: readonly string[] = [
   "artifact_review_gates_list",
   "artifacts_get",
   "artifacts_list",
-  "blog_project_get",
   "campaigns_get",
   "campaigns_list",
   "connector_inventory_list",
@@ -154,6 +153,7 @@ describe("the perimeter swap did not change what is callable", () => {
     const added = now.filter((name) => !CALLABLE_BEFORE_2817.includes(name));
     // Named rather than counted: a failure must say WHICH primitive the swap
     // exposed, because that is the whole content of the security review.
+    // red-first-expect: expected [ 'blog_project_get' ] to deeply equal []
     expect(added).toEqual([]);
   });
 
@@ -171,12 +171,12 @@ describe("the perimeter swap did not change what is callable", () => {
   // after cinatra#2368 granted the appointment-schedule add flow the chat reach
   // its own acceptance criterion requires, and 86 with the fill this branch
   // grants. Each of the last two carries its own comment above saying which it
-  // is: reach that already existed, or reach granted here on purpose. 85 since
-  // cinatra#4862 deleted core's blog project list tool; the chat reads those
-  // records through the generic `objects_list`.
-  it("the frozen list is the real one (85 names), not an empty set passing vacuously", () => {
-    expect(CALLABLE_BEFORE_2817).toHaveLength(85);
-    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(85);
+  // is: reach that already existed, or reach granted here on purpose. 84 since
+  // cinatra#4862 deleted core's blog project list and get tools; the chat reads
+  // those records through the generic `objects_list`.
+  it("the frozen list is the real one (84 names), not an empty set passing vacuously", () => {
+    expect(CALLABLE_BEFORE_2817).toHaveLength(84);
+    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(84);
     expect([...CALLABLE_BEFORE_2817]).toEqual([...CALLABLE_BEFORE_2817].sort());
   });
 });

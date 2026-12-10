@@ -11,11 +11,6 @@ const useCases = createBlogContentUseCases();
 
 export function createBlogContentPrimitiveHandlers() {
   return {
-    "blog_project_get": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.getProject(projectId);
-    },
-
     "blog_post_update": async (request: PrimitiveInvocationRequest<unknown>) => {
       // Two mutually-exclusive shapes: raw-content (re-materializes) vs refs-only
       // (swaps the post object's artifact refs, no re-materialization). The advertised

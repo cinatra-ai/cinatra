@@ -208,7 +208,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
-  blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
   blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
