@@ -93,6 +93,7 @@ import {
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
   choiceGateAnswerFromAction,
+  choiceGateRetryFromAction,
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
@@ -1565,9 +1566,11 @@ export function AgenticRunPanel({
     async (action: A2UiSurfaceAction) => {
       const ctx = latestHitlContextRef.current;
       if (!ctx) return;
-      if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return;
+      // A failed read's Try again answers `{"retry":true}` (cinatra#5290).
+      const retry = choiceGateRetryFromAction(action);
+      if (retry === null && !Object.prototype.hasOwnProperty.call(action.context, "selected")) return;
       const gateKey = hitlGateIdentityKey(ctx);
-      const answer = choiceGateAnswerFromAction(action);
+      const answer = retry ?? choiceGateAnswerFromAction(action);
       if (answer === null) {
         setRefusedChoiceGate(gateKey);
         return;

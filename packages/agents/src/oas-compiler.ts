@@ -251,6 +251,10 @@ function readChoiceDeclaration(
   if (!inputTitles.includes(checkedChoice.rowsFrom)) {
     return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
   }
+  // cinatra#5290: the read state comes from another declared input of the gate.
+  if (checkedChoice.readFrom !== undefined && !inputTitles.includes(checkedChoice.readFrom)) {
+    return { ok: false, key: "readFrom", reason: `names no declared input of this step: "${checkedChoice.readFrom}"` };
+  }
   return { ok: true, value: checkedChoice };
 }
 

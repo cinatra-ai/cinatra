@@ -299,6 +299,96 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
   });
 });
 
+// cinatra#5290: `readFrom` names the gate input that states the read ("ok" or
+// "failed"), so a failed read survives the template's falsy-to-null render; a
+// declared `retry` draws Try again on a failed read only.
+describe("cinatra#5290 — a declared read state and Try again reach the choice surface", () => {
+  const savedKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  beforeEach(() => {
+    process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+  });
+  afterEach(() => {
+    if (savedKey === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = savedKey;
+  });
+
+  const retrying = { ...declaration, readFrom: "readState", retry: true };
+  const retryRoot = (choice: unknown = retrying) =>
+    flow("plinth-flow", "pick_gate", { pick_gate: gate("pick_gate", choice, { inputs: ["candidates", "readState"] }) });
+  /** The gate's message with the read state input, as the runtime renders it. */
+  const stateMessage = (fields: Record<string, unknown>) => ({ ...gateMessage(null), parts: [{ kind: "text", text: JSON.stringify(fields) }] });
+  const retryButton = async (policy: unknown, fields: Record<string, unknown>) => {
+    const args = await pauseAt(policy, stateMessage(fields));
+    const messages: A2UiMessage[] = [];
+    const adapter = new A2UiAdapter("run-p-1", "tmpl-1", async (m) => { messages.push(m); });
+    (adapter.onInterrupt as (...a: unknown[]) => void)(...args);
+    await new Promise((r) => setTimeout(r, 0));
+    const components = (messages[1] as { updateComponents: { components: Array<Record<string, unknown>> } }).updateComponents.components;
+    return {
+      data: (messages[2] as { updateDataModel: { value: Record<string, unknown> } }).updateDataModel.value,
+      button: components.find((c) => c.id === "retry-btn"),
+      label: components.find((c) => c.id === "retry-btn-label")?.text,
+    };
+  };
+
+  it("compiles the two keys onto the step", async () => {
+    // red-first-expect: expected false to be true
+    const policy = await compiledPolicy(retryRoot());
+    expect(policy.steps.find((s) => s.nodeType === "input_message")?.choice).toEqual(retrying);
+  });
+
+  it("a stated failed read is drawn as a failed read with Try again, even when its rows render as null", async () => {
+    // red-first-expect: expected false to be true
+    const policy = await compiledPolicy(retryRoot());
+    const failed = await retryButton(policy, { candidates: null, readState: "failed" });
+    expect(failed.data).toEqual({ selection: "one", read: "failed", rows: [] });
+    expect(failed.button).toMatchObject({ component: "Button", action: { event: { name: "retry", context: {} } } });
+    expect(failed.label).toBe("Try again");
+    // A failed state wins over rows that look read.
+    expect((await retryButton(policy, { candidates: listA, readState: "failed" })).data.read).toBe("failed");
+  });
+
+  it("an unknown, null or absent read state fails closed: a failed read, never an empty list", async () => {
+    // red-first-expect: expected false to be true
+    const policy = await compiledPolicy(retryRoot());
+    for (const fields of [{ candidates: null, readState: "done" }, { candidates: null, readState: null }, { candidates: null }]) {
+      expect((await retryButton(policy, fields)).data.read, JSON.stringify(fields)).toBe("failed");
+    }
+  });
+
+  it("the read state ok draws the rows or the empty list, with no Try again", async () => {
+    // red-first-expect: expected false to be true
+    const policy = await compiledPolicy(retryRoot());
+    const empty = await retryButton(policy, { candidates: null, readState: "ok" });
+    expect(empty.data).toEqual({ selection: "one", read: "ok", rows: [] });
+    expect(empty.button).toBeUndefined();
+    const read = await retryButton(policy, { candidates: listA, readState: "ok" });
+    expect(read.data.rows).toEqual(listA);
+    expect(read.button).toBeUndefined();
+  });
+
+  it("without retry a failed read draws no Try again; without readFrom the read state is not read", async () => {
+    // red-first-expect: expected false to be true
+    const noRetry = await compiledPolicy(retryRoot({ ...declaration, readFrom: "readState" }));
+    const failed = await retryButton(noRetry, { candidates: null, readState: "failed" });
+    expect(failed.data.read).toBe("failed");
+    expect(failed.button).toBeUndefined();
+    const plain = await compiledPolicy(retryRoot({ ...declaration, retry: true }));
+    const args = await pauseAt(plain, stateMessage({ candidates: null, readState: "failed" }));
+    expect(args[5]).toEqual({ declaration: { ...declaration, retry: true }, rows: [] });
+  });
+
+  it("refuses a readFrom that names no declared input or the rows input, and a retry other than true", async () => {
+    // red-first-expect: expected 'INVALID_CHOICE_DECLARATION: InputMessa…' to contain 'INVALID_CHOICE_DECLARATION: InputMessa…'
+    expect(await refusal(retryRoot({ ...retrying, readFrom: "missing" })))
+      .toContain(`${at("INVALID_CHOICE_DECLARATION")}.readFrom names no declared input of this step: "missing"`);
+    expect(await refusal(retryRoot({ ...retrying, readFrom: "candidates" })))
+      .toContain(`${at("INVALID_CHOICE_DECLARATION")}.readFrom names the same input as rowsFrom`);
+    expect(await refusal(retryRoot({ ...retrying, retry: false })))
+      .toContain(`${at("INVALID_CHOICE_DECLARATION")}.retry`);
+  });
+});
+
 describe("cinatra#5666 — every other place of a choice is a compile error", () => {
   it("refuses a gate in a subflow", async () => {
     const error = await refusal(flow("root", "pick_flow", {

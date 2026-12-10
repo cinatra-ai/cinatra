@@ -52,3 +52,31 @@ describe("the choice gate's answer is built from the action alone", () => {
     expect(answerOf({ context: { selected: ["q-1", "q-1"], rows } })).toEqual({ selected: [{ id: "q-1", title: "Zorbel one" }] });
   });
 });
+
+// cinatra#5290: the Try again of a failed read answers the gate with
+// `{ retry: true }`; the flow decides to read again.
+async function retryBuilder(): Promise<typeof GateSubmit.choiceGateRetryFromAction> {
+  const mod: Partial<typeof GateSubmit> = await import("../hitl-gate-submit");
+  expect(typeof mod.choiceGateRetryFromAction).toBe("function");
+  if (mod.choiceGateRetryFromAction === undefined) throw new Error("the retry builder is not there");
+  return mod.choiceGateRetryFromAction;
+}
+
+describe("the choice gate's Try again answers a retry (cinatra#5290)", () => {
+  it("answers { retry: true } for the translator's retry event with its empty context", async () => {
+    // red-first-expect: expected 'undefined' to be 'function'
+    const retryOf = await retryBuilder();
+    const translator: Record<string, unknown> = await import("@cinatra-ai/agent-ui-protocol/choice-translator");
+    expect(translator.CHOICE_RETRY_EVENT).toBe("retry");
+    expect(retryOf({ name: "retry", context: {} })).toEqual({ retry: true });
+  });
+
+  it("answers nothing for the submit event, another name, or a retry that carries a context", async () => {
+    // red-first-expect: expected 'undefined' to be 'function'
+    const retryOf = await retryBuilder();
+    expect(retryOf({ name: "submit", context: {} })).toBeNull();
+    expect(retryOf({ name: "submit", context: { selected: ["q-1"], rows } })).toBeNull();
+    expect(retryOf({ name: "again", context: {} })).toBeNull();
+    expect(retryOf({ name: "retry", context: { selected: [] } })).toBeNull();
+  });
+});

@@ -4,7 +4,8 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the surface comes from the input; this file adds none.
+// Every text on the surface comes from the input; this file adds none but the
+// host's Try again label of a step's surface (CHOICE_RETRY_LABEL).
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
@@ -236,16 +237,39 @@ export type ChoiceStepDeclaration = {
   submitLabel: string;
   emptyText: string;
   errorText: string;
+  /** The input that states the read, "ok" or "failed" (cinatra#5290). */
+  readFrom?: string | undefined;
+  /** A failed read draws the host's Try again (cinatra#5290). */
+  retry?: true | undefined;
 };
 
-/** A paused choice step: its declaration and the value of the input it names. */
+/**
+ * A paused choice step: its declaration, the value of the input it names and,
+ * for a declaration with `readFrom`, the value of that input (cinatra#5290).
+ */
 export type ChoiceStepPause = {
   declaration: ChoiceStepDeclaration;
   rows: unknown;
+  read?: unknown;
 };
 
 /** Event name of the submit button on a step's choice surface. */
 export const CHOICE_SUBMIT_EVENT = "submit";
+
+/**
+ * Event name of the Try again button on a step's choice surface (cinatra#5290).
+ * The host answers its press with `{"retry":true}`.
+ */
+export const CHOICE_RETRY_EVENT = "retry";
+
+/** The read state, in a step's `readFrom` input, of rows that were read (cinatra#5290). */
+export const CHOICE_READ_OK = "ok";
+
+/**
+ * The host's own label of the Try again button (artifact review spec, section
+ * I, run-list-step-error); the step only declares that it may read again.
+ */
+export const CHOICE_RETRY_LABEL = "Try again";
 
 /** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
 function readStepRows(value: unknown): ChoiceRow[] | null {
@@ -269,10 +293,15 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
  * (an absent input included) is a failed read. So is a list with fewer rows
  * than the minimum: checkChoice refuses a picker that can never be submitted,
  * and the step then shows its error text instead of nothing.
+ * With `readFrom` declared (cinatra#5290), only the read state "ok" reads the
+ * rows; "failed" and every other value (none included) is a failed read, so a
+ * failed read is never drawn as an empty list. With `retry` declared, a failed
+ * read draws the Try again button; the empty list draws none.
  */
 export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
   const { declaration } = pause;
-  const listed = readStepRows(pause.rows);
+  const readFailed = declaration.readFrom !== undefined && pause.read !== CHOICE_READ_OK;
+  const listed = readFailed ? null : readStepRows(pause.rows);
   const rows = listed !== null && listed.length > 0 && declaration.minSelected > listed.length ? null : listed;
   return translateChoiceGateToA2Ui({
     surfaceId,
@@ -284,5 +313,6 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     errorText: declaration.errorText,
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
+    ...(declaration.retry === true ? { retryAction: { name: CHOICE_RETRY_EVENT, label: CHOICE_RETRY_LABEL } } : {}),
   });
 }

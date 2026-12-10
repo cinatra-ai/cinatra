@@ -125,6 +125,13 @@ export function isContextSelectorInterruptPayload(parsed: Record<string, unknown
 // template of a surfacing gate renders every falsy value of that input (an
 // empty list, null, false, 0, "" and {}) as null (docker/wayflow/agent_loader.py
 // _reconcile_input_message_gates); the host reads null as no rows.
+// cinatra#5290: because of that render, an empty list and a read that failed
+// arrive alike. Optional `readFrom` names a second declared input that states
+// the read: the text "ok" (the rows were read) or "failed"; any other value,
+// null and an absent key included, is drawn as a failed read, never as an empty
+// list. Optional `retry: true` draws the host's Try again on a failed read; its
+// press answers the gate with `{"retry":true}`, and the flow decides to read
+// again (a branch back to its read step). Core reads nothing again itself.
 export const choiceDeclarationSchema = z
   .object({
     rowsFrom: z.string().min(1),
@@ -134,11 +141,17 @@ export const choiceDeclarationSchema = z
     submitLabel: z.string().min(1),
     emptyText: z.string().min(1),
     errorText: z.string().min(1),
+    readFrom: z.string().min(1).optional(),
+    retry: z.literal(true).optional(),
   })
   .strict()
   .refine((c) => c.selection !== "one" || c.minSelected <= 1, {
     path: ["minSelected"],
     message: "is more than one for a single choice",
+  })
+  .refine((c) => c.readFrom === undefined || c.readFrom !== c.rowsFrom, {
+    path: ["readFrom"],
+    message: "names the same input as rowsFrom",
   });
 
 export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;

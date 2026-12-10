@@ -658,6 +658,21 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
   return { selected: picked };
 }
 
+/** The answer of a choice surface's Try again (cinatra#5290). */
+export type ChoiceGateRetryAnswer = { retry: true };
+
+/**
+ * The answer of a choice surface's Try again (cinatra#5290): `{ retry: true }`,
+ * sent as the gate's `userResponse` text `{"retry":true}`, for the action of
+ * the retry event (the choice translator's CHOICE_RETRY_EVENT, "retry") with an
+ * empty context, as the translator binds it. The flow decides what a retry
+ * does (a branch back to its read step); core reads nothing again. Any other
+ * action gives null.
+ */
+export function choiceGateRetryFromAction(action: { name: string; context: Record<string, unknown> }): ChoiceGateRetryAnswer | null {
+  return action.name === "retry" && Object.keys(action.context).length === 0 ? { retry: true } : null;
+}
+
 /**
  * AgenticRunPanel's visible-Continue attachment wrap. Only enters the wrap
  * when attachments are pending; PRESERVES a renderer-authored string
