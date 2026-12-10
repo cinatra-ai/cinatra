@@ -1,0 +1,200 @@
+// Tests for the input step surface check (cinatra#5850). Every case compiles a
+// made-up flow of a made-up pack (`@example-org/...`) with the product's own
+// compiler and reads the product's own A2UI adapter and surface reader; one test
+// runs the check over the real pinned tree (the test of record: this file runs
+// in the root suite, so the recorded list is held there).
+// red-first-expect: input-step-surface-gate
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import { GATE_REL, LIST_REL, REPO_ROOT, loadProduct, runCheck } from "../input-step-surface-gate.mjs";
+import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
+
+const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
+const choice = { rowsFrom: "candidates", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Use it", emptyText: "None.", errorText: "Unreadable." };
+
+const roots = [];
+afterEach(() => {
+  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
+});
+
+function writeFile(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value, null, 2) + "\n");
+}
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+const edge = (from, to, i) => ({ component_type: "ControlFlowEdge", name: `e${i}`, from_node: { $component_ref: from }, to_node: { $component_ref: to } });
+
+/** A flow start -> middle... -> end; `refs` holds the middle nodes; `start` its start inputs. */
+function flow(id, middle, refs, { inputs = [], required = [] } = {}) {
+  const chain = [`${id}-start`, ...middle, `${id}-end`];
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id,
+    name: id,
+    metadata: { cinatra: { type: "flow" } },
+    inputs: inputs.map((title) => ({ title, type: "string" })),
+    outputs: [],
+    start_node: { $component_ref: `${id}-start` },
+    nodes: chain.map((n) => ({ $component_ref: n })),
+    control_flow_connections: chain.slice(1).map((to, i) => edge(chain[i], to, i + 1)),
+    data_flow_connections: [],
+    $referenced_components: {
+      [`${id}-start`]: { component_type: "StartNode", id: `${id}-start`, name: "Start", inputs: inputs.map((title) => ({ title, type: "string", json_schema: { type: "string" } })), metadata: { cinatra: { required } } },
+      [`${id}-end`]: { component_type: "EndNode", id: `${id}-end`, name: "End", outputs: [] },
+      ...refs,
+    },
+  };
+}
+const gate = (id, cinatra = {}, inputs = []) => ({
+  component_type: "InputMessageNode",
+  id,
+  name: id,
+  inputs: inputs.map((title) => ({ title, type: "array" })),
+  metadata: { cinatra: { requiresApproval: true, ...cinatra } },
+  outputs: [{ title: "answer", type: "string" }],
+});
+const plainGate = (id) => gate(id);
+const choiceGate = (id) => gate(id, { surfaceGateInputs: true, choice }, ["candidates"]);
+const reviewGate = (id) => gate(id, { surfaceGateInputs: true, artifactReview: { targetsInput: "reviewTargets" } }, ["reviewTargets"]);
+const publishStep = (id) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { agent_id: "life-agent", system: "Publish the reviewed post." }, outputs: [], metadata: { cinatra: { publishes: true } } });
+const flowNode = (id, ref) => ({ component_type: "FlowNode", id, name: id, subflow: { $component_ref: ref } });
+
+/**
+ * A fixture root (or the given `root`): each pack committed in its own git
+ * repository under extensions/example-org/<dir> and pinned to that commit;
+ * `required` names the packs of the required lock (default: all), the others
+ * are pinned by the dev lock; `absent` names pinned packs that are not checked out.
+ */
+function makeRoot({ packs, required, absent = [], list, root }) {
+  const at = root ?? mkdtempSync(join(tmpdir(), "input-step-surface-"));
+  if (!root) roots.push(at);
+  const pins = [];
+  for (const [dir, oas] of Object.entries(packs)) {
+    const name = `@example-org/${dir}`;
+    const base = join(at, "extensions", "example-org", dir);
+    writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
+    writeFile(join(base, "cinatra", "oas.json"), oas);
+    writeFile(join(base, "cinatra", "config.json"), { note: "not a flow" });
+    git(base, "init", "-q");
+    git(base, "add", "-A");
+    git(base, "commit", "-qm", "pin");
+    pins.push({ packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") });
+  }
+  for (const dir of absent) pins.push({ packageName: `@example-org/${dir}`, resolvedSha: "0123456789abcdef0123456789abcdef01234567" });
+  const isRequired = (p) => (required ?? Object.keys(packs)).includes(p.packageName.slice("@example-org/".length));
+  writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins.filter(isRequired) });
+  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.filter((p) => !isRequired(p)) });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(pins.map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
+  writeFile(join(at, LIST_REL), { note: "fixture", steps: list?.steps ?? [], startInputs: list?.startInputs ?? [] });
+  return at;
+}
+
+let product;
+beforeAll(async () => {
+  product = await loadProduct();
+}, 120_000);
+
+const check = (root, env = envWithoutBase()) => runCheck({ repoRoot: root, env, product });
+const text = (r) => r.lines.join("\n");
+
+describe("what is an item", () => {
+  it("a flow with a plain input step is an item; with a declared choice it is not", async () => {
+    const r = await check(makeRoot({ packs: { "ask-agent": flow("f", ["ask", "pick"], { ask: plainGate("ask"), pick: choiceGate("pick") }) } }));
+    expect(r.counts, text(r)).not.toBeNull();
+    expect(r.found.steps).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ @example-org/ask-agent: cinatra/oas.json ask");
+  }, 120_000);
+
+  it("a required start input is an item; an optional one and a hidden one that setup never asks are not", async () => {
+    const oas = flow("f", [], {}, { inputs: ["topic", "tone", "runId"], required: ["topic", "runId"] });
+    oas.$referenced_components["f-start"].metadata.cinatra.hidden = ["runId"];
+    const r = await check(makeRoot({ packs: { "start-agent": oas } }));
+    expect(r.found?.startInputs, text(r)).toEqual(["@example-org/start-agent: cinatra/oas.json topic"]);
+    expect(r.found.steps).toEqual([]);
+  }, 120_000);
+
+  it("a review gate and a publishing step are not items; a plain input step next to them is", async () => {
+    const oas = flow("f", ["review", "publish", "ask"], { review: reviewGate("review"), publish: publishStep("publish"), ask: plainGate("ask") }, { inputs: ["reviewTargets"] });
+    const r = await check(makeRoot({ packs: { "life-agent": oas } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/life-agent: cinatra/oas.json ask"]);
+    expect(r.counts.lifecyclePauses).toBe(1);
+  }, 120_000);
+
+  it("a plain step of a child flow a root FlowNode embeds is an item; a review gate there is not", async () => {
+    const child = flow("child_flow", ["ask", "review"], { ask: plainGate("ask"), review: reviewGate("review") });
+    const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
+    expect(r.counts.lifecyclePauses).toBe(1);
+  }, 120_000);
+
+  it("a step of a child flow below the first embedding (out of scope, the next stage) is not counted, and is reported as not read", async () => {
+    const grand = flow("grand_flow", ["deep"], { deep: plainGate("deep") });
+    const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow"), grand_flow: grand });
+    const r = await check(makeRoot({ packs: { "deep-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+    expect(r.found?.steps, text(r)).toEqual([]);
+    expect(r.counts.inputNodesNotRead).toBe(1);
+    expect(r.ok).toBe(true);
+  }, 120_000);
+});
+
+describe("the recorded list", () => {
+  const packs = { "ask-agent": flow("f", ["ask"], { ask: plainGate("ask") }, { inputs: ["topic"], required: ["topic"] }) };
+  const listed = { steps: ["@example-org/ask-agent: cinatra/oas.json ask"], startInputs: ["@example-org/ask-agent: cinatra/oas.json topic"] };
+
+  it("passes when the list holds exactly what is found", async () => {
+    const r = await check(makeRoot({ packs, list: listed }));
+    expect(r.ok, text(r)).toBe(true);
+  }, 120_000);
+
+  it("a listed item that disappears must be removed", async () => {
+    const r = await check(makeRoot({ packs, list: { ...listed, steps: [...listed.steps, "@example-org/ask-agent: cinatra/oas.json gone"] } }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("recorded items that are gone");
+    expect(text(r)).toContain("- @example-org/ask-agent: cinatra/oas.json gone");
+  }, 120_000);
+
+  it("an item of an optional pack that is not checked out is not judged; a required pack that is missing is a scanner error", async () => {
+    const optional = await check(makeRoot({ packs, list: { ...listed, steps: [...listed.steps, "@example-org/dev-agent: cinatra/oas.json ask"] }, absent: ["dev-agent"] }));
+    expect(optional.ok, text(optional)).toBe(true);
+    expect(text(optional)).toContain("not read (not checked out, pinned only for development): @example-org/dev-agent");
+    const missing = await check(makeRoot({ packs, list: listed, absent: ["base-agent"], required: ["ask-agent", "base-agent"] }));
+    expect(missing.ok).toBe(false);
+    expect(text(missing)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
+  }, 120_000);
+
+  it("on a pull request's run, a list that grew against the base fails", async () => {
+    const base = { [LIST_REL]: { note: "base", steps: [], startInputs: listed.startInputs }, [GATE_REL]: "// base\n" };
+    const { root, cleanup } = makeFloorRepo({ base, head: { [LIST_REL]: { note: "head", ...listed } } });
+    try {
+      makeRoot({ packs, list: listed, root });
+      const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain("[steps] @example-org/ask-agent: cinatra/oas.json ask (the base does not hold it)");
+    } finally {
+      cleanup();
+    }
+  }, 120_000);
+});
+
+describe("the real tree", () => {
+  it(
+    "passes over the pinned extensions with its recorded list (and, on a pull request's run, holds the list against the base)",
+    async () => {
+      const r = await runCheck({ repoRoot: REPO_ROOT, env: process.env, product });
+      console.log(r.lines.join("\n"));
+      expect(r.ok, r.lines.join("\n")).toBe(true);
+      expect(r.counts.flowsRead).toBeGreaterThan(0);
+    },
+    600_000,
+  );
+});
