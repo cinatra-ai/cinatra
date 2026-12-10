@@ -3,7 +3,7 @@
  * the same {projectId,postId,wordpressInstanceId} returns the prior draft's
  * refs without enqueueing a new background job; the project state is persisted
  * at "succeeded" with idempotentNoop:true so the publish agent's
- * poll of the project state resolves on the existing state.
+ * `blog_project_get` poll resolves on the existing state.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
