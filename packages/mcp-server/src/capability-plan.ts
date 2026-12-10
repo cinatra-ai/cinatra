@@ -243,6 +243,9 @@ const CORE_EXACT = {
   // `linkedin_accounts_list` above. Without this declaration the evaluator
   // refuses the tool as "undeclared" and the assistant is never offered it
   // (`appointment_schedule_list`, which has no line here, is not offered).
+  // The host's capability read `appointment_schedules_list` (cinatra#5291) has
+  // no line here either, on purpose: an agent run's step that declares it gets
+  // it, and the chat is not offered it.
   //
   // `dispatch` is the honest class of the three on offer: the primitive hands
   // work to a path that runs under the invoking person's OWN Google
