@@ -41,7 +41,8 @@
     "pack-slug-in-core-yaml",
     "pack-slug-in-core-build-text",
     "vendor-short-name-decision-in-core-screen",
-    "vendor-short-name-decision-in-core-code"
+    "vendor-short-name-decision-in-core-code",
+    "vendor-short-name-lookup-in-core"
   ],
   "entries": [
     {

@@ -479,7 +479,39 @@ files, `.includes(...)` and other call arguments, element access (`x["name"]`), 
 outside the vendor set are not read.
 
 Next stage: `.includes(...)` on an array literal, element access and object keys in `.ts` and `.tsx`
-files, and the declared identity property of cinatra#5481.
+files, and the declared identity property of cinatra#5481. Stage 5 below reads the first two, and the
+other source kinds.
+
+Stage 5 (cinatra#5481, stage 3) reads two more forms and the other source kinds.
+
+- The comparisons and `case` labels of stages 3 and 4 are read in every product source kind: a file
+  ending in `.jsx` with stage 3 (`vendor-short-name-decision-in-core-screen`, as a screen file), and
+  a file ending in `.mts`, `.cts`, `.js`, `.mjs` or `.cjs` with stage 4
+  (`vendor-short-name-decision-in-core-code`, with its tag position check). A declaration file is
+  not read.
+- The rule `vendor-short-name-lookup-in-core` reads a vendor short name (the same derived set) used
+  as a lookup key, in a product file of any source kind, at two positions. The first is
+  `.includes(<value>)` (also `?.includes`) called on an array literal (after unwrap) that holds such
+  a string, one finding per short name. Not read: a call whose argument is a tag operand (the install
+  source kind, as in stage 4), and an array that `pack-short-name-set-in-core` reports (two or more
+  short names of two or more packs), which stays with that rule so it is recorded once. The second is
+  an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`).
+
+Measured on main when it landed: no `.includes` on an array literal with one vendor short name (the
+two such calls hold two, and `pack-short-name-set-in-core` records them), no element access with a
+vendor short name key, and no comparison with a vendor short name in the 15 product files of the
+other source kinds. The stage records no entry; it keeps an ordinary new branch of these forms out.
+
+Stated limits of stage 5: `.includes` on anything but an array literal (a named list, or
+`list.includes("<name>")`), other calls (`.has`, `.indexOf`, `.some`), object keys, and names
+outside the vendor set are not read. A tag-named identity value stays a stated limit as in stage 4.
+
+Next stage: object keys. On main 24 object literals hold a vendor short name as a key. The 14 with
+two or more short names are recorded by `pack-short-name-set-in-core`. Of the 10 with one, 2 hold
+per-vendor data of core (a provider's output schema policy, a connector's secret config fields).
+8 do not decide on an extension: a share network's link and icon (3), the install source label
+`github` (1) and the host's own `nango` member (4). No position rule found so far separates them
+without a word list. Then the declared identity property of cinatra#5481.
 
 ### `unbounded-port-member` (cinatra#4872)
 
