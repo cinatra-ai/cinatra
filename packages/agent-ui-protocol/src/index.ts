@@ -54,6 +54,7 @@ export type {
 export {
   A2UI_MESSAGE_TYPES,
   A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
   a2uiSerialisedBytes,
   readA2UiFrame,
 } from "./a2ui-messages";

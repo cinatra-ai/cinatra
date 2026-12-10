@@ -2,7 +2,12 @@ import "server-only";
 import { Redis } from "ioredis";
 import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
-import { A2UI_FRAME_MAX_BYTES, a2uiSerialisedBytes, type A2UiMessage } from "./a2ui-messages";
+import {
+  A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
+  a2uiSerialisedBytes,
+  type A2UiMessage,
+} from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
 import { translateChoiceStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
 import {
@@ -19,7 +24,6 @@ import {
 // ---------------------------------------------------------------------------
 
 const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-form";
-const HITL_SURFACE_PREFIX = ":hitl:";
 
 // ---------------------------------------------------------------------------
 // Mid-run xRenderer translator KINDS (cinatra#151 Stage 5).
@@ -188,7 +192,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     // paths, retries), downstream A2UI consumers MUST dedupe by surfaceId — see
     // the idempotency contract in translateSetupGroupToA2UiMessages docstring.
     // The adapter itself does not dedupe: fire-and-forget is intentional.
-    const surfaceId = `${this.runId}${HITL_SURFACE_PREFIX}${reviewTaskId}`;
+    const surfaceId = a2uiGateSurfaceId(this.runId, reviewTaskId);
 
     // cinatra#5666: a step that declares a choice gets the choice surface over
     // the rows carried with the choice, published in order. For a declaration

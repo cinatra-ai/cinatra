@@ -6,7 +6,7 @@
 
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -99,17 +99,89 @@ describe("the choice surface in its states, drawn from the translator's own outp
     expect(screen.queryAllByRole("checkbox").length + screen.queryAllByRole("radio").length + screen.queryAllByRole("button").length).toBe(0);
   });
 
+  // red-first-expect: Unable to find an accessible element with the role "alert"
   it("failed read with a retry: the error text and a retry button that reports an empty context", async () => {
     const { onAction } = await draw(framesOf({ ...base, read: "failed" }));
-    expect(screen.getByText("The zorbels could not be read.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "Again" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Again" }));
     expect(onAction).toHaveBeenCalledWith({ name: "evt-retry", context: {} });
   });
 
-  it("failed read without a retry: the error text and no button", async () => {
+  it("failed read without a retry: the error text in an alert and only a disabled Continue", async () => {
     await draw(framesOf({ ...base, retryAction: undefined, read: "failed" }));
-    expect(screen.getByText("The zorbels could not be read.")).toBeTruthy();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    const buttons = screen.getAllByRole("button") as HTMLButtonElement[];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Continue"]);
+    expect(buttons[0]!.disabled).toBe(true);
+  });
+});
+
+describe("the list step's drawing (artifact review spec, section I: run-list-step-multi-pick, run-list-step-error)", () => {
+  const WAITING_SEVERAL = "Awaiting your picks";
+  const WAITING_ONE = "Awaiting your pick";
+  const classesOf = (el: Element | null) => (el?.getAttribute("class") ?? "").split(/\s+/);
+
+  it("the question is bold 14px in the sans face, with the waiting pill beside it, in every reading", async () => {
+    const readings: [string, ChoiceGateInput, string][] = [
+      ["several, rows", base, WAITING_SEVERAL],
+      ["one, rows", { ...base, selection: "one", minSelected: 1 }, WAITING_ONE],
+      ["several, empty", { ...base, rows: [] }, WAITING_SEVERAL],
+      ["one, empty", { ...base, rows: [], selection: "one", minSelected: 1 }, WAITING_ONE],
+      ["several, failed read", { ...base, read: "failed" }, WAITING_SEVERAL],
+      ["one, failed read", { ...base, read: "failed", selection: "one", minSelected: 1 }, WAITING_ONE],
+    ];
+    for (const [name, input, pill] of readings) {
+      const { container } = await draw(framesOf(input));
+      const row = container.querySelector("[data-a2ui-question-row]");
+      expect(row, name).not.toBeNull();
+      const question = within(row as HTMLElement).getByText("Pick the zorbels?");
+      expect(classesOf(question), name).toEqual(expect.arrayContaining(["font-sans", "text-sm", "font-bold"]));
+      expect(within(row as HTMLElement).getByText(pill).getAttribute("data-status"), name).toBe("hold");
+      expect(row?.textContent, name).toBe(`Pick the zorbels?${pill}`);
+      cleanup();
+    }
+  });
+
+  it("each row's detail line is the mono 10px fact line, muted", async () => {
+    await draw(framesOf(base));
+    expect(classesOf(screen.getByText("Plinth note"))).toEqual(
+      expect.arrayContaining(["font-mono", "text-fact-line", "text-muted-foreground"]),
+    );
+  });
+
+  it("the Continue carries the arrow icon, held or not; Try again carries none", async () => {
+    await draw(framesOf(base));
+    const held = screen.getByRole("button", { name: "Go on" }) as HTMLButtonElement;
+    expect(held.disabled).toBe(true);
+    expect(held.querySelector("svg")).not.toBeNull();
+    cleanup();
+    await draw(framesOf({ ...base, read: "failed" }));
+    expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).querySelector("svg")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Again" }).querySelector("svg")).toBeNull();
+  });
+
+  it("a surface that is no choice surface takes none of it: no pill, no arrow, its text as it was", async () => {
+    const create = translateChoiceGateToA2Ui(base)[0]!;
+    const frame = (kind: string, body: Record<string, unknown>) => ({ kind, surfaceId: SURFACE, message: { version: create.version, [kind]: { surfaceId: SURFACE, ...body } } });
+    const frames = [
+      readA2UiFrame(create, RUN),
+      frame("updateComponents", {
+        components: [
+          { id: "root", component: "Column", children: ["title", "go"] },
+          { id: "title", component: "Text", text: "Heading", variant: "h2" },
+          { id: "go", component: "Button", child: "go-label", action: { event: { name: "evt-go", context: {} } } },
+          { id: "go-label", component: "Text", text: "Go" },
+        ],
+      }),
+      frame("updateDataModel", { path: "/", value: {} }),
+    ];
+    const { container } = await draw(frames);
+    expect(container.querySelector("[data-a2ui-question-row]")).toBeNull();
+    expect(screen.queryByText(WAITING_ONE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Go" }).querySelector("svg")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "Heading" })).toBeTruthy();
   });
 });
 
