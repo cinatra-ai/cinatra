@@ -778,7 +778,7 @@ export function assertRunStepToolAllowed(input: {
 /** Trusted loader selection BEFORE dispatch. Credentials never leave the configured origin. */
 export async function selectWayflowRunStepToolPolicy(input: {
   agentUrl: string; contextId: string;
-}, fetchImpl: typeof fetch = fetch): Promise<RunStepToolPolicy & { readonly mountedSource?: string }> {
+}, fetchImpl: typeof fetch = fetch): Promise<RunStepToolPolicy & { readonly mountedSource?: string; readonly mountedManifest?: string }> {
   const base = process.env.WAYFLOW_BASE_URL;
   const bridgeToken = process.env.CINATRA_BRIDGE_TOKEN;
   if (!base || !bridgeToken) throw new RunStepToolPolicyRefusal("step_tool_loader_unavailable");
@@ -818,9 +818,17 @@ export async function selectWayflowRunStepToolPolicy(input: {
       (mountedSource !== undefined && (!text(mountedSource) || sha256(mountedSource) !== b.sourceSha256))) {
     throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
   }
+  // cinatra#5630: the package manifest the loader mounted beside that file. It goes with the mounted source only, and
+  // the dispatch reads from it only the `produces` its compile checks the source's artifact bindings against.
+  const mountedManifest = b.mountedManifest;
+  if (mountedManifest !== undefined && (!text(mountedManifest) || !text(mountedSource))) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
+  }
   const policy = createRunStepToolPolicy({ contextId: input.contextId, rawSource: b.declarationSource,
     selectedRawSourceSha256: b.sourceSha256, selectedExecutedSourceSha256: b.executedSourceSha256 });
-  return text(mountedSource) ? Object.freeze({ ...policy, mountedSource }) : policy;
+  return text(mountedSource)
+    ? Object.freeze({ ...policy, mountedSource, ...(text(mountedManifest) ? { mountedManifest } : {}) })
+    : policy;
 }
 
 /** The loader's answer holds the agent's graph up to three times (its composed document, the bound source and, when the
@@ -875,8 +883,10 @@ export function withRunActionPolicyTransaction<T>(input: {
 export const RUN_PAUSE_STEPS_KEY = "pauseSteps";
 export type RunPauseSteps = { approvalPolicy: unknown };
 /** cinatra#5629: whether the mounted source binds an end output to an artifact, from the same compile as the steps and
- *  stored beside them. The run-completion materializer reads it for a run that pins no package version. */
-export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean };
+ *  stored beside them. The run-completion materializer reads it for a run that pins no package version.
+ *  cinatra#5630: `artifactBindings` is that compile's full declaration (serialized as the install writes it), present
+ *  when the loader sent the manifest mounted with the source; the same materializer resolves the run's outputs by it. */
+export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean; artifactBindings?: string };
 /** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
  *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
  *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
@@ -910,9 +920,11 @@ export async function bindRunStepToolPolicy(input: {
       throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
     }
     const presence = input.pauseSteps?.hasArtifactBindings;
+    const declaration = input.pauseSteps?.artifactBindings;
     const pauseSteps = input.pauseSteps === undefined ? undefined
       : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
-        ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}) };
+        ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}),
+        ...(typeof declaration === "string" && declaration.length > 0 ? { artifactBindings: declaration } : {}) };
     // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.
     await tx.insert(agentRunOutwardActionPolicies).values({ runId: input.runId, orgId: input.orgId,
       executionAttemptId: input.executionAttemptId,
