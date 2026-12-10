@@ -90,19 +90,24 @@ export {
   type ArtifactMaterializeForm,
 } from "./artifact-materialize-list-form";
 
-import { LIST_BIND_TOOL, readListBindInput } from "./list-bind-grammar";
+import { LIST_BIND_TOOL, LIST_SAVE_TOOL, readListBindInput, readListSaveInput } from "./list-bind-grammar";
 
-// The list_bind step's grammar (cinatra#5278) reaches the host through this
-// module's own entry, so the host dispatch reads the same function the
-// collector below calls.
+// The grammars of the list_bind and list_save steps (cinatra#5278) reach the
+// host through this module's own entry, so the host dispatch reads the same
+// functions the collectors below call.
 export {
   isListBindFieldName,
   LIST_BIND_MAX_ENTRIES,
   LIST_BIND_TOOL,
+  LIST_SAVE_TOOL,
   readListBindInput,
+  readListSaveInput,
   type ListBindInputReading,
   type ListBindReference,
   type ListBindSpec,
+  type ListSaveConstant,
+  type ListSaveInputReading,
+  type ListSaveSpec,
 } from "./list-bind-grammar";
 
 /**
@@ -1176,6 +1181,24 @@ export function collectArtifactMaterializeNodesFromOasDocument(
  * materialize collector, which reads every passthrough node.
  */
 export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
+}
+
+/**
+ * Validate every `list_save` passthrough ApiNode of an OAS document
+ * (cinatra#5278, step three), exactly as `collectListBindNodesFromOasDocument`
+ * validates the binding step: by `readListSaveInput`, the grammar the host's
+ * dispatch reads.
+ */
+export function collectListSaveNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, LIST_SAVE_TOOL, readListSaveInput);
+}
+
+function collectListStepErrors(
+  doc: Record<string, unknown>,
+  tool: string,
+  read: (input: unknown) => { ok: true } | { ok: false; errors: Array<{ field: string; message: string }> },
+): { errors: string[] } {
   const errors: string[] = [];
   walkPassthroughApiNodes(doc, (node, refKey, path) => {
     const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
@@ -1187,8 +1210,8 @@ export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>
         return;
       }
     }
-    if (!isPlainObject(data) || data.tool !== LIST_BIND_TOOL) return;
-    const reading = readListBindInput(data.input);
+    if (!isPlainObject(data) || data.tool !== tool) return;
+    const reading = read(data.input);
     if (reading.ok) return;
     for (const e of reading.errors) {
       errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);

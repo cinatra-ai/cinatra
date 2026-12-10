@@ -190,3 +190,71 @@ export function bindListByKey(
   }
   return { ok: true, members: bound };
 }
+
+// ---------------------------------------------------------------------------
+// ONE RECORD PER ENTRY OF A LIST (cinatra#5278, step three): the pure mapping
+// behind the passthrough tool `list_save`, run on the whole list before the
+// first save.
+//
+//   1. The value is a list of 1 to `maxEntries` entries, each an object.
+//   2. Each entry holds every mapped entry field as its own (a value of any
+//      type, null included); a missing one is refused, never left out.
+//   3. The record holds the mapped fields under their object field names and
+//      the constants, and nothing else of the entry.
+//   4. `requireNonBlank` fields are checked on the record.
+//
+// A refusal names the 0-based item and the field, and no record list is
+// answered. The options come from the flow step; this function knows no field.
+// ---------------------------------------------------------------------------
+
+export type FlowListSaveOptions = {
+  /** `[entryField, objectField]` pairs. */
+  fields: ReadonlyArray<readonly [string, string]>;
+  /** `[objectField, value]` pairs, written as they are into every record. */
+  constants: ReadonlyArray<readonly [string, unknown]>;
+  requireNonBlank?: readonly string[];
+  maxEntries: number;
+};
+
+export type FlowListSaveRefusalCode =
+  | "not_a_list"
+  | "no_entries"
+  | "too_many_entries"
+  | "entry_not_an_object"
+  | "mapped_field_missing"
+  | "required_field_blank";
+
+export type FlowListSaveResult =
+  | { ok: true; records: Array<Record<string, unknown>> }
+  | { ok: false; code: FlowListSaveRefusalCode; reason: string };
+
+/** Map every entry of `list` to the record its save writes. Pure: reads only its arguments, writes nothing. */
+export function mapListForSave(list: unknown, options: FlowListSaveOptions): FlowListSaveResult {
+  const no = (code: FlowListSaveRefusalCode, reason: string): FlowListSaveResult => ({ ok: false, code, reason });
+  if (!Array.isArray(list)) return no("not_a_list", "the list is not a list");
+  if (list.length === 0) return no("no_entries", `the list holds no entries; this step saves 1 to ${options.maxEntries}`);
+  if (list.length > options.maxEntries) {
+    return no("too_many_entries", `the list has ${list.length} entries; this step saves at most ${options.maxEntries}`);
+  }
+  const records: Array<Record<string, unknown>> = [];
+  for (const [index, entry] of list.entries()) {
+    if (!isPlainObject(entry)) return no("entry_not_an_object", `item ${index} is not an object`);
+    // Built as entries, so an object field of any name stays a plain own field.
+    const record = new Map<string, unknown>();
+    for (const [entryField, objectField] of options.fields) {
+      const value = own(entry, entryField);
+      if (value === undefined) {
+        return no("mapped_field_missing", `item ${index} has no field "${entryField}"`);
+      }
+      record.set(objectField, value);
+    }
+    for (const [objectField, value] of options.constants) record.set(objectField, value);
+    for (const field of options.requireNonBlank ?? []) {
+      if (isBlank(record.get(field))) {
+        return no("required_field_blank", `item ${index} has a blank field "${field}"`);
+      }
+    }
+    records.push(Object.fromEntries(record));
+  }
+  return { ok: true, records };
+}
