@@ -257,6 +257,17 @@ const decision = (over: Row = {}): Row => ({ id: "decision-1", orgId: "org-1", r
   expiresAt: new Date("2026-11-25T09:00:00Z"), ...over });
 const consumptions = () => h.tables.get(artifactReviewActionConsumptions) ?? [];
 
+// cinatra#5649: the run's own reviews, as the boot-bound gate seam answers them. The run of these cases has a review of
+// its own that a person approved, so they read as before: items approved in an earlier run never count for such a run
+// (consumption-items-approved-earlier-5649.test.ts covers a run with none).
+beforeEach(() => {
+  (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
+    listReviews: async () => [{ id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0,
+      fingerprint: "f".repeat(64), resolvedBy: "user-reviewer" }],
+    hasPendingProducedReview: async () => false,
+  };
+});
+
 beforeEach(() => {
   h.calls = []; h.fail = null; h.barrier = null; h.decisionWhere = []; h.decisionOrder = [];
   h.lockRuns = false; h.runLock = { exclusive: false, shared: 0, waiting: [] }; h.commits = [];

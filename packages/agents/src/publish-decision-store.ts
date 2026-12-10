@@ -823,7 +823,9 @@ export type PublishRowNotShownReason =
   | "revisions_not_made_by_run";
 
 export type PublishRowItemsShown =
-  | { shown: true; targets: ArtifactReviewTarget[] }
+  /** `from` (cinatra#5649): present only when the run did not make every item of the row and the caller's `elsewhere`
+   *  reading admitted every one of them; absent when the run made them all. */
+  | { shown: true; targets: ArtifactReviewTarget[]; from?: "earlier-reviews" }
   | { shown: false; reason: PublishRowNotShownReason };
 
 /** The data an items answer reads: the run, its decision and the rows the card declares for the decision's node. */
@@ -832,6 +834,13 @@ export type PublishRowItemsInput = {
   decision: { orgId: string | null; surfacedValues: Record<string, unknown> };
   declared: readonly PublishRowDeclaration[];
   executor?: RevisionReader;
+  /**
+   * cinatra#5649: the items of the card a run with no review of its own may show although it did not make them
+   * (declared-review-pause.ts cardItemsAdmittedByEarlierReviews, read afresh by the caller at its own point), or
+   * null for none. Asked only when the run did not make every item of the row; the row is shown then only when every
+   * one of its targets is in the answer, artifact and revision alike. Absent: no item the run did not make is shown.
+   */
+  elsewhere?: () => Promise<readonly ArtifactReviewTarget[] | null>;
 };
 
 /**
@@ -842,7 +851,7 @@ export type PublishRowItemsInput = {
  * that fails is not shown.
  */
 export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
-  const { run, decision, declared, input, executor } = args;
+  const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
   const surfaced = decision.surfacedValues;
@@ -850,7 +859,21 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
   const targets = normalizeReviewTargets(surfaced[input]);
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
-  return made === true ? { shown: true, targets: targets.targets } : { shown: false, reason: "revisions_not_made_by_run" };
+  if (made === true) return { shown: true, targets: targets.targets };
+  // cinatra#5649: items the run did not make, only when the caller's reading admits every one of them, exactly.
+  if (elsewhere) {
+    let admitted: readonly ArtifactReviewTarget[] | null;
+    try {
+      admitted = await elsewhere();
+    } catch {
+      admitted = null;
+    }
+    if (Array.isArray(admitted) && targets.targets.every((t) => admitted.some((a) =>
+      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) {
+      return { shown: true, targets: targets.targets, from: "earlier-reviews" };
+    }
+  }
+  return { shown: false, reason: "revisions_not_made_by_run" };
 }
 
 /**
