@@ -55,6 +55,7 @@ import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
   collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -1326,6 +1327,10 @@ export type CompiledAgentOasStep = {
   // runtime signed as that node's own). Absent leaves the gate byte-identical.
   choice?: CompiledChoiceDeclaration;
   choiceGateNode?: string;
+  // cinatra#5291: ONLY on a root InputMessageNode gate whose node id no other
+  // pause can be signed with; a pause signed with this node is placed on this
+  // step (placePauseByNode). Absent: the pause is placed by position.
+  pauseNode?: string;
 };
 
 export type CompiledAgentOas = {
@@ -2184,9 +2189,11 @@ export async function compileOasAgentJson(opts: {
   // carries the gate's id under an `id` or `$component_ref` key is refused too
   // (the author renames the gate). Any other choice is a compile error.
   const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  const gateText = readChoiceGateText(parsed);
+  const rootPositionRefs = readRootPositionRefs(parsed);
   {
-    const text = readChoiceGateText(parsed);
-    const rootRefs = text.gates.length > 0 ? readRootPositionRefs(parsed) : [];
+    const text = gateText;
+    const rootRefs = rootPositionRefs;
     for (const gateNode of text.gates) {
       const gateId = gateNode["id"];
       const where = (code: string) =>
@@ -2227,6 +2234,21 @@ export async function compileOasAgentJson(opts: {
       choiceByNode.set(key, { choice: read.value, gateNode: gateId });
     }
   }
+  // cinatra#5291: the node a root gate's pause is signed with (the runtime signs
+  // the id of the step that paused). Stamped as `pauseNode` only under the
+  // choice rule above: the gate is listed in the root flow's own nodes by its
+  // own id, that id is the value of one "id" key in the whole document, and no
+  // "$component_ref" names it outside the root flow's nodes and edges. Then no
+  // other pause can be signed with that node. Any other gate has no stamp, and
+  // the host places its pause by position, as before.
+  const rootGatePauseNode = (id: string): string | undefined => {
+    if (!arrayNodeIds.includes(id) || !hasOwn(localRefs, id)) return undefined;
+    const gateId = (localRefs[id] as { id?: unknown } | null)?.id;
+    if (typeof gateId !== "string" || gateId === "" || gateId !== id) return undefined;
+    if (gateText.ids.get(gateId) !== 1) return undefined;
+    if (gateText.refs.get(gateId) !== rootPositionRefs.filter((r) => r === gateId).length) return undefined;
+    return gateId;
+  };
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -2288,6 +2310,7 @@ export async function compileOasAgentJson(opts: {
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
       const choice = choiceByNode.get(id);
+      const pauseNode = rootGatePauseNode(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2303,6 +2326,7 @@ export async function compileOasAgentJson(opts: {
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
         ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
+        ...(pauseNode ? { pauseNode } : {}),
       };
     }
 
@@ -2970,6 +2994,18 @@ export async function compileOasAgentJson(opts: {
       return {
         ok: false,
         error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
       };
     }
   }

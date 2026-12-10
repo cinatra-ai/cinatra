@@ -11,7 +11,7 @@ import {
   createWayflowFetch,
   resolveWayflowUrl,
 } from "../wayflow-url";
-import { preflightWayflowAgent } from "../wayflow-preflight";
+import { agentRuntimeNotLoaded, preflightWayflowAgent } from "../wayflow-preflight";
 import {
   createAgentVersion,
   readAgentVersionsByTemplate,
@@ -93,7 +93,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // surface). Used by agent_run to tag the new agent_runs row's projectId
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -108,6 +108,8 @@ import type { OasCinatraLlm } from "../llm-provider-policy";
 // agent_creation_review primitive (replaces the
 // @cinatra/agent-creation-finalizer Flow).
 import { handleAgentCreationReview, REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
+import { declaredNewAgentReviewers } from "../agent-roles";
+import { reviewerLaneSource } from "../review-merge";
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
@@ -3395,15 +3397,8 @@ async function handleAgentBuilderGitValidate(
 // - Gate is idempotent: byte-identical inputs produce byte-identical
 //   blockers across re-runs (runDeterministicReview is pure).
 //
-// Helper agents (the resolver) are identified by these packageNames. The slug ->
-// scoped-name mapping mirrors the extensions/cinatra-ai/ directory layout — each
-// helper agent is published under @cinatra-ai/<slug>.
-const ADVISORY_HELPER_SLUGS = [
-  "agent-planner",
-  "agent-security-reviewer",
-  "agent-code-reviewer",
-] as const;
-type AdvisoryHelperSlug = (typeof ADVISORY_HELPER_SLUGS)[number];
+// The helper agents are the agents that declare `cinatra.newAgentReview`
+// (cinatra#5378), read through `declaredNewAgentReviewers()`.
 
 async function handleAgentSourceReview(
   request: PrimitiveRequest<{
@@ -3581,15 +3576,12 @@ async function handleAgentSourceReview(
     };
   }
 
-  // Advisory mode: build helper list. Always include security-reviewer +
-  // code-reviewer; include planner iff OAS is non-trivial.
-  const helpersToDispatch: AdvisoryHelperSlug[] = [
-    "agent-security-reviewer",
-    "agent-code-reviewer",
-  ];
-  if (!isTrivialOas(parsedOas)) {
-    helpersToDispatch.push("agent-planner");
-  }
+  // Advisory mode: build helper list. Every declared reviewer, except one that
+  // declares `skipOneStepFlow` when the OAS is trivial.
+  const oneStepFlow = isTrivialOas(parsedOas);
+  const helpersToDispatch = declaredNewAgentReviewers()
+    .filter((r) => !(r.skipOneStepFlow && oneStepFlow))
+    .map((r) => reviewerLaneSource(r.lane));
 
   // ─────────────────────────────────────────────────────────────────────
   //
@@ -3625,7 +3617,7 @@ async function handleAgentSourceReview(
       code: "advisory_dispatch_deferred",
       severity: "suggestion",
       message: `Advisory helper "${slug}" was eligible for dispatch but is deferred in v1 (synchronous helper execution wiring is out of scope for ; agent_run queues via BullMQ and cannot return findings inline). Deterministic lint findings above are authoritative for blocker decisions.`,
-      source: slug as ReviewFinding["source"],
+      source: slug,
     }),
 );
 
@@ -4493,6 +4485,35 @@ async function handleAgentBuilderGitPublish(
       }
     }
 
+    // cinatra#5586 — read the runtime's report for THIS agent with the reading
+    // the Upload Extension road uses (`agentRuntimeNotLoaded`). An agent the
+    // runtime could not mount is reported as a warning with the runtime's
+    // reason; the publish stays durable. A read that throws is a warning too,
+    // never a failed publish.
+    const runtimeWarnings: string[] = [];
+    if (wayflowReload) {
+      let notLoaded: { reason: string; warning: string } | null;
+      try {
+        notLoaded = await agentRuntimeNotLoaded(wayflowReload, result.packageName);
+      } catch (readErr) {
+        // The detail goes to the server log only.
+        const message = readErr instanceof Error ? readErr.message : String(readErr);
+        notLoaded = {
+          reason: `the runtime's report could not be read: ${message}`,
+          warning:
+            "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+        };
+      }
+      if (notLoaded) {
+        console.warn(
+          "[agent_source_publish] %s is published, but the flow runtime has not loaded it: %s",
+          result.packageName,
+          notLoaded.reason,
+        );
+        runtimeWarnings.push(notLoaded.warning);
+      }
+    }
+
     return {
       packageSlug,
       packageName: result.packageName,
@@ -4510,6 +4531,7 @@ async function handleAgentBuilderGitPublish(
               wayflowReload: { ok: false, reason: wayflowReload.reason, detail: wayflowReload.detail },
             }
         : {}),
+      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Publish failed.";

@@ -278,6 +278,51 @@ describe("cinatra#5102: core's tables name no connector's tool", () => {
   });
 });
 
+describe("cinatra#5102: the WordPress connector's site tools take their steps from its registration", () => {
+  // The two labels the pinned WordPress connector declares on its read proxy
+  // and its list tool (its own test pins the same two strings). The stamp names
+  // a made-up package: core's tests name no pinned pack.
+  const DECLARED = {
+    wordpress_site_tool_call: "WordPress action performed",
+    wordpress_site_tools_list: "WordPress tools loaded",
+  } as const;
+
+  it("shows each declared label for a completed call of the tool", async () => {
+    const plan = await import("@cinatra-ai/mcp-server/capability-plan");
+    const stamp = plan.primitiveProvenanceStamp({
+      ownerPackage: "@example-org/site-connector",
+      resolvedVersion: "1.0.0",
+    });
+    turn.registrations = Object.entries(DECLARED).map(([name, label]) => ({
+      name,
+      config: { title: name, ...stamp, chatStep: { label } },
+    }));
+    turn.calls = Object.keys(DECLARED).map((name) => ({ name, result: "{}" }));
+
+    const { labels } = await runTurn();
+
+    for (const [name, label] of Object.entries(DECLARED)) {
+      expect(plannedFor(name).declaredChatStep, name).toEqual({ label, hidden: null });
+      expect(labels.get(name), name).toBe(label);
+    }
+  });
+
+  it("draws no label from core's tables for a call of either tool without a declaration", async () => {
+    turn.registrations = Object.keys(DECLARED).map((name) => ({
+      name,
+      config: { title: name },
+    }));
+    turn.calls = Object.keys(DECLARED).map((name) => ({ name, result: "{}" }));
+
+    const { labels } = await runTurn();
+
+    for (const [name, label] of Object.entries(DECLARED)) {
+      expect(plannedFor(name).declaredChatStep, name).toBeNull();
+      expect(labels.get(name), name).not.toBe(label);
+    }
+  });
+});
+
 describe("cinatra#5102: a completed call of a name no table knows", () => {
   it("gets core's default step, not a label drawn for a connector's tool", async () => {
     // Neither name is in core's label table, and neither registration declares

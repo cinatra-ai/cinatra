@@ -551,7 +551,7 @@ import {
   buildA2UiMidRunTranslatorResolver,
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   readStoredKeyList,
@@ -2674,15 +2674,39 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
-    // cinatra#5666 — the choice the step this pause resolved to declares, if
-    // any; none for a context ask or a pause that resolved to no step.
-    // A verified node picks the step by its gate, whatever the position read.
     const signedPauseNode = verifyGateNodeClaim({
       key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
       contextId: task.contextId ?? run.a2aContextId,
       taskId: task.id,
       claim: gateNodeClaim,
     });
+    // cinatra#5291: a step stamped with the node that paused is this pause's
+    // step, whatever its position (a branch may have skipped an earlier gate).
+    // A pause or a snapshot without a stamp keeps the position's pick.
+    if (pauseStep.kind === "positional" && !gateAsksForContext) {
+      const placed = placePauseByNode({
+        steps: pauseTemplate?.approvalPolicy?.steps,
+        verifiedNode: signedPauseNode,
+        positionalStepNumber: wayflowStepNumber,
+      });
+      if (placed.kind === "matched") {
+        const s = placed.step as { xRenderer?: unknown; stepNumber?: unknown; schema?: Record<string, unknown>; inputMessageSchema?: Record<string, unknown>; artifactReviewTargetsInput?: unknown; surfaceGateInputKeys?: unknown };
+        wayflowXRenderer = typeof s.xRenderer === "string" ? s.xRenderer : SCHEMA_FIELD_FALLBACK_RENDERER_ID;
+        wayflowStepNumber = typeof s.stepNumber === "number" ? s.stepNumber : null;
+        wayflowSchema = s.schema ?? s.inputMessageSchema ?? null;
+        wayflowArtifactReviewTargetsInput = typeof s.artifactReviewTargetsInput === "string" ? s.artifactReviewTargetsInput : null;
+        wayflowSurfaceGateInputKeys = readStoredKeyList(s.surfaceGateInputKeys);
+      } else if (placed.kind === "unplaced") {
+        wayflowXRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
+        wayflowStepNumber = null;
+        wayflowSchema = null;
+        wayflowArtifactReviewTargetsInput = null;
+        wayflowSurfaceGateInputKeys = templateGateKeys;
+      }
+    }
+    // cinatra#5666 — the choice the step this pause resolved to declares, if
+    // any; none for a context ask or a pause that resolved to no step.
+    // A verified node picks the step by its gate, whatever the position read.
     const pauseChoice = readPausedStepChoice(
       pauseTemplate?.approvalPolicy?.steps,
       signedPauseNode !== null ? { node: signedPauseNode } : { stepNumber: wayflowStepNumber },

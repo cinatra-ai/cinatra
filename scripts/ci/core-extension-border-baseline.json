@@ -40,7 +40,9 @@
     "pack-slug-in-core-manifest-json",
     "pack-slug-in-core-yaml",
     "pack-slug-in-core-build-text",
-    "vendor-short-name-decision-in-core-screen"
+    "vendor-short-name-decision-in-core-screen",
+    "vendor-short-name-decision-in-core-code",
+    "vendor-short-name-lookup-in-core"
   ],
   "entries": [
     {
@@ -879,11 +881,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/agents/src/agent-creation-review.ts::code-reviewer, planner, security-reviewer (object keys)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/build-agent-template-seed.ts::anthropic, gemini, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1126,16 +1123,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/index.ts::code-reviewer, planner, security-reviewer (array literal)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/ports.ts::code-reviewer, planner, security-reviewer (union type)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -4435,6 +4422,81 @@
     {
       "rule": "vendor-short-name-decision-in-core",
       "key": "src/lib/setup-readiness-saga.ts::anthropic vs provider (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic vs providerRaw (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/agents/src/preflight-agent-creation.ts::openai vs providerRaw (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/llm/src/errors.ts::anthropic vs readStringField(err,\"provider\") (comparison)",
+      "reason": "Core recognizes one provider's skill-delivery errors by its short name. cinatra#5117 moves that skill sync into its connector and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/metric-cost-api/src/event-subscriber.ts::apollo vs event.source (comparison)",
+      "reason": "Core prices the usage events of one connector by its short name. cinatra#5066 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 4)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 5)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 6)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs stored (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs stored (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
