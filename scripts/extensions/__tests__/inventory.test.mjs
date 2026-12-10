@@ -5,6 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildInventory,
+  loadConnectorCatalog,
+  oasConnectorCandidates,
   deriveFacadePrimitiveOverrides,
   scanHostImportsInText,
   scanCrossExtImportsInText,
@@ -639,5 +641,34 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
       email_send: "@cinatra-ai/aaa-connector",
     });
     rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+describe("oasConnectorCandidates — candidates are ordered by their package id", () => {
+  // red-first-pin: on main this throws "TypeError: Cannot read properties of undefined (reading 'localeCompare')", because the catalog read `d.packageName` and connector descriptors carry only `packageId`
+  it("returns a prefix-matched and an override-matched candidate in package-id order, without throwing", async () => {
+    const catalog = await loadConnectorCatalog();
+    const prefixed = catalog.prefixToPackage[0];
+    const tmp = mkdtempSync(join(tmpdir(), "inv-oas-cand-"));
+    try {
+      mkdirSync(join(tmp, "cinatra"), { recursive: true });
+      writeFileSync(
+        join(tmp, "cinatra", "oas.json"),
+        JSON.stringify({ a: "zz_override_probe", b: `${prefixed.prefix}probe` }),
+      );
+      const withOverride = {
+        ...catalog,
+        primitiveOverrides: { zz_override_probe: "@aaa-scope/override-connector" },
+      };
+      const out = oasConnectorCandidates(tmp, withOverride);
+      // every prefix entry names its connector by the descriptor's package id
+      for (const p of catalog.prefixToPackage) expect(typeof p.packageName).toBe("string");
+      expect(out.map((c) => c.packageName)).toEqual(
+        [prefixed.packageName, "@aaa-scope/override-connector"].sort((a, b) => a.localeCompare(b)),
+      );
+      expect(out.find((c) => c.packageName === prefixed.packageName).tokens).toEqual([`${prefixed.prefix}probe`]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

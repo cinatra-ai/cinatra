@@ -83,14 +83,16 @@ export function stripComments(text) {
 // ---------------------------------------------------------------------------
 // 1. Connector tool-prefix catalog (agent -> connector inference source)
 // ---------------------------------------------------------------------------
-async function loadConnectorCatalog() {
+export async function loadConnectorCatalog() {
   const descMod = await import(
     join(REPO_ROOT, "packages/connectors-catalog/src/descriptors.mjs")
   );
   const prefixToPackage = [];
   for (const d of descMod.CONNECTOR_DESCRIPTORS ?? []) {
     for (const prefix of d.mcpPrimitivePrefixes ?? []) {
-      if (prefix) prefixToPackage.push({ prefix, packageName: d.packageName });
+      // A connector descriptor carries `packageId` (never `packageName`); the
+      // entry's `packageName` is the extension's npm name, i.e. that id.
+      if (prefix) prefixToPackage.push({ prefix, packageName: d.packageId });
     }
   }
   // longest prefix first so `google_calendar_` wins over a hypothetical `google_`
@@ -443,7 +445,7 @@ function oasChildAgentRefs(extDir, selfName) {
   return [...refs].sort();
 }
 
-function oasConnectorCandidates(extDir, catalog) {
+export function oasConnectorCandidates(extDir, catalog) {
   // Agent→connector edges are NOT statically declared in the agentspec OAS:
   // an agent invokes a connector capability via a runtime HTTP ApiNode, and the
   // only on-disk trace is a free-text token (e.g. `email_send` appears as a
