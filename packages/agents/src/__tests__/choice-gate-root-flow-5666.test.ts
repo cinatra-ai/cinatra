@@ -291,10 +291,10 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
   it("the host shows the empty text for a null rows value (the render of every falsy value) and the error text for a value that is no list of rows", async () => {
     const policy = await compiledPolicy();
     const empty = await publishedSurface(policy, gateMessage(null));
-    expect(empty.data).toEqual({ read: "ok", rows: [] });
+    expect(empty.data).toEqual({ selection: "one", read: "ok", rows: [] });
     expect(empty.text("empty")).toBe(declaration.emptyText);
     const failed = await publishedSurface(policy, gateMessage("not rows"));
-    expect(failed.data).toEqual({ read: "failed", rows: [] });
+    expect(failed.data).toEqual({ selection: "one", read: "failed", rows: [] });
     expect(failed.text("error")).toBe(declaration.errorText);
   });
 });
