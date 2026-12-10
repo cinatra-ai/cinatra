@@ -55,6 +55,7 @@ import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
   collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -2970,6 +2971,18 @@ export async function compileOasAgentJson(opts: {
       return {
         ok: false,
         error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
       };
     }
   }

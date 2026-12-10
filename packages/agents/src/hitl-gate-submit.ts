@@ -18,6 +18,7 @@
 
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
+import { hasSetupFormBinding } from "./field-renderer-registry";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
 import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
@@ -62,9 +63,10 @@ export function hitlGateIdentityKey(gate: {
 /**
  * Grouped-setup form classification. Both panels match the base renderer
  * id and its `<id>:` prefixed variants; the orchestrator stepper
- * additionally treats `:setup-form` suffixed renderers as grouped-setup
- * (they own their own submit button) — opt in via
- * `includeSetupFormSuffix`.
+ * additionally treats a renderer whose binding declares the setup form kind
+ * as grouped-setup (it owns its own submit button) — opt in via
+ * `includeSetupFormSuffix` (the name is historical: the declared binding is
+ * read, not the end of the id; cinatra#5445).
  */
 export function isGroupedSetupRenderer(
   xRenderer: string,
@@ -76,7 +78,7 @@ export function isGroupedSetupRenderer(
   ) {
     return true;
   }
-  return opts?.includeSetupFormSuffix === true && xRenderer.endsWith(":setup-form");
+  return opts?.includeSetupFormSuffix === true && hasSetupFormBinding(xRenderer);
 }
 
 /**
@@ -452,7 +454,8 @@ export function liftRendererApprovalNote(
       }),
     };
   }
-  if (xRenderer.endsWith(":setup-form")) {
+  // A step whose binding declares the setup form kind (cinatra#5445).
+  if (hasSetupFormBinding(xRenderer)) {
     const { offeringCompanyWebsite, callToAction, senderName } = buffered as {
       offeringCompanyWebsite?: string;
       callToAction?: string;

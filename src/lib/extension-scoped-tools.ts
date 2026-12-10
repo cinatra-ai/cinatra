@@ -40,8 +40,8 @@ import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
 import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
-import { LIST_BIND_MAX_ENTRIES, LIST_BIND_TOOL, readListBindInput, type ListBindReference } from "@cinatra-ai/agents/artifact-binding";
-import { bindListByKey } from "@/lib/flow-list-bind";
+import { isSaveManyListForm, LIST_BIND_MAX_ENTRIES, LIST_BIND_TOOL, readListBindInput, readSaveManyListInput, type ListBindReference } from "@cinatra-ai/agents/artifact-binding";
+import { bindListByKey, mapListForSave } from "@/lib/flow-list-bind";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -697,6 +697,15 @@ async function runObjectsRead(
  * call before anything is written (403, its sentence). A write that fails is
  * answered as the route answers a failed `objects_save` (500, that text), and
  * names the item and how many records before it were written.
+ *
+ * THE LIST FORM (cinatra#5278): an input with any list option is read by
+ * `readSaveManyListInput` instead of carrying `items` (beside `items` it is
+ * refused). Its list is read from one object of the run's lineage through the
+ * objects port's own `read`, exactly as `list_bind` reads one, and the whole
+ * list is mapped by the pure `mapListForSave` (field map, constants and, when
+ * named, the bound-run marker, which the port alone turns into the run the
+ * route bound) before the records take the same checks and writes as
+ * ready-made ones. An input of ready-made records is read as before.
  */
 async function runObjectsSaveMany(
   context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
@@ -706,6 +715,7 @@ async function runObjectsSaveMany(
     throw new ExtensionToolRefusal("objects_save_many: the run carries no actor to save under");
   }
   const raw = isPlainObject(input.input) ? input.input : {};
+  const records = isSaveManyListForm(raw) ? await saveManyListRecords(context, input, raw) : null;
   const saveMany = createExtensionObjectsSaveMany({
     packageName: context.packageName,
     packageVersion: context.packageVersion,
@@ -715,7 +725,7 @@ async function runObjectsSaveMany(
     saveActor: input.saveActor,
   });
   try {
-    return { ok: true, result: await saveMany({ type: raw.type, items: raw.items }) };
+    return { ok: true, result: await saveMany({ type: raw.type, items: records ?? raw.items }) };
   } catch (e) {
     if (!(e instanceof ExtensionObjectsSaveManyWriteFailure)) throw e;
     const where = { ...diagnosticFields({ tool: "objects_save_many", run: input.run }), stage: "tool call" };
@@ -726,6 +736,47 @@ async function runObjectsSaveMany(
       error: `objects_save_many: item ${e.index} was not saved, the ${e.saved.length} before it were: ${text}`,
     };
   }
+}
+
+/** The records of a many-save input in the list form (see `runObjectsSaveMany`); every refusal comes before any write. */
+async function saveManyListRecords(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { run: ExtensionScopedToolRun; actor?: ActorContext },
+  raw: Record<string, unknown>,
+): Promise<Array<Record<string, unknown>>> {
+  const reading = readSaveManyListInput(raw);
+  if (!reading.ok) {
+    throw new ExtensionToolRefusal(
+      `objects_save_many: ${reading.errors.map((e) => `input.${e.field} ${e.message}`).join("; ")}`,
+    );
+  }
+  const { spec } = reading;
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const read = (await port.read({ objectId: spec.list.objectId })) as { objectId: string; data: unknown };
+  let value: unknown = read.data;
+  for (const segment of spec.list.path) {
+    value = isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, segment) ? value[segment] : undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new ExtensionToolRefusal(
+      `objects_save_many: the object ${read.objectId} holds no list at ${spec.list.path.join(".")}`,
+    );
+  }
+  const mapped = mapListForSave(value, {
+    fields: spec.fields,
+    // The run is never taken from the input: the objects port alone replaces this marker with the bound run.
+    constants: spec.runField === null ? spec.constants : [...spec.constants, [spec.runField, { boundRun: true }] as const],
+    requireNonBlank: spec.requireNonBlank,
+    maxEntries: LIST_BIND_MAX_ENTRIES,
+  });
+  if (!mapped.ok) throw new ExtensionToolRefusal(`objects_save_many: ${mapped.reason}`);
+  return mapped.records;
 }
 
 /**
