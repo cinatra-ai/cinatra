@@ -571,6 +571,47 @@ export function readListFieldAnswer(schema: Record<string, unknown>, text: strin
   return { ok: true, value: values };
 }
 
+/**
+ * What a list field's flush hands over (cinatra#5649), the way
+ * `numberFlushValue` does for a number: a good box hands over its value; a
+ * REFUSED box hands over nothing a host could send. On a gate it hands
+ * `undefined`, which also clears a value flushed on an earlier press;
+ * elsewhere it hands over nothing at all.
+ */
+export function listFlushValue(
+  schema: Record<string, unknown>,
+  text: string,
+  onGate: boolean,
+): { emit: false } | { emit: true; value: unknown } {
+  const reading = readListFieldAnswer(schema, text);
+  if (reading.ok) return { emit: true, value: reading.value };
+  if (listFieldLines(text).length === 0) return { emit: true, value: [] };
+  return onGate ? { emit: true, value: undefined } : { emit: false };
+}
+
+/**
+ * What a list reports upward as typed (to a structured parent that holds its
+ * Continue on it). A refused list reports this marker, which no parent can
+ * mistake for a list of values: it is not an array and not blank.
+ */
+export type RefusedListDraft = { refusedList: string };
+
+export function isRefusedListDraft(value: unknown): value is RefusedListDraft {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { refusedList?: unknown }).refusedList === "string"
+  );
+}
+
+export function listDraftValue(schema: Record<string, unknown>, text: string): unknown {
+  const lines = listFieldLines(text);
+  if (lines.length === 0) return lines;
+  const reading = readListFieldAnswer(schema, text);
+  return reading.ok ? lines : ({ refusedList: reading.message } satisfies RefusedListDraft);
+}
+
 export function SchemaFieldRenderer(props: Props) {
   const { fieldName, schema, value, onChange, disabled, required, error: callerError, context, onBusyChange, saveNow, assistResponseKey, mode, registerFlush, hideSubmit, bypassRegistry, onDraftChange } = props;
 
@@ -677,10 +718,10 @@ export function SchemaFieldRenderer(props: Props) {
         if (read.emit) onChangeRef.current(read.value);
       } else if (t === "array") {
         // A list the schema declares as numbers is handed over as numbers; a
-        // box that is not valid hands over the typed lines, so nothing typed is
-        // dropped and the layer that validates the answer refuses it.
-        const reading = readListFieldAnswer(schema, v);
-        onChangeRef.current(reading.ok ? reading.value : listFieldLines(v));
+        // box that is refused hands over nothing a host could send
+        // (`listFlushValue`), so the card's Continue stages nothing for it.
+        const read = listFlushValue(schema, v, onGateRef.current);
+        if (read.emit) onChangeRef.current(read.value);
       } else {
         onChangeRef.current(v);
       }
@@ -704,9 +745,12 @@ export function SchemaFieldRenderer(props: Props) {
   useEffect(() => {
     const report = onDraftChangeRef.current;
     if (!report || draftKind === null) return;
-    if (draftKind === "list") report(localValue.split("\n").map((s) => s.trim()).filter(Boolean));
+    if (draftKind === "list") report(listDraftValue(schema, localValue));
     else if (draftKind === "number") report(localValue === "" ? undefined : localValue);
     else report(localValue);
+    // `schema` is a new object on every render of some hosts: reporting on its
+    // identity would report on every render. The report follows the typed text.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localValue, draftKind]);
 
   const handleSubmit = async (submitValue: unknown) => {
@@ -969,7 +1013,9 @@ export function SchemaFieldRenderer(props: Props) {
     const listReading = readListFieldAnswer(schema, localValue);
     const listError =
       !listReading.ok && listFieldLines(localValue).length > 0 ? listReading.message : null;
-    const displayListError = callerError ?? listError;
+    // The field's own plain message comes first: a schema library's text the
+    // host passes (the grouped form's) never replaces it.
+    const displayListError = listError ?? callerError;
     return (
       <div className="flex flex-col gap-2">
         <Label htmlFor={`field-${fieldName}`} className="text-foreground">{label}{declaredRequired ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}</Label>
@@ -980,7 +1026,7 @@ export function SchemaFieldRenderer(props: Props) {
           disabled={disabled || submitting}
           rows={4}
           className="border-line"
-          aria-invalid={listError ? true : undefined}
+          aria-invalid={displayListError ? true : undefined}
         />
         <p className="text-xs text-muted-foreground">One value per line. {description ?? ""}</p>
         {displayListError ? <p className="text-xs text-destructive">{displayListError}</p> : null}
@@ -1503,9 +1549,16 @@ function StructuredObjectField(props: ObjectFieldProps) {
   // `hideSubmit`) and every other surface keep their label and box.
   const gateForm = holdOn && isInternalPlaceholderFieldName(fieldName);
   const drawsHeading = !gateForm || label !== resolveFieldLabel(fieldName);
+  // cinatra#5649 - a list sub-field whose box is refused (it reports the
+  // refused marker upward) is no answer either: it shows its own plain message,
+  // the Continue is unavailable and nothing is sent, on every host.
+  const listRefused = visible.some((key) => isRefusedListDraft(currentSub(key)));
+  const listRefusedRef = useRef(listRefused);
+  useEffect(() => { listRefusedRef.current = listRefused; }, [listRefused]);
   const held =
     holdOn &&
     (typedNumberInvalid ||
+      listRefused ||
       subRequired.some((key) => {
         const sub = (ownSubValue(properties, key) ?? {}) as Record<string, unknown>;
         const kind = (sub as { type?: unknown }).type;
@@ -1698,6 +1751,8 @@ function StructuredObjectField(props: ObjectFieldProps) {
     if (!registerFlush) return;
     registerFlush(async () => {
       const assembled = await flushRef.current();
+      // A refused list sub-field: the object hands nothing over.
+      if (listRefusedRef.current) return;
       if (omittableEmptyRef.current(assembled)) {
         clearErrorsRef.current();
         onChangeRef.current(undefined);
@@ -1719,7 +1774,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
   const handleContinue = async () => {
     // The held Continue is drawn unavailable; a press that reaches here anyway
     // sends nothing (cinatra#4244, design V.1).
-    if (held) return;
+    if (held || listRefused) return;
     const assembled = await flushRef.current();
     // A declared-optional field left entirely blank submits NOTHING for itself
     // rather than being validated — see `omittableEmpty`.
@@ -1780,7 +1835,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
             mode="edit"
             hideSubmit
             registerFlush={registerSubFlush(key)}
-            onDraftChange={holdOn ? reportTyped(key) : undefined}
+            onDraftChange={reportTyped(key)}
           />
         ))}
       </div>
@@ -1805,7 +1860,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
         <GateControlFloor>
-          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || held} onClick={() => void handleContinue()}>
+          <Button className="gap-1.5" size="sm" disabled={disabled || submitting || held || listRefused} onClick={() => void handleContinue()}>
             {submitting ? "Submitting…" : "Continue"}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>

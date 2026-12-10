@@ -13,6 +13,7 @@
  *   pnpm --filter @cinatra-ai/agents exec vitest run \
  *     src/__tests__/schema-field-renderer-number-list-5649.test.tsx
  */
+// red-first-expect: to not be called at all
 import React from "react";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
@@ -32,7 +33,7 @@ vi.mock("lucide-react", () => ({
     React.createElement("span", { "data-icon": "loader2", className }),
 }));
 
-import { SchemaFieldRenderer } from "../schema-field-renderer";
+import { GateContinueHoldContext, SchemaFieldRenderer } from "../schema-field-renderer";
 
 const BASE_CONTEXT = { connectedApps: [] as string[] };
 
@@ -92,7 +93,7 @@ describe("a list of numbers in the default field (cinatra#5649)", () => {
     expect(onChange).toHaveBeenLastCalledWith([4, 11, 25]);
   });
 
-  it("hands the typed lines from the flush when a line is no number, so nothing typed is dropped", async () => {
+  it("never hands a refused list over from the flush, so a host-owned Continue stages nothing", async () => {
     const flushes: Array<() => Promise<void>> = [];
     const { onChange, type } = drawList(DAY_LIST, {
       hideSubmit: true,
@@ -100,9 +101,44 @@ describe("a list of numbers in the default field (cinatra#5649)", () => {
         flushes.push(fn);
       },
     });
+    type("45");
+    await flushes[flushes.length - 1]!();
     type("4\nx");
     await flushes[flushes.length - 1]!();
-    expect(onChange).toHaveBeenLastCalledWith(["4", "x"]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("hands undefined from the flush on a gate for a refused list, clearing an earlier value", async () => {
+    const flushes: Array<() => Promise<void>> = [];
+    const onChange = vi.fn();
+    render(
+      <GateContinueHoldContext.Provider value={true}>
+        <SchemaFieldRenderer
+          fieldName="reminderDays"
+          schema={DAY_LIST}
+          value={undefined}
+          required={true}
+          onChange={onChange}
+          hideSubmit
+          registerFlush={(fn) => flushes.push(fn)}
+          context={BASE_CONTEXT}
+        />
+      </GateContinueHoldContext.Provider>,
+    );
+    const box = screen.getByLabelText(/Reminder days/i);
+    fireEvent.change(box, { target: { value: "45" } });
+    await flushes[flushes.length - 1]!();
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("shows the field's plain message, not the schema library's text a grouped form passes, and marks the box invalid", () => {
+    const zod = "Invalid input: expected number, received string";
+    const { box, type } = drawList(DAY_LIST, { error: zod, hideSubmit: true });
+    expect(screen.getByText(zod)).not.toBeNull();
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    type("45");
+    expect(screen.getByText("45 is outside the allowed range 1 to 30.")).not.toBeNull();
+    expect(screen.queryByText(zod)).toBeNull();
   });
 
   it("tells a line that is no number under the box and keeps Continue unavailable", () => {
@@ -162,6 +198,63 @@ describe("a list of numbers in the default field (cinatra#5649)", () => {
     const { box } = drawList(DAY_LIST, { value: [4, 11, 25] });
     expect(box.value).toBe("4\n11\n25");
   });
+});
+
+describe("a number list inside a structured object field (cinatra#5649)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const OBJECT = {
+    type: "object",
+    title: "Reminders",
+    properties: { days: DAY_LIST },
+    required: ["days"],
+  };
+
+  function drawObject(onGate: boolean) {
+    const onChange = vi.fn();
+    render(
+      <GateContinueHoldContext.Provider value={onGate}>
+        <SchemaFieldRenderer
+          fieldName="reminders"
+          schema={OBJECT}
+          value={undefined}
+          required={true}
+          onChange={onChange}
+          context={BASE_CONTEXT}
+        />
+      </GateContinueHoldContext.Provider>,
+    );
+    const box = screen.getByLabelText(/Reminder days/i) as HTMLTextAreaElement;
+    const continueButton = () => screen.getByRole("button", { name: /Continue/i }) as HTMLButtonElement;
+    return { onChange, box, continueButton };
+  }
+
+  for (const onGate of [false, true]) {
+    const where = onGate ? "on the run page's gate form" : "on the setup object field";
+
+    it(`holds the Continue and sends nothing while the list is refused, ${where}`, async () => {
+      const { onChange, box, continueButton } = drawObject(onGate);
+      fireEvent.change(box, { target: { value: "45" } });
+      await waitFor(() => expect(continueButton().disabled).toBe(true));
+      expect(screen.getByText("45 is outside the allowed range 1 to 30.")).not.toBeNull();
+      fireEvent.click(continueButton());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it(`sends numbers once the list is good, ${where}`, async () => {
+      const { onChange, box, continueButton } = drawObject(onGate);
+      fireEvent.change(box, { target: { value: "45" } });
+      await waitFor(() => expect(continueButton().disabled).toBe(true));
+      fireEvent.change(box, { target: { value: "4\n11" } });
+      await waitFor(() => expect(continueButton().disabled).toBe(false));
+      fireEvent.click(continueButton());
+      await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+      expect(onChange.mock.calls[0]![0]).toEqual({ days: [4, 11] });
+    });
+  }
 });
 
 describe("what stays as it was (cinatra#5649)", () => {

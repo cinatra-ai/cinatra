@@ -173,3 +173,33 @@ describe("a list of anything else is handed over as typed (cinatra#5649)", () =>
     ).toEqual({ ok: true, value: ["a", "a"] });
   });
 });
+
+describe("what a list hands over and reports when its box is refused (cinatra#5649)", () => {
+  type Mod = {
+    listFlushValue?: (s: Record<string, unknown>, t: string, onGate: boolean) => { emit: boolean; value?: unknown };
+    listDraftValue?: (s: Record<string, unknown>, t: string) => unknown;
+    isRefusedListDraft?: (v: unknown) => boolean;
+  };
+  const mod = renderer as unknown as Mod;
+  function fn<K extends keyof Mod>(name: K): NonNullable<Mod[K]> {
+    const f = mod[name];
+    if (typeof f !== "function") throw new Error(`${name} is not exported`);
+    return f as NonNullable<Mod[K]>;
+  }
+
+  it("flushes numbers for a good box and nothing for a refused one, undefined on a gate", () => {
+    expect(fn("listFlushValue")(DAYS, "4\n11", false)).toEqual({ emit: true, value: [4, 11] });
+    expect(fn("listFlushValue")(DAYS, "45", false)).toEqual({ emit: false });
+    expect(fn("listFlushValue")(DAYS, "45", true)).toEqual({ emit: true, value: undefined });
+    expect(fn("listFlushValue")(DAYS, "", false)).toEqual({ emit: true, value: [] });
+  });
+
+  it("reports a refused list as a marker that is no list of values", () => {
+    const refused = fn("listDraftValue")(DAYS, "45");
+    expect(Array.isArray(refused)).toBe(false);
+    expect(fn("isRefusedListDraft")(refused)).toBe(true);
+    expect(fn("isRefusedListDraft")(fn("listDraftValue")(DAYS, "4\n11"))).toBe(false);
+    expect(fn("listDraftValue")(DAYS, "4\n11")).toEqual(["4", "11"]);
+    expect(fn("listDraftValue")(DAYS, "")).toEqual([]);
+  });
+});
