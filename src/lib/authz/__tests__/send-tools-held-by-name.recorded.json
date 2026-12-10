@@ -3,7 +3,6 @@
   "entries": [
     { "name": "email_send", "issue": "cinatra#4515" },
     { "name": "gmail_email_send", "issue": "cinatra#4515" },
-    { "name": "linkedin_post_publish", "issue": "cinatra#4515" },
-    { "name": "social_media_publish", "issue": "cinatra#4515" }
+    { "name": "linkedin_post_publish", "issue": "cinatra#4515" }
   ]
 }

@@ -90,6 +90,34 @@ export {
   type ArtifactMaterializeForm,
 } from "./artifact-materialize-list-form";
 
+import {
+  isSaveManyListForm,
+  LIST_BIND_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
+  readListBindInput,
+  readSaveManyListInput,
+} from "./list-bind-grammar";
+
+// The grammars of the list_bind step and of the many-save's list form
+// (cinatra#5278) reach the host through this module's own entry, so the host
+// dispatch reads the same functions the collectors below call.
+export {
+  isListBindFieldName,
+  isSaveManyListForm,
+  LIST_BIND_MAX_ENTRIES,
+  LIST_BIND_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
+  readListBindInput,
+  readSaveManyListInput,
+  SAVE_MANY_LIST_OPTIONS,
+  type ListBindInputReading,
+  type ListBindReference,
+  type ListBindSpec,
+  type ListSaveConstant,
+  type ListSaveInputReading,
+  type ListSaveSpec,
+} from "./list-bind-grammar";
+
 /**
  * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
  * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
@@ -1150,6 +1178,57 @@ export function collectArtifactMaterializeNodesFromOasDocument(
   });
 
   return { nodes, errors };
+}
+
+/**
+ * Validate every `list_bind` passthrough ApiNode of an OAS document
+ * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
+ * input is read by `readListBindInput`, the same grammar the host's dispatch
+ * reads, so an unknown option or a templated field name is refused here, at
+ * compile time. A data block that is a non-JSON string is refused by the
+ * materialize collector, which reads every passthrough node.
+ */
+export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
+}
+
+/**
+ * Validate every `objects_save_many` passthrough ApiNode of an OAS document
+ * whose input uses the list form (cinatra#5278, step three), exactly as
+ * `collectListBindNodesFromOasDocument` validates the binding step: by
+ * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
+ * ready-made records is not read here, as before.
+ */
+export function collectSaveManyListNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
+    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
+  );
+}
+
+function collectListStepErrors(
+  doc: Record<string, unknown>,
+  tool: string,
+  read: (input: unknown) => { ok: true } | { ok: false; errors: Array<{ field: string; message: string }> },
+): { errors: string[] } {
+  const errors: string[] = [];
+  walkPassthroughApiNodes(doc, (node, refKey, path) => {
+    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
+    let data: unknown = node.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return;
+      }
+    }
+    if (!isPlainObject(data) || data.tool !== tool) return;
+    const reading = read(data.input);
+    if (reading.ok) return;
+    for (const e of reading.errors) {
+      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
+    }
+  });
+  return { errors };
 }
 
 export type CollectedArtifactImageNode = {

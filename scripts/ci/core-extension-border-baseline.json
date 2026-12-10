@@ -834,11 +834,6 @@
       "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Core registers it in the agents tool table. cinatra#4515 removes it."
     },
     {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::social_media_publish",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. The social media connector registers it. cinatra#4515 removes it."
-    },
-    {
       "rule": "pack-shaped-core-domain",
       "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
       "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
@@ -881,11 +876,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/agents/src/agent-creation-review.ts::code-reviewer, planner, security-reviewer (object keys)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1131,16 +1121,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/index.ts::code-reviewer, planner, security-reviewer (array literal)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/ports.ts::code-reviewer, planner, security-reviewer (union type)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
