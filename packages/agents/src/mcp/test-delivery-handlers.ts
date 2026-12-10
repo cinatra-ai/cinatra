@@ -4,7 +4,7 @@
 // shared helpers are hoisted function declarations referenced only at call time.
 
 import { relative } from "node:path";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { AuthzError, can } from "@/lib/authz";
 import {
