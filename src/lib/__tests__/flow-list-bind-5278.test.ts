@@ -273,3 +273,162 @@ describe("bindListByKey — the caps", () => {
     expect(authority.reason).toContain("authority list has 51 entries");
   });
 });
+
+// ---------------------------------------------------------------------------
+// ONE RECORD PER ENTRY OF A LIST (cinatra#5278, step three): the pure mapping
+// behind the list form of `objects_save_many`. It runs on the whole list before
+// the first save. The field names checks of the step (reserved names, a field
+// written twice) belong to its grammar, and the host-set keys to the objects
+// save's own check; the tests below pin what the mapping itself does with them.
+// The mapping and the grammar are read inside each test.
+// ---------------------------------------------------------------------------
+
+type MapForSave = typeof import("@/lib/flow-list-bind").mapListForSave;
+
+async function loadMap(): Promise<MapForSave> {
+  const mod = await import("@/lib/flow-list-bind");
+  return (mod as Record<string, unknown>).mapListForSave as MapForSave;
+}
+
+const BOUND_RUN = { boundRun: true } as const;
+
+const SAVE_OPTIONS = {
+  fields: [
+    ["ref", "key"],
+    ["line", "text"],
+  ] as const,
+  constants: [
+    ["origin", "fixture-step"],
+    ["rank", 1],
+    ["boundTo", BOUND_RUN],
+  ] as const,
+  requireNonBlank: ["text"],
+  maxEntries: 50,
+};
+
+describe("mapListForSave — one record per entry (cinatra#5278)", () => {
+  it("maps each entry by the field map, adds the constants and the bound-run marker, and copies nothing else", async () => {
+    const mapListForSave = await loadMap();
+    // red-first-expect: mapListForSave is not a function
+    const result = mapListForSave(
+      [
+        { ref: "k-1", line: "first", note: "not copied" },
+        { ref: "k-2", line: "second" },
+      ],
+      SAVE_OPTIONS,
+    );
+    expect(result).toEqual({
+      ok: true,
+      records: [
+        { key: "k-1", text: "first", origin: "fixture-step", rank: 1, boundTo: { boundRun: true } },
+        { key: "k-2", text: "second", origin: "fixture-step", rank: 1, boundTo: { boundRun: true } },
+      ],
+    });
+  });
+
+  it("reads an entry's own __proto__ key as data: unmapped it is left out, mapped it is copied as a plain field, and no prototype changes", async () => {
+    const mapListForSave = await loadMap();
+    const entry = JSON.parse('{"ref":"k-1","line":"a","__proto__":{"polluted":true}}') as Record<string, unknown>;
+    // red-first-expect: mapListForSave is not a function
+    const unmapped = mapListForSave([entry], SAVE_OPTIONS);
+    expect(unmapped.ok).toBe(true);
+    if (!unmapped.ok) return;
+    expect(Object.keys(unmapped.records[0]!)).toEqual(["key", "text", "origin", "rank", "boundTo"]);
+    const mapped = mapListForSave([entry], { ...SAVE_OPTIONS, fields: [["__proto__", "extra"], ["line", "text"]] as const });
+    expect(mapped.ok).toBe(true);
+    if (!mapped.ok) return;
+    expect(mapped.records[0]!.extra).toEqual({ polluted: true });
+    expect(Object.getPrototypeOf(mapped.records[0])).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("writes a reserved name used as a target as an own field, never as the prototype; the grammar refuses it as key and as target", async () => {
+    const mapListForSave = await loadMap();
+    // red-first-expect: mapListForSave is not a function
+    const result = mapListForSave([{ ref: "k-1", line: "a" }], {
+      fields: [["ref", "__proto__"], ["line", "text"]],
+      constants: [],
+      maxEntries: 50,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const record = result.records[0]!;
+    expect(Object.prototype.hasOwnProperty.call(record, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    const { readSaveManyListInput } = (await import("@cinatra-ai/agents/artifact-binding")) as Record<string, unknown> as {
+      readSaveManyListInput: (input: unknown) => { ok: boolean; errors?: Array<{ field: string }> };
+    };
+    const base = { listFrom: { objectId: "o", path: "rows" }, type: "@example-org/example-artifacts:entry" };
+    for (const [input, field] of [
+      [{ ...base, listFields: JSON.parse('{"__proto__":"key"}') }, "listFields.__proto__"],
+      [{ ...base, listFields: { ref: "constructor" } }, "listFields.ref"],
+      [{ ...base, listFields: { ref: "key" }, listConstants: { prototype: "x" } }, "listConstants.prototype"],
+    ] as const) {
+      const reading = readSaveManyListInput(input);
+      expect(reading.ok).toBe(false);
+      expect((reading.errors ?? []).map((e) => e.field)).toContain(field);
+    }
+  });
+
+  it("passes a host-set key as a target or a constant name on to the save, whose own check refuses it", async () => {
+    const mapListForSave = await loadMap();
+    // red-first-expect: mapListForSave is not a function
+    const result = mapListForSave([{ ref: "k-1", line: "a" }], {
+      fields: [["ref", "externalId"], ["line", "text"]],
+      constants: [["cinatraAgentRunId", "run-other"]],
+      maxEntries: 50,
+    });
+    // The mapping neither drops nor renames the key: the objects save refuses
+    // the record before the first write (passthrough-objects-save-many-list-form-5278.test.ts).
+    expect(result).toEqual({ ok: true, records: [{ externalId: "k-1", text: "a", cinatraAgentRunId: "run-other" }] });
+  });
+
+  it("keeps the last value for a field written twice; the grammar refuses that declaration", async () => {
+    const mapListForSave = await loadMap();
+    // red-first-expect: mapListForSave is not a function
+    const result = mapListForSave([{ ref: "k-1", line: "a" }], {
+      fields: [["ref", "key"], ["line", "key"]],
+      constants: [],
+      maxEntries: 50,
+    });
+    expect(result).toEqual({ ok: true, records: [{ key: "a" }] });
+    const { readSaveManyListInput } = (await import("@cinatra-ai/agents/artifact-binding")) as Record<string, unknown> as {
+      readSaveManyListInput: (input: unknown) => { ok: boolean; errors?: Array<{ field: string }> };
+    };
+    const reading = readSaveManyListInput({
+      listFrom: { objectId: "o", path: "rows" },
+      type: "@example-org/example-artifacts:entry",
+      listFields: { ref: "key", line: "key" },
+    });
+    expect(reading.ok).toBe(false);
+    expect((reading.errors ?? []).map((e) => e.field)).toContain("listFields.line");
+  });
+
+  const refused: Array<[string, unknown, string, string]> = [
+    ["a value that is not a list", { ref: "k-1" }, "not_a_list", "the list is not a list"],
+    ["an empty list", [], "no_entries", "the list holds no entries; this step saves 1 to 50"],
+    [
+      "more than 50 entries",
+      Array.from({ length: 51 }, (_, i) => ({ ref: `k-${i}`, line: "x" })),
+      "too_many_entries",
+      "the list has 51 entries; this step saves at most 50",
+    ],
+    ["a non-object entry", [{ ref: "k-1", line: "a" }, ["k-2"]], "entry_not_an_object", "item 1 is not an object"],
+    ["a missing mapped field", [{ ref: "k-1", line: "a" }, { ref: "k-2" }], "mapped_field_missing", 'item 1 has no field "line"'],
+    ["a mapped field held only by the prototype", [{ ref: "k-1", line: "a" }, Object.create({ line: "inherited", ref: "k-2" })], "mapped_field_missing", 'item 1 has no field "ref"'],
+    ["a blank required value", [{ ref: "k-1", line: "a" }, { ref: "k-2", line: " \t " }], "required_field_blank", 'item 1 has a blank field "text"'],
+    ["a null required value", [{ ref: "k-1", line: null }], "required_field_blank", 'item 0 has a blank field "text"'],
+  ];
+  for (const [name, list, code, reason] of refused) {
+    it(`refuses ${name}, with no record list`, async () => {
+      const mapListForSave = await loadMap();
+      // red-first-expect: mapListForSave is not a function
+      const result = mapListForSave(list, SAVE_OPTIONS);
+      expect(result).toMatchObject({ ok: false, code });
+      expect("records" in result).toBe(false);
+      if (result.ok) return;
+      expect(result.reason).toBe(reason);
+    });
+  }
+});
