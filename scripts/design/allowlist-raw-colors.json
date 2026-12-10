@@ -14,10 +14,6 @@
       "reason": "the brand mark"
     },
     {
-      "path": "src/components/connector-brand-icons.tsx",
-      "reason": "third-party connector brand marks carry their owner's colours (Apollo, LinkedIn); a host mark reads tokens"
-    },
-    {
       "path": "src/app/global-error.tsx",
       "reason": "the crash page renders without a stylesheet (cinatra#4729 gives it generated defaults)"
     },
