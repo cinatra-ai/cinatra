@@ -1,12 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { CONNECTOR_DESCRIPTORS } from "../../../packages/connectors-catalog/src/descriptors.mjs";
+import { makeIsolatedExtensionsTree } from "./isolated-extensions-tree.mjs";
 import {
   buildInventory,
-  loadConnectorCatalog,
-  oasConnectorCandidates,
   deriveFacadePrimitiveOverrides,
   scanHostImportsInText,
   scanCrossExtImportsInText,
@@ -644,31 +645,75 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
   });
 });
 
-describe("oasConnectorCandidates — candidates are ordered by their package id", () => {
+describe("buildInventory — an agent naming one connector by tool prefix and one by facade primitive", () => {
   // red-first-expect: Cannot read properties of undefined (reading 'localeCompare')
-  it("returns a prefix-matched and an override-matched candidate in package-id order, without throwing", async () => {
-    const catalog = await loadConnectorCatalog();
-    const prefixed = catalog.prefixToPackage[0];
-    const tmp = mkdtempSync(join(tmpdir(), "inv-oas-cand-"));
+  it("lists both connector candidates, ordered by package id, without throwing", () => {
+    const iso = makeIsolatedExtensionsTree();
     try {
-      mkdirSync(join(tmp, "cinatra"), { recursive: true });
-      writeFileSync(
-        join(tmp, "cinatra", "oas.json"),
-        JSON.stringify({ a: "zz_override_probe", b: `${prefixed.prefix}probe` }),
+      // read the cloned tree: package name -> { dir, pkg }
+      const byName = new Map();
+      for (const scope of readdirSync(iso.extRoot, { withFileTypes: true })) {
+        if (!scope.isDirectory()) continue;
+        for (const d of readdirSync(join(iso.extRoot, scope.name), { withFileTypes: true })) {
+          if (!d.isDirectory()) continue;
+          const file = join(iso.extRoot, scope.name, d.name, "package.json");
+          if (!existsSync(file)) continue;
+          const text = readFileSync(file, "utf8");
+          byName.set(JSON.parse(text).name, { rel: `${scope.name}/${d.name}`, text });
+        }
+      }
+      // candidate A: a connector that owns a facade primitive (found by override)
+      let overrideOwner;
+      let primitive;
+      for (const [name, e] of byName) {
+        const p = JSON.parse(e.text)?.cinatra?.facadePrimitives;
+        if (Array.isArray(p) && typeof p[0] === "string") {
+          overrideOwner = name;
+          primitive = p[0];
+          break;
+        }
+      }
+      // candidate B: a different connector found by its tool prefix
+      const prefixed = CONNECTOR_DESCRIPTORS.find(
+        (d) => d.packageId !== overrideOwner && byName.has(d.packageId) && (d.mcpPrimitivePrefixes ?? []).length > 0,
       );
-      const withOverride = {
-        ...catalog,
-        primitiveOverrides: { zz_override_probe: "@aaa-scope/override-connector" },
-      };
-      const out = oasConnectorCandidates(tmp, withOverride);
-      // every prefix entry names its connector by the descriptor's package id
-      for (const p of catalog.prefixToPackage) expect(typeof p.packageName).toBe("string");
-      expect(out.map((c) => c.packageName)).toEqual(
-        [prefixed.packageName, "@aaa-scope/override-connector"].sort((a, b) => a.localeCompare(b)),
+      expect(overrideOwner, "a connector with a facade primitive").toBeTruthy();
+      expect(prefixed, "a second connector with a tool prefix").toBeTruthy();
+      const prefixToken = `${prefixed.mcpPrimitivePrefixes[0]}probe`;
+      // the agent whose OAS is replaced: one that already depends on neither connector
+      let agent;
+      for (const [name, e] of byName) {
+        if (
+          JSON.parse(e.text)?.cinatra?.kind === "agent" &&
+          existsSync(join(iso.extRoot, e.rel, "cinatra", "oas.json")) &&
+          !e.text.includes(overrideOwner) &&
+          !e.text.includes(prefixed.packageId)
+        ) {
+          agent = { name, rel: e.rel };
+          break;
+        }
+      }
+      expect(agent, "an agent extension with an OAS").toBeTruthy();
+      // the override token comes FIRST, so the prefix-matched candidate is sorted against it
+      iso.writeFixture(
+        `${agent.rel}/cinatra/oas.json`,
+        JSON.stringify({ first: primitive, second: prefixToken }),
       );
-      expect(out.find((c) => c.packageName === prefixed.packageName).tokens).toEqual([`${prefixed.prefix}probe`]);
+      const stdout = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const m = await import(${JSON.stringify(pathToFileURL(join(TEST_REPO_ROOT, "scripts/extensions/inventory.mjs")).href)});` +
+            `const inv = await m.buildInventory(); console.log(JSON.stringify(inv.candidateEdges));`,
+        ],
+        { cwd: TEST_REPO_ROOT, env: { ...process.env, CINATRA_INVENTORY_EXT_ROOT: iso.extRoot }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      );
+      const edges = JSON.parse(stdout.trim().split("\n").pop()).filter((c) => c.from === agent.name);
+      expect(edges.map((c) => c.to)).toEqual([overrideOwner, prefixed.packageId].sort((a, b) => a.localeCompare(b)));
+      expect(edges.find((c) => c.to === prefixed.packageId).tokens).toEqual([prefixToken]);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      iso.cleanup();
     }
-  });
+  }, 120000);
 });

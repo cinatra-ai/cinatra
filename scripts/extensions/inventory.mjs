@@ -83,7 +83,7 @@ export function stripComments(text) {
 // ---------------------------------------------------------------------------
 // 1. Connector tool-prefix catalog (agent -> connector inference source)
 // ---------------------------------------------------------------------------
-export async function loadConnectorCatalog() {
+async function loadConnectorCatalog() {
   const descMod = await import(
     join(REPO_ROOT, "packages/connectors-catalog/src/descriptors.mjs")
   );
@@ -445,7 +445,7 @@ function oasChildAgentRefs(extDir, selfName) {
   return [...refs].sort();
 }
 
-export function oasConnectorCandidates(extDir, catalog) {
+function oasConnectorCandidates(extDir, catalog) {
   // Agent→connector edges are NOT statically declared in the agentspec OAS:
   // an agent invokes a connector capability via a runtime HTTP ApiNode, and the
   // only on-disk trace is a free-text token (e.g. `email_send` appears as a
