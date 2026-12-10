@@ -2,9 +2,10 @@
  * Shared review-merge helper.
  *
  * Aggregates per-lane `ReviewFinding[]` arrays produced by the reviewer
- * lanes (lint-policy + LLM advisors), runs `normalizeReviewFindings`
- * (downgrades any non-policy `blocker` to `warning` so only lint policy can
- * assert blocker authority), and buckets the result.
+ * lanes (lint-policy + the declared LLM advisors), runs
+ * `normalizeReviewFindings` (downgrades any non-policy `blocker` to
+ * `warning` so only lint policy can assert blocker authority), and buckets
+ * the result.
  *
  * Two call sites consume this:
  *   1. `src/app/api/review/merge/route.ts` - the HTTP endpoint kept for
@@ -31,33 +32,20 @@ import {
  * declared reviewer lane. */
 export type ReviewLaneSource = "agent-lint-policy" | `agent-${string}`;
 
-/** The declared form: one findings array per advisory lane, in the caller's
- * lane order. */
-type DeclaredLaneFindings = {
+/**
+ * The finding source a declared reviewer lane is stamped with:
+ * `agent-<lane>`. The source is host-stamped, never read off the reviewer's
+ * output.
+ */
+export function reviewerLaneSource(lane: string): `agent-${string}` {
+  return `agent-${lane}`;
+}
+
+/** One findings array per advisory lane, in the caller's lane order. */
+export type PerLaneFindings = {
   lintFindings: ReviewFinding[];
   advisoryFindings: ReviewFinding[][];
 };
-
-/**
- * The three named lanes are the existing request fields of
- * `src/app/api/review/merge/route.ts`. They are accepted only until that
- * route's own later change moves it to `advisoryFindings`; they merge as the
- * ordered list [securityFindings, codeFindings, plannerFindings].
- */
-type NamedLaneFindings = {
-  lintFindings: ReviewFinding[];
-  securityFindings: ReviewFinding[];
-  codeFindings: ReviewFinding[];
-  plannerFindings: ReviewFinding[];
-};
-
-export type PerLaneFindings =
-  | (DeclaredLaneFindings & {
-      securityFindings?: never;
-      codeFindings?: never;
-      plannerFindings?: never;
-    })
-  | (NamedLaneFindings & { advisoryFindings?: never });
 
 export type MergedReviewReport = {
   blockers: ReviewFinding[];
@@ -84,27 +72,11 @@ export function restampLaneSource(
 
 /**
  * Merge per-lane findings into a single bucketed report. Always runs the
- * normalizer (downgrades non-policy `blocker` to `warning`). Concatenation
- * order matches the canonical reviewer order documented in `/api/review/merge`.
+ * normalizer (downgrades non-policy `blocker` to `warning`). The report
+ * lists the lint findings first, then each advisory lane in the order given.
  */
 export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
-  const named =
-    perLane.securityFindings !== undefined ||
-    perLane.codeFindings !== undefined ||
-    perLane.plannerFindings !== undefined;
-  if (named && perLane.advisoryFindings !== undefined) {
-    throw new Error(
-      "mergeReviewLanes: pass advisoryFindings or the named security/code/planner lanes, not both",
-    );
-  }
-  const advisory: ReviewFinding[][] = named
-    ? [
-        perLane.securityFindings ?? [],
-        perLane.codeFindings ?? [],
-        perLane.plannerFindings ?? [],
-      ]
-    : (perLane.advisoryFindings ?? []);
-  const combined = [...perLane.lintFindings, ...advisory.flat()];
+  const combined = [...perLane.lintFindings, ...perLane.advisoryFindings.flat()];
   const normalized = normalizeReviewFindings(combined);
 
   const blockers: ReviewFinding[] = [];
