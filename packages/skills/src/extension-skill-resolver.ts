@@ -1480,6 +1480,20 @@ export async function resolveDeclaredSkillEdgeForExtensionDir(
 }
 
 /**
+ * {@link resolveDeclaredSkillEdgeForExtensionDir} keyed by the consumer's full
+ * npm PACKAGE NAME instead of its bare directory slug (cinatra#5563): two
+ * vendors' agents with the same slug are each found by their own name, where
+ * the directory slug is ambiguous and resolves to nothing. Same role-less
+ * edge, same never-throw contract (a scan failure is a null).
+ */
+export async function resolveDeclaredSkillEdgeForExtensionPackage(
+  consumerPackageName: string,
+): Promise<DeclaredSkillEdgeResolution | null> {
+  if (typeof consumerPackageName !== "string" || consumerPackageName.length === 0) return null;
+  return resolveDeclaredSkillEdge((e) => e.pkgName === consumerPackageName, null, "null");
+}
+
+/**
  * Resolve the skill bundle a consumer extension declares for ONE named ROLE,
  * by the consumer's npm PACKAGE NAME — the identity the artifact surfaces
  * carry (`matcherManifestRegistry` entries, the artifact manifest view), as
