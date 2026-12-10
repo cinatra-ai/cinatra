@@ -1518,6 +1518,54 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
 
+## An agent asks a person through a surface of catalogue components (cinatra#5850)
+
+When an agent needs input from a person, it asks through a declared step that
+core draws as a surface of catalogue components (A2UI). The check
+`scripts/audit/input-step-surface-gate.mjs` lists every input over the pinned
+extensions that is no such surface. It fails on main, so it keeps a list that
+may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`
+(`steps` and `startInputs`, each item `<package>: <flow file> <step id or
+start input name>`).
+
+- **How it decides, without names.** It compiles each flow file with the
+  product's compiler (`compileOasAgentJson`), calls the product's A2UI adapter
+  (`A2UiAdapter.onInterrupt`) with the arguments a run passes for each input,
+  and reads the frames with the product's frame and surface readers
+  (`readA2UiFrame`, `readA2UiSurface`). The catalogue is the surface reader:
+  it accepts only the components the renderer draws. An input is an item when
+  the adapter publishes no surface for it, or one the reader refuses. A
+  declared choice is read with no readable rows, with no rows and with made-up
+  rows; all three must read.
+- **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
+  artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
+  review card and is not counted. A publishing step
+  (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
+  raises its publish card in front of it, and the check does not read it. Both
+  are told apart by the step's own declaration. A context selection gate asks
+  the person which context to use and counts.
+- **Positions read.** A gate the root flow lists in its own `nodes`, as the
+  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
+  FlowNode embeds as its `subflow`; each start input that `required` names and
+  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
+  setup form).
+- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
+  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
+  flow; a surface that depends on a value of the run's message (the
+  `presentation` road); the optional inputs the grouped setup form shows. The
+  run reports how many input steps it did not read.
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named on the run and its recorded items are not judged; a pack of the
+  required lock that is missing is a scanner error. The same list holds for the
+  full pinned set and for the required set alone.
+- **Where it runs.** The check imports the product's TypeScript sources, so it
+  runs in the root vitest suite (`pnpm test:root`, job "Perpetual core
+  invariants (loops, ratchets, unit tiers)", step "Root Vitest suite") through
+  its test of record in `scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
+  Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
