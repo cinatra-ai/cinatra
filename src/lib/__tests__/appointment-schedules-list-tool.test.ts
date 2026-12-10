@@ -38,11 +38,12 @@ import {
   APPOINTMENT_SCHEDULES_TOOL_NAME,
   appointmentScheduleItemId,
   appointmentSchedulesListSchema,
-  createAppointmentSchedulesMcpModule,
+  appointmentSchedulesToolResponse,
   listAppointmentSchedules,
   readAppointmentSchedulesForCurrentActor,
   toAppointmentSchedulesListResult,
 } from "@/lib/appointment-schedules";
+import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
   mcpRequestContextStorage,
@@ -177,6 +178,16 @@ describe("appointment_schedules_list — the read", () => {
     expect(listSchedules).not.toHaveBeenCalled();
   });
 
+  it("answers a request without a user with a plain error naming the reason", async () => {
+    const response = await appointmentSchedulesToolResponse({
+      resolveSubjectUserId: async () => null,
+      listSchedules: async () => [],
+    });
+    expect(response.isError).toBe(true);
+    expect(response.content[0]?.text).toContain(APPOINTMENT_SCHEDULES_NO_USER_REASON);
+    expect(response.structuredContent).toBeUndefined();
+  });
+
   it("takes no arguments: a user, an organization or a scope in the input is refused", () => {
     expect(Object.keys(appointmentSchedulesListSchema.shape)).toEqual([]);
     for (const smuggled of [{ userId: "user-2" }, { organizationId: "org-2" }, { scope: "team" }]) {
@@ -205,7 +216,7 @@ describe("appointment_schedules_list — served to an agent run step through the
     const runtime = await createMcpRuntimeServer({
       name: "appointment-schedules-list-test",
       version: "0.0.0",
-      registerCapabilities: createAppointmentSchedulesMcpModule().registerCapabilities,
+      registerCapabilities: createConnectorInventoryMcpModule().registerCapabilities,
       registerRequestContext: { verifiedAgentRunId: "run-1" },
       onCapabilityPlan: (p) => {
         plan = p;
@@ -225,9 +236,13 @@ describe("appointment_schedules_list — served to an agent run step through the
     };
   }
 
-  it("is in the tool list the server serves an agent run", async () => {
+  it("is in the tool list the server serves an agent run, registered right after the connector inventory read", async () => {
     const built = await buildRunServer();
-    expect(plannedServableNames(built.plan)).toContain("appointment_schedules_list");
+    expect(plannedServableNames(built.plan)).toEqual(
+      expect.arrayContaining(["connector_inventory_list", "appointment_schedules_list"]),
+    );
+    const order = built.plan.entries.map((e) => e.registeredName);
+    expect(order.indexOf("appointment_schedules_list")).toBe(order.indexOf("connector_inventory_list") + 1);
   });
 
   it("answers a step that declares it with the capability's rows for the run's user", async () => {
@@ -295,7 +310,7 @@ describe("appointment_schedules_list — not offered to chat", () => {
         activationGeneration: 1,
         admissionGeneration: 1,
       }),
-      registerCapabilities: createAppointmentSchedulesMcpModule().registerCapabilities,
+      registerCapabilities: createConnectorInventoryMcpModule().registerCapabilities,
       onCapabilityPlan: (p) => {
         plan = p;
       },
@@ -322,6 +337,6 @@ describe("appointment_schedules_list — authz", () => {
       inventory.primitives
         .filter((p) => p.primitiveName === "appointment_schedules_list")
         .map((p) => ({ file: p.file, road: p.road })),
-    ).toEqual([{ file: "src/lib/appointment-schedules.ts", road: "mcp" }]);
+    ).toEqual([{ file: "src/lib/connector-inventory-mcp.ts", road: "mcp" }]);
   });
 });

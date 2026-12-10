@@ -15,8 +15,9 @@ import "server-only";
 //     provider registered (connector absent/inactive — it is acquirable-on-
 //     demand, not required) the result is simply [].
 //
-// The read-only host tool `appointment_schedules_list` (cinatra#5291, end of
-// this file) gives the same rows to an agent run's flow step that declares it
+// The read-only host tool `appointment_schedules_list` (cinatra#5291; its logic
+// is at the end of this file, and src/lib/connector-inventory-mcp.ts registers
+// it beside the connector inventory read) gives the same rows to an agent run's flow step that declares it
 // in `metadata.cinatra.tools`. It reads the CAPABILITY, so a step that uses it
 // names no connector. The user is the human subject of the trusted request
 // frame (for an agent run, the run's invoking user from its on-behalf-of
@@ -29,7 +30,6 @@ import type {
   AppointmentSchedulesProvider,
 } from "@cinatra-ai/sdk-extensions";
 import { APPOINTMENT_SCHEDULES_CAPABILITY_ID } from "@cinatra-ai/sdk-extensions/internal";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 
 function isAppointmentSchedulesProvider(impl: unknown): impl is AppointmentSchedulesProvider {
@@ -93,8 +93,9 @@ export async function listAppointmentSchedules(
 // The read-only host tool `appointment_schedules_list` (cinatra#5291).
 // ---------------------------------------------------------------------------
 
-/** The tool's name. Registered as a STRING LITERAL below (the authz inventory
- *  builder reads `server.registerTool("<name>"`); this constant is for tests. */
+/** The tool's name. Registered as a STRING LITERAL in
+ *  src/lib/connector-inventory-mcp.ts (the authz inventory builder reads the
+ *  literal at the registerTool call); this constant is for tests. */
 export const APPOINTMENT_SCHEDULES_TOOL_NAME = "appointment_schedules_list";
 
 /** The input schema: empty and strict. The user comes from the request frame,
@@ -169,37 +170,30 @@ export async function readAppointmentSchedulesForCurrentActor(
   return { ok: true, result: toAppointmentSchedulesListResult(await deps.listSchedules(userId)) };
 }
 
-function registerAppointmentSchedulesTool(server: McpRuntimeToolServer) {
-  server.registerTool(
-    "appointment_schedules_list",
-    {
-      title: "appointment_schedules_list",
-      description: APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
-      inputSchema: appointmentSchedulesListSchema,
-    },
-    (async () => {
-      const read = await readAppointmentSchedulesForCurrentActor();
-      if (!read.ok) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `${read.reason}: this tool reads the booking pages of the invoking user, and the request carries no user.`,
-            },
-          ],
-          isError: true,
-        };
-      }
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(read.result) }],
-        structuredContent: read.result as unknown as Record<string, unknown>,
-      };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    }) as any,
-  );
-}
-
-/** The host capability module that registers `appointment_schedules_list`. */
-export function createAppointmentSchedulesMcpModule() {
-  return { registerCapabilities: registerAppointmentSchedulesTool };
+/** The tool's answer: the result as text and structured content, or a plain
+ *  refusal when the request carries no user. The tool is registered beside the
+ *  connector inventory read (src/lib/connector-inventory-mcp.ts). */
+export async function appointmentSchedulesToolResponse(
+  deps: AppointmentSchedulesToolDeps = DEFAULT_APPOINTMENT_SCHEDULES_TOOL_DEPS,
+): Promise<{
+  content: { type: "text"; text: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+}> {
+  const read = await readAppointmentSchedulesForCurrentActor(deps);
+  if (!read.ok) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${read.reason}: this tool reads the booking pages of the invoking user, and the request carries no user.`,
+        },
+      ],
+      isError: true,
+    };
+  }
+  return {
+    content: [{ type: "text", text: JSON.stringify(read.result) }],
+    structuredContent: read.result as unknown as Record<string, unknown>,
+  };
 }

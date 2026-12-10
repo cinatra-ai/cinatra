@@ -37,5 +37,9 @@ describe("the host's registration pass serves appointment_schedules_list", () =>
     expect(entries).toHaveLength(1);
     expect(entries[0]!.ownerPackage).toBe(HOST_PRIMITIVE_OWNER_PACKAGE);
     expect(plannedServableNames(plan!)).toContain("appointment_schedules_list");
+    // Registered from the connector inventory module, right after its read, so
+    // it keeps that read's place in the pre-connector block.
+    const order = plan!.entries.map((e) => e.registeredName);
+    expect(order.indexOf("appointment_schedules_list")).toBe(order.indexOf("connector_inventory_list") + 1);
   });
 });
