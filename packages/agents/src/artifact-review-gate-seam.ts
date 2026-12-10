@@ -82,6 +82,8 @@ export type ArtifactReviewGateSeam = {
   listReviews(runId: string, executor?: unknown): Promise<Array<{
     id: string; status: string; disposition: string | null; createdAt: Date; runGeneration: number | null;
     fingerprint: string | null; resolvedBy: string | null; successorGateId: string | null; reproducedGeneration: number | null;
+    /** cinatra#5649: when the review settled (`resolved_at`, the database's `now()` of its decision); null while open. */
+    resolvedAt?: Date | null;
   }>>;
   /** cinatra#4762 — does a produced event of this attempt still wait for the review orchestration (a review it may raise
    *  is not settled yet)? An event with no generation (written before the column existed) counts for every attempt.
@@ -171,6 +173,8 @@ export function bindArtifactReviewGateSeam(): void {
         id: gate.id, status: gate.status, disposition: gate.disposition, createdAt: gate.createdAt,
         runGeneration: gate.runGeneration ?? null, fingerprint: gate.fingerprint ?? null, resolvedBy: gate.resolvedBy ?? null,
         successorGateId: gate.successorGateId ?? null, reproducedGeneration: gate.reproducedGeneration ?? null,
+        // cinatra#5649: the settle time, only when the review has one (an open review has none).
+        ...(gate.resolvedAt instanceof Date ? { resolvedAt: gate.resolvedAt } : {}),
       }));
     },
     async hasPendingProducedReview(input, executor) {

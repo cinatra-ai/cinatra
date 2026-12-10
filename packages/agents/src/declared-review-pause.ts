@@ -130,6 +130,8 @@ export type ReviewOfRun = {
   id: string; status: string; disposition: string | null; createdAt?: Date; runGeneration: number | null;
   fingerprint?: string | null; resolvedBy?: string | null; successorGateId?: string | null;
   reproducedGeneration?: number | null;
+  /** When the review settled (`resolved_at`, the database's time of its decision); null while open. */
+  resolvedAt?: Date | null;
 };
 
 /** The gate seam's review reads. `executor`: a transaction to read in (withRunRowLock's, or the call's). */
@@ -153,13 +155,29 @@ export function reviewSeam(): ReviewSeamReads {
  * open or settled with anything but an approval, which holds every attempt), and `approved` as approvedReviewPrecedes
  * answers. Only a run with no review of its own in the attempt may pass on the items of its card.
  */
-export async function reviewsOfAttempt(runId: string, generation: number, executor?: unknown): Promise<{ own: boolean; approved: boolean }> {
+export async function reviewsOfAttempt(runId: string, generation: number, executor?: unknown): Promise<{
+  own: boolean; approved: boolean; reviews: ReviewOfRun[];
+}> {
   const all = (await reviewSeam().listReviews(runId, ...via(executor))).map((g) =>
     Number.isSafeInteger(g.reproducedGeneration) && g.runGeneration != null && (g.reproducedGeneration as number) > g.runGeneration
       ? { ...g, runGeneration: g.reproducedGeneration as number } : g);
-  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false };
+  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false, reviews: [] };
   const reviews = all.filter((g) => (g.runGeneration ?? 0) === generation || (g.runGeneration == null && g.disposition !== "approve"));
-  return { own: reviews.length > 0, approved: approvedSet(reviews) };
+  return { own: reviews.length > 0, approved: approvedSet(reviews), reviews };
+}
+
+/**
+ * cinatra#5649: did a person approve one of these reviews of the run's attempt BEFORE `at` (a decision's release)? The
+ * time compared is the review's settle time (`artifact_review_gates.resolved_at`) with the decision's release time
+ * (`agent_run_publish_decisions.decided_at`): both are the database's `now()` of the transaction that wrote them, and
+ * each is written only by the server's own store (the review decision's compare-and-set, the release's guarded
+ * write). Strictly earlier only: an equal time, a review with no settle time, a release with no time, or one that is
+ * not a date answers false.
+ */
+export function personApprovedBefore(reviews: readonly ReviewOfRun[], at: Date | null | undefined): boolean {
+  if (!(at instanceof Date) || !Number.isFinite(at.getTime())) return false;
+  return reviews.some((g) => personApproved(g) && g.resolvedAt instanceof Date && Number.isFinite(g.resolvedAt.getTime()) &&
+    g.resolvedAt.getTime() < at.getTime());
 }
 
 /** approvedReviewPrecedes over the reviews of the attempt. */

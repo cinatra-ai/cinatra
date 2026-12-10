@@ -263,7 +263,7 @@ const consumptions = () => h.tables.get(artifactReviewActionConsumptions) ?? [];
 beforeEach(() => {
   (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
     listReviews: async () => [{ id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0,
-      fingerprint: "f".repeat(64), resolvedBy: "user-reviewer" }],
+      fingerprint: "f".repeat(64), resolvedBy: "user-reviewer", resolvedAt: new Date("2026-11-01T00:00:00Z") }],
     hasPendingProducedReview: async () => false,
   };
 });

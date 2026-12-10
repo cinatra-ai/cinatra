@@ -69,15 +69,16 @@ import {
   agentRunOutwardActionPolicies,
   agentRunPublishDecisions,
   agentRuns,
+  agentTemplates,
   artifactReviewActionConsumptions,
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishRowItemsShown, readRevisionsMadeByRun,
   type PublishDecisionRow } from "./publish-decision-store";
-import { cardItemsAdmittedByEarlierReviews, reviewSeam, reviewsOfAttempt } from "./declared-review-pause";
+import { cardItemsAdmittedByEarlierReviews, personApprovedBefore, reviewsOfAttempt } from "./declared-review-pause";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
-import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
-  type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
+import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, isPublishRowDeclaration, publishDecisionCardRows,
+  publishRowKind, type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 
 /** The tool that would act and the loaded extension version that owns it (the loaded identity's fields). */
@@ -224,7 +225,7 @@ function readDecisionNode(source: string, stepId: string): string {
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number }> {
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; templateId: string | null }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
   const [run] = await tx.select().from(agentRuns)
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
@@ -283,7 +284,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
     refuse("action_person_decision_invalid");
   }
-  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0 };
+  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0,
+    templateId: typeof run!.templateId === "string" && run!.templateId.length > 0 ? run!.templateId : null };
 }
 
 /**
@@ -340,7 +342,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   const p = proof as VerifiedExecutedRunSource;
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
-      const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
+      const { decision, decisionNodeId, runGeneration, templateId } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
@@ -353,7 +355,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
         await assertBoundItemDrawn(tx, { orgId, runId, decision, subject: subject as RunActionSubject,
           ...(fromRevision ? { runGeneration } : {}) });
       } else if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
-      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration });
+      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration, templateId });
       // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
@@ -563,12 +565,12 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
   const fromRow = Object.fromEntries(readBoundSources(input.fromRow));
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
-      const { decision, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
+      const { decision, runGeneration, templateId } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
       // cinatra#5649: an item the run did not make only for a fill whose text comes from the item's pinned revision.
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, ...(fromRevision ? { runGeneration } : {}) });
-      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration });
+      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration, templateId });
       return boundRunActionRowValues(decision, subject, fromRow);
     });
   } catch (err) {
@@ -606,49 +608,73 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
 /**
  * cinatra#5649: every call that is not a per-item call whose text the host takes from the item's pinned revision is
  * served only under the rule a card had before items approved in an earlier run could be released, asked in full here,
- * at the call, in the transaction that would use the decision: the run's current attempt has an approved review of its
- * own and no output still waiting for review (the review fence of cinatra#4762), and every item on the card's artifacts
- * rows was made by this run. A decision that kept no rows (its card drew the template's rows then) is read as showing
- * every target list it surfaced. Nothing the run gains after the release (a later review of its own) and nothing the
- * decision does not hold (no kept rows) lets such a call act on an item approved elsewhere, and a decision released on
- * an earlier attempt's review of the run's own items does not serve it either. Refusals:
- * `action_release_not_on_own_review` (no approved review of the attempt's own, an output still waiting, or a read that
- * fails) and `action_items_not_made_by_run` (an item this run did not make, or an artifacts row whose value is not a
- * target list).
+ * at the call, in the transaction that would use the decision: the run's current attempt has a review of its own that
+ * a person approved BEFORE the decision was released (resolved_at earlier than decided_at), its reviews are approved
+ * as a set now, and every item on the card's artifacts rows was made by this run. A decision that kept no rows is read
+ * through the template's current rows, as its card was drawn. A card released on items approved elsewhere had no
+ * review of the attempt when it was released, so no review the run gains later is its basis: such a decision serves
+ * only the calls that send the pinned text, whoever made its items (an earlier attempt of this run included). The
+ * pending-output reading of the call-site check is not repeated here. Refusals: `action_release_not_on_own_review`
+ * (no approved review of the attempt from before the release, a read that fails, or a template that cannot be read)
+ * and `action_items_not_made_by_run` (an item this run did not make, or an artifacts row whose value is not a target
+ * list).
  */
 async function assertReleasedOnOwnReview(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  decision: PublishDecisionRow; runGeneration: number }): Promise<void> {
-  const { orgId, runId, decision, runGeneration } = input;
-  const rows = decision.declaredRows;
-  let fenced = false;
+  decision: PublishDecisionRow; runGeneration: number; templateId: string | null }): Promise<void> {
+  const { orgId, runId, decision, runGeneration, templateId } = input;
+  // The release's own basis: a review of the attempt that a person approved BEFORE the release (decided_at), and the
+  // attempt's reviews approved as a set now, as the call-site check asks. A card released on items approved elsewhere
+  // had no review of the attempt at all when it was released (any review of the attempt makes the card take the
+  // run's own rule), so every review of the attempt it has is later than its release and none counts here.
+  let basis = false;
   try {
-    fenced = !(await reviewSeam().hasPendingProducedReview({ orgId, runId, generation: runGeneration }, tx)) &&
-      (await reviewsOfAttempt(runId, runGeneration, tx)).approved;
+    const own = await reviewsOfAttempt(runId, runGeneration, tx);
+    basis = own.approved && personApprovedBefore(own.reviews, decision.decidedAt);
   } catch {
-    fenced = false;
+    basis = false;
   }
-  if (!fenced) refuse("action_release_not_on_own_review");
+  if (!basis) refuse("action_release_not_on_own_review");
   const surfaced = decision.surfacedValues;
-  const targets: Array<{ artifactId: string; representationRevisionId: string }> = [];
-  if (Array.isArray(rows)) {
+  const listed = (rows: readonly PublishRowDeclaration[]) => {
+    const out: Array<{ artifactId: string; representationRevisionId: string }> = [];
     for (const row of rows) {
       if (publishRowKind(row) !== "artifacts" || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
       const read = normalizeReviewTargets(surfaced[row.input]);
       if (!read.ok) refuse("action_items_not_made_by_run");
-      if (read.ok) targets.push(...read.targets);
+      if (read.ok) out.push(...read.targets);
     }
+    return out;
+  };
+  let targets: Array<{ artifactId: string; representationRevisionId: string }>;
+  if (Array.isArray(decision.declaredRows)) {
+    targets = listed(decision.declaredRows);
   } else {
-    // A decision that kept no rows: its card drew the template's rows at the time, which this call cannot read again.
-    // Every surfaced value that is a target list is read as an item the card could have shown, so none of them may be
-    // an item this run did not make.
-    for (const key of Object.keys(surfaced)) {
-      const read = normalizeReviewTargets(surfaced[key]);
-      if (read.ok) targets.push(...read.targets);
-    }
+    // A decision that kept no rows: its card drew the template's current rows (publishCardRowsOf). A decision that
+    // surfaced no target list holds no item at all; otherwise the template's rows are read again, as the card and the
+    // release read them, and a template that cannot be read refuses.
+    const anyList = Object.keys(surfaced).some((key) => normalizeReviewTargets(surfaced[key]).ok);
+    targets = anyList ? listed(await templateRowsOf(tx, templateId, decision.nodeId)) : [];
   }
   if (targets.length > 0 && (await readRevisionsMadeByRun({ orgId, runId, targets, executor: tx })) !== true) {
     refuse("action_items_not_made_by_run");
   }
+}
+
+/** The template's current card rows for `nodeId`, read in the call's transaction, as the card reads them for a decision
+ *  that kept no rows (publishCardRowsOf over agent_templates.publish_rows: a node with no entry has no rows). A
+ *  template that is missing, or whose rows are not the map the compiler writes, refuses. */
+async function templateRowsOf(tx: RunActionPolicyTx, templateId: string | null, nodeId: string): Promise<PublishRowDeclaration[]> {
+  if (templateId === null) return refuse("action_release_not_on_own_review");
+  const [template] = await tx.select({ publishRows: agentTemplates.publishRows }).from(agentTemplates)
+    .where(eq(agentTemplates.id, templateId));
+  if (!template || typeof template.publishRows !== "string") return refuse("action_release_not_on_own_review");
+  let map: unknown;
+  try { map = JSON.parse(template.publishRows); } catch { return refuse("action_release_not_on_own_review"); }
+  if (!map || typeof map !== "object" || Array.isArray(map)) return refuse("action_release_not_on_own_review");
+  if (!Object.prototype.hasOwnProperty.call(map, nodeId)) return [];
+  const rows = (map as Record<string, unknown>)[nodeId];
+  if (!Array.isArray(rows) || !rows.every(isPublishRowDeclaration)) return refuse("action_release_not_on_own_review");
+  return rows;
 }
 
 // ---------------------------------------------------------------------------
