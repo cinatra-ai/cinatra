@@ -12,7 +12,6 @@ function finding(
 }
 
 describe("mergeReviewLanes", () => {
-  // red-first-expect: perLane.securityFindings is not iterable
   it("lists lint findings first, then each advisory lane in the given order", () => {
     const lint = [
       finding("L1", "blocker", "agent-lint-policy"),
@@ -81,52 +80,20 @@ describe("mergeReviewLanes", () => {
     expect(report.warnings).toEqual([lint[1]]);
     expect(report.suggestions).toEqual([]);
   });
-});
 
-describe("mergeReviewLanes with the route's three named lanes", () => {
-  it("merges them as security, code, planner exactly as the old call did", () => {
-    const lint = [finding("L1", "blocker", "agent-lint-policy")];
-    const security = [
-      finding("S1", "blocker", "agent-security-reviewer"),
-      finding("S2", "suggestion", "agent-security-reviewer"),
-    ];
-    const code = [finding("C1", "warning", "agent-code-reviewer")];
-    const planner = [finding("P1", "suggestion", "agent-planner")];
-
-    const named = mergeReviewLanes({
-      lintFindings: lint,
-      securityFindings: security,
-      codeFindings: code,
-      plannerFindings: planner,
-    });
-    expect(named.findings.map((f) => f.code)).toEqual([
-      "L1",
-      "S1",
-      "S2",
-      "C1",
-      "P1",
-    ]);
-    expect(named.blockers.map((f) => f.code)).toEqual(["L1"]);
-    expect(named.warnings.map((f) => f.code)).toEqual(["S1", "C1"]);
-    expect(named.suggestions.map((f) => f.code)).toEqual(["S2", "P1"]);
-
-    const declared = mergeReviewLanes({
-      lintFindings: lint,
-      advisoryFindings: [security, code, planner],
-    });
-    expect(declared).toEqual(named);
-  });
-
-  it("refuses an input that passes both forms", () => {
-    expect(() =>
-      mergeReviewLanes({
-        lintFindings: [],
-        securityFindings: [],
-        codeFindings: [],
-        plannerFindings: [],
-        advisoryFindings: [],
-      } as never),
-    ).toThrow(/not both/);
+  // red-first-expect: expected [Function] to throw an error
+  it("reads only the declared advisoryFindings list, not per-reviewer named lanes", () => {
+    // The form of the route's three former request fields. Each named lane
+    // would have to be read by name; the merge takes the declared list only,
+    // so a call that passes the named lanes instead of it is refused rather
+    // than merged without their findings.
+    const named = {
+      lintFindings: [finding("L1", "suggestion", "agent-lint-policy")],
+      securityFindings: [finding("S1", "warning", "agent-security-reviewer")],
+      codeFindings: [finding("C1", "warning", "agent-code-reviewer")],
+      plannerFindings: [finding("P1", "suggestion", "agent-planner")],
+    };
+    expect(() => mergeReviewLanes(named as never)).toThrow();
   });
 });
 

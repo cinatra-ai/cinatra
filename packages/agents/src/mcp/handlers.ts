@@ -108,6 +108,8 @@ import type { OasCinatraLlm } from "../llm-provider-policy";
 // agent_creation_review primitive (replaces the
 // @cinatra/agent-creation-finalizer Flow).
 import { handleAgentCreationReview, REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
+import { declaredNewAgentReviewers } from "../agent-roles";
+import { reviewerLaneSource } from "../review-merge";
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
@@ -3395,15 +3397,8 @@ async function handleAgentBuilderGitValidate(
 // - Gate is idempotent: byte-identical inputs produce byte-identical
 //   blockers across re-runs (runDeterministicReview is pure).
 //
-// Helper agents (the resolver) are identified by these packageNames. The slug ->
-// scoped-name mapping mirrors the extensions/cinatra-ai/ directory layout — each
-// helper agent is published under @cinatra-ai/<slug>.
-const ADVISORY_HELPER_SLUGS = [
-  "agent-planner",
-  "agent-security-reviewer",
-  "agent-code-reviewer",
-] as const;
-type AdvisoryHelperSlug = (typeof ADVISORY_HELPER_SLUGS)[number];
+// The helper agents are the agents that declare `cinatra.newAgentReview`
+// (cinatra#5378), read through `declaredNewAgentReviewers()`.
 
 async function handleAgentSourceReview(
   request: PrimitiveRequest<{
@@ -3581,15 +3576,12 @@ async function handleAgentSourceReview(
     };
   }
 
-  // Advisory mode: build helper list. Always include security-reviewer +
-  // code-reviewer; include planner iff OAS is non-trivial.
-  const helpersToDispatch: AdvisoryHelperSlug[] = [
-    "agent-security-reviewer",
-    "agent-code-reviewer",
-  ];
-  if (!isTrivialOas(parsedOas)) {
-    helpersToDispatch.push("agent-planner");
-  }
+  // Advisory mode: build helper list. Every declared reviewer, except one that
+  // declares `skipOneStepFlow` when the OAS is trivial.
+  const oneStepFlow = isTrivialOas(parsedOas);
+  const helpersToDispatch = declaredNewAgentReviewers()
+    .filter((r) => !(r.skipOneStepFlow && oneStepFlow))
+    .map((r) => reviewerLaneSource(r.lane));
 
   // ─────────────────────────────────────────────────────────────────────
   //
@@ -3625,7 +3617,7 @@ async function handleAgentSourceReview(
       code: "advisory_dispatch_deferred",
       severity: "suggestion",
       message: `Advisory helper "${slug}" was eligible for dispatch but is deferred in v1 (synchronous helper execution wiring is out of scope for ; agent_run queues via BullMQ and cannot return findings inline). Deterministic lint findings above are authoritative for blocker decisions.`,
-      source: slug as ReviewFinding["source"],
+      source: slug,
     }),
 );
 
