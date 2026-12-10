@@ -54,6 +54,8 @@ import {
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -2957,6 +2959,30 @@ export async function compileOasAgentJson(opts: {
         error:
           `artifact_materialize node validation failed for ${opts.packageName}:\n` +
           materializeResult.errors.join("\n"),
+      };
+    }
+  }
+
+  // 10d. `list_bind` passthrough nodes (cinatra#5278): the step's input follows
+  // the one grammar the host's dispatch reads, so an unknown option is refused here.
+  {
+    const listBindErrors = collectListBindNodesFromOasDocument(parsed).errors;
+    if (listBindErrors.length > 0) {
+      return {
+        ok: false,
+        error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
       };
     }
   }

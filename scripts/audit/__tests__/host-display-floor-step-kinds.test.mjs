@@ -172,11 +172,9 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     expect(items).toEqual([
       `id-count :: ${SUBMIT} :: == #1`,
       `id-count :: ${SUBMIT} :: startsWith #1`,
-      `id-case :: ${SUBMIT} :: endsWith ":setup-form"`,
       `id-case :: ${SUBMIT} :: !endsWith ":context-selector"`,
       `id-case :: ${SUBMIT} :: endsWith ":list-picker"`,
       `id-case :: ${SUBMIT} :: endsWith ":list-picker" #2`,
-      `id-case :: ${SUBMIT} :: endsWith ":setup-form" #2`,
       `id-case :: ${SUBMIT} :: endsWith ":scrape-schema-review"`,
       `id-case :: ${SUBMIT} :: endsWith ":final-list-review"`,
       `id-case :: ${SUBMIT} :: !endsWith ":list-picker"`,
@@ -186,7 +184,6 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
       `id-case :: ${MID_RUN} :: endsWith ":list-picker"`,
       `id-case :: ${MID_RUN} :: endsWith ":scrape-schema-review"`,
       `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,
-      `id-case :: ${MID_RUN} :: endsWith ":setup-form"`,
     ]);
     const baseItems = gate.stepKindItems((rel) => (FILES.includes(rel) ? git("show", `${base}:${rel}`) : null));
     expect([...baseItems].filter((x) => x.startsWith("id-"))).toEqual(items);

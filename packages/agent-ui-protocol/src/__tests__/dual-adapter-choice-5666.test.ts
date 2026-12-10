@@ -55,13 +55,13 @@ describe("cinatra#5666 — a paused choice step publishes its surface through th
     empty.interrupt({}, "x", { rowsIn: [] }, "t1", undefined, { declaration: choice, rows: [] });
     await flush();
     expect(empty.messages).toHaveLength(3);
-    expect((empty.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "ok", rows: [] });
+    expect((empty.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: "one", read: "ok", rows: [] });
 
     const failed = setup();
     failed.interrupt({}, "x", { rowsIn: { not: "a list" } }, "t2", undefined, { declaration: choice, rows: { not: "a list" } });
     await flush();
     expect(failed.messages).toHaveLength(3);
-    expect((failed.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "failed", rows: [] });
+    expect((failed.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: "one", read: "failed", rows: [] });
     const texts = (failed.messages[1] as { updateComponents: { components: Array<{ text?: string }> } }).updateComponents.components.map((c) => c.text);
     expect(texts).toContain("Plinths unreadable.");
   });
@@ -72,6 +72,6 @@ describe("cinatra#5666 — a paused choice step publishes its surface through th
     interrupt({}, "x", { rowsIn: rows }, "t3", undefined, { declaration: { ...choice, selection: "several", minSelected: 2 }, rows });
     await flush();
     expect(messages).toHaveLength(3);
-    expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "failed", rows: [] });
+    expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: "several", read: "failed", rows: [] });
   });
 });
