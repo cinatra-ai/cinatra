@@ -13,7 +13,12 @@
 
 import { describe, it, expect, beforeAll } from "vitest";
 import type { ComponentType } from "react";
-import { fieldRendererRegistry } from "../field-renderer-registry";
+import {
+  fieldRendererRegistry,
+  hasSetupFormBinding,
+  noteFieldRendererBindingKinds,
+  SETUP_FORM_BINDING_KINDS,
+} from "../field-renderer-registry";
 import {
   ensureDefaultFieldRenderersRegistered,
   knownFieldRendererKinds,
@@ -442,8 +447,34 @@ describe("mid-run HITL classification parity", () => {
 
   it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(true);
+    // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
+    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
+    // red-first-expect: noteFieldRendererBindingKinds) is not a function
+    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
+    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
+  });
+});
+
+describe("setup form kind facts (cinatra#5445)", () => {
+  it("every setup form kind is a core binding kind", () => {
+    expect(SETUP_FORM_BINDING_KINDS.size).toBeGreaterThan(0);
+    for (const kind of SETUP_FORM_BINDING_KINDS) {
+      expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
+    }
+  });
+
+  it("a build-time binding is a setup form exactly when its declared kind is one", () => {
+    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
+      expect(hasSetupFormBinding(b.id)).toBe(SETUP_FORM_BINDING_KINDS.has(b.kind));
+    }
+  });
+
+  it("a later declaration of an id replaces the earlier one", () => {
+    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "wayflow-setup-form" }]);
+    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(true);
+    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "cta" }]);
+    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(false);
   });
 });
 
