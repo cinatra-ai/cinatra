@@ -661,13 +661,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   // blockers gate agent_source_compile and agent_source_publish.
   // `agent_creation_review` replaces the broken
 // `@cinatra/agent-creation-finalizer` Flow with a deterministic MCP primitive
-// that calls the 4 review lanes (lint + 3 LLM advisors) in-process and
+// that calls the review lanes (lint + the declared LLM advisors) in-process and
 // aggregates via the shared merge helper. Chat-runner: prefer this over
 // `agent_run @cinatra/agent-creation-finalizer` because A2A for internal
 // sub-agent composition is forbidden.
 "agent_creation_review": {
     description:
-      "Deterministic chat-authoring review primitive. Runs the 4 review lanes (lint-policy + agent-security-reviewer + agent-code-reviewer + agent-planner) in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The 3 LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Blockers prevent agent_source_compile and agent_source_publish. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
+      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Blockers prevent agent_source_compile and agent_source_publish. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
     inputSchema: z.object({
       oasJson: z
         .string()

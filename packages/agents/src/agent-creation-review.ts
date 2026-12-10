@@ -52,6 +52,7 @@ import { declaredNewAgentReviewers, type NewAgentReviewer } from "./agent-roles"
 import {
   mergeReviewLanes,
   restampLaneSource,
+  reviewerLaneSource,
   type MergedReviewReport,
 } from "./review-merge";
 import {
@@ -162,14 +163,7 @@ export const REVIEWER_LANE_PACKAGES: string[] = declaredNewAgentReviewers().map(
   (r) => r.packageName,
 );
 
-/**
- * The finding source a declared reviewer lane is stamped with:
- * `agent-<lane>`. The source is host-stamped, never read off the reviewer's
- * output.
- */
-export function reviewerLaneSource(lane: string): ReviewFindingSource {
-  return `agent-${lane}`;
-}
+export { reviewerLaneSource };
 
 /**
  * The progress milestone of a declared reviewer lane while it runs: the lane
