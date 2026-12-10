@@ -645,7 +645,7 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
 });
 
 describe("oasConnectorCandidates — candidates are ordered by their package id", () => {
-  // red-first-pin: on main this throws "TypeError: Cannot read properties of undefined (reading 'localeCompare')", because the catalog read `d.packageName` and connector descriptors carry only `packageId`
+  // red-first-expect: Cannot read properties of undefined (reading 'localeCompare')
   it("returns a prefix-matched and an override-matched candidate in package-id order, without throwing", async () => {
     const catalog = await loadConnectorCatalog();
     const prefixed = catalog.prefixToPackage[0];
