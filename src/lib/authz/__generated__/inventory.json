@@ -285,6 +285,12 @@
       "line": 876
     },
     {
+      "primitiveName": "appointment_schedules_list",
+      "file": "src/lib/appointment-schedules.ts",
+      "road": "mcp",
+      "line": 173
+    },
+    {
       "primitiveName": "approvals_decide",
       "file": "src/lib/approvals/approvals-mcp.ts",
       "road": "mcp",

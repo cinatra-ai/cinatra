@@ -36,6 +36,7 @@ import { createBoundScreenFillMcpModule } from "@/lib/lifecycle/bound-screen-fil
 import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-proposal-mcp";
 import { createProjectSeamMcpModule } from "@/lib/project-seam-mcp";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
+import { createAppointmentSchedulesMcpModule } from "@/lib/appointment-schedules";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
 import { createBlogContentModule } from "@/lib/blog/integration/module";
@@ -134,6 +135,12 @@ const preConnectorPlatformModules = [
   // would fail the registration pass loudly rather than shadow the host tool,
   // and the ownership test pins the single owner against the real tree.
   createConnectorInventoryMcpModule(),
+  // cinatra#5291 — `appointment_schedules_list`, a read of the host capability
+  // slot `appointment-schedules` for the request's user. A HOST capability read,
+  // so it is claimed here, before the connector modules, for the same reason as
+  // the inventory tool above. Served to an agent run's step that declares it;
+  // not offered to chat (no line in the host declaration table).
+  createAppointmentSchedulesMcpModule(),
 ];
 
 const postConnectorPlatformModules = [
