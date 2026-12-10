@@ -18,20 +18,15 @@
 // sibling that leaves that input untouched (design §2.3 / L8 classifier header).
 // A false positive costs the user ONE confirmation — the safe direction.
 //
-// TWO independent signals, OR'd:
-//   1. an EXACT-NAME set — the `core/delete-*`-class WordPress ability ids known
-//      to be destructive today (curated, extensible). Belt-and-braces: these are
-//      also caught by the verb pattern below, but the explicit set documents the
-//      floor and guards against a future narrowing of the pattern; new exact
-//      names that do NOT match the pattern can be added here.
-//   2. a conservative DESTRUCTIVE-VERB pattern matched at path-segment /
-//      underscore / hyphen boundaries (and string ends). The verb set is FIXED
-//      (design D9). Boundary matching means `delete-post`, `ewpa/delete_user`
-//      and `plugin_uninstall` HIT, while `undelete_marker` / `deleted_flag`
-//      (the verb is not a whole boundary-delimited token) do NOT. camelCase is
-//      deliberately out of scope — WP ability ids are kebab/snake/slash-cased,
-//      and an un-caught camelCase name still parks via annotations or the exact
-//      set; a miss here only forgoes an EXTRA confirmation, never loosens one.
+// ONE signal: a conservative DESTRUCTIVE-VERB pattern matched at path-segment /
+// underscore / hyphen boundaries (and string ends). The verb set is FIXED
+// (design D9). Boundary matching means `delete-post`, `ewpa/delete_user`
+// and `plugin_uninstall` HIT, while `undelete_marker` / `deleted_flag`
+// (the verb is not a whole boundary-delimited token) do NOT. camelCase is
+// deliberately out of scope — tool names are kebab/snake/slash-cased, and an
+// un-caught camelCase name still parks via annotations; a miss here only
+// forgoes an EXTRA confirmation, never loosens one. Core names no tool of any
+// extension or outside system here (cinatra#5365): the pattern is the floor.
 
 /** The fixed destructive-verb set (design D9). NOT site-extensible. */
 const DESTRUCTIVE_VERBS = [
@@ -59,22 +54,6 @@ const DESTRUCTIVE_VERB_PATTERN = new RegExp(
 );
 
 /**
- * The curated exact-name set of known-destructive WordPress ability ids
- * (design §2.3). Lowercased; the predicate lowercases its input before lookup.
- * Extensible — add a new exact id here when it is destructive but its name does
- * not carry a boundary-delimited verb the pattern would catch.
- */
-export const KNOWN_DESTRUCTIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "core/delete-post",
-  "core/delete-page",
-  "core/delete-user",
-  "core/delete-comment",
-  "core/delete-term",
-  "core/delete-media",
-  "core/delete-revision",
-]);
-
-/**
  * Is `name` a cinatra-known destructive tool name? Pure over the resolved tool
  * name only (no catalog, no annotations, no I/O). Returns `false` for a missing
  * or empty name (fail-open here is safe: the annotation verdict is the other,
@@ -84,6 +63,5 @@ export function isKnownDestructiveToolName(name: string | null | undefined): boo
   if (typeof name !== "string") return false;
   const normalized = name.trim().toLowerCase();
   if (normalized.length === 0) return false;
-  if (KNOWN_DESTRUCTIVE_TOOL_NAMES.has(normalized)) return true;
   return DESTRUCTIVE_VERB_PATTERN.test(normalized);
 }

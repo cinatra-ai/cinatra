@@ -149,6 +149,69 @@ describe("bounded real sampler lifecycle", () => {
       if (child.exitCode === null && child.signalCode === null) { child.kill(); await exited; }
     }
   });
+  describe("with injected process reads", () => {
+    const code = path.join(ROOT, "scripts/ci/hosted-build-size-trial.mjs");
+    const file = "/tmp/runner-trial-injected/memory.jsonl";
+    const pid = 424242;
+    const own = [process.execPath, code, "sample", file, "30"].join("\0") + "\0";
+    const other = [process.execPath, code, "sample", file + ".other", "30"].join("\0") + "\0";
+    const gone = () => Object.assign(new Error("gone"), { code: "ENOENT" });
+    const stat = (state) => pid + " (node) " + state + " 1 1 1 0 -1\n";
+    // Each entry answers one read of /proc/<pid>/cmdline; a stat read answers from `states`.
+    function scripted(cmdlines, states = []) {
+      const calls = { kills: [], reads: 0 };
+      const io = {
+        readFile(name) {
+          if (name.endsWith("/cmdline")) {
+            const next = cmdlines[Math.min(calls.reads++, cmdlines.length - 1)];
+            if (next === "ENOENT") throw gone();
+            return next;
+          }
+          return states.shift() ?? stat("S");
+        },
+        kill(target, signal) { calls.kills.push([target, signal]); },
+        sleep: async () => {},
+      };
+      return { io, calls };
+    }
+    it("reads the exiting state after its own stop signal as not yet exited, then as exited", async () => {
+      // The process has released its command line but is not yet a zombie.
+      const { io, calls } = scripted([own, "", "", "ENOENT"], [stat("R"), stat("S")]);
+      await stopSampler(pid, file, io);
+      expect(calls.kills).toEqual([[pid, "SIGTERM"]]);
+      expect(calls.reads).toBe(4);
+    });
+    it("reads a zombie after its own stop signal as exited", async () => {
+      const { io, calls } = scripted([own, ""], [stat("Z")]);
+      await stopSampler(pid, file, io);
+      expect(calls.kills).toEqual([[pid, "SIGTERM"]]);
+    });
+    it("still refuses an exiting state that never ends, without signalling again", async () => {
+      const { io, calls } = scripted([own, ""]);
+      const realNow = Date.now;
+      let tick = 0;
+      Date.now = () => realNow() + tick++ * 2000;
+      try {
+        await expect(stopSampler(pid, file, io)).rejects.toThrow(/did not stop/);
+      } finally { Date.now = realNow; }
+      expect(calls.kills).toEqual([[pid, "SIGTERM"]]);
+    });
+    it("throws for a live process with a different identity and signals nothing", async () => {
+      const { io, calls } = scripted([other]);
+      await expect(stopSampler(pid, file, io)).rejects.toThrow(/identity differs/);
+      expect(calls.kills).toEqual([]);
+    });
+    it("throws for a live process whose command line cannot be read before any signal", async () => {
+      const { io, calls } = scripted([""], [stat("S")]);
+      await expect(stopSampler(pid, file, io)).rejects.toThrow(/identity differs/);
+      expect(calls.kills).toEqual([]);
+    });
+    it("throws when a different live identity appears after the stop signal", async () => {
+      const { io, calls } = scripted([own, other]);
+      await expect(stopSampler(pid, file, io)).rejects.toThrow(/identity differs/);
+      expect(calls.kills).toEqual([[pid, "SIGTERM"]]);
+    });
+  });
   it("self-terminates at its own duration without a cleanup step", async () => {
     const file = path.join(temporary(), "memory.jsonl"), start = Date.now();
     const child = spawn(process.execPath, [code, "sample", file, "1"], { stdio: "ignore" });

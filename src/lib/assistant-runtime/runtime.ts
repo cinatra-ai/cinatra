@@ -270,20 +270,48 @@ const HIDDEN_TOOL_NAMES = new Set([
   "skills_installed_resolve_for_agent",
   "agent_run_list",
   "agent_run_messages_list",
-  "email_outreach_campaign_get_workflow_state",
-  "email_outreach_async_operation_status",
-  "email_outreach_campaign_async_operation_status",
-  "appointment_schedule_list",
 ]);
 
-function isHiddenTool(name: string) {
+/**
+ * The chat steps this turn's tool registrations declared (cinatra#5102), keyed
+ * by registered name: the label of a completed call and whether a call gets no
+ * step, each `null` when not stated. Read from the same capability plan the
+ * turn's catalog comes from; presentation only, so it never reaches the model.
+ */
+type DeclaredChatSteps = ReadonlyMap<
+  string,
+  { readonly label: string | null; readonly hidden: boolean | null }
+>;
+
+const NO_DECLARED_CHAT_STEPS: DeclaredChatSteps = new Map();
+
+function declaredChatStepFor(
+  chatSteps: DeclaredChatSteps,
+  name: string,
+  serverLabel?: string,
+): { readonly label: string | null; readonly hidden: boolean | null } | undefined {
+  // The plan describes this instance's own tool server only, so a call on any
+  // other server never takes a declaration made for a tool of the same name.
+  if (serverLabel !== undefined && serverLabel !== "cinatra") return undefined;
+  return chatSteps.get(name);
+}
+
+function isHiddenTool(
+  name: string,
+  chatSteps: DeclaredChatSteps = NO_DECLARED_CHAT_STEPS,
+  serverLabel?: string,
+) {
   // Do not hide `serverLabel === "cinatra"`. Native `type: "mcp"`
   // injection is the only way the chat reaches cinatra primitives, so those
   // events are the primary signal. The UI and the chat-mcp test harness both
   // rely on `tool_call` + `tool_result` for run-id extraction and step
-  // display. `serverLabel` is retained in the signature for cosmetic use
-  // via `formatServerLabel` at the call sites, but is not a filter input.
-  return name === "shell" || HIDDEN_TOOL_NAMES.has(name);
+  // display. `serverLabel` is not a filter input; it only decides whether the
+  // registration's declared chat step applies.
+  if (name === "shell") return true;
+  // The registration's own declaration first; the table is the fallback.
+  const declared = declaredChatStepFor(chatSteps, name, serverLabel)?.hidden;
+  if (typeof declared === "boolean") return declared;
+  return HIDDEN_TOOL_NAMES.has(name);
 }
 
 function formatServerLabel(serverLabel: string): string {
@@ -295,13 +323,6 @@ function formatServerLabel(serverLabel: string): string {
 }
 
 const TOOL_ACTION_LABELS: Record<string, string> = {
-  "gmail_email_send": "Email sent",
-  "linkedin_post_publish": "LinkedIn post published",
-  // The generic, per-instance governed forwarding primitives (cinatra#2022) —
-  // `toolName` alone doesn't carry which underlying site ability a call
-  // dispatched, so these labels stay ability-agnostic on purpose.
-  "wordpress_site_tool_call": "WordPress action performed",
-  "wordpress_site_tools_list": "WordPress tools loaded",
   "agent_source_list": "Agent sources loaded",
   "agent_source_read": "Agent source read",
   "agent_source_write": "Agent source written",
@@ -311,20 +332,24 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   "agent_source_publish": "Agent source published",
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
-  "campaigns_create": "Campaign created",
-  "campaigns_update": "Campaign updated",
-  "campaigns_delete": "Campaign deleted",
   "blog_project_create": "Blog project created",
-  "drupal_content_editor_run":     "Drupal node edited",
   "wordpress_content_editor_run":  "WordPress post edited",
 };
 
-function deriveResultLabel(toolName: string, result: string, serverLabel?: string): string {
+function deriveResultLabel(
+  toolName: string,
+  result: string,
+  serverLabel?: string,
+  chatSteps: DeclaredChatSteps = NO_DECLARED_CHAT_STEPS,
+): string {
   if (serverLabel && serverLabel !== "cinatra") {
     const connector = formatServerLabel(serverLabel);
     const action = toolName.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
     return `${connector} · ${action}`;
   }
+  // The registration's own label first; the table is the fallback.
+  const declaredLabel = declaredChatStepFor(chatSteps, toolName, serverLabel)?.label;
+  if (declaredLabel) return declaredLabel;
   if (TOOL_ACTION_LABELS[toolName]) return TOOL_ACTION_LABELS[toolName];
 
   const parts = toolName.split("_");
@@ -673,6 +698,23 @@ async function resolveChatMcpCatalogState(
   // always takes the default.
   options: { failOpen: boolean } = { failOpen: true },
 ): Promise<ChatMcpCatalogState | undefined> {
+  return (await resolveChatMcpCatalog(input, options))?.state;
+}
+
+/**
+ * The catalog state and, beside it, the chat steps the same plan's servable
+ * registrations declared (cinatra#5102). The chat steps stay OUT of the state:
+ * the state is what the tool list is derived from, and a chat step is
+ * presentation only.
+ */
+async function resolveChatMcpCatalog(
+  input: {
+    actorContext: ActorContext;
+    userId: string;
+    sessionOrgId: string | null;
+  },
+  options: { failOpen: boolean } = { failOpen: true },
+): Promise<{ state: ChatMcpCatalogState; chatSteps: DeclaredChatSteps } | undefined> {
   try {
     const inventory = await buildConnectorInventory({
       ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
@@ -742,10 +784,20 @@ async function resolveChatMcpCatalogState(
     // and a name-keyed predicate could not express the decision anyway, which
     // is about an owner at a version with a reviewed declaration.
     const admitted = new Set(servable.map((primitive) => primitive.name));
+    const chatSteps = new Map<string, { label: string | null; hidden: boolean | null }>();
+    for (const entry of plan.servable) {
+      const step = entry.declaredChatStep;
+      if (step && !chatSteps.has(entry.registeredName)) {
+        chatSteps.set(entry.registeredName, { label: step.label, hidden: step.hidden });
+      }
+    }
     return {
-      servable,
-      isHostApproved: (name) => admitted.has(name),
-      isCapabilityAvailable: (key) => authorizedKeys.has(key),
+      state: {
+        servable,
+        isHostApproved: (name: string) => admitted.has(name),
+        isCapabilityAvailable: (key: string) => authorizedKeys.has(key),
+      },
+      chatSteps,
     };
   } catch (error) {
     if (!options.failOpen) throw error;
@@ -1106,6 +1158,10 @@ export async function runAssistantTurn(
   // grant, and nothing said about a control it could not operate.
   let turnBoundCard: TurnBoundCard = { grant: null, systemContext: "" };
   let platformToolsUnavailable = false;
+  // cinatra#5102 — the chat steps the turn's registrations declared, read with
+  // the catalog in the assembly below; empty when no catalog was read, so the
+  // tables decide.
+  let chatSteps: DeclaredChatSteps = NO_DECLARED_CHAT_STEPS;
   const assemblyRun = assembleAssistantTurnTools({
     provider: adapter.provider,
     defaultModel: adapter.defaultModel,
@@ -1270,11 +1326,13 @@ export async function runAssistantTurn(
           orgId: sessionOrgId,
           platformRole,
         };
-        const catalogState = await resolveChatMcpCatalogState({
+        const catalog = await resolveChatMcpCatalog({
           actorContext,
           userId,
           sessionOrgId,
         });
+        const catalogState = catalog?.state;
+        chatSteps = catalog?.chatSteps ?? NO_DECLARED_CHAT_STEPS;
         admission = {
           kind: "chat",
           actor: chatActor,
@@ -1726,7 +1784,7 @@ export async function runAssistantTurn(
         // hidden tool spinning on a dead surface costs exactly as much as a
         // visible one).
         turnCostGuard.observeToolCall(call);
-        if (isHiddenTool(call.name)) return;
+        if (isHiddenTool(call.name, chatSteps, call.serverLabel)) return;
         send("tool_call", {
           id: call.id,
           name: call.name,
@@ -1743,13 +1801,13 @@ export async function runAssistantTurn(
         // can carry several parallel calls, and the streak advances per STEP
         // (the billed unit), never per result.
         turnCostGuard.observeToolResult(result);
-        if (isHiddenTool(result.name)) return;
+        if (isHiddenTool(result.name, chatSteps, result.serverLabel)) return;
         send("tool_result", {
           id: result.id,
           name: result.name,
           status: "completed",
           serverLabel: result.serverLabel,
-          resultLabel: deriveResultLabel(result.name, result.result, result.serverLabel),
+          resultLabel: deriveResultLabel(result.name, result.result, result.serverLabel, chatSteps),
           result: result.result.length > 2000 ? result.result.slice(0, 2000) + "..." : result.result,
         });
       },

@@ -213,7 +213,7 @@ export const recommendForTaskSchema = z.object({
   agentId: z.string().min(1).describe("Agent packageId to recommend skills for."),
   promptText: z.string().optional().describe("The task / prompt text the run will act on — the run intent scored against."),
   declaredProducedTypes: z.array(z.string()).optional().describe("Artifact types the run declares it will produce."),
-  targetArtifactKind: z.string().optional().describe("Target artifact kind when known (e.g. 'wordpress:post')."),
+  targetArtifactKind: z.string().optional().describe("Target artifact kind when known (free text; its words are scored against each candidate skill's words)."),
   restrictToSkillIds: z.array(z.string()).optional().describe("Restrict candidates to these skill ids (e.g. the agent's assigned set)."),
 });
 

@@ -369,6 +369,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/a2ui-surface-renderer.tsx",
+    tokens: 3,
+    sites: [
+      {
+        anchor: "checked={selected.includes(o.value)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "one option of a several-pick choice on an A2UI surface: a tick only marks the option in the renderer's local selection, and the surface's button sends the picks",
+        tagIncludes: ["onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}"],
+        fileIncludes: ["const press = () => {", "onClick={press}"],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/context-selector-renderer.tsx",
     tokens: 3,
     sites: [
@@ -791,8 +807,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "packages/cli/src/prod-extension-acquisition.mjs",
     tokens: 0,
     sites: [
-      { anchor: "inspectTarball(tarBuffer, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar }) {"] },
-      { anchor: "extractVerifiedTarball(tarBuffer, tmpDir, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {"] },
+      { anchor: "inspectTarball(tarBuffer, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {"] },
+      { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },

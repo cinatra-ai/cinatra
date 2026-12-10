@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 // <VisibilityBadge>; no call site re-applies these classes.
 // Sibling component to ScopeBadge (src/components/scope-badge.tsx).
 export const visibilityBadgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-[0.15em]",
+  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-badge",
   {
     variants: {
       visibility: {

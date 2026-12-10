@@ -27,24 +27,43 @@ import {
   type ReviewFinding,
 } from "./validate-agent-json";
 
-export type ReviewLaneSource =
-  | "agent-lint-policy"
-  | "agent-security-reviewer"
-  | "agent-code-reviewer"
-  | "agent-planner";
+/** A lane's stamped source: the lint-policy lane or `agent-<lane>` of a
+ * declared reviewer lane. */
+export type ReviewLaneSource = "agent-lint-policy" | `agent-${string}`;
 
-export type PerLaneFindings = {
+/** The declared form: one findings array per advisory lane, in the caller's
+ * lane order. */
+type DeclaredLaneFindings = {
+  lintFindings: ReviewFinding[];
+  advisoryFindings: ReviewFinding[][];
+};
+
+/**
+ * The three named lanes are the existing request fields of
+ * `src/app/api/review/merge/route.ts`. They are accepted only until that
+ * route's own later change moves it to `advisoryFindings`; they merge as the
+ * ordered list [securityFindings, codeFindings, plannerFindings].
+ */
+type NamedLaneFindings = {
   lintFindings: ReviewFinding[];
   securityFindings: ReviewFinding[];
   codeFindings: ReviewFinding[];
   plannerFindings: ReviewFinding[];
 };
 
+export type PerLaneFindings =
+  | (DeclaredLaneFindings & {
+      securityFindings?: never;
+      codeFindings?: never;
+      plannerFindings?: never;
+    })
+  | (NamedLaneFindings & { advisoryFindings?: never });
+
 export type MergedReviewReport = {
   blockers: ReviewFinding[];
   warnings: ReviewFinding[];
   suggestions: ReviewFinding[];
-  /** Canonical full list in lint -> security -> code -> planner order. */
+  /** Canonical full list: lint first, then each advisory lane in order. */
   findings: ReviewFinding[];
 };
 
@@ -69,12 +88,23 @@ export function restampLaneSource(
  * order matches the canonical reviewer order documented in `/api/review/merge`.
  */
 export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
-  const combined = [
-    ...perLane.lintFindings,
-    ...perLane.securityFindings,
-    ...perLane.codeFindings,
-    ...perLane.plannerFindings,
-  ];
+  const named =
+    perLane.securityFindings !== undefined ||
+    perLane.codeFindings !== undefined ||
+    perLane.plannerFindings !== undefined;
+  if (named && perLane.advisoryFindings !== undefined) {
+    throw new Error(
+      "mergeReviewLanes: pass advisoryFindings or the named security/code/planner lanes, not both",
+    );
+  }
+  const advisory: ReviewFinding[][] = named
+    ? [
+        perLane.securityFindings ?? [],
+        perLane.codeFindings ?? [],
+        perLane.plannerFindings ?? [],
+      ]
+    : (perLane.advisoryFindings ?? []);
+  const combined = [...perLane.lintFindings, ...advisory.flat()];
   const normalized = normalizeReviewFindings(combined);
 
   const blockers: ReviewFinding[] = [];

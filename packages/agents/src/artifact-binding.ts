@@ -90,6 +90,34 @@ export {
   type ArtifactMaterializeForm,
 } from "./artifact-materialize-list-form";
 
+import {
+  isSaveManyListForm,
+  LIST_BIND_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
+  readListBindInput,
+  readSaveManyListInput,
+} from "./list-bind-grammar";
+
+// The grammars of the list_bind step and of the many-save's list form
+// (cinatra#5278) reach the host through this module's own entry, so the host
+// dispatch reads the same functions the collectors below call.
+export {
+  isListBindFieldName,
+  isSaveManyListForm,
+  LIST_BIND_MAX_ENTRIES,
+  LIST_BIND_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
+  readListBindInput,
+  readSaveManyListInput,
+  SAVE_MANY_LIST_OPTIONS,
+  type ListBindInputReading,
+  type ListBindReference,
+  type ListBindSpec,
+  type ListSaveConstant,
+  type ListSaveInputReading,
+  type ListSaveSpec,
+} from "./list-bind-grammar";
+
 /**
  * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
  * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
@@ -737,8 +765,127 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
-/** URL marker identifying the deterministic passthrough route. */
-export const AGENTS_PASSTHROUGH_URL_MARKER = "/api/agents/passthrough";
+/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
+export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+
+/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
+ *  the artifact collectors and the runtime lint all read a step through this one function. */
+export function isHostPassthroughUrl(url: unknown): boolean {
+  return url === HOST_PASSTHROUGH_URL;
+}
+
+const PASSTHROUGH_SEGMENT = "/agents/passthrough";
+const BASE_URL_PREFIX = "{{cinatra_base_url}}";
+
+/** True when a `url` names the passthrough path in any other form, or calls the host on a path known only at run
+ *  time. The flow service sends the run's token to every call on the base host and the passthrough headers to every
+ *  such call whose URL contains `/agents/passthrough` (docker/wayflow/agent_loader.py), so this reads wider:
+ *  - percent-decoded until stable (at most three times), control and space characters removed, case-folded,
+ *    backslashes read as slashes; the segment anywhere in that text (path, query or fragment) is refused, because the
+ *    flow service's own test reads the whole URL;
+ *  - the path resolved as a URL parser resolves it (`new URL`: `.` and `..` segments removed), `;` path parameters
+ *    and doubled slashes folded; the segment in that path is refused;
+ *  - a `{{` template in the path of a base-host or relative URL is refused: it can render to any host route.
+ *  A URL whose host is a template input, or a template in the query, is read at run time only (cinatra#5686). */
+export function isOtherPassthroughUrlForm(url: unknown): boolean {
+  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
+  let text = url;
+  for (let i = 0; i < 3; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase().replace(/\\/g, "/");
+  if (text.includes(PASSTHROUGH_SEGMENT)) return true;
+  const rest = text.startsWith(BASE_URL_PREFIX) ? text.slice(BASE_URL_PREFIX.length) : text;
+  const pathPart = rest.split(/[?#]/, 1)[0] ?? "";
+  const onHost = rest !== text || !/^[a-z][a-z0-9+.-]*:/.test(rest);
+  if (onHost && pathPart.includes("{{")) return true;
+  let resolved: string;
+  try {
+    resolved = new URL(pathPart, "http://host.invalid").pathname;
+  } catch {
+    return false;
+  }
+  return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
+}
+
+/**
+ * The keys through which a component holds other components (Agent Spec: a
+ * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
+ * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
+ * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
+ * and `$referenced_components`. Every other key is payload.
+ */
+export const NESTING_KEYS = [
+  "$referenced_components",
+  "start_node",
+  "nodes",
+  "control_flow_connections",
+  "data_flow_connections",
+  "from_node",
+  "to_node",
+  "source_node",
+  "destination_node",
+  "subflow",
+  "subflows",
+  "flow",
+  "agent",
+  "agents",
+  "tools",
+  "toolboxes",
+  "tool",
+  "workers",
+  "group_manager",
+  "first_agent",
+  "relationships",
+] as const;
+
+/** Every object a flow document holds through the nesting keys, with where it is written and its holder; a
+ *  `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
+ *  entered, so an object that only looks like a component inside it is not visited. */
+export function forEachNestedObject(
+  document: unknown,
+  visit: (value: Record<string, unknown>, path: string, holder: string, refName?: string) => void,
+): void {
+  function collect(value: unknown, path: string, holder: string, refName?: string): void {
+    if (Array.isArray(value)) {
+      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    visit(value, path, holder, refName);
+    for (const key of NESTING_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      const child = value[key];
+      const childPath = `${path}.${key}`;
+      if (key === "$referenced_components") {
+        if (isPlainObject(child)) {
+          for (const [name, entry] of Object.entries(child)) collect(entry, `${childPath}.${name}`, childPath, name);
+        }
+      } else {
+        collect(child, childPath, childPath);
+      }
+    }
+  }
+  collect(document, "$", "$");
+}
+
+/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
+export function findOtherPassthroughUrlForms(document: unknown): string[] {
+  const ids = new Set<string>();
+  forEachNestedObject(document, (comp, path) => {
+    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) {
+      ids.add(typeof comp.id === "string" ? comp.id : path);
+    }
+  });
+  return [...ids];
+}
 
 export type CollectedArtifactMaterializeNode = {
   /** The calling ApiNode's component id — the ledger `output_id` identity. */
@@ -771,7 +918,7 @@ function walkPassthroughApiNodes(
     if (!isPlainObject(value)) return;
     if (value.component_type === "ApiNode") {
       const url = value.url;
-      if (typeof url === "string" && url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) {
+      if (isHostPassthroughUrl(url)) {
         visit(value, refKey, path);
       }
     }
@@ -1031,6 +1178,57 @@ export function collectArtifactMaterializeNodesFromOasDocument(
   });
 
   return { nodes, errors };
+}
+
+/**
+ * Validate every `list_bind` passthrough ApiNode of an OAS document
+ * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
+ * input is read by `readListBindInput`, the same grammar the host's dispatch
+ * reads, so an unknown option or a templated field name is refused here, at
+ * compile time. A data block that is a non-JSON string is refused by the
+ * materialize collector, which reads every passthrough node.
+ */
+export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
+}
+
+/**
+ * Validate every `objects_save_many` passthrough ApiNode of an OAS document
+ * whose input uses the list form (cinatra#5278, step three), exactly as
+ * `collectListBindNodesFromOasDocument` validates the binding step: by
+ * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
+ * ready-made records is not read here, as before.
+ */
+export function collectSaveManyListNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
+    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
+  );
+}
+
+function collectListStepErrors(
+  doc: Record<string, unknown>,
+  tool: string,
+  read: (input: unknown) => { ok: true } | { ok: false; errors: Array<{ field: string; message: string }> },
+): { errors: string[] } {
+  const errors: string[] = [];
+  walkPassthroughApiNodes(doc, (node, refKey, path) => {
+    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
+    let data: unknown = node.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return;
+      }
+    }
+    if (!isPlainObject(data) || data.tool !== tool) return;
+    const reading = read(data.input);
+    if (reading.ok) return;
+    for (const e of reading.errors) {
+      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
+    }
+  });
+  return { errors };
 }
 
 export type CollectedArtifactImageNode = {

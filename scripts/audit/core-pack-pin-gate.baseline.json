@@ -296,7 +296,7 @@
       "@cinatra-ai/context-selection-agent": 2,
       "@cinatra-ai/email-delivery-agent": 4,
       "@cinatra-ai/email-drafting-agent": 5,
-      "@cinatra-ai/email-follow-up-agent": 5,
+      "@cinatra-ai/email-follow-up-agent": 4,
       "@cinatra-ai/email-outreach-agent": 9,
       "@cinatra-ai/email-recipient-selection-agent": 5,
       "@cinatra-ai/email-test-delivery-agent": 1,
@@ -338,9 +338,6 @@
     },
     "packages/agents/src/__tests__/hitl-context-parked-on-produced-review.test.ts": {
       "@cinatra-ai/context-selection-agent": 1
-    },
-    "packages/agents/src/__tests__/hitl-gate-submit.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
     },
     "packages/agents/src/__tests__/hitl-run-filter.test.ts": {
       "@cinatra-ai/email-outreach-agent": 1,
@@ -910,10 +907,9 @@
     },
     "packages/cli/src/__tests__/cinatra-dev-extensions.test.mjs": {
       "@cinatra-ai/anthropic-connector": 1,
-      "@cinatra-ai/chat-assistant-core-skill": 1,
-      "@cinatra-ai/email-outreach-agent": 4,
+      "@cinatra-ai/email-outreach-agent": 3,
       "@cinatra-ai/nango-connector": 5,
-      "@cinatra-ai/resend-connector": 20
+      "@cinatra-ai/resend-connector": 19
     },
     "packages/cli/src/__tests__/dev-repo-sync-marker-debris.test.mjs": {
       "@cinatra-ai/apollo-prospecting-agent": 1
@@ -942,9 +938,7 @@
       "@cinatra-ai/marketing-icp-artifact": 1
     },
     "packages/extensions/src/__tests__/artifact-handler-generic-vendor.test.ts": {
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/linkedin-artifacts": 1,
-      "@cinatra-ai/marketing-icp-artifact": 1
+      "@cinatra-ai/email-artifacts": 1
     },
     "packages/extensions/src/__tests__/artifact-handler-list-active.test.ts": {
       "@cinatra-ai/contract-artifact": 3,
@@ -967,9 +961,6 @@
       "@cinatra-ai/blog-idea-artifact": 2,
       "@cinatra-ai/blog-post-artifact": 2,
       "@cinatra-ai/linkedin-artifacts": 1
-    },
-    "packages/extensions/src/__tests__/connector-handler-generic-vendor.test.ts": {
-      "@cinatra-ai/social-media-connector": 1
     },
     "packages/extensions/src/__tests__/connector-handler-list-active.test.ts": {
       "@cinatra-ai/apollo-connector": 5,
@@ -1229,15 +1220,11 @@
     "packages/sdk-extensions/src/__tests__/env-overrides.test.ts": {
       "@cinatra-ai/nango-connector": 8
     },
-    "packages/sdk-extensions/src/__tests__/project-template-contract.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 2,
-      "@cinatra-ai/blog-image-prompt-agent": 2
-    },
     "packages/sdk-extensions/src/__tests__/test-host-context.test.ts": {
       "@cinatra-ai/gmail-connector": 2
     },
     "packages/skills/src/__tests__/extension-handler-supplied-anchor.test.ts": {
-      "@cinatra-ai/web-research-skill": 4
+      "@cinatra-ai/web-research-skill": 3
     },
     "packages/skills/src/__tests__/manifest-identity.test.ts": {
       "@cinatra-ai/blog-linkedin-writer-agent": 3,

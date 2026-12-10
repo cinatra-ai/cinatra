@@ -10,15 +10,14 @@
 // never a normal degraded state. The descriptive error names the role and
 // the regeneration step (the Stage 1 fail-loud precedent).
 
-import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
+import {
+  GENERATED_AGENT_ROLE_BINDINGS,
+  GENERATED_NEW_AGENT_REVIEWERS,
+} from "@/lib/generated/agent-bindings";
 
 /** Role names host code may require. Literal role names are HOST-NEUTRAL
  * vocabulary (a role is not a package name). */
-export type KnownAgentRole =
-  | "agent-security-reviewer"
-  | "agent-code-reviewer"
-  | "agent-planner"
-  | "agent-author";
+export type KnownAgentRole = "agent-author";
 
 /**
  * Resolve the single claimant package for a role, fail-loud.
@@ -54,4 +53,25 @@ export function agentRoleDirSlug(role: KnownAgentRole): string {
     );
   }
   return slug;
+}
+
+/** An agent that declares, in its own manifest (`cinatra.newAgentReview`),
+ * that it reviews a newly created agent (cinatra#5378). */
+export type NewAgentReviewer = {
+  lane: string;
+  packageName: string;
+  skipOneStepFlow: boolean;
+};
+
+/**
+ * The agents that declare that they review a newly created agent, sorted by
+ * lane id, as the generator emitted them (src/lib/generated/agent-bindings.ts).
+ * An empty list when no present agent declares it. The result is a fresh copy.
+ */
+export function declaredNewAgentReviewers(): NewAgentReviewer[] {
+  return GENERATED_NEW_AGENT_REVIEWERS.map((r) => ({
+    lane: r.lane,
+    packageName: r.packageName,
+    skipOneStepFlow: r.skipOneStepFlow === true,
+  }));
 }

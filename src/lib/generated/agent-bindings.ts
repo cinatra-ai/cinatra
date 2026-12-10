@@ -36,7 +36,6 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
   { id: "@cinatra-ai/email-drafting-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "drafts-output", declaredBy: "@cinatra-ai/email-drafting-agent" },
   { id: "@cinatra-ai/email-follow-up-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-follow-up-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-follow-up-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "followups-output", declaredBy: "@cinatra-ai/email-follow-up-agent" },
   { id: "@cinatra-ai/email-outreach-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
   { id: "@cinatra-ai/email-outreach-agent:cta", kind: "cta", priority: 90, declaredBy: "@cinatra-ai/email-outreach-agent" },
   { id: "@cinatra-ai/email-outreach-agent:email-drafts-review", kind: "email-drafts-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
@@ -83,3 +82,20 @@ export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact:post",
   "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact:dashboard",
 };
+
+// The agents that review a newly created agent (cinatra#5378): each
+// PRESENT agent package that declares `cinatra.newAgentReview`, with
+// its lane id and whether it is skipped for a one-step flow, sorted by
+// lane. Validated fail-closed at generation (one declarer per lane, agent
+// packages only). Read through packages/agents/src/agent-roles.ts.
+export type GeneratedNewAgentReviewer = {
+  readonly lane: string;
+  readonly packageName: string;
+  readonly skipOneStepFlow: boolean;
+};
+
+export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [
+  { lane: "code-reviewer", packageName: "@cinatra-ai/code-reviewer-agent", skipOneStepFlow: false },
+  { lane: "planner", packageName: "@cinatra-ai/planner-agent", skipOneStepFlow: true },
+  { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false },
+];

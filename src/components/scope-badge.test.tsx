@@ -71,6 +71,6 @@ describe("ScopeBadge component contract", () => {
     expect(src).toMatch(/text-badge-xs/); // 10px badge size via the named design token
     expect(src).toMatch(/font-semibold/);
     expect(src).toMatch(/uppercase/);
-    expect(src).toMatch(/tracking-\[0\.15em\]/);
+    expect(src).toMatch(/tracking-badge/); // --badge-tracking (0.14em) via the named design token, cinatra#886
   });
 });

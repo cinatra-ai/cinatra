@@ -1,6 +1,6 @@
 // Provider-agnostic PM WORK-ITEM STORE contract (types only) — the "PmConnector
 // v2" typed CRUD surface (cinatra#1031, EPIC #1030). Lives in the SDK so a PM
-// provider extension (plane-connector today; a github/linear/jira impl later)
+// provider extension (any provider)
 // and the host PM store bridge share the contract WITHOUT importing each other
 // by name. Provider packages reference these via `import type { ... }` only —
 // this file has NO runtime code (mirrors pm-connector-contract.ts).
@@ -35,9 +35,9 @@ export type PmWorkStoreId = string;
 
 /**
  * Abstract, provider-agnostic status. Each provider maps this to/from its own
- * state vocabulary (Plane: a work-item state whose `group` is
- * backlog/unstarted/started/completed/cancelled). A github impl would map to
- * an open/closed issue plus a label/Project field. The abstract set is closed
+ * state vocabulary (for example a state with a coarse group
+ * such as backlog/started/completed), or a provider with only open/closed
+ * issues maps to open/closed plus a label or field. The abstract set is closed
  * so the W2 ready-predicate and the human board share ONE vocabulary:
  *   - backlog      — not yet started, not scheduled to start
  *   - todo         — ready to start
@@ -60,7 +60,7 @@ export type PmWorkItemStatus =
  * cinatra stays authoritative for any finer instant.
  */
 export type PmWorkItem = {
-  /** The provider's stable work-item id (Plane work_item.id). */
+  /** The provider's stable work-item id (the provider's own item identifier). */
   id: string;
   /**
    * cinatra-owned STABLE natural key — generalizes the trigger-mirror's
@@ -82,10 +82,11 @@ export type PmWorkItem = {
   status: PmWorkItemStatus;
   /** Planned start (YYYY-MM-DD) or null. */
   startDate?: string | null;
-  /** Due date (YYYY-MM-DD) or null. NOTE for a Plane impl: this maps to Plane
-   *  `target_date`, NEVER `due_date` (Plane REST silently drops due_date). */
+  /** Due date (YYYY-MM-DD) or null. NOTE: a provider may silently drop a
+   *  date field it does not accept, so map to the field the provider honours and
+   *  read it back. */
   dueDate?: string | null;
-  /** Provider-agnostic assignee identifiers (Plane: member user-ids). An empty
+  /** Provider-agnostic assignee identifiers (the provider's member ids). An empty
    *  array means unassigned. The human-vs-agent MEANING of an assignee is a W2
    *  template concern, not this contract's. */
   assigneeIds?: string[];
@@ -98,10 +99,10 @@ export type PmWorkItem = {
   dependsOn?: string[];
   /**
    * OPAQUE optimistic-concurrency token for best-effort conflict DETECTION.
-   * Provider-derived (Plane: `updated_at`, else a hash of the mutable fields).
+   * Provider-derived (for example a last-updated timestamp, else a hash of the mutable fields).
    *
    * NON-ATOMIC + NOT A CLAIM PRIMITIVE (load-bearing, codex#1031): providers
-   * whose REST surface has no conditional write (Plane has no If-Match) can only
+   * whose REST surface has no conditional write (no If-Match equivalent) can only
    * implement compare-and-swap as read-compare-write-verify, which has a TOCTOU
    * window. So `version` catches the COMMON lost-update, not every race — W2's
    * project lease + dispatch ledger remain the real mutual-exclusion mechanism.
@@ -150,7 +151,7 @@ export type PmWorkItemComment = {
  *                            re-read and retry.
  *   - "write_verification" — the post-write read-back did NOT match what was
  *                            sent (the provider silently dropped/altered a field,
- *                            e.g. the Plane due_date trap). NEVER reported as
+ *                            e.g. a silently dropped date field). NEVER reported as
  *                            success — the write is considered NOT landed.
  *   - "not_found"          — the addressed item/comment does not exist.
  *   - "config"             — the provider is unconfigured (no instance/creds).
@@ -177,7 +178,7 @@ export type PmWorkStoreError = Error & { code: PmWorkStoreErrorCode };
  * behind the `pm-work-store` capability from its own `register(ctx)`; the host
  * resolves it lazily through the SDK registry's external resolver
  * (pm-work-store-registry-contract.ts). All operations are project-scoped by the
- * provider's own configured instance (Plane: one workspace+project).
+ * provider's own configured instance (for example one workspace and project).
  *
  * FAIL-CLOSED, load-bearing across EVERY method (contrast the fail-open
  * trigger-mirror `PmConnector`): a mutation NEVER degrades to a silent no-op. On
@@ -190,7 +191,7 @@ export type PmWorkStoreError = Error & { code: PmWorkStoreErrorCode };
  * READS the item back and confirms the provider persisted what was sent. A
  * mismatch is ALWAYS surfaced as a `write_verification` error — even when no
  * `expectedVersion` was supplied — never a silent success. This generalizes the
- * trigger-mirror's `assertEchoedDate` (Plane silently drops some fields on
+ * trigger-mirror's `assertEchoedDate` (a provider may silently drop some fields on
  * write). The read-back MUST assert the MACHINE-CRITICAL fields exactly — the
  * ones a consumer's logic depends on: `status`, `startDate`, `dueDate`,
  * `dependsOn`, `assigneeIds`, and the `naturalKey` identity. The free-text
@@ -198,7 +199,7 @@ export type PmWorkStoreError = Error & { code: PmWorkStoreErrorCode };
  * so a byte-exact echo is not guaranteed and is NOT asserted).
  */
 export interface PmWorkStore {
-  /** Stable provider id, e.g. "plane". */
+  /** Stable provider id, e.g. "provider-a". */
   providerId: string;
 
   /**

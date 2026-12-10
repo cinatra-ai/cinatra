@@ -121,7 +121,10 @@ vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connect
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
 vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
-vi.mock("@/lib/runtime-mode", () => ({ isAppDevelopmentMode: () => devBootState.dev }));
+vi.mock("@/lib/runtime-mode", () => ({
+  isAppDevelopmentMode: () => devBootState.dev,
+  getAppRuntimeMode: () => (devBootState.dev ? "development" : "production"),
+}));
 vi.mock("@/lib/notifications", () => ({ createNotification: async () => {} }));
 vi.mock("@/lib/openai-connection-store", () => ({
   readOpenAIConnection: () => ({}),
@@ -133,6 +136,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   getGoogleOAuthStatus: async () => ({ status: "not_connected" }),
   googleApiFetch: async () => ({}),
   refreshGoogleOAuthAccessTokenIfNeeded: async () => ({}),
+  readGoogleOAuthConfigurationPresenceForPreflight: vi.fn(async () => ({ state: "absent" })),
 }));
 // No extension-package mocks: the binder imports NO extension package since
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
@@ -351,7 +355,14 @@ import {
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
   type HostAnthropicConnectionService,
+  type HostGoogleOAuthService,
+  type HostPortName,
+  runStaticBundleActivation,
+  isSdkAbiRangeSatisfied,
+  SDK_EXTENSIONS_ABI_VERSION,
 } from "@cinatra-ai/sdk-extensions";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
@@ -2029,5 +2040,148 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     const { orgId: _o, runBy: _r, ...unbound } = handed;
     wordpressRows.push({ ...unbound, ...stamps });
     await expect(deriveAgentRunConnectorInstanceBinding(run)).rejects.toMatchObject({ reason: "instance_unbound" });
+  });
+});
+
+describe("google OAuth configuration presence through the host context (cinatra#5319)", () => {
+  // A made-up connector outside the host build, activated by the real loader
+  // driver with the real host context builder.
+  const EXAMPLE_PKG = "@example-org/presence-connector";
+  const PRESENCE = "connection-configuration-presence";
+  const presenceReader = vi.mocked(readGoogleOAuthConfigurationPresenceForPreflight);
+
+  // What the made-up connector saw inside its own register(ctx).
+  const seen: { abiVersion?: string; hasPresenceMember?: boolean } = {};
+
+  const exampleModule = {
+    register(ctx: {
+      abiVersion: string;
+      capabilities: {
+        registerProvider(capability: string, provider: { packageName: string; impl: unknown }): void;
+        resolveProviders(capability: string): Array<{ packageName: string; impl: unknown }>;
+      };
+    }) {
+      seen.abiVersion = ctx.abiVersion;
+      const host = ctx.capabilities
+        .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+        .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+      seen.hasPresenceMember = typeof host?.readConfigurationPresence === "function";
+      ctx.capabilities.registerProvider(PRESENCE, {
+        // A claimed identity is ignored: the host binds the package name.
+        packageName: "@example-org/claimed-owner",
+        impl: {
+          readPresence: async () => {
+            const svc = ctx.capabilities
+              .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+              .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+            return svc?.readConfigurationPresence?.() ?? { state: "unknown" };
+          },
+        },
+      });
+    },
+  };
+
+  async function activate(ports: HostPortName[]) {
+    return runStaticBundleActivation(
+      [{ packageName: EXAMPLE_PKG, serverEntry: "./dist/server.mjs", sdkAbiRange: ">=2.8.0", requestedHostPorts: ports }],
+      {
+        importServerEntry: async () => exampleModule,
+        makeContext: (name, granted) => createExtensionHostContext(name, granted),
+        // The static loader's own admission rule.
+        abiCompatible: (rec) => isSdkAbiRangeSatisfied(SDK_EXTENSIONS_ABI_VERSION, rec.sdkAbiRange),
+      },
+    );
+  }
+
+  function exampleReaders() {
+    return resolveCapabilityProviders(PRESENCE).filter((p) => p.packageName === EXAMPLE_PKG);
+  }
+
+  afterEach(() => {
+    invalidateProvidersForPackage(EXAMPLE_PKG);
+    presenceReader.mockReset();
+    delete seen.abiVersion;
+    delete seen.hasPresenceMember;
+  });
+
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.8.1 and the new member", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
+    expect(seen.abiVersion).toBe("2.8.1");
+    expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
+    expect(seen.hasPresenceMember).toBe(true);
+  });
+
+  it("publishes readConfigurationPresence on the host Google OAuth service", () => {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+  });
+
+  it("granted: the connector's own reader answers what the preflight reader answers, bound to its package", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).not.toContain("failed");
+    const readers = exampleReaders();
+    expect(readers).toHaveLength(1);
+    expect(resolveCapabilityProviders(PRESENCE).some((p) => p.packageName === "@example-org/claimed-owner")).toBe(false);
+    const readPresence = (readers[0].impl as { readPresence(): Promise<unknown> }).readPresence;
+    for (const state of ["present", "absent"] as const) {
+      presenceReader.mockResolvedValue({ state });
+      const viaConnector = await readPresence();
+      const viaCore = await readGoogleOAuthConfigurationPresenceForPreflight();
+      expect(viaConnector).toEqual({ state });
+      expect(viaConnector).toEqual(viaCore);
+    }
+  });
+
+  it("not granted: the capabilities port refuses and no reader is registered", async () => {
+    expect(() =>
+      createExtensionHostContext(EXAMPLE_PKG, []).capabilities.resolveProviders(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth,
+      ),
+    ).toThrow(/NOT GRANTED/);
+    const results = await activate([]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("failed");
+    expect(exampleReaders()).toHaveLength(0);
+  });
+
+  async function readThroughHost() {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+    return svc.readConfigurationPresence!();
+  }
+
+  it("an extra field from the reader never passes: the answer has the one key state", async () => {
+    presenceReader.mockResolvedValue({ state: "present", clientSecret: "CLIENT_SECRET_SENTINEL" } as never);
+    const result = await readThroughHost();
+    expect(Reflect.ownKeys(result)).toEqual(["state"]);
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+    expect(result).toEqual({ state: "unknown" });
+  });
+
+  it("a value outside present, absent and unknown becomes unknown", async () => {
+    presenceReader.mockResolvedValue({ state: "configured" } as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a non-object answer becomes unknown", async () => {
+    presenceReader.mockResolvedValue("present" as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+    presenceReader.mockResolvedValue([{ state: "present" }] as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a throw becomes unknown and carries no error text", async () => {
+    presenceReader.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));
+    const result = await readThroughHost().catch((error: unknown) => ({ thrown: String(error) }));
+    expect(result).toEqual({ state: "unknown" });
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+  });
+
+  it("a valid answer is a new object, not the reader's own", async () => {
+    const own = { state: "present" as const };
+    presenceReader.mockResolvedValue(own);
+    const result = await readThroughHost();
+    expect(result).toEqual({ state: "present" });
+    expect(result).not.toBe(own);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T06:15:18.572Z",
+  "generatedAt": "2026-12-07T06:29:09.611Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -96,6 +96,7 @@
       "--attention-foreground": "#ffffff",
       "--indigo-ink-foreground": "#ffffff",
       "--brand-navy": "#15213a",
+      "--logo-tile": "#ffffff",
       "--accent-foreground": "var(--foreground)"
     },
     ".dark": {
@@ -166,6 +167,7 @@
       "--attention-foreground": "#ffffff",
       "--indigo-ink-foreground": "#ffffff",
       "--brand-navy": "#15213a",
+      "--logo-tile": "#ffffff",
       "--brand-mustard": "#c79545",
       "--stripe-mid": "#b8c4d4"
     },
@@ -240,7 +242,8 @@
       "--rating-star-muted": "#d0cbbd",
       "--attention-foreground": "#ffffff",
       "--indigo-ink-foreground": "#ffffff",
-      "--brand-navy": "#15213a"
+      "--brand-navy": "#15213a",
+      "--logo-tile": "#ffffff"
     },
     ":root[data-theme=\"neutral\"][data-mode=\"dark\"]": {
       "--background": "#0b0e14",
@@ -313,7 +316,8 @@
       "--rating-star-muted": "#d0cbbd",
       "--attention-foreground": "#ffffff",
       "--indigo-ink-foreground": "#ffffff",
-      "--brand-navy": "#15213a"
+      "--brand-navy": "#15213a",
+      "--logo-tile": "#ffffff"
     },
     "@theme inline": {
       "--color-cinatra-red": "var(--cinatra-red)",
@@ -354,6 +358,7 @@
       "--color-info-foreground": "var(--info-foreground)",
       "--color-brand-mustard": "var(--brand-mustard)",
       "--color-brand-navy": "var(--brand-navy)",
+      "--color-logo-tile": "var(--logo-tile)",
       "--color-mustard-ink": "var(--mustard-ink)",
       "--color-indigo-ink": "var(--indigo-ink)",
       "--color-indigo-ink-foreground": "var(--indigo-ink-foreground)",
@@ -418,6 +423,13 @@
       "--text-fact-line--letter-spacing": "0.04em",
       "--text-confirm-title": "15px",
       "--text-confirm-body": "13px",
+      "--text-hero-title": "38px",
+      "--text-hero-title--line-height": "var(--page-title-line-height)",
+      "--text-hero-title--letter-spacing": "var(--title-tracking-tight)",
+      "--text-message": "15px",
+      "--text-micro": "11px",
+      "--text-code-inline": "0.85em",
+      "--tracking-badge": "var(--badge-tracking)",
       "--tracking-title-tight": "var(--title-tracking-tight)",
       "--tracking-kicker": "var(--kicker-tracking)",
       "--tracking-kicker-wide": "var(--kicker-tracking-wide)",

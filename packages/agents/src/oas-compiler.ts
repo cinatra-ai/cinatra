@@ -54,14 +54,20 @@ import {
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
+  findOtherPassthroughUrlForms,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
   readFlowControlTopology,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -228,6 +234,78 @@ const inputMessageNodeStepSchema = z.object({
     })
     .optional(),
 }).passthrough();
+
+/** The checked choice declaration of one gate, or the key that is wrong. */
+function readChoiceDeclaration(
+  raw: unknown,
+  inputTitles: readonly unknown[],
+): { ok: true; value: CompiledChoiceDeclaration } | { ok: false; key: string; reason: string } {
+  const choiceCheck = choiceDeclarationSchema.safeParse(raw);
+  if (!choiceCheck.success) {
+    const choiceIssue = choiceCheck.error.issues.at(0);
+    const unknownKey = choiceIssue?.code === "unrecognized_keys" ? (choiceIssue.keys as string[]).at(0) : undefined;
+    const key = unknownKey ?? (choiceIssue?.path ?? []).map(String).join(".");
+    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (choiceIssue?.message ?? "is not valid") };
+  }
+  const checkedChoice = choiceCheck.data;
+  if (!inputTitles.includes(checkedChoice.rowsFrom)) {
+    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
+  }
+  return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5666: one plain walk over every value of the flow document, request
+ * payloads included: each InputMessageNode object that declares a choice, and
+ * how often each string is the value of an `id` key and of a `$component_ref`
+ * key. Nothing is read as a component and no reference is resolved.
+ */
+function readChoiceGateText(doc: unknown): {
+  gates: Array<Record<string, unknown>>;
+  ids: Map<string, number>;
+  refs: Map<string, number>;
+} {
+  const gates: Array<Record<string, unknown>> = [];
+  const ids = new Map<string, number>();
+  const refs = new Map<string, number>();
+  const count = (into: Map<string, number>, value: unknown) => {
+    if (typeof value === "string") into.set(value, (into.get(value) ?? 0) + 1);
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const o = value as Record<string, unknown>;
+    count(ids, o["id"]);
+    count(refs, o["$component_ref"]);
+    const cinatra = (o["metadata"] as { cinatra?: { choice?: unknown } } | null | undefined)?.cinatra;
+    if (o["component_type"] === "InputMessageNode" && cinatra?.choice !== undefined) gates.push(o);
+    for (const item of Object.values(o)) visit(item);
+  };
+  visit(doc);
+  return { gates, ids, refs };
+}
+
+/**
+ * cinatra#5666: the `$component_ref` values at the root flow's own positions:
+ * `nodes[]`, `control_flow_connections[].from_node` / `.to_node` and
+ * `data_flow_connections[].source_node` / `.destination_node`.
+ */
+function readRootPositionRefs(root: Record<string, unknown>): string[] {
+  const refOf = (v: unknown) => (v && typeof v === "object" ? (v as { $component_ref?: unknown }).$component_ref : undefined);
+  const list = (key: string) => (Array.isArray(root[key]) ? (root[key] as unknown[]) : []);
+  const edge = (e: unknown, a: string, b: string) => {
+    const o = e && typeof e === "object" ? (e as Record<string, unknown>) : {};
+    return [refOf(o[a]), refOf(o[b])];
+  };
+  return [
+    ...list("nodes").map(refOf),
+    ...list("control_flow_connections").flatMap((e) => edge(e, "from_node", "to_node")),
+    ...list("data_flow_connections").flatMap((e) => edge(e, "source_node", "destination_node")),
+  ].filter((r): r is string => typeof r === "string");
+}
 
 // Exported (private) to silence "unused" if we end up not referencing them directly.
 // These are currently used via the flowSchema composition inline; kept as individual
@@ -674,12 +752,6 @@ function mergeParentLeafCinatra(
 // Path resolution for the OAS source file (traversal guard)
 // ---------------------------------------------------------------------------
 
-// Legacy slug map for the two slugs whose older directory names differ from the slug.
-const OAS_COMPILER_LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
-
 // Derive renderer and riskClass from a child agent's own OAS so parent FlowNodes
 // don't need to redeclare metadata that belongs to the child.
 // Scans the child's $referenced_components for the first InputMessageNode that
@@ -732,7 +804,6 @@ function resolveAgentJsonPath(packageName: string): Parameters<typeof findAgentD
     root: resolveDevExtensionSourceRoot(),
     vendors: compilerVendorDirCandidates(),
     slug,
-    legacySlug: OAS_COMPILER_LEGACY_SLUG_MAP[slug] ?? slug,
   };
 }
 
@@ -1251,6 +1322,11 @@ export type CompiledAgentOasStep = {
   // values (gate-keys-not-from-run-inputs.ts). Absent (the default) leaves
   // every other gate byte-identical.
   surfaceGateInputKeys?: string[];
+  // cinatra#5666: ONLY on a root gate that declares `metadata.cinatra.choice`,
+  // with that gate's node id (a pause reads the rows from the message the
+  // runtime signed as that node's own). Absent leaves the gate byte-identical.
+  choice?: CompiledChoiceDeclaration;
+  choiceGateNode?: string;
 };
 
 export type CompiledAgentOas = {
@@ -1751,12 +1827,13 @@ export function collectPublishRows(
 // released and the review fence still holds). WayFlow calls any other URL itself, with no check, so a call made by a
 // publishing step must go to one of these. Only the exact template form counts: the loader sends the run's token and
 // the step's signature only to the CINATRA_BASE_URL host, and a host route outside this list does not check the call.
-const PUBLISH_CALL_ROUTES = new Set(["{{CINATRA_BASE_URL}}/api/llm-bridge", "{{CINATRA_BASE_URL}}/api/agents/passthrough"]);
+// The passthrough form is read through isHostPassthroughUrl (cinatra#5542), the rule every reader of a step shares.
+const PUBLISH_LLM_BRIDGE_ROUTE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const PUBLISH_ADDRESS_KEY = /(?:url|uri|endpoint)$/i;
 
 /** Every component of a publishing step that carries a `url` (the step itself, and each component inside it, a subflow
- *  or agent its `$component_ref` names included) must name a PUBLISH_CALL_ROUTES route; any other value refuses the
- *  compile. A reference resolves where the compile later resolves it: the nearest enclosing `$referenced_components`
+ *  or agent its `$component_ref` names included) must name the model bridge or the passthrough route; any other value
+ *  refuses the compile. A reference resolves where the compile later resolves it: the nearest enclosing `$referenced_components`
  *  first, then the global registry. A reference that resolves nowhere refuses the compile too, because the component
  *  it names cannot be checked. The error names the node id only, never the URL. */
 export function checkPublishingCallRoutes(
@@ -1784,7 +1861,7 @@ export function checkPublishingCallRoutes(
       const who = typeof comp.component_type === "string" && typeof comp.id === "string" ? comp.id : owner;
       const fail = (what: string) => ({ ok: false as const, error: `PUBLISH_CALL_UNCHECKED: node ${quoteNodeId(who)} of publishing step ${quoteNodeId(step)} ${what}, so its call would skip the publish check` });
       if (typeof comp.component_type === "string") {
-        if (hasOwn(comp, "url") && !PUBLISH_CALL_ROUTES.has(comp.url as string)) {
+        if (hasOwn(comp, "url") && comp.url !== PUBLISH_LLM_BRIDGE_ROUTE && !isHostPassthroughUrl(comp.url)) {
           return fail("calls a URL that is not the host's model bridge or passthrough");
         }
         // An A2AAgent's calls go straight to its agent_url (agent card and send_message), never through ApiCallStep or a
@@ -1972,6 +2049,15 @@ export async function compileOasAgentJson(opts: {
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };
   }
+  // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
+  // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
+  const otherPassthroughForms = findOtherPassthroughUrlForms(parsed);
+  if (otherPassthroughForms.length > 0) {
+    return {
+      ok: false,
+      error: `PASSTHROUGH_URL_FORM_REFUSED: ${opts.packageName}: node ${otherPassthroughForms.map(quoteNodeId).join(", ")} calls the passthrough path in a form other than ${HOST_PASSTHROUGH_URL}; write that exact URL.`,
+    };
+  }
 
   // Fan out `metadata.cinatra.llm` to every
   // `/api/llm-bridge`-targeting ApiNode at all nesting depths (top-level and
@@ -2092,6 +2178,56 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5666: a choice is admitted only on a gate listed directly in this
+  // flow's own nodes, whose id is written once in the whole document and is
+  // named by a `$component_ref` only in this flow's own node list and edges.
+  // The reading counts text and resolves no scope, so a request payload that
+  // carries the gate's id under an `id` or `$component_ref` key is refused too
+  // (the author renames the gate). Any other choice is a compile error.
+  const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  {
+    const text = readChoiceGateText(parsed);
+    const rootRefs = text.gates.length > 0 ? readRootPositionRefs(parsed) : [];
+    for (const gateNode of text.gates) {
+      const gateId = gateNode["id"];
+      const where = (code: string) =>
+        `${code}: InputMessageNode ${JSON.stringify(gateId ?? null)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.choice`;
+      const key = arrayNodeIds.find((id) => typeof id === "string" && hasOwn(localRefs, id) && localRefs[id] === gateNode);
+      if (key === undefined) {
+        return { ok: false, error: `${where("CHOICE_GATE_NOT_IN_ROOT_FLOW")} is on a gate that the root flow does not list in its own nodes (a gate of a subflow, of a tool flow or one only referenced from elsewhere); only a gate of the root flow's nodes can declare a choice` };
+      }
+      if (typeof gateId !== "string" || gateId === "") {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_INVALID")} is on a gate without a non-empty string id; the runtime names a pause only by that id` };
+      }
+      if (gateId !== key) {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_NOT_ITS_NAME")} is on a gate whose id is not the name "${key}" the root flow lists it by` };
+      }
+      if (text.ids.get(gateId) !== 1) {
+        return { ok: false, error: `${where("CHOICE_GATE_ID_NOT_UNIQUE")} is on a gate whose id is also the value of another "id" key in the document (anywhere, request payloads included); rename the gate` };
+      }
+      if (text.refs.get(gateId) !== rootRefs.filter((r) => r === gateId).length) {
+        return { ok: false, error: `${where("CHOICE_GATE_REFERENCED_ELSEWHERE")} is on a gate that a "$component_ref" names outside the root flow's own nodes and edges (anywhere, request payloads included); rename the gate` };
+      }
+      const gateCinatra = (gateNode["metadata"] as { cinatra?: { choice?: unknown; surfaceGateInputs?: unknown } }).cinatra;
+      const inputs = gateNode["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      const read = readChoiceDeclaration(gateCinatra?.choice, titles);
+      if (!read.ok) return { ok: false, error: `${where("INVALID_CHOICE_DECLARATION")}${read.key ? `.${read.key}` : ""} ${read.reason}` };
+      // A pause of these gates takes its own branch, where no choice is read.
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        return { ok: false, error: `${where("CHOICE_GATE_CONTEXT_SELECTOR")} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")})` };
+      }
+      if (readArtifactReviewTargetsInput(gateNode) !== undefined) {
+        return { ok: false, error: `${where("CHOICE_GATE_ARTIFACT_REVIEW")} cannot be on a gate that declares metadata.cinatra.artifactReview` };
+      }
+      if (gateCinatra?.surfaceGateInputs !== true) {
+        // The runtime hands a gate's input values to the host only in the
+        // gate's own message, which it renders only for a gate with this flag.
+        return { ok: false, error: `${where("CHOICE_GATE_INPUTS_NOT_SURFACED")} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)` };
+      }
+      choiceByNode.set(key, { choice: read.value, gateNode: gateId });
+    }
+  }
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -2152,6 +2288,7 @@ export async function compileOasAgentJson(opts: {
         ime.metadata?.cinatra?.surfaceGateInputs === true
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
+      const choice = choiceByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2166,6 +2303,7 @@ export async function compileOasAgentJson(opts: {
         inputMessageSchema: inputSchema,
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
+        ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
       };
     }
 
@@ -2821,6 +2959,30 @@ export async function compileOasAgentJson(opts: {
         error:
           `artifact_materialize node validation failed for ${opts.packageName}:\n` +
           materializeResult.errors.join("\n"),
+      };
+    }
+  }
+
+  // 10d. `list_bind` passthrough nodes (cinatra#5278): the step's input follows
+  // the one grammar the host's dispatch reads, so an unknown option is refused here.
+  {
+    const listBindErrors = collectListBindNodesFromOasDocument(parsed).errors;
+    if (listBindErrors.length > 0) {
+      return {
+        ok: false,
+        error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
       };
     }
   }

@@ -13,7 +13,7 @@
  * needs no edit.
  */
 
-import { fieldRendererRegistry } from "./field-renderer-registry";
+import { fieldRendererRegistry, hasSetupFormBinding } from "./field-renderer-registry";
 
 /**
  * Manifest-declared strict classification: does a registered binding flag
@@ -34,17 +34,19 @@ export function hasMidRunHitlBinding(xRenderer: string): boolean {
  *   - manifest-flagged renderer IDs use strict-equality matching via the
  *     registry (hasMidRunHitlBinding) to close the namespace-collision
  *     hazard;
+ *   - a step whose binding declares the setup form kind is found by that
+ *     declaration (cinatra#5445);
  *   - some renderer families still use the `endsWith(...)` fallback until
  *     they can be narrowed by a dedicated audit.
  */
 export function classifyMidRunHitl(xRenderer: string): boolean {
   if (hasMidRunHitlBinding(xRenderer)) return true;
+  if (hasSetupFormBinding(xRenderer)) return true;
   return (
     xRenderer.endsWith(":output") ||
     xRenderer.endsWith("-output") || // per-content IDs: :contacts-output, :drafts-output, :followups-output
     xRenderer.endsWith(":list-picker") || // list-based recipient selection
     xRenderer.endsWith(":scrape-schema-review") || // Gate 1 - list-curator
-    xRenderer.endsWith(":final-list-review") || // Gate 2 - list-curator
-    xRenderer.endsWith(":setup-form")
+    xRenderer.endsWith(":final-list-review") // Gate 2 - list-curator
   );
 }

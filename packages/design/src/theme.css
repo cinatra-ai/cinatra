@@ -68,6 +68,10 @@
      (app-extensions §IV.3); `--foreground` flips in the dark palette and
      this one does not. */
   --color-brand-navy: var(--brand-navy);
+  /* Logo tile utility: bg-logo-tile. The white tile a connector's brand logo
+     sits on (app-connectors §I), white in both palettes; `--surface-strong`
+     goes dark in the dark palette and this one does not. */
+  --color-logo-tile: var(--logo-tile);
   /* Mustard INK utility: text-mustard-ink / bg-mustard-ink / border-mustard-ink.
      The drawing names this colour by itself and it has no counterpart among the
      status tokens — `--warning` is the TINT it is read on, never the reading. */
@@ -211,6 +215,34 @@
      Named by the ROLE, not by the connector page that first needed them. */
   --text-confirm-title: 15px;
   --text-confirm-body: 13px;
+  /* The long tail of the arbitrary type values (cinatra#886), named by ROLE at
+     the sizes the sites already drew, so each site drops its bracket:
+       --text-hero-title   the greeting a conversation opens with: 38px, the
+                           page title's own line-height and tracking, so it
+                           reads as the largest step of the title family.
+       --text-message      the body of a conversation message: one step over
+                           the 14px body baseline, the same step a confirm
+                           title takes, for a running text instead of a title.
+       --text-micro        11px, one step under the 12px helper: a mono
+                           identifier under a control, the text of a compact
+                           badge. --text-fact-line and --text-badge-xs are the
+                           10px steps under it.
+       --text-code-inline  code inside running text, 0.85em: relative to the
+                           text it sits in, so it follows the prose size.
+       --tracking-badge    the badge tracking as a utility of its own, for a
+                           badge that sets its size with another token.
+     Values the scale already carries took the nearest token instead:
+     0.8rem code blocks read --text-reading, 0.28em labels --tracking-page-label,
+     0.16em kickers --tracking-kicker, 0.15em badges --tracking-badge (0.14em),
+     an 8px avatar initial --text-badge-xs (10px), a 20px card title
+     --text-page-title-sm. */
+  --text-hero-title: 38px;
+  --text-hero-title--line-height: var(--page-title-line-height);
+  --text-hero-title--letter-spacing: var(--title-tracking-tight);
+  --text-message: 15px;
+  --text-micro: 11px;
+  --text-code-inline: 0.85em;
+  --tracking-badge: var(--badge-tracking);
   --tracking-title-tight: var(--title-tracking-tight);
   --tracking-kicker: var(--kicker-tracking);
   --tracking-kicker-wide: var(--kicker-tracking-wide);

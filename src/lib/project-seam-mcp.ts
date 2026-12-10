@@ -13,13 +13,9 @@ import {
   type ProjectInstanceRecord,
 } from "@cinatra-ai/agents/project-instance-store";
 import { acquireProjectLease } from "@cinatra-ai/agents/project-lease-store";
-import {
-  materializeProjectTemplate,
-  readyItems,
-  PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR,
-} from "@cinatra-ai/sdk-extensions/project-template-contract";
+import { PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR } from "@cinatra-ai/sdk-extensions/project-template-contract";
 import { instantiateProject } from "@/lib/project-instantiation";
-import { dispatchProjectWorker } from "@/lib/project-dispatch";
+import { dispatchProjectWorker, materializeProjectTemplate, readyItems } from "@/lib/project-dispatch";
 import { resolveInstalledProjectTemplate } from "@/lib/project-template-resolve";
 import { resolvePersistedPmWorkStore } from "@/lib/pm-work-store-selection";
 

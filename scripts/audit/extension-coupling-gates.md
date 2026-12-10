@@ -451,13 +451,14 @@ Permanently exempt are ONLY:
 1. **The generator-emitted file list** — the exact files
    `scripts/extensions/generate-extension-manifest.mjs` emits (the shared
    `GENERATED_MANIFEST_FILES` list in
-   `scripts/extensions/generated-manifest-files.mjs`, today 15 files:
+   `scripts/extensions/generated-manifest-files.mjs`, today 16 files:
    `extensions.server.ts`, `connector-setup-pages.ts`,
    `extensions.client.tsx`, `agent-bindings.ts`,
    `widget-stream-public-paths.ts`, `webhooks.server.ts`,
    `webhook-public-paths.ts`, `webhook-registry-meta.ts`,
    `streams.server.ts`, `stream-public-paths.ts`, `artifact-renderers.ts`,
-   `artifact-kind-labels.ts`, `field-renderer-components.ts` and
+   `artifact-kind-labels.ts`, `extension-short-names.ts`,
+   `field-renderer-components.ts` and
    `chat-views.ts` under `src/lib/generated/`, and the generated test
    `src/lib/generated/__tests__/guarded-optional-loaders.test.ts`; the
    exempt class is the EMITTED LIST, not a directory). Names there
@@ -1546,6 +1547,24 @@ The rules the helper holds for every gate:
   base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
+- **A base that moved** (cinatra#5743): growth against the base's head is
+  checked against the merge base of HEAD with the base. When the checkout's
+  floor file is byte-identical to the file at the merge base (the change does
+  not touch the floor), the floor is compared with the merge base, not with
+  the base's newer, smaller copy: the checkout's tree (on a pull request, the
+  platform's merge of the change onto the base at the time of the run) and its
+  floor are one snapshot, and the real merge keeps the base's copy of the
+  untouched file. When the change edits the floor and the base moved, the
+  strict verdict against the base's head stands, with a line that asks for a
+  forward. A merge base that cannot be read fails closed with a line that names
+  what to fetch; when the guard fetched the base into a shallow history, it
+  first deepens it once by 500 commits (`git fetch --deepen=500`, the same
+  anonymous call, a time limit of 120 seconds per attempt). A floor that grew
+  against the merge base never passes. Stated limit: a fix on the base can
+  remove an occurrence while a change cut before it adds one with the same key
+  elsewhere; the change's run cannot see that, the base's run after the merge
+  does. Required checks do not require a branch up to date with the base, so
+  this limit holds for every check.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

@@ -1075,6 +1075,9 @@ export type AgentCreationProgressMilestone =
   | "planner_running"
   | "code_review_running"
   | "security_review_running"
+  // A declared reviewer lane while it runs (cinatra#5378); a lane without a
+  // title above shows its milestone id.
+  | `${string}_running`
   | "validating"
   | "writing_files"
   | "review_started"

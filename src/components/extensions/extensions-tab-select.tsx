@@ -75,7 +75,7 @@ export function ExtensionsTabSelect({
     >
       <SelectTrigger
         size="sm"
-        className="h-[34px] w-[120px] border-transparent bg-transparent px-3 text-[12.5px] font-medium shadow-none data-[size=sm]:h-[34px] focus-visible:ring-1"
+        className="h-[34px] w-[120px] border-transparent bg-transparent px-3 text-reading font-medium shadow-none data-[size=sm]:h-[34px] focus-visible:ring-1"
         aria-label="Filter installed extensions by state"
       >
         <SelectValue />

@@ -13,7 +13,12 @@
 
 import { describe, it, expect, beforeAll } from "vitest";
 import type { ComponentType } from "react";
-import { fieldRendererRegistry } from "../field-renderer-registry";
+import {
+  fieldRendererRegistry,
+  hasSetupFormBinding,
+  noteFieldRendererBindingKinds,
+  SETUP_FORM_BINDING_KINDS,
+} from "../field-renderer-registry";
 import {
   ensureDefaultFieldRenderersRegistered,
   knownFieldRendererKinds,
@@ -103,10 +108,11 @@ const PARITY_TABLE: ReadonlyArray<
   // @cinatra-ai/email-artifacts (cinatra#1959): both agent-namespaced
   // `:email-drafts-review` ids + the bare `email-drafts-review` alias now resolve
   // to the ExtensionFieldRenderer wrapper (asserted in the migrated-binding block
-  // + the bare-alias test below), NOT this frozen host table. These agents' own
-  // `:output` ids carry NO component and KEEP the host renderer.
+  // + the bare-alias test below), NOT this frozen host table. The drafting
+  // agent's own `:output` id carries NO component and KEEPS the host renderer.
+  // The follow-up agent's `:output` binding, which no step used, left its
+  // package (cinatra#5444); its absence is asserted in its own case below.
   ["@cinatra-ai/email-drafting-agent:output", EmailDraftsReviewRenderer as never, 80],
-  ["@cinatra-ai/email-follow-up-agent:output", EmailDraftsReviewRenderer as never, 80],
   // NOTE (cinatra#1796 retirement teardown): the four retiring reviewer bindings
   // (:contacts-output / :drafts-output / :followups-output / :output) and the
   // `@cinatra/email-reviewer-agent:output` legacy-scope alias were DELETED with
@@ -247,6 +253,15 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith(id), id).toBeNull();
     expect(KNOWN_FIELD_RENDERER_KINDS).toContain("linkedin-draft-review");
     expect(knownFieldRendererKinds()).toContain("linkedin-draft-review");
+  });
+
+  // cinatra#5444: the follow-up agent at this pin declares no `:output`
+  // binding (no step of its flow used it), so the bundled tree carries no
+  // binding and no a2ui translator for that id.
+  it("the follow-up agent's unused :output id has no bundled binding at this pin", () => {
+    const id = "@cinatra-ai/email-follow-up-agent:output";
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
+    expect(resolveWith(id), id).toBeNull();
   });
 
   it.each([
@@ -432,8 +447,34 @@ describe("mid-run HITL classification parity", () => {
 
   it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(true);
+    // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
+    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
+    // red-first-expect: noteFieldRendererBindingKinds) is not a function
+    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
+    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
+  });
+});
+
+describe("setup form kind facts (cinatra#5445)", () => {
+  it("every setup form kind is a core binding kind", () => {
+    expect(SETUP_FORM_BINDING_KINDS.size).toBeGreaterThan(0);
+    for (const kind of SETUP_FORM_BINDING_KINDS) {
+      expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
+    }
+  });
+
+  it("a build-time binding is a setup form exactly when its declared kind is one", () => {
+    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
+      expect(hasSetupFormBinding(b.id)).toBe(SETUP_FORM_BINDING_KINDS.has(b.kind));
+    }
+  });
+
+  it("a later declaration of an id replaces the earlier one", () => {
+    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "wayflow-setup-form" }]);
+    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(true);
+    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "cta" }]);
+    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(false);
   });
 });
 
@@ -456,11 +497,10 @@ describe("kind vocabulary cannot drift", () => {
     }
   });
 
-  it("the a2ui translator parity: the four email :output gates carry their kinds", () => {
+  it("the a2ui translator parity: the three email :output gates carry their kinds", () => {
     const byId = new Map(GENERATED_FIELD_RENDERER_BINDINGS.map((b) => [b.id, b]));
     expect(byId.get("@cinatra-ai/email-recipient-selection-agent:output")?.a2uiTranslator).toBe("recipients-output");
     expect(byId.get("@cinatra-ai/email-drafting-agent:output")?.a2uiTranslator).toBe("drafts-output");
-    expect(byId.get("@cinatra-ai/email-follow-up-agent:output")?.a2uiTranslator).toBe("followups-output");
     expect(byId.get("@cinatra-ai/email-delivery-agent:output")?.a2uiTranslator).toBe("send-output");
   });
 });
