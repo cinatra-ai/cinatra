@@ -55,10 +55,9 @@ export type ReviewFindingSeverity = "blocker" | "warning" | "suggestion";
 
 export type ReviewFindingSource =
   | "deterministic"
-  | "agent-planner"
-  | "agent-security-reviewer"
-  | "agent-code-reviewer"
-  | "agent-lint-policy";
+  | "agent-lint-policy"
+  // A declared reviewer lane, stamped `agent-<lane>` by the host.
+  | `agent-${string}`;
 
 /**
  * The set of `ReviewFindingSource` values authorized to emit
