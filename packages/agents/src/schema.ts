@@ -974,6 +974,11 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // claimPublishCall). While a decision of the run's current attempt has one, no output or review of the run is
   // written. null = none.
   callsInFlight:  integer("calls_in_flight"),
+  // cinatra#5649 (core__0138): the rule of the review fence the release passed on, written in the releasing UPDATE and
+  // never changed: 'own_review' or 'earlier_reviews' (items a person approved in an earlier run; such a decision serves
+  // only the per-item calls whose text the host reads from the item's pinned revision). null = not released, or released
+  // by code older than the column, which behaves as a release on the run's own review.
+  releaseBasis:   text("release_basis"),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
