@@ -71,7 +71,6 @@ const CALLABLE_BEFORE_2817: readonly string[] = [
   "artifacts_get",
   "artifacts_list",
   "blog_project_get",
-  "blog_project_list",
   "campaigns_get",
   "campaigns_list",
   "connector_inventory_list",
@@ -172,10 +171,12 @@ describe("the perimeter swap did not change what is callable", () => {
   // after cinatra#2368 granted the appointment-schedule add flow the chat reach
   // its own acceptance criterion requires, and 86 with the fill this branch
   // grants. Each of the last two carries its own comment above saying which it
-  // is: reach that already existed, or reach granted here on purpose.
-  it("the frozen list is the real one (86 names), not an empty set passing vacuously", () => {
-    expect(CALLABLE_BEFORE_2817).toHaveLength(86);
-    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(86);
+  // is: reach that already existed, or reach granted here on purpose. 85 since
+  // cinatra#4862 deleted core's blog project list tool; the chat reads those
+  // records through the generic `objects_list`.
+  it("the frozen list is the real one (85 names), not an empty set passing vacuously", () => {
+    expect(CALLABLE_BEFORE_2817).toHaveLength(85);
+    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(85);
     expect([...CALLABLE_BEFORE_2817]).toEqual([...CALLABLE_BEFORE_2817].sort());
   });
 });
