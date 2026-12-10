@@ -73,7 +73,7 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishRowItemsShown, readRevisionsMadeByRun,
   type PublishDecisionRow } from "./publish-decision-store";
-import { cardItemsAdmittedByEarlierReviews, reviewsOfAttempt } from "./declared-review-pause";
+import { cardItemsAdmittedByEarlierReviews, reviewSeam, reviewsOfAttempt } from "./declared-review-pause";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
@@ -346,14 +346,14 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
       // cinatra#5649: only a per-item call whose text the host takes from the item's pinned revision may act on an item
-      // the run did not make; every other call under a card whose items the run did not make is refused, unless the run
-      // has a review of its own (then nothing changes).
+      // approved in an earlier run; every other call is served only under the card's own-review rule, asked in full
+      // here (assertReleasedOnOwnReview), whatever the run gained after the release.
       const fromRevision = perItem && input.contentFromRevision === true;
       if (perItem) {
         await assertBoundItemDrawn(tx, { orgId, runId, decision, subject: subject as RunActionSubject,
           ...(fromRevision ? { runGeneration } : {}) });
       } else if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
-      if (!fromRevision) await assertCardItemsNotFromElsewhere(tx, { orgId, runId, decision, runGeneration });
+      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration });
       // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
@@ -568,7 +568,7 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       // cinatra#5649: an item the run did not make only for a fill whose text comes from the item's pinned revision.
       const fromRevision = options?.contentFromRevision === true;
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, ...(fromRevision ? { runGeneration } : {}) });
-      if (!fromRevision) await assertCardItemsNotFromElsewhere(tx, { orgId, runId, decision, runGeneration });
+      if (!fromRevision) await assertReleasedOnOwnReview(tx, { orgId, runId, decision, runGeneration });
       return boundRunActionRowValues(decision, subject, fromRow);
     });
   } catch (err) {
@@ -604,33 +604,51 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
 }
 
 /**
- * cinatra#5649: a call that is not a per-item call whose text the host takes from the pinned revision acts on nothing
- * the run did not make. When the released card's artifacts rows name an item this run did not make and the run's
- * attempt has no review of its own, such a decision could only have been released on items approved in an earlier
- * run, which binds only the calls that send those items' own text: every other call is refused
- * (`action_items_not_made_by_run`). A run with a review of its own, or a card whose items the run made all of, or a
- * card with no artifacts row, is not touched. A read that fails refuses.
+ * cinatra#5649: every call that is not a per-item call whose text the host takes from the item's pinned revision is
+ * served only under the rule a card had before items approved in an earlier run could be released, asked in full here,
+ * at the call, in the transaction that would use the decision: the run's current attempt has an approved review of its
+ * own and no output still waiting for review (the review fence of cinatra#4762), and every item on the card's artifacts
+ * rows was made by this run. A decision that kept no rows (its card drew the template's rows then) is read as showing
+ * every target list it surfaced. Nothing the run gains after the release (a later review of its own) and nothing the
+ * decision does not hold (no kept rows) lets such a call act on an item approved elsewhere, and a decision released on
+ * an earlier attempt's review of the run's own items does not serve it either. Refusals:
+ * `action_release_not_on_own_review` (no approved review of the attempt's own, an output still waiting, or a read that
+ * fails) and `action_items_not_made_by_run` (an item this run did not make, or an artifacts row whose value is not a
+ * target list).
  */
-async function assertCardItemsNotFromElsewhere(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+async function assertReleasedOnOwnReview(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   decision: PublishDecisionRow; runGeneration: number }): Promise<void> {
   const { orgId, runId, decision, runGeneration } = input;
-  const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+  const rows = decision.declaredRows;
+  let fenced = false;
+  try {
+    fenced = !(await reviewSeam().hasPendingProducedReview({ orgId, runId, generation: runGeneration }, tx)) &&
+      (await reviewsOfAttempt(runId, runGeneration, tx)).approved;
+  } catch {
+    fenced = false;
+  }
+  if (!fenced) refuse("action_release_not_on_own_review");
   const surfaced = decision.surfacedValues;
   const targets: Array<{ artifactId: string; representationRevisionId: string }> = [];
-  for (const row of rows) {
-    if (publishRowKind(row) !== "artifacts" || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
-    const read = normalizeReviewTargets(surfaced[row.input]);
-    if (read.ok) targets.push(...read.targets);
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (publishRowKind(row) !== "artifacts" || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
+      const read = normalizeReviewTargets(surfaced[row.input]);
+      if (!read.ok) refuse("action_items_not_made_by_run");
+      if (read.ok) targets.push(...read.targets);
+    }
+  } else {
+    // A decision that kept no rows: its card drew the template's rows at the time, which this call cannot read again.
+    // Every surfaced value that is a target list is read as an item the card could have shown, so none of them may be
+    // an item this run did not make.
+    for (const key of Object.keys(surfaced)) {
+      const read = normalizeReviewTargets(surfaced[key]);
+      if (read.ok) targets.push(...read.targets);
+    }
   }
-  if (targets.length === 0) return;
-  if ((await readRevisionsMadeByRun({ orgId, runId, targets, executor: tx })) === true) return;
-  let own: boolean;
-  try {
-    own = (await reviewsOfAttempt(runId, runGeneration, tx)).own;
-  } catch {
-    own = false;
+  if (targets.length > 0 && (await readRevisionsMadeByRun({ orgId, runId, targets, executor: tx })) !== true) {
+    refuse("action_items_not_made_by_run");
   }
-  if (!own) refuse("action_items_not_made_by_run");
 }
 
 // ---------------------------------------------------------------------------

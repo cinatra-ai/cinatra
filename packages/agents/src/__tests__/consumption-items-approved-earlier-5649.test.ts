@@ -8,7 +8,10 @@
  * of each table; the graph is the repository's synthetic agent fixture with a made-up bound tool on its publishing
  * step. The review seam is a stand-in too. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected 'action_bound_item_not_drawn' to be null
+// A call that is not a per-item call whose text the host reads from the pinned revision is served only under the
+// card's own-review rule, asked in full at the call: whatever review the run gains after the release, whatever rows the
+// decision kept, whoever made the items.
+// red-first-expect: expected null to be 'action_items_not_made_by_run'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -30,12 +33,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("../db", () => ({ db: { transaction: () => { throw Error("must use the guarded seam"); } } }));
-vi.mock("../org-write-run-seam", () => ({
-  guardedRunWrite: async (_authority: unknown, _opts: unknown, body: (tx: object) => Promise<unknown>) => {
-    const isRevisionTable = (table: unknown) => {
-      try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
-    };
-    const tx = {
+/** The in-memory reader and writer: the guarded transaction, and the reader the later-step item list is handed. */
+function makeTx() {
+  const isRevisionTable = (table: unknown) => {
+    try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
+  };
+  return {
       select: (columns?: Record<string, unknown>) => ({
         from: (table: unknown) => {
           const chain = {
@@ -46,7 +49,7 @@ vi.mock("../org-write-run-seam", () => ({
             then: (resolve: (v: unknown) => unknown) => {
               if (isRevisionTable(table)) return resolve(h.made.map((r) => ({ ...r })));
               const rows = (h.tables.get(table) ?? []).map((r) => ({ ...r }));
-              return resolve(columns ? rows.map((r) => ({ gateId: r.gateId })) : rows);
+              return resolve(columns ? rows.map((r) => Object.fromEntries(Object.keys(columns).map((k) => [k, r[k]]))) : rows);
             },
           };
           return chain;
@@ -65,13 +68,17 @@ vi.mock("../org-write-run-seam", () => ({
           }),
         }),
       }),
-    };
-    return body(tx);
-  },
+  };
+}
+vi.mock("../org-write-run-seam", () => ({
+  guardedRunWrite: async (_authority: unknown, _opts: unknown, body: (tx: object) => Promise<unknown>) => body(makeTx()),
 }));
 
 // The run's own reviews and the reviews of the items, as the boot-bound gate seam answers them.
 const PERSON = "f".repeat(64);
+/** A review of the run's own, in its current attempt, that a person approved. */
+const OWN_REVIEW: Row = { id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON,
+  resolvedBy: "user-reviewer" };
 type ItemReview = { orgId: string; artifactId: string; representationRevisionId: string; status: string;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null };
 const seam = { own: [] as Row[], items: [] as ItemReview[], readable: new Set<string>() };
@@ -167,9 +174,9 @@ describe("cinatra#5649 — the call under a card whose items a person approved i
 
   it("refuses every call whose content is not read from the pinned revision", async () => {
     expect(await codeOf(send({ contentFromRevision: undefined }))).toBe("action_bound_item_not_drawn");
-    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_items_not_made_by_run");
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_release_not_on_own_review");
     expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined, subject: undefined })))
-      .toBe("action_items_not_made_by_run");
+      .toBe("action_release_not_on_own_review");
     expect(consumptions()).toEqual([]);
   });
 
@@ -188,10 +195,77 @@ describe("cinatra#5649 — the call under a card whose items a person approved i
     expect(consumptions()).toEqual([]);
   });
 
-  it("never counts items reviewed elsewhere for a run with a review of its own: it behaves as before", async () => {
-    seam.own = [{ id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON,
-      resolvedBy: "user-reviewer" }];
+  it("never counts items reviewed elsewhere for a run with a review of its own, for any call", async () => {
+    seam.own = [OWN_REVIEW];
     expect(await codeOf(send())).toBe("action_bound_item_not_drawn");
-    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBeNull();
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_items_not_made_by_run");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("a review the run gains after the release lets no unbound call send text for an item approved elsewhere", async () => {
+    // Released on earlier reviews: no review of its own. Then the run makes an artifact and a person approves it.
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_release_not_on_own_review");
+    seam.own = [OWN_REVIEW];
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_items_not_made_by_run");
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined, subject: undefined })))
+      .toBe("action_items_not_made_by_run");
+    expect(await codeOf(send({ contentFromRevision: undefined }))).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("refuses an unbound call under a decision that kept no rows when it surfaced items approved elsewhere, with or without a later review of its own", async () => {
+    h.tables.set(agentRunPublishDecisions, [{ ...decision, declaredRows: null }]);
+    const unbound = send({ perItem: undefined, contentFromRevision: undefined, subject: undefined });
+    expect(await codeOf(unbound)).toBe("action_release_not_on_own_review");
+    seam.own = [OWN_REVIEW];
+    expect(await codeOf(unbound)).toBe("action_items_not_made_by_run");
+    expect(consumptions()).toEqual([]);
+    // A decision that kept no rows and surfaced only items this run made is served as before for a run with its own review.
+    h.made = [{ id: "rev-1", artifactId: "item-1" }, { id: "rev-2", artifactId: "item-2" }];
+    expect(await codeOf(unbound)).toBeNull();
+  });
+
+  it("a card released on an earlier attempt's review of the run's own items serves only calls that send the pinned text", async () => {
+    // The run made both items in an earlier attempt, whose reviews a person approved; this attempt has no review.
+    h.tables.set(agentRuns, [{ ...h.tables.get(agentRuns)![0]!, resetGeneration: 1 }]);
+    h.tables.set(agentRunPublishDecisions, [{ ...decision, runGeneration: 1 }]);
+    h.made = [{ id: "rev-1", artifactId: "item-1" }, { id: "rev-2", artifactId: "item-2" }];
+    seam.own = [{ ...OWN_REVIEW, runGeneration: 0 }];
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_release_not_on_own_review");
+    expect(await codeOf(send({ subject: ITEM1 }))).toBeNull();
+    expect(consumptions()).toHaveLength(1);
+  });
+
+  it("refuses a mixed card: an item this run made and did not have reviewed beside an item approved elsewhere", async () => {
+    h.made = [{ id: "rev-1", artifactId: "item-1" }];
+    seam.items = [approve(ITEM2)];
+    expect(await codeOf(send())).toBe("action_bound_item_not_drawn");
+    expect(await codeOf(send({ perItem: undefined, contentFromRevision: undefined }))).toBe("action_release_not_on_own_review");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("a run with a review of its own whose items it made all of is served by every call, as before", async () => {
+    seam.own = [OWN_REVIEW];
+    h.made = [{ id: "rev-1", artifactId: "item-1" }, { id: "rev-2", artifactId: "item-2" }];
+    expect(await codeOf(send({ subject: ITEM1, contentFromRevision: undefined }))).toBeNull();
+    expect(await codeOf(send({ contentFromRevision: undefined }))).toBeNull();
+    expect(consumptions()).toHaveLength(2);
+  });
+});
+
+describe("cinatra#5649 — the items a later flow step reads of a card released on earlier reviews", () => {
+  const itemsUsed = async () => {
+    const { readRunDecisionItemsUsed } = await loadModule();
+    return readRunDecisionItemsUsed({ orgId: "org-1", runId: "run-1", stepId: SEND_STEP },
+      makeTx() as unknown as Parameters<typeof readRunDecisionItemsUsed>[1]);
+  };
+
+  it("lists the items a person approved in an earlier run, and none that are not approved", async () => {
+    expect((await itemsUsed()).items.map((i) => i.artifactId)).toEqual(["item-1", "item-2"]);
+    seam.items = [approve(ITEM1)];
+    expect((await itemsUsed()).items).toEqual([]);
+    seam.items = [approve(ITEM1), approve(ITEM2)];
+    seam.own = [OWN_REVIEW];
+    expect((await itemsUsed()).items).toEqual([]);
   });
 });

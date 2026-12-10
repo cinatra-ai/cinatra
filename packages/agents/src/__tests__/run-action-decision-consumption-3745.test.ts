@@ -550,6 +550,11 @@ describe("the call's item and revision are among the items the released decision
     ...over,
   });
   beforeEach(() => { h.tables.set(agentRunPublishDecisions, [releasedDecision()]); });
+  // cinatra#5649: the released items are revisions this run made, as a card released on the run's own review shows them.
+  beforeEach(() => {
+    h.revisions = [{ id: "revision-A", orgId: "org-1", artifactId: "post-1", createdByRunId: "run-1" },
+      { id: "revision-C", orgId: "org-1", artifactId: "post-2", createdByRunId: "run-1" }];
+  });
 
   it("consumes the decision once for a released item and revision, and records the subject beside the identity", async () => {
     await loadModule();
