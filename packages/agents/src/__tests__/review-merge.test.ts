@@ -12,7 +12,6 @@ function finding(
 }
 
 describe("mergeReviewLanes", () => {
-  // red-first-expect: perLane.securityFindings is not iterable
   it("lists lint findings first, then each advisory lane in the given order", () => {
     const lint = [
       finding("L1", "blocker", "agent-lint-policy"),
@@ -80,6 +79,21 @@ describe("mergeReviewLanes", () => {
     expect(report.blockers).toEqual([lint[0]]);
     expect(report.warnings).toEqual([lint[1]]);
     expect(report.suggestions).toEqual([]);
+  });
+
+  // red-first-expect: expected [Function] to throw an error
+  it("reads only the declared advisoryFindings list, not per-reviewer named lanes", () => {
+    // The form of the route's three former request fields. Each named lane
+    // would have to be read by name; the merge takes the declared list only,
+    // so a call that passes the named lanes instead of it is refused rather
+    // than merged without their findings.
+    const named = {
+      lintFindings: [finding("L1", "suggestion", "agent-lint-policy")],
+      securityFindings: [finding("S1", "warning", "agent-security-reviewer")],
+      codeFindings: [finding("C1", "warning", "agent-code-reviewer")],
+      plannerFindings: [finding("P1", "suggestion", "agent-planner")],
+    };
+    expect(() => mergeReviewLanes(named as never)).toThrow();
   });
 });
 
