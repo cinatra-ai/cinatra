@@ -389,12 +389,32 @@ export async function readPausePolicyTemplate(
  *  manifest is read from the install directory, which a reinstall may already have rewritten; the steps are compiled
  *  before any sibling read. Undefined when the loader sent no source (an older loader) or the source does not compile
  *  with this host's compiler (the loader still runs it): the binding carries no steps, and the run's pauses read the
- *  stored approval policy row as before steps were bound. A compile failure is logged once, by its code only. */
-async function compileMountedPauseSteps(source: string | undefined, packageName: string | null | undefined): Promise<{ approvalPolicy: unknown; hasArtifactBindings: boolean } | undefined> {
+ *  stored approval policy row as before steps were bound. A compile failure is logged once, by its code only.
+ *
+ *  cinatra#5630: with the manifest the loader mounted beside the source, the same compile also checks the source's
+ *  artifact bindings against that manifest's `produces` and returns the full declaration, serialized as the install
+ *  writes it. It is kept only when the manifest names the run's own package. A compile that refuses the pair (a binding
+ *  the manifest does not declare) is not used: the source is compiled alone, as before, and no declaration is bound. */
+export async function compileMountedPauseSteps(
+  source: string | undefined,
+  packageName: string | null | undefined,
+  manifest?: string,
+): Promise<{ approvalPolicy: unknown; hasArtifactBindings: boolean; artifactBindings?: string } | undefined> {
   // An older loader sends no mounted source: no steps are bound at all, so the run reads as one bound before them.
   if (source === undefined) return undefined;
   const { compileOasAgentJson } = await import("./oas-compiler");
-  const compiled = await compileOasAgentJson({ packageName, oasSource: Buffer.from(source, "utf8"), oasSourcePath: "/dev/null/cinatra/oas.json" });
+  const compile = (packageManifest?: string) => compileOasAgentJson({ packageName, oasSource: Buffer.from(source, "utf8"),
+    oasSourcePath: "/dev/null/cinatra/oas.json", ...(packageManifest === undefined ? {} : { packageManifest }) });
+  if (manifest !== undefined) {
+    const withManifest = await compile(manifest);
+    const declaration = withManifest.ok && withManifest.value.packageName === packageName
+      ? withManifest.value.artifactBindings : null;
+    if (withManifest.ok && declaration) {
+      return { approvalPolicy: withManifest.value.approvalPolicy, hasArtifactBindings: withManifest.value.hasArtifactBindings,
+        artifactBindings: serializeArtifactBindingDeclaration(declaration) };
+    }
+  }
+  const compiled = await compile();
   // cinatra#5629: the same compile says whether the mounted source binds an output to an artifact. It is bound with the
   // steps, so the run's end reads it from the run's own record (an unpinned run cannot use the template's flag).
   if (compiled.ok) return { approvalPolicy: compiled.value.approvalPolicy, hasArtifactBindings: compiled.value.hasArtifactBindings };
@@ -552,6 +572,10 @@ import {
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+// cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
+// closure already holds this module). That extra split point made the production Turbopack build emit two different
+// chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
+import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   readStoredKeyList,
@@ -5408,7 +5432,7 @@ async function runAgentBuilderExecutionJobInner(
       // cinatra#3089: the steps that classify this run's pauses, compiled from the mounted source and bound with it.
       await bindRunStepToolPolicy({ runId, orgId: run.orgId,
         executionAttemptId: currentDispatchRun.executionAttemptId, policy, authority: executionAuthority,
-        pauseSteps: await compileMountedPauseSteps(policy.mountedSource, template.packageName) });
+        pauseSteps: await compileMountedPauseSteps(policy.mountedSource, template.packageName, policy.mountedManifest) });
       // cinatra#3745: the task's message names the attempt just bound (metadata, never
       // the flow's text input); the runtime signs it in its `s2` pair, so a task of an
       // earlier attempt of this run cannot sign for this one.

@@ -772,7 +772,7 @@ async function resolveTemplatePackageAndBindingsFlag(
   /**
    * cinatra#5629 — true ONLY for a run that pins no package version, when the
    * caller named the run and that run's own dispatch stored that the source it
-   * executed binds no output to an artifact (`readRunBoundArtifactBindingsPresence`
+   * executed binds no output to an artifact (`readRunBoundArtifactBindings`
    * answered exactly `false`). Both terminal roads — the binding materializer and
    * the default road's derivation context — read it, so they answer from the one
    * stored fact. A pinned run never reads it: the version pin above decides.
@@ -797,6 +797,15 @@ async function resolveTemplatePackageAndBindingsFlag(
     forPackageVersion !== null &&
     typeof row?.package_version === "string" &&
     row.package_version === forPackageVersion;
+  // cinatra#5629 / cinatra#5630 — what the run's OWN dispatch bound, read only
+  // for a run that pins no package version (a pinned run is decided by the pin).
+  const runBound =
+    forPackageVersion === null &&
+    run !== undefined &&
+    typeof row?.package_name === "string" &&
+    row.package_name.length > 0
+      ? await readRunBoundArtifactBindings(run.runId, run.orgId)
+      : null;
   return {
     packageName:
       typeof row?.package_name === "string" && row.package_name.length > 0
@@ -815,15 +824,18 @@ async function resolveTemplatePackageAndBindingsFlag(
     // executed one. `parseArtifactBindingDeclaration` is fail-closed: anything
     // that is not a well-formed declaration of the current grammar also reads
     // as unknown, and the caller keeps the pre-#3208 registry read.
+    //
+    // cinatra#5630 — an unpinned run takes instead the declaration its own
+    // dispatch bound: the compile of the source the runtime mounted for this
+    // run, checked against the manifest mounted with it. It describes the graph
+    // this run executed, so it needs no version pin, and it answers without the
+    // registry (which holds no uploaded, never-published package). None bound
+    // (an older loader, a manifest that does not name the package): null, and
+    // the callers read as before.
     executedDeclaration: versionPinMatches
       ? parseArtifactBindingDeclaration(row?.artifact_bindings ?? null)
-      : null,
-    runBindsNothing:
-      forPackageVersion === null &&
-      run !== undefined &&
-      typeof row?.package_name === "string" &&
-      row.package_name.length > 0 &&
-      (await readRunBoundArtifactBindingsPresence(run.runId, run.orgId)) === false,
+      : (runBound?.declaration ?? null),
+    runBindsNothing: runBound?.presence === false,
   };
 }
 
@@ -838,24 +850,34 @@ async function resolveTemplatePackageAndBindingsFlag(
  * version pin. `null` (unknown) for no row, a row bound before the presence was
  * recorded, or anything that is not exactly a boolean.
  */
-async function readRunBoundArtifactBindingsPresence(
+async function readRunBoundArtifactBindings(
   runId: string,
   orgId: string,
-): Promise<boolean | null> {
+): Promise<{
+  presence: boolean | null;
+  /** cinatra#5630: the full declaration bound beside the presence, or null. */
+  declaration: PersistedArtifactBindingDeclaration | null;
+}> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
   const res = await pool().query(
     `SELECT policy FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
     [runId, orgId],
   );
+  const unknown = { presence: null, declaration: null };
   const policy = (res.rows[0] as { policy?: unknown } | undefined)?.policy;
-  if (!policy || typeof policy !== "object") return null;
+  if (!policy || typeof policy !== "object") return unknown;
   const record = (policy as Record<string, unknown>).pauseSteps;
-  if (!record || typeof record !== "object") return null;
-  const { version, hasArtifactBindings } = record as Record<string, unknown>;
-  return version === 1 && typeof hasArtifactBindings === "boolean"
-    ? hasArtifactBindings
-    : null;
+  if (!record || typeof record !== "object") return unknown;
+  const { version, hasArtifactBindings, artifactBindings } = record as Record<string, unknown>;
+  if (version !== 1) return unknown;
+  return {
+    presence: typeof hasArtifactBindings === "boolean" ? hasArtifactBindings : null,
+    declaration:
+      typeof artifactBindings === "string"
+        ? parseArtifactBindingDeclaration(artifactBindings)
+        : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
