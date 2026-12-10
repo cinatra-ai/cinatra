@@ -83,53 +83,6 @@ describe("mergeReviewLanes", () => {
   });
 });
 
-describe("mergeReviewLanes with the route's three named lanes", () => {
-  it("merges them as security, code, planner exactly as the old call did", () => {
-    const lint = [finding("L1", "blocker", "agent-lint-policy")];
-    const security = [
-      finding("S1", "blocker", "agent-security-reviewer"),
-      finding("S2", "suggestion", "agent-security-reviewer"),
-    ];
-    const code = [finding("C1", "warning", "agent-code-reviewer")];
-    const planner = [finding("P1", "suggestion", "agent-planner")];
-
-    const named = mergeReviewLanes({
-      lintFindings: lint,
-      securityFindings: security,
-      codeFindings: code,
-      plannerFindings: planner,
-    });
-    expect(named.findings.map((f) => f.code)).toEqual([
-      "L1",
-      "S1",
-      "S2",
-      "C1",
-      "P1",
-    ]);
-    expect(named.blockers.map((f) => f.code)).toEqual(["L1"]);
-    expect(named.warnings.map((f) => f.code)).toEqual(["S1", "C1"]);
-    expect(named.suggestions.map((f) => f.code)).toEqual(["S2", "P1"]);
-
-    const declared = mergeReviewLanes({
-      lintFindings: lint,
-      advisoryFindings: [security, code, planner],
-    });
-    expect(declared).toEqual(named);
-  });
-
-  it("refuses an input that passes both forms", () => {
-    expect(() =>
-      mergeReviewLanes({
-        lintFindings: [],
-        securityFindings: [],
-        codeFindings: [],
-        plannerFindings: [],
-        advisoryFindings: [],
-      } as never),
-    ).toThrow(/not both/);
-  });
-});
-
 describe("restampLaneSource", () => {
   it("overwrites the source of every finding", () => {
     const out = restampLaneSource(

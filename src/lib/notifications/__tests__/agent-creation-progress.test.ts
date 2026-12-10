@@ -225,7 +225,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     expect(lastInsertSql()).toMatch(/now\(\)/);
   });
 
-  it("title comes from the MILESTONE_TITLES map", async () => {
+  it("title comes from agentCreationProgressTitle", async () => {
     mockInsertOk();
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
