@@ -58,6 +58,7 @@ describe("the allowlist reader over this tree's own route", () => {
       "email_test_delivery_run_send",
       "extension_data",
       "extension_tool",
+      "list_bind",
       "objects_classify",
       "objects_read",
       "objects_save",
