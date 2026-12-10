@@ -38,7 +38,14 @@ import {
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
 import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
-import { personApproved } from "./declared-review-pause";
+import { isPersonDecider, personApproved } from "./declared-review-pause";
+import { declaredPublishRowsFor, publishRowKind, type PublishRowDeclaration } from "./publish-decision-card";
+import {
+  MAX_REVIEW_TARGETS,
+  normalizeReviewTargets,
+  reviewTargetKey,
+  type ArtifactReviewTarget,
+} from "@/lib/artifacts/artifact-review-target";
 
 /** The id prefix of the gate the flow runtime inserts in front of a publishing step. The
  *  compiler reserves the same prefix (oas-compiler.ts, PUBLISH_GATE_ID_PREFIX). */
@@ -233,11 +240,26 @@ function reviewSeam(): ReviewSeamReads {
  * reviewer and the person who answers the publish card may differ. A read error propagates.
  */
 export async function approvedReviewPrecedes(runId: string, generation: number, executor?: unknown): Promise<boolean> {
+  return (await reviewsOfAttempt(runId, generation, executor)).approved;
+}
+
+/**
+ * The run's own reviews of the attempt `generation`, as approvedReviewPrecedes reads them: `own` when the attempt has a
+ * review of its own (one of this attempt, or one with no generation that is still open or settled with anything but an
+ * approval, which holds every attempt), and `approved` as approvedReviewPrecedes answers (cinatra#5649 tells the two
+ * apart: only a run with no review of its own in the attempt may pass on the items of its card).
+ */
+async function reviewsOfAttempt(runId: string, generation: number, executor?: unknown): Promise<{ own: boolean; approved: boolean }> {
   const all = (await reviewSeam().listReviews(runId, ...via(executor))).map((g) =>
     Number.isSafeInteger(g.reproducedGeneration) && g.runGeneration != null && (g.reproducedGeneration as number) > g.runGeneration
       ? { ...g, runGeneration: g.reproducedGeneration as number } : g);
-  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return false;
+  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false };
   const reviews = all.filter((g) => (g.runGeneration ?? 0) === generation || (g.runGeneration == null && g.disposition !== "approve"));
+  return { own: reviews.length > 0, approved: approvedSet(reviews) };
+}
+
+/** approvedReviewPrecedes over the reviews of the attempt. */
+function approvedSet(reviews: ReviewOfRun[]): boolean {
   if (!reviews.some(personApproved)) return false;
   const byId = new Map(reviews.map((g) => [g.id, g] as const));
   const cleared = (g: ReviewOfRun): boolean => {
@@ -265,11 +287,95 @@ export async function approvedReviewPrecedes(runId: string, generation: number, 
  * The events are read before the reviews: the drain settles an event and raises its review in one transaction, so an
  * event that is no longer pending at the first read has its review visible at the second. `executor`: the transaction of
  * withRunRowLock, under which no output of the run is in flight (see there).
+ * cinatra#5649: a run with NO review of its own in the attempt (reviewsOfAttempt) passes instead on the items of the
+ * card (`items`, itemsReviewedElsewhere): every artifact revision on its artifacts rows has a person's approved review,
+ * in any run of the run's organization, and none open or settled otherwise; the person who answers the card may read
+ * every one of them. A run that has a review of its own keeps the rule above unchanged, and items reviewed elsewhere
+ * never count for it. With no `items`, a run with no review of its own does not pass, as before.
  */
-export async function reviewFenceHolds(input: { runId: string; orgId: string; generation: number; executor?: unknown }): Promise<boolean> {
-  const { runId, orgId, generation, executor } = input;
+export async function reviewFenceHolds(input: {
+  runId: string; orgId: string; generation: number; executor?: unknown; items?: CardItems;
+}): Promise<boolean> {
+  const { runId, orgId, generation, executor, items } = input;
   if (await reviewSeam().hasPendingProducedReview({ orgId, runId, generation }, ...via(executor))) return false;
-  return approvedReviewPrecedes(runId, generation, executor);
+  const own = await reviewsOfAttempt(runId, generation, executor);
+  if (own.own || items === undefined) return own.approved;
+  return itemsReviewedElsewhere({ runId, orgId, executor, items });
+}
+
+/** cinatra#5649 — the publish card the fence is asked about, and who answers it. */
+export type CardItems = {
+  /** The rows the card declares and the values it was surfaced. A read that fails, or null, refuses. */
+  card: () => Promise<{ declared: readonly PublishRowDeclaration[]; surfacedValues: Record<string, unknown> } | null>;
+  /** The person who releases the card (the decider at Allow, the recorded decider at the call), or CARD_NOT_ANSWERED
+   *  at the park, where no one has answered yet. Anything but a person's id refuses. */
+  releaser: string | null | typeof CARD_NOT_ANSWERED;
+};
+/** The releaser of a card that is only being opened (the park): the read access is checked at Allow and at the call. */
+export const CARD_NOT_ANSWERED: unique symbol = Symbol("card-not-answered");
+
+/** The targets on the card's artifacts rows: null when it declares none, a declared row has no own value, a value is
+ *  not a valid target list, or there are more than one read takes. Duplicates are folded. */
+function targetsOnCard(declared: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>): ArtifactReviewTarget[] | null {
+  const rows = declared.filter((row) => publishRowKind(row) === "artifacts");
+  if (rows.length === 0 || !surfaced || typeof surfaced !== "object") return null;
+  const targets = new Map<string, ArtifactReviewTarget>();
+  for (const row of rows) {
+    if (!Object.prototype.hasOwnProperty.call(surfaced, row.input)) return null;
+    const read = normalizeReviewTargets(surfaced[row.input]);
+    if (!read.ok) return null;
+    for (const t of read.targets) targets.set(reviewTargetKey(t), { artifactId: t.artifactId, representationRevisionId: t.representationRevisionId });
+  }
+  return targets.size > 0 && targets.size <= MAX_REVIEW_TARGETS ? [...targets.values()] : null;
+}
+
+/** The store reads of cinatra#5649, reached through the same boot-bound seam. An unbound read is a read error. */
+type ItemReviewReads = {
+  listReviewsOfRevisions: (input: { orgId: string; targets: ArtifactReviewTarget[] }, executor?: unknown) => Promise<Array<ArtifactReviewTarget & {
+    reviews: Array<{ status: string; disposition: string | null; fingerprint?: string | null; resolvedBy?: string | null }>;
+  }>>;
+  releaserMayReadArtifacts: (input: { orgId: string; runId: string; userId: string; artifactIds: string[] }) => Promise<boolean>;
+};
+function itemReviewSeam(): ItemReviewReads {
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Partial<ItemReviewReads> }).__cinatraArtifactReviewGateSeam;
+  if (typeof seam?.listReviewsOfRevisions !== "function" || typeof seam.releaserMayReadArtifacts !== "function") {
+    throw new Error("the review store is not bound");
+  }
+  return { listReviewsOfRevisions: seam.listReviewsOfRevisions, releaserMayReadArtifacts: seam.releaserMayReadArtifacts };
+}
+
+/**
+ * cinatra#5649 (owner decision of 2026-12-10) — for a run with NO review of its own in the attempt: a review of the same
+ * items in an earlier run counts. True only when the card declares an artifacts row, every row's value is a valid
+ * target list, and EVERY target (an artifact at an exact revision) has, in the run's organization, a review a person
+ * approved (personApproved) and no review that is open or settled otherwise; and, once someone answers the card, that
+ * person may read every one of the artifacts. An edit makes a new revision, which no review names, so it refuses. A card
+ * that cannot be read refuses; a store read error propagates, as the run's own review read does.
+ */
+async function itemsReviewedElsewhere(input: { runId: string; orgId: string; executor?: unknown; items: CardItems }): Promise<boolean> {
+  const { runId, orgId, executor, items } = input;
+  let card: Awaited<ReturnType<CardItems["card"]>>;
+  try {
+    card = await items.card();
+  } catch {
+    return false;
+  }
+  const targets = card ? targetsOnCard(card.declared, card.surfacedValues) : null;
+  if (!targets) return false;
+  const seam = itemReviewSeam();
+  const read = await seam.listReviewsOfRevisions({ orgId, targets }, ...via(executor));
+  const reviewed = targets.every((t) => {
+    const found = read.find((r) => r.artifactId === t.artifactId && r.representationRevisionId === t.representationRevisionId);
+    if (!found || !Array.isArray(found.reviews)) return false;
+    return found.reviews.some(personApproved) &&
+      found.reviews.every((g) => g.status === "resolved" && g.disposition === "approve");
+  });
+  if (!reviewed) return false;
+  if (items.releaser === CARD_NOT_ANSWERED) return true;
+  if (!isPersonDecider(items.releaser)) return false;
+  return (await seam.releaserMayReadArtifacts({
+    orgId, runId, userId: items.releaser, artifactIds: [...new Set(targets.map((t) => t.artifactId))],
+  })) === true;
 }
 
 /**
@@ -328,7 +434,19 @@ export async function holdRunAtPublishGate(args: {
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
   let reviewed: boolean;
   try {
-    reviewed = await reviewFenceHolds({ runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration });
+    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
+    // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
+    reviewed = await reviewFenceHolds({
+      runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
+      items: {
+        releaser: CARD_NOT_ANSWERED,
+        card: async () => ({
+          declared: (await readDispatchedPublishRows(run.id, nodeId)) ??
+            declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId),
+          surfacedValues: surfacedValuesOf(task),
+        }),
+      },
+    });
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);
     await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
@@ -698,7 +816,14 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       // it (CURRENT_ATTEMPT): it is approved under the run's own generation, never read as attempt 0.
       const answer = await withRunRowLock(run.id, async (tx, locked) => {
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation ||
-          !(await reviewFenceHolds({ runId: run.id, orgId: run.orgId, generation, executor: tx }))) return null;
+          !(await reviewFenceHolds({
+            runId: run.id, orgId: run.orgId, generation, executor: tx,
+            // cinatra#5649: the card this Allow answers, and the person who answers it.
+            items: {
+              releaser: deciderId,
+              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+            },
+          }))) return null;
         if (!answerOn) return { outcome: "won" as const };
         // cinatra#5203: no release of items the card could not show. The card's rows (the ones the decision kept at its
         // park, else the template's current rows, as the card reads them) are asked the island's own answer, in this
@@ -1098,7 +1223,14 @@ export async function publishCallAllowed(
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
-        if (!(await reviewFenceHolds({ runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx }))) return false;
+        if (!(await reviewFenceHolds({
+          runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,
+          // cinatra#5649: the released card this call is made under, and the person who released it.
+          items: {
+            releaser: current.decidedBy,
+            card: async () => ({ declared: publishCardRowsOf(current, template?.publishRows), surfacedValues: current.surfacedValues }),
+          },
+        }))) return false;
         return claimPublishCall(current.id, tx);
       });
       if (claimed) {

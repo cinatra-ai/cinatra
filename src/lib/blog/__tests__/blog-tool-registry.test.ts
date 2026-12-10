@@ -1,7 +1,8 @@
 /**
- * cinatra#4862: core offers only the five blog tools that a core caller still
- * names. The seventeen tools no caller used (the publish, generate, cancel,
- * media, personal-skill and transcript tools) are not registered.
+ * cinatra#4862: core offers only the three blog tools that a core caller still
+ * names. The nineteen tools no caller used (the publish, generate, cancel,
+ * media, personal-skill and transcript tools, and the project list and create
+ * tools) are not registered.
  *
  * The names are read from the real registry: `registerBlogContentPrimitives`
  * registers on a recording server, and the primitive handler map is read as
@@ -26,9 +27,7 @@ import { createDeterministicBlogContentClient } from "../mcp/client/deterministi
 
 const KEPT = [
   "blog_post_update",
-  "blog_project_create",
   "blog_project_get",
-  "blog_project_list",
   "blog_wordpress_content_convert",
 ];
 
@@ -49,6 +48,8 @@ const REMOVED = [
   "blog_post_publish_wordpress_delete",
   "blog_post_publish_wordpress_start",
   "blog_post_publish_wordpress_status",
+  "blog_project_create",
+  "blog_project_list",
   "blog_transcripts_list",
 ];
 
@@ -63,16 +64,16 @@ function registeredToolNames(): string[] {
 }
 
 describe("core's blog tool registry", () => {
-  it("offers exactly the five tools a core caller still names", () => {
+  it("offers exactly the three tools a core caller still names", () => {
     expect(registeredToolNames().sort()).toEqual(KEPT);
   });
 
-  it("does not offer any of the seventeen unused tools", () => {
+  it("does not offer any of the nineteen unused tools", () => {
     const offered = new Set(registeredToolNames());
     for (const name of REMOVED) {
       expect(offered.has(name), name).toBe(false);
     }
-    expect(REMOVED).toHaveLength(17);
+    expect(REMOVED).toHaveLength(19);
   });
 
   it("holds no handler for an unused tool in the primitive handler map", () => {
@@ -82,7 +83,7 @@ describe("core's blog tool registry", () => {
     }
   });
 
-  it("the deterministic client keeps only the calls of the five tools", () => {
+  it("the deterministic client keeps only the calls of the three tools", () => {
     const client = createDeterministicBlogContentClient({
       actor: { actorType: "human", source: "ui" },
       transport: { invoke: async () => ({ ok: true, output: {} }) } as never,

@@ -2275,6 +2275,18 @@ function closedSets(sf) {
   return sets;
 }
 
+/** The members of a closed set that `pack-short-name-set-in-core` reports, or null: the distinct
+ *  string members that are short names of `vocabulary` (sorted, `found`) and the packs that own them
+ *  (sorted, `owners`), when they are two or more names of two or more packs. cinatra#5490: one pack
+ *  may declare several names (its leaf and its manifest names); a set of the names of ONE pack is
+ *  not a set of extensions. */
+function shortNameSetMembers(values, vocabulary) {
+  const found = [...new Set(values.filter((v) => v !== null && vocabulary.has(v)))].sort();
+  if (found.length < 2) return null;
+  const owners = [...new Set(found.flatMap((v) => vocabulary.get(v)))].sort();
+  return owners.length < 2 ? null : { found, owners };
+}
+
 /** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSets) whose string
  *  members are EXACTLY the short names of two or more different packs (packShortNames). A set of
  *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
@@ -2292,12 +2304,9 @@ export function scanPackShortNameSets({ file, text, packs, declaredNames = new M
   const counts = new Map();
   // Returns the matched names of the finding it reported for the set, or null when it reported none.
   const read = (set, vocabulary, rule, reportedBefore = null) => {
-    const found = [...new Set(set.values.filter((v) => v !== null && vocabulary.has(v)))].sort();
-    if (found.length < 2) return null;
-    const owners = [...new Set(found.flatMap((v) => vocabulary.get(v)))].sort();
-    // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
-    // the names of ONE pack is not a set of extensions.
-    if (owners.length < 2) return null;
+    const members = shortNameSetMembers(set.values, vocabulary);
+    if (!members) return null;
+    const { found, owners } = members;
     if (reportedBefore && reportedBefore.join("\n") === found.join("\n")) return null;
     out.push(
       finding(
@@ -2396,6 +2405,13 @@ export function scanVendorIdentityDecisions({ file, text, vendors }) {
  *  and this reading is seeded once. */
 export const VENDOR_SCREEN_DECISION_RULE = "vendor-short-name-decision-in-core-screen";
 
+/** The file kinds the two vendor decision readings split between them (cinatra#5481, stage 3): a
+ *  screen file (`.tsx`, `.jsx`) for `vendor-short-name-decision-in-core-screen`, every other product
+ *  source kind (`.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`; a declaration file is never read) for
+ *  `vendor-short-name-decision-in-core-code`. */
+const SCREEN_FILE_RE = /\.[jt]sx$/;
+const CODE_FILE_RE = /\.[cm]?[jt]s$/;
+
 /** One vendor short name used as a decision key in a core screen file (cinatra#5481, stage 1). The
  *  value compared needs no declaration and no name: what is read is the literal. Read with the
  *  TypeScript parser, in the files the leaf rule reads whose name ends in `.tsx`: an equality
@@ -2407,10 +2423,13 @@ export const VENDOR_SCREEN_DECISION_RULE = "vendor-short-name-decision-in-core-s
  *
  *  NOT READ in this stage: the same comparisons in `.ts` files, where core compares the short name
  *  `github` with the source kind of an installed package (where a package came from, a value of
- *  core's own), which the literal alone cannot tell from a branch on the extension; `.includes(...)`
- *  calls, element access (`x["name"]`) and object keys. */
+ *  core's own), which the literal alone cannot tell from a branch on the extension (stage 2,
+ *  scanVendorCodeDecisions, reads them with a position check); `.includes(...)` calls, element
+ *  access (`x["name"]`) and object keys (stage 3, scanVendorLookups, reads the first two).
+ *
+ *  Stage 3 (cinatra#5481): a `.jsx` file is a screen file too and is read here the same way. */
 export function scanVendorScreenDecisions({ file, text, vendors }) {
-  if (!file.endsWith(".tsx")) return [];
+  if (!SCREEN_FILE_RE.test(file)) return [];
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2441,6 +2460,133 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
         const name = stringValue(c.expression);
         if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), c, "switch case");
       }
+    }
+  });
+  return out;
+}
+
+/** `vendor-short-name-decision-in-core-code` (cinatra#5481, stage 2): the reading of stage 1 in core
+ *  `.ts` files. Its own rule id for the same reason as stage 1: the base guard never lets a rule it
+ *  already ratchets gain an entry, so this reading is seeded once and then only shrinks. */
+export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-code";
+
+/** True when `node` (after unwrap) is a TAG position: an identifier, or a chain of property accesses
+ *  (`?.` allowed) down to an identifier or `this`, whose last name is `type` or `kind`, or ends in
+ *  the camelCase word part `Type` or `Kind` (`sourceType`, `declaredType`, `sourceKind`). A
+ *  comparison of a string with a tag reads the variant of a tagged value of core's own (where an
+ *  installed package came from: `source.type === "github"`), not an extension's identity. */
+function isTagOperand(node) {
+  const u = node && unwrap(node);
+  if (!u) return false;
+  let link = u;
+  while (ts.isPropertyAccessExpression(link)) link = link.expression;
+  if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
+  const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
+  return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
+}
+
+/** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
+ *  scanVendorScreenDecisions reads a `.tsx` file (the same forms, the same derived vendor set, the
+ *  same hand-off of an identity operand to `vendor-short-name-decision-in-core`), in the files the
+ *  leaf rule reads whose name ends in `.ts`, with one position check more: a comparison whose other
+ *  side, or a `switch` whose expression, is a tag operand (isTagOperand) is not read. There core
+ *  compares the short name `github` with the install source kind of a package, a value of its own.
+ *
+ *  Stage 3 (cinatra#5481) reads the same in `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` files
+ *  (CODE_FILE_RE); `.includes(...)` on an array literal and element access are read by
+ *  scanVendorLookups.
+ *
+ *  NOT READ: other call arguments; object keys; names outside the derived vendor set. A value of
+ *  extension identity that is NAMED as a tag (`connector.type === "<short name>"`) is not read; that
+ *  takes a disguise, so it is a stated limit. */
+export function scanVendorCodeDecisions({ file, text, vendors }) {
+  if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_CODE_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_CODE_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf) || isTagOperand(other)) continue;
+        report(name, unwrap(other).getText(sf), n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      if (identityOperandText(n.expression, sf) || isTagOperand(n.expression)) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
+/** `vendor-short-name-lookup-in-core` (cinatra#5481, stage 3): one vendor short name used as a
+ *  lookup key, in a membership test on an array literal or in an element access. Its own rule id for
+ *  the reason of the two stages before it: the base guard never lets a rule it already ratchets gain
+ *  an entry. */
+export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
+
+/** One vendor short name used as a lookup key in a core product file of any source kind
+ *  (cinatra#5481, stage 3). Read with the TypeScript parser, in the files the leaf rule reads, at two
+ *  positions:
+ *  - `.includes(<value>)` (also `?.includes`) called on an array literal (after unwrap) that holds a
+ *    string literal or a template without a substitution equal to a short name of `vendors`
+ *    (deriveVendorShortNames), one finding per short name, `<name> vs <value> (includes)`. Not read:
+ *    a call whose first argument is a tag operand (isTagOperand: the install source kind, as in
+ *    scanVendorCodeDecisions), and an array that `pack-short-name-set-in-core` reports as a closed set
+ *    (two or more short names of two or more packs, shortNameSetMembers over `shortNames`, the
+ *    packShortNames of the run): such a place stays with that rule, so it is recorded once.
+ *  - an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`),
+ *    `<name> vs <receiver> (element access)`.
+ *
+ *  NOT READ: `.includes` on anything but an array literal (a named list, `list.includes("<name>")`),
+ *  other calls (`.has`, `.indexOf`, `.some`), object keys, and names outside the derived vendor set.
+ *  A list built elsewhere and named reaches the membership test only through a binding; following
+ *  bindings is a later stage. */
+export function scanVendorLookups({ file, text, vendors, shortNames = new Map() }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_LOOKUP_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_LOOKUP_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core looks up the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "includes") {
+      const list = unwrap(n.expression.expression);
+      if (!ts.isArrayLiteralExpression(list) || isTagOperand(n.arguments[0])) return;
+      const values = list.elements.map(stringValue);
+      if (shortNameSetMembers(values, shortNames)) return;
+      const value = n.arguments[0] ? unwrap(n.arguments[0]).getText(sf) : "";
+      for (const name of new Set(values.filter((v) => v !== null && vendors.has(v)))) report(name, value, n, "includes");
+    } else if (ts.isElementAccessExpression(n)) {
+      const name = stringValue(n.argumentExpression);
+      if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), n, "element access");
     }
   });
   return out;
@@ -4532,6 +4678,10 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-build-text",
   // cinatra#5481, stage 1: one vendor short name compared with any value in a core screen file.
   "vendor-short-name-decision-in-core-screen",
+  // cinatra#5481, stage 2: the same reading in core .ts files, with the tag position check.
+  "vendor-short-name-decision-in-core-code",
+  // cinatra#5481, stage 3: one vendor short name as a lookup key (.includes on an array literal, element access).
+  "vendor-short-name-lookup-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4772,6 +4922,9 @@ export function scanRepository({
   const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
+  // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
+  // that rule reports stays with it.
+  const shortNames = packShortNames(packs, declaredNames);
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -4786,6 +4939,8 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorCodeDecisions({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorLookups({ file, text, vendors, shortNames }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });

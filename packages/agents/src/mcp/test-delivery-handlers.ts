@@ -4,7 +4,7 @@
 // shared helpers are hoisted function declarations referenced only at call time.
 
 import { relative } from "node:path";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { AuthzError, can } from "@/lib/authz";
 import {
@@ -179,6 +179,25 @@ function resolveMaxGateVisits(template: AgentTemplateRecord | null): number {
     }
   }
   return DEFAULT_MAX_GATE_VISITS;
+}
+
+/** The limit of test sends per run, held by the send itself. The count is the run's own performed sends in the durable
+ *  ledger (readSentCountForRun: the run id comes from the verified frame, a caller field cannot reset it), and the limit
+ *  is the one parse_action halts on (resolveMaxGateVisits). A run that has made that many test sends is refused here,
+ *  before the claim and before anything is sent, so a step that calls the send without the form step is held too.
+ *  Answers the refusal to record, or null when the run may send. */
+async function testSendLimitRefusal(
+  runId: string,
+  template: AgentTemplateRecord | null,
+): Promise<Record<string, unknown> | null> {
+  const maxGateVisits = resolveMaxGateVisits(template);
+  const sentCount = await readSentCountForRun(runId);
+  if (sentCount < maxGateVisits) return null;
+  return {
+    ok: false,
+    reason: "send_limit_reached",
+    message: `This run has already made the limit of ${maxGateVisits} test sends. Nothing was sent.`,
+  };
 }
 
 // Reads run.inputParams.campaignId as a non-empty string. The campaign is PINNED
@@ -419,7 +438,7 @@ export async function handleEmailTestDeliveryRunSend(
 
     if (pinned) {
       return await performPinnedTestSend({
-        run, campaignId, submissionId, plan: pinnedPlan, planJson: pinnedPlanJson, preClaimFail,
+        run, campaignId, submissionId, plan: pinnedPlan, planJson: pinnedPlanJson, template, preClaimFail,
       });
     }
     // cinatra#4150: a call the passthrough road let through with a claimed publish decision comes from a step a
@@ -475,6 +494,9 @@ export async function handleEmailTestDeliveryRunSend(
     // ---- Idempotency: is there already a claim for this (run, submission)? ----
     const replayed = await replayExistingSubmission({ runId, submissionId, campaignId, recipientEmail, port, portRun });
     if (replayed) return replayed;
+    // The send's own limit per run (after the replay, so a retry of a send that was made still gets its recorded result).
+    const limitRefusal = await testSendLimitRefusal(runId, template);
+    if (limitRefusal) return preClaimFail(limitRefusal);
 
     // ---- Phase 1 (no side-effects): plan + pin the batch under owner authz. ----
     const prepared = await port.prepareSend({
@@ -740,9 +762,10 @@ async function performPinnedTestSend(args: {
   submissionId: string;
   plan: TestDeliveryPinnedPlan | null;
   planJson: string;
+  template: AgentTemplateRecord | null;
   preClaimFail: PreClaimFail;
 }): Promise<Record<string, unknown>> {
-  const { run, campaignId, submissionId, plan, planJson, preClaimFail } = args;
+  const { run, campaignId, submissionId, plan, planJson, template, preClaimFail } = args;
   const runId = run.id;
   if (!plan || plan.campaignId !== campaignId) {
     return preClaimFail({ ok: false, reason: "plan_invalid", message: "This test send carries no valid plan. Nothing was sent." });
@@ -756,6 +779,8 @@ async function performPinnedTestSend(args: {
     runId, submissionId, campaignId, recipientEmail: plan.recipientEmail, port, portRun,
   });
   if (replayed) return replayed;
+  const limitRefusal = await testSendLimitRefusal(runId, template);
+  if (limitRefusal) return preClaimFail(limitRefusal);
   const approved = await approvedCardOfCall(runId, plan, planJson);
   if (!approved.ok) {
     return preClaimFail({

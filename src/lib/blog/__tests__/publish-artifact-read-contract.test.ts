@@ -21,9 +21,9 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
-  // The schemas of the seventeen removed tools: their publish, generate,
+  // The schemas of the removed tools: their publish, generate,
   // cancel, media and personal-skill inputs. The schema module keeps only what
-  // the five remaining tools read.
+  // the three remaining tools read.
   const REMOVED_SCHEMAS = [
     "postIdSchema",
     "startDraftGenerationSchema",
@@ -34,6 +34,8 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     "updateLinkedInDraftSchema",
     "publishLinkedInDraftSchema",
     "saveImageToMediaSchema",
+    "listProjectsSchema",
+    "createProjectSchema",
   ];
 
   it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
@@ -41,12 +43,10 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     expect(schemas[name]).toBeUndefined();
   });
 
-  it("the schema module still exports the inputs of the five remaining tools", async () => {
+  it("the schema module still exports the inputs of the three remaining tools", async () => {
     const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
     for (const name of [
-      "listProjectsSchema",
       "projectIdSchema",
-      "createProjectSchema",
       "updateDraftContentSchema",
       "updateDraftRefsSchema",
       "blogPostUpdateToolSchema",

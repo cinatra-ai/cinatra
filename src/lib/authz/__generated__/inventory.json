@@ -285,6 +285,12 @@
       "line": 876
     },
     {
+      "primitiveName": "appointment_schedules_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp",
+      "line": 111
+    },
+    {
       "primitiveName": "approvals_decide",
       "file": "src/lib/approvals/approvals-mcp.ts",
       "road": "mcp",
@@ -474,22 +480,10 @@
       "primitiveName": "blog_post_update",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
-      "line": 37
-    },
-    {
-      "primitiveName": "blog_project_create",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 33
-    },
-    {
-      "primitiveName": "blog_project_get",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
       "line": 29
     },
     {
-      "primitiveName": "blog_project_list",
+      "primitiveName": "blog_project_get",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
       "line": 24
@@ -498,7 +492,7 @@
       "primitiveName": "blog_wordpress_content_convert",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
-      "line": 42
+      "line": 34
     },
     {
       "primitiveName": "campaign_test_send_plan",
@@ -552,7 +546,7 @@
       "primitiveName": "connector_inventory_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 75
+      "line": 89
     },
     {
       "primitiveName": "context_list_eligible_assertions",

@@ -208,9 +208,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
-  blog_project_create:                       { resourceType: "project",            action: "create",  status: "enforced" },
   blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
-  blog_project_list:                         { resourceType: "project",            action: "list",    status: "enforced" },
   blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
@@ -267,6 +265,13 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // boundary. Classified on connector_instance also keeps the W4 cannot-express
   // posture (an agent-run OBO with a sub-org ceiling denies fail-closed).
   connector_inventory_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
+
+  // ───── appointment schedules capability read (connector_instance) ─────
+  // cinatra#5291 — the host's read of the `appointment-schedules` capability for
+  // the request's user (src/lib/appointment-schedules.ts). The rows come from a
+  // connected source, so it takes the same coarse class as the connector list
+  // reads above: connector_instance/list (effect read, connector.read).
+  appointment_schedules_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
 
   // ───── crm (connector_instance) ─────
   crm_account_create:        { resourceType: "connector_instance", action: "execute", status: "enforced" },

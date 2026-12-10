@@ -3,7 +3,8 @@ import "server-only";
 // ---------------------------------------------------------------------------
 // The connector-inventory MCP capability module (cinatra#2723).
 //
-// ONE read-only primitive: `connector_inventory_list`. It lives in a
+// The read-only primitive `connector_inventory_list` (and, since cinatra#5291,
+// the second host read described at the end of this header). It lives in a
 // CORE/PLATFORM capability module — platform inventory is a HOST capability,
 // not any one connector's — and is composed into the registration pass in
 // `src/lib/mcp-server.ts`.
@@ -28,10 +29,23 @@ import "server-only";
 //
 // The result shape, its exclusions, and the per-row authorization boundary are
 // documented at the data core: `src/lib/connector-inventory.server.ts`.
+//
+// THE SECOND HOST READ HERE (cinatra#5291): `appointment_schedules_list`, the
+// invoking user's booking pages from the host capability slot
+// `appointment-schedules`, which connected sources provide. It answers the same
+// kind of question for the same caller ("what do my connected sources give
+// me?"), takes no input in the same way, and is registered from this module so
+// it has the same place in the order: before every connector module. Its logic,
+// schema and description live in `src/lib/appointment-schedules.ts`. It is
+// served to an agent run's step that declares it and is not offered to chat.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import {
+  APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
+  appointmentSchedulesListSchema,
+} from "@/lib/appointment-schedules";
 
 /** The primitive's name. Registered as a STRING LITERAL below (the authz
  *  inventory builder scans `server.registerTool("<name>"` statically); this
@@ -91,6 +105,19 @@ function registerConnectorInventoryPrimitive(server: McpRuntimeToolServer) {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],
         structuredContent: result as unknown as Record<string, unknown>,
       };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any,
+  );
+  server.registerTool(
+    "appointment_schedules_list",
+    {
+      title: "appointment_schedules_list",
+      description: APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
+      inputSchema: appointmentSchedulesListSchema,
+    },
+    (async () => {
+      const { appointmentSchedulesToolResponse } = await import("@/lib/appointment-schedules");
+      return appointmentSchedulesToolResponse();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }) as any,
   );
