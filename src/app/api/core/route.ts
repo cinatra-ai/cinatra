@@ -4,11 +4,7 @@ export async function GET() {
   return NextResponse.json({
     name: "Cinatra Core API",
     version: "1.0.0",
-    routes: {
-      accounts: "/api/core/accounts",
-      contacts: "/api/core/contacts",
-      campaigns: "/api/core/campaigns",
-      campaignTypes: "/api/core/campaign-types",
-    },
+    // Only routes that exist under /api/core are listed; today there are none.
+    routes: {},
   });
 }
