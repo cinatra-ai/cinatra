@@ -1378,7 +1378,28 @@ connector's code is not judged here).
    the first stage's metadata reading, which reads every `cinatra/*.json`
    (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
    every object in it; the same rule in `extension-kind-gate.mjs` and on
-   the install road.
+   the install road. **Fourth stage (cinatra#5848):** `asks` is also true
+   when core hands a field to the binding's component by a condition of its
+   own. Core registers each binding with strict id equality unless the kind's
+   entry in `RENDERER_KIND_TABLE`
+   (`packages/agents/src/register-default-renderers.ts`) carries
+   `makeCondition`. The check reads that file in the working tree: the object
+   literal of the table, and per kind a `makeCondition` member (inline, or an
+   identifier declared in that file or imported by name from a relative or
+   `@/` module). A kind counts when its condition can hold without the
+   binding being named: every result of the condition that can be true must
+   be `<ids>.includes(...)` on the factory's first parameter (narrowed by
+   `&&` only), or `true` under an `if` with that test; a test of the field's
+   name, its schema's type or format, or the context alone counts. A binding
+   whose manifest `kind` is such a kind reads `asks: true`. A missing file or
+   table, a spread, computed or non-object member and a file that no longer
+   reads `.makeCondition` are scanner errors; a factory the check cannot read
+   counts. No kind or extension name is in the check. **Stated limits:** the
+   argument of `includes` is not read; a condition written in a disguised
+   form (a copied list, a value held in a variable) is read by the same
+   rule. **Next stage:** a flow that names a kind's bare alias instead of
+   the id; the default branch of `conditionFor`; a condition given to a
+   binding anywhere but the kind table.
    On the day it landed: 12 items in 3 packages (9 in the email artifacts
    package, 3 in 2 agent packages), 9 of them `asks: true`.
 
