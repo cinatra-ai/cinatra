@@ -377,6 +377,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items | `file -> <scope>#<n>` resolution calls | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -1390,7 +1391,28 @@ connector's code is not judged here).
    the first stage's metadata reading, which reads every `cinatra/*.json`
    (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
    every object in it; the same rule in `extension-kind-gate.mjs` and on
-   the install road.
+   the install road. **Fourth stage (cinatra#5848):** `asks` is also true
+   when core hands a field to the binding's component by a condition of its
+   own. Core registers each binding with strict id equality unless the kind's
+   entry in `RENDERER_KIND_TABLE`
+   (`packages/agents/src/register-default-renderers.ts`) carries
+   `makeCondition`. The check reads that file in the working tree: the object
+   literal of the table, and per kind a `makeCondition` member (inline, or an
+   identifier declared in that file or imported by name from a relative or
+   `@/` module). A kind counts when its condition can hold without the
+   binding being named: every result of the condition that can be true must
+   be `<ids>.includes(...)` on the factory's first parameter (narrowed by
+   `&&` only), or `true` under an `if` with that test; a test of the field's
+   name, its schema's type or format, or the context alone counts. A binding
+   whose manifest `kind` is such a kind reads `asks: true`. A missing file or
+   table, a spread, computed or non-object member and a file that no longer
+   reads `.makeCondition` are scanner errors; a factory the check cannot read
+   counts. No kind or extension name is in the check. **Stated limits:** the
+   argument of `includes` is not read; a condition written in a disguised
+   form (a copied list, a value held in a variable) is read by the same
+   rule. **Next stage:** a flow that names a kind's bare alias instead of
+   the id; the default branch of `conditionFor`; a condition given to a
+   binding anywhere but the kind table.
    On the day it landed: 12 items in 3 packages (9 in the email artifacts
    package, 3 in 2 agent packages), 9 of them `asks: true`.
 
@@ -1520,6 +1542,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
+| `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
 
 The rules the helper holds for every gate:
 

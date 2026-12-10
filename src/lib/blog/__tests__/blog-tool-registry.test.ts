@@ -1,8 +1,8 @@
 /**
- * cinatra#4862: core offers only the three blog tools that a core caller still
- * names. The nineteen tools no caller used (the publish, generate, cancel,
- * media, personal-skill and transcript tools, and the project list and create
- * tools) are not registered.
+ * cinatra#4862: core offers only the two blog tools that a core caller still
+ * names. The twenty tools no caller used (the publish, generate, cancel,
+ * media, personal-skill and transcript tools, and the project list, create and
+ * get tools) are not registered.
  *
  * The names are read from the real registry: `registerBlogContentPrimitives`
  * registers on a recording server, and the primitive handler map is read as
@@ -24,10 +24,10 @@ vi.mock("@cinatra-ai/mcp-server", () => ({
 import { registerBlogContentPrimitives } from "../mcp/registry";
 import { createBlogContentPrimitiveHandlers } from "../mcp/handlers";
 import { createDeterministicBlogContentClient } from "../mcp/client/deterministic-client";
+import { lookupPrimitiveClassification } from "@/lib/authz/inventory-augment";
 
 const KEPT = [
   "blog_post_update",
-  "blog_project_get",
   "blog_wordpress_content_convert",
 ];
 
@@ -49,6 +49,7 @@ const REMOVED = [
   "blog_post_publish_wordpress_start",
   "blog_post_publish_wordpress_status",
   "blog_project_create",
+  "blog_project_get",
   "blog_project_list",
   "blog_transcripts_list",
 ];
@@ -64,31 +65,42 @@ function registeredToolNames(): string[] {
 }
 
 describe("core's blog tool registry", () => {
-  it("offers exactly the three tools a core caller still names", () => {
+  it("offers exactly the two tools a core caller still names", () => {
+    // red-first-expect: expected [ 'blog_post_update', …(2) ] to deeply equal
     expect(registeredToolNames().sort()).toEqual(KEPT);
   });
 
-  it("does not offer any of the nineteen unused tools", () => {
+  it("does not offer any of the twenty unused tools", () => {
     const offered = new Set(registeredToolNames());
     for (const name of REMOVED) {
+      // red-first-expect: blog_project_get: expected true to be false
       expect(offered.has(name), name).toBe(false);
     }
-    expect(REMOVED).toHaveLength(19);
+    expect(REMOVED).toHaveLength(20);
   });
 
   it("holds no handler for an unused tool in the primitive handler map", () => {
     const handlerNames = Object.keys(createBlogContentPrimitiveHandlers());
     for (const name of REMOVED) {
+      // red-first-expect: blog_project_get: expected [ 'blog_project_get'
       expect(handlerNames, name).not.toContain(name);
     }
   });
 
-  it("the deterministic client keeps only the calls of the three tools", () => {
+  it("holds no access classification for an unused tool", () => {
+    for (const name of REMOVED) {
+      // red-first-expect: blog_project_get: expected {
+      expect(lookupPrimitiveClassification(name), name).toBeUndefined();
+    }
+  });
+
+  it("the deterministic client keeps only the calls of the two tools", () => {
     const client = createDeterministicBlogContentClient({
       actor: { actorType: "human", source: "ui" },
       transport: { invoke: async () => ({ ok: true, output: {} }) } as never,
     });
-    expect(Object.keys(client).sort()).toEqual(["post", "project", "wordpress"]);
+    // red-first-expect: to deeply equal [ 'post', 'wordpress' ]
+    expect(Object.keys(client).sort()).toEqual(["post", "wordpress"]);
     expect(Object.keys(client.wordpress)).toEqual(["convertContent"]);
     expect(Object.keys(client.post)).toEqual(["update"]);
   });

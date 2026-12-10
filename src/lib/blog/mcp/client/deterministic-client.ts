@@ -28,9 +28,6 @@ export function createDeterministicBlogContentClient(input: {
   }
 
   return {
-    project: {
-      get: (projectId: string) => invoke("blog_project_get", { projectId }),
-    },
     post: {
       update: (
         input:
