@@ -146,6 +146,12 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       // none. Operator-upgrade twin in migrations/core/core__0135.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer`,
     },
+    {
+      // release_basis (cinatra#5649): the rule of the review fence the release passed on ('own_review' or
+      // 'earlier_reviews'), written in the releasing UPDATE. NULLABLE, no default, no backfill: null = not released, or
+      // released by older code. Operator-upgrade twin in migrations/core/core__0138.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text`,
+    },
   ];
 }
 

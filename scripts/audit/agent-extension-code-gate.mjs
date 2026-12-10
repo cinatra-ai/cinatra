@@ -162,14 +162,44 @@
  * and every object in it; the same rule in the extensions' own manifest check
  * (`extension-kind-gate.mjs`) and on the install road; bindings declared by
  * extensions installed after the build.
+ * Fourth stage (cinatra#5848): `asks` is also true when CORE hands a field to the
+ * binding's component by a condition of its own, with no flow naming the id. Core
+ * registers every pack binding with `conditionFor(id, kind)` in
+ * packages/agents/src/register-default-renderers.ts: strict id equality (the
+ * binding id or a bare alias of its kind), unless the kind's entry in the kind
+ * table `RENDERER_KIND_TABLE` carries `makeCondition`, which then decides alone;
+ * the registry draws a field with the first entry, by priority, whose condition
+ * holds (field-renderer-registry.ts, `resolve`). What the check READS: that file
+ * in the working tree, the object literal assigned to `RENDERER_KIND_TABLE`, and in
+ * each kind's object literal a `makeCondition` member: inline, or an identifier
+ * declared in that file or imported by name (`import { a as b }` too) from a
+ * relative or `@/` module (one hop). A kind counts when its condition can hold
+ * without the binding being named (see `conditionMatchesWithoutNaming`): a
+ * condition counts as naming only when each value it can return true by is
+ * `<ids>.includes(...)` on the factory's first parameter (narrowed by `&&` only),
+ * or `true` under an `if` whose test is that form; any other result (the field's
+ * name, its schema's type or format, the context alone) counts. A binding whose
+ * manifest `kind` is such a kind reads `asks: true`. Fail-closed: a missing file,
+ * no `RENDERER_KIND_TABLE` or no read of `.makeCondition` in that file, and a
+ * spread, computed or non-object member of the table are scanner errors; a
+ * factory the check cannot find or read counts. As core names no extension, the
+ * kinds come from core's source alone; no kind or extension name is in this file.
+ * Stated limits: the argument of `includes` is not read; a condition that names
+ * the ids in a disguised form (a copied or reassigned list, a value held in a
+ * variable and returned) is read by the rule above, so a disguised heuristic can
+ * read as naming and a plain helper variable reads as matching; a regular
+ * expression literal holding a quote can upset the reading. Next stage, not read
+ * here: a flow that names a kind's bare alias (`bareAliases`) instead of the id;
+ * the default branch of `conditionFor` itself; a condition given to a binding
+ * anywhere but the kind table.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { join, posix } from "node:path";
 
 import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 // The UI package list, the agent and role-pack decisions, the test-file
@@ -345,7 +375,7 @@ export function hitlDeclarationItems(packageJson, label = "package.json") {
 export function stepRendererBindings(packageJson, label = "package.json") {
   return fieldRendererEntries(packageJson, label)
     .filter(({ entry }) => entry.component !== undefined)
-    .map(({ item, entry }) => ({ id: item.slice("fieldRenderers: ".length), entry: typeof entry.component?.entry === "string" ? entry.component.entry : "(no entry)" }));
+    .map(({ item, entry }) => ({ id: item.slice("fieldRenderers: ".length), entry: typeof entry.component?.entry === "string" ? entry.component.entry : "(no entry)", kind: typeof entry.kind === "string" ? entry.kind : undefined }));
 }
 export function gateRendererIds(flow) {
   const ids = new Set();
@@ -364,7 +394,8 @@ export function gateRendererIds(flow) {
   walk(flow);
   return ids;
 }
-export const stepRendererItem = ({ id, entry }, gateIds) => `${id} -> ${entry} (asks: ${gateIds.has(id)})`;
+/** `activated`: the kinds core activates by a condition that holds without naming the id (`hostActivatedKinds`, fourth stage). */
+export const stepRendererItem = ({ id, entry, kind }, gateIds, activated = new Set()) => `${id} -> ${entry} (asks: ${gateIds.has(id) || (kind !== undefined && activated.has(kind))})`;
 
 /**
  * Third stage (cinatra#5335): the renderer ids a flow names by `x-renderer` inside a
@@ -402,6 +433,299 @@ export function schemaRendererIds(flow) {
     ids.add(xr);
   }
   return ids;
+}
+
+/**
+ * Fourth stage (cinatra#5848): the kinds whose host condition can draw a field
+ * with the binding's component although no flow names the binding id. The rule,
+ * what is read and the stated limits are in the header of this file. Core's own
+ * source is read as text (this gate runs before the install, so no parser is at
+ * hand): `maskSource` blanks comments and the contents of string literals, so
+ * brackets and keywords are only the code's own.
+ */
+export const HOST_KIND_TABLE_FILE = "packages/agents/src/register-default-renderers.ts";
+export const HOST_KIND_TABLE = "RENDERER_KIND_TABLE";
+export const HOST_CONDITION_KEY = "makeCondition";
+const MODULE_SUFFIXES = Object.freeze(["", ".ts", ".tsx", ".mts", ".js", ".mjs", "/index.ts", "/index.tsx"]);
+const IDENT_RE = /^[A-Za-z_$][\w$]*/;
+const FIRST_PARAM_RE = /^\(\s*([A-Za-z_$][\w$]*)/;
+/** A top-level `const`/`let`/`var` name (group 1) or `function` name (group 2). */
+const DECLARATION_RE = /(?:^|[\n;])\s*(?:export\s+)?(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)(?![\w$])|(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\()/g;
+const CONDITION_READ_RE = /\.\s*makeCondition(?![\w$])/;
+const KIND_TABLE_RE = /(?<![\w$])(?:const|let|var)\s+RENDERER_KIND_TABLE(?![\w$])/;
+const BRACKETS = { "(": ")", "[": "]", "{": "}" };
+const isCloser = (c) => c === ")" || c === "]" || c === "}";
+
+/** `text` with each comment blanked and the contents of each string or template literal turned to `_` (quotes kept); same length, so a position in it is a position in `text`. */
+export function maskSource(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const [c, d] = [text[i], text[i + 1]];
+    if (c === "/" && (d === "/" || d === "*")) {
+      const close = d === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2);
+      const end = close < 0 ? text.length : d === "/" ? close : close + 2;
+      out += text.slice(i, end).replace(/[^\n]/g, " ");
+      i = end;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && (c === "`" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
+      j = Math.min(j, text.length);
+      out += c + text.slice(i + 1, j).replace(/[^\n]/g, "_") + (j < text.length ? text[j] : "");
+      i = j + 1;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/** The position of the bracket that closes the one at `at` in masked text, or -1. */
+function closeOf(m, at) {
+  const want = [];
+  for (let i = at; i < m.length; i++) {
+    if (BRACKETS[m[i]]) want.push(BRACKETS[m[i]]);
+    else if (isCloser(m[i])) {
+      if (want.pop() !== m[i]) return -1;
+      if (!want.length) return i;
+    }
+  }
+  return -1;
+}
+/** The position of the bracket that opens the one that closes at `at`, or -1. */
+function openOf(m, at) {
+  const want = [];
+  for (let i = at; i >= 0; i--) {
+    if (isCloser(m[i])) want.push(m[i]);
+    else if (BRACKETS[m[i]]) {
+      if (BRACKETS[m[i]] !== want.pop()) return -1;
+      if (!want.length) return i;
+    }
+  }
+  return -1;
+}
+/** The end of the expression that starts at `from`: a character of `stops` where no bracket is open, the closer of an outer bracket, or the end. */
+function exprEnd(m, from, stops = ";") {
+  let depth = 0;
+  for (let i = from; i < m.length; i++) {
+    if (BRACKETS[m[i]]) depth += 1;
+    else if (isCloser(m[i])) {
+      if (depth === 0) return i;
+      depth -= 1;
+    } else if (depth === 0 && stops.includes(m[i])) return i;
+  }
+  return m.length;
+}
+/** `s` with every bracketed part blanked: what stands at the top level. */
+function topLevel(s) {
+  let depth = 0;
+  let out = "";
+  for (const c of s) {
+    if (BRACKETS[c]) depth += 1;
+    else if (isCloser(c)) depth -= 1;
+    out += depth > 0 || isCloser(c) ? " " : c;
+  }
+  return out;
+}
+/** `s` split at each top-level `sep`. */
+function splitTop(s, sep) {
+  const top = topLevel(s);
+  const parts = [];
+  let last = 0;
+  for (let i = top.indexOf(sep); i >= 0; i = top.indexOf(sep, i + sep.length)) {
+    parts.push(s.slice(last, i));
+    last = i + sep.length;
+  }
+  return [...parts, s.slice(last)];
+}
+function stripParens(s) {
+  let t = s.trim();
+  while (t.startsWith("(") && closeOf(t, 0) === t.length - 1) t = t.slice(1, -1).trim();
+  return t;
+}
+const skipSpace = (m, i) => {
+  while (i < m.length && /\s/.test(m[i])) i += 1;
+  return i;
+};
+/** The `=` of the assignment after `from` (no bracket open; not `=>`, `==`, `<=`, `>=` or `!=`), or -1. */
+function assignmentAt(m, from) {
+  let depth = 0;
+  for (let i = from; i < m.length; i++) {
+    if (BRACKETS[m[i]]) depth += 1;
+    else if (isCloser(m[i])) depth -= 1;
+    else if (depth === 0 && m[i] === "=" && m[i + 1] !== ">" && m[i + 1] !== "=" && !"=!<>".includes(m[i - 1])) return i;
+  }
+  return -1;
+}
+
+/**
+ * True when `expr` (masked) can only be true where `ids` names the field: at the
+ * top level no `||`, `??`, `?:` or comma, and one of its `&&` parts is exactly
+ * `<ids>.includes(...)`.
+ */
+function namesOnly(expr, ids) {
+  const e = stripParens(expr);
+  if (/\|\||\?\?|\?(?!\.)|,/.test(topLevel(e))) return false;
+  return splitTop(e, "&&").some((part) => {
+    const p = stripParens(part);
+    const call = p.startsWith(ids) ? /^\s*\.\s*includes\s*\(/.exec(p.slice(ids.length)) : null;
+    return call !== null && closeOf(p, ids.length + call[0].length - 1) === p.length - 1;
+  });
+}
+/** True when the `return` at `at` stands directly under an `if` whose test names only (`namesOnly`). */
+function guardedByNaming(m, at, ids) {
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(m[i])) i -= 1;
+  if (m[i] === "{") for (i -= 1; i >= 0 && /\s/.test(m[i]); i -= 1);
+  if (m[i] !== ")") return false;
+  const open = openOf(m, i);
+  return open > 0 && /\bif\s*$/.test(m.slice(0, open)) && namesOnly(m.slice(open + 1, i), ids);
+}
+
+/**
+ * True when the condition a factory returns can hold without the field naming
+ * the ids. `factory` is the masked text of the factory (its value, or its whole
+ * `function` declaration); `ids` the name of its first parameter (the match-id
+ * list core passes). Its results are each `return` and each arrow body that is not
+ * a block; a result that is itself a function is the factory handing back the
+ * condition and is skipped. The condition names only when every other result is
+ * `false`, names only (`namesOnly`) or is guarded by such an `if`; no result, or
+ * no `ids`, counts as matching.
+ */
+export function conditionMatchesWithoutNaming(factory, ids) {
+  if (typeof ids !== "string" || !ids) return true;
+  const results = [];
+  for (const r of factory.matchAll(/(?<![\w$.])return(?![\w$])/g)) {
+    const from = r.index + r[0].length;
+    results.push({ expr: factory.slice(from, exprEnd(factory, from)), at: r.index });
+  }
+  for (const a of factory.matchAll(/=>/g)) {
+    const from = skipSpace(factory, a.index + 2);
+    if (factory[from] !== "{") results.push({ expr: factory.slice(from, exprEnd(factory, from, ";,")), at: -1 });
+  }
+  if (!results.length) return true;
+  return results.some(({ expr, at }) => {
+    const e = stripParens(expr);
+    if (/^(?:async\s+)?function(?![\w$])/.test(e) || topLevel(e).includes("=>")) return false;
+    return !(e === "false" || namesOnly(e, ids) || (at >= 0 && guardedByNaming(factory, at, ids)));
+  });
+}
+
+/** The factory written at `[from, to)` of masked `m`: `{ text, ids }`, ids being its first parameter (undefined when it has none the check can read). */
+function inlineFactory(m, from, to) {
+  const text = m.slice(from, to);
+  const t = text.trim().replace(/^async\s+/, "");
+  const fn = /^function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)/.exec(t);
+  const arrow = /^\(\s*([A-Za-z_$][\w$]*)|^([A-Za-z_$][\w$]*)\s*=>/.exec(t);
+  return { text, ids: fn?.[1] ?? arrow?.[1] ?? arrow?.[2] };
+}
+
+/** The factory declared as `name` at the top of the masked module `m` (`const`/`let`/`var` or `function`), or null. */
+function declaredFactory(m, name) {
+  const decl = [...m.matchAll(DECLARATION_RE)].find((d) => (d[1] ?? d[2]) === name);
+  if (!decl) return null;
+  if (decl[1]) {
+    const eq = assignmentAt(m, decl.index + decl[0].length);
+    return eq < 0 ? null : inlineFactory(m, eq + 1, exprEnd(m, eq + 1));
+  }
+  const params = decl.index + decl[0].length - 1;
+  const paramsEnd = closeOf(m, params);
+  const body = paramsEnd < 0 ? -1 : m.indexOf("{", paramsEnd);
+  const end = body < 0 ? -1 : closeOf(m, body);
+  if (end < 0) return null;
+  const ids = FIRST_PARAM_RE.exec(m.slice(params, paramsEnd + 1));
+  return { text: m.slice(decl.index, end + 1), ids: ids?.[1] };
+}
+
+/** The repository file an import specifier of `fromRel` names (relative or `@/`), or null. */
+function moduleFile(root, fromRel, spec) {
+  const base = spec.startsWith("@/") ? `src/${spec.slice(2)}` : spec.startsWith(".") ? posix.join(posix.dirname(fromRel), spec) : null;
+  if (base === null || base.startsWith("..")) return null;
+  const stems = /\.[mc]?js$/.test(base) ? [base, base.replace(/\.([mc]?)js$/, ".$1ts"), base.replace(/\.[mc]?js$/, ".tsx")] : [base];
+  for (const stem of stems) {
+    for (const suffix of MODULE_SUFFIXES) {
+      const rel = `${stem}${suffix}`;
+      if (attempt(() => statSync(join(root, rel)).isFile(), () => false)) return rel;
+    }
+  }
+  return null;
+}
+
+/** The factory `name` refers to in the module `rel` (masked `m`, source `src`): declared there, or imported by name from a module one hop away; null when it cannot be read. */
+function resolveFactory(root, rel, src, m, name) {
+  const own = declaredFactory(m, name);
+  if (own) return own;
+  for (const imp of m.matchAll(/(?<![\w$])import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*(["'])/g)) {
+    const quote = imp.index + imp[0].length - 1;
+    const spec = src.slice(quote + 1, m.indexOf(imp[2], quote + 1));
+    for (const part of imp[1].split(",")) {
+      const words = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if ((words[1] ?? words[0]) !== name || !words[0]) continue;
+      const file = moduleFile(root, rel, spec);
+      return file ? declaredFactory(maskSource(readFileSync(join(root, file), "utf8")), words[0]) : null;
+    }
+  }
+  return null;
+}
+
+/** The members of the object literal whose `{` stands at `open` in masked `m`: `{ key, from, to }`, or `{ key, shorthand: true }`; any other member is a scanner error. */
+function objectMembers(m, src, open, label) {
+  const close = closeOf(m, open);
+  if (close < 0) throw new ScannerError(`${label}: an object literal the check cannot read`);
+  const members = [];
+  for (let i = open + 1; ; ) {
+    while (i < close && /[\s,]/.test(m[i])) i += 1;
+    if (i >= close) return members;
+    let key;
+    if (m[i] === '"' || m[i] === "'") {
+      const end = m.indexOf(m[i], i + 1);
+      key = src.slice(i + 1, end);
+      i = end + 1;
+    } else {
+      key = IDENT_RE.exec(m.slice(i, close))?.[0];
+      if (!key) throw new ScannerError(`${label}: a member the check does not read (a spread, a computed key or a method): ${JSON.stringify(src.slice(i, Math.min(close, i + 40)).trim())}`);
+      i += key.length;
+    }
+    i = skipSpace(m, i);
+    if (m[i] === "," || i >= close) {
+      members.push({ key, shorthand: true });
+      continue;
+    }
+    if (m[i] !== ":") throw new ScannerError(`${label}: the member ${key} is no \`key: value\` (a method or another form the check does not read)`);
+    const to = exprEnd(m, i + 1, ",");
+    members.push({ key, from: i + 1, to });
+    i = to;
+  }
+}
+
+/**
+ * The kinds of core's kind table whose condition can hold without the binding
+ * being named, read from `HOST_KIND_TABLE_FILE` under `root` (the working tree).
+ * Scanner errors as stated in the header of this file.
+ */
+export function hostActivatedKinds(root) {
+  const rel = HOST_KIND_TABLE_FILE;
+  if (!existsSync(join(root, rel))) throw new ScannerError(`${rel} is missing: the step-screen rule reads core's kind table there (cinatra#5848)`);
+  const src = readFileSync(join(root, rel), "utf8");
+  const m = maskSource(src);
+  if (!CONDITION_READ_RE.test(m)) throw new ScannerError(`${rel} reads no \`.${HOST_CONDITION_KEY}\` of a kind: the step-screen rule's reading of core's field conditions no longer holds (cinatra#5848)`);
+  const decl = KIND_TABLE_RE.exec(m);
+  const eq = decl ? assignmentAt(m, decl.index + decl[0].length) : -1;
+  const open = eq < 0 ? -1 : m.indexOf("{", eq);
+  if (open < 0) throw new ScannerError(`${rel} assigns no object literal to ${HOST_KIND_TABLE} (cinatra#5848)`);
+  const kinds = new Set();
+  for (const kind of objectMembers(m, src, open, `${rel} ${HOST_KIND_TABLE}`)) {
+    const at = kind.shorthand ? -1 : skipSpace(m, kind.from);
+    if (at < 0 || m[at] !== "{" || closeOf(m, at) !== m.slice(0, kind.to).trimEnd().length - 1) throw new ScannerError(`${rel} ${HOST_KIND_TABLE}: the kind ${kind.key} is not an object literal, the one form the check reads (cinatra#5848)`);
+    const cond = objectMembers(m, src, at, `${rel} ${HOST_KIND_TABLE} ${kind.key}`).find((p) => p.key === HOST_CONDITION_KEY);
+    if (!cond) continue;
+    const value = cond.shorthand ? HOST_CONDITION_KEY : m.slice(cond.from, cond.to).trim();
+    if (value === "undefined" || value === "null" || value === "false") continue;
+    const factory = IDENT_RE.exec(value)?.[0] === value ?resolveFactory(root, rel, src, m, value) : inlineFactory(m, cond.from, cond.to);
+    if (!factory || conditionMatchesWithoutNaming(factory.text, factory.ids)) kinds.add(kind.key);
+  }
+  return kinds;
 }
 
 /**
@@ -868,6 +1192,7 @@ export function scan(root) {
   const findings = Object.fromEntries(CLASSES.map((c) => [c, Object.create(null)]));
   const oldLayout = [];
   const packs = pinnedPacks(root);
+  const activated = hostActivatedKinds(root);
   const gateIds = new Set();
   const stepBindings = [];
   for (const { name, sha } of packs) {
@@ -920,9 +1245,9 @@ export function scan(root) {
     const bound = stepRendererBindings(pkg, declaredBy);
     if (bound.length) stepBindings.push([name, bound]);
   }
-  // After every flow is read: `asks` needs the gates of all pinned packs.
-  for (const [name, bound] of stepBindings) findings.stepRendererComponents[name] = { count: bound.length, items: bound.map((b) => stepRendererItem(b, gateIds)).sort() };
-  return { findings, packCount: packs.length, oldLayout };
+  // After every flow is read: `asks` needs the gates of all pinned packs, and core's kinds that a field condition activates.
+  for (const [name, bound] of stepBindings) findings.stepRendererComponents[name] = { count: bound.length, items: bound.map((b) => stepRendererItem(b, gateIds, activated)).sort() };
+  return { findings, packCount: packs.length, oldLayout, activated };
 }
 
 /** The base guard; a resolving base holding neither the list nor this script is the introducing change. */
@@ -959,15 +1284,16 @@ export function main(argv = process.argv.slice(2), { repoRoot = process.cwd(), e
   const stop = (code, ...lines) => (lines.forEach((l) => err(l)), code);
   const floorPath = join(repoRoot, FLOOR_FILE);
   const present = existsSync(floorPath);
-  let findings, packCount, oldLayout, list;
+  let findings, packCount, oldLayout, activated, list;
   try {
-    ({ findings, packCount, oldLayout } = scan(repoRoot));
+    ({ findings, packCount, oldLayout, activated } = scan(repoRoot));
     list = present ? attempt(() => parseList(readFileSync(floorPath, "utf8")), fail(`${FLOOR_FILE} is not a readable list`)) : null;
   } catch (e) {
     return stop(2, `[${GATE}] scanner error: ${e?.message ?? e}`);
   }
   if (argv.includes("--report")) {
     log(`[${GATE}] ${packCount} pinned extension(s) scanned; ${totals(findings)}.`);
+    log(`[${GATE}] kinds core activates by a field condition that holds without naming the binding (${HOST_KIND_TABLE_FILE}): ${[...activated].sort().join(", ") || "(none)"}.`);
     for (const cls of CLASSES) {
       log(`\n${cls}: ${total(findings[cls])}`);
       for (const k of Object.keys(findings[cls]).sort((a, b) => findings[cls][b].count - findings[cls][a].count || a.localeCompare(b))) {
