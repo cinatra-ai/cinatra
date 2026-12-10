@@ -7,8 +7,8 @@
 // Each package lives in its own repository and carries its own suites; what
 // THIS repository owes is the registration that makes the display real here —
 // a commit pin at the merged head, the generated renderer-map entry behind the
-// optional-import guard, and the host-maintained alias the map resolves the
-// display through. Without them the renderer is invisible to the host: the
+// optional-import guard, and the generated alias the map resolves the display
+// through. Without them the renderer is invisible to the host: the
 // package installs, but every artifact of the kind falls back to the generic
 // display.
 //
@@ -146,13 +146,15 @@ describe.each(NEW_DISPLAYS)("$packageName is registered as a display (#3091)", (
     );
   });
 
-  it("resolves the renderer specifier through a host-maintained alias", () => {
-    // The build manifest is the source; the committed tsconfig is rendered
-    // from it, and is read as text because it carries comments.
+  it("resolves the renderer specifier through the generated alias", () => {
+    // red-first-expect: artifact-renderer-aliases.json
+    // The extension manifest generator writes the alias of every renderer
+    // specifier (cinatra#5318); the committed tsconfig is rendered from it, and
+    // is read as text because it carries comments.
     const specifier = `${display.packageName}/src/renderers/detail`;
     const target = `./extensions/cinatra-ai/${display.shortName}/src/renderers/detail.tsx`;
 
-    const buildAliases = readJson("config/build-config.manifest.json").tsconfigPaths as Array<{
+    const buildAliases = readJson("src/lib/generated/artifact-renderer-aliases.json").tsconfigPaths as Array<{
       alias: string;
       target: string;
     }>;

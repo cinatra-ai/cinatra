@@ -600,123 +600,13 @@
     },
     {
       "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/audio-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/binary-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/dashboard-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/document-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/image-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/json-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/markdown-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/pdf-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/text-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/video-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/zip-artifact",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: audio-artifact (@cinatra-ai/audio-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: binary-artifact (@cinatra-ai/binary-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: dashboard-artifact (@cinatra-ai/dashboard-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: document-artifact (@cinatra-ai/document-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
       "key": "next.config.ts::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
       "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
       "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: image-artifact (@cinatra-ai/image-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: json-artifact (@cinatra-ai/json-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: markdown-artifact (@cinatra-ai/markdown-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: pdf-artifact (@cinatra-ai/pdf-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: text-artifact (@cinatra-ai/text-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: video-artifact (@cinatra-ai/video-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
       "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
       "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: zip-artifact (@cinatra-ai/zip-artifact)",
-      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
     },
     {
       "rule": "pack-identity-outside-product-roots",
@@ -2374,16 +2264,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::audio-artifact (@cinatra-ai/audio-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::binary-artifact (@cinatra-ai/binary-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::blog-connector (@cinatra-ai/blog-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2474,26 +2354,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::cms-snapshot-artifact (@cinatra-ai/cms-snapshot-artifact) at /tsconfigPaths/[]/alias",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::cms-snapshot-artifact (@cinatra-ai/cms-snapshot-artifact) at /tsconfigPaths/[]/alias (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::cms-snapshot-artifact (@cinatra-ai/cms-snapshot-artifact) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::cms-snapshot-artifact (@cinatra-ai/cms-snapshot-artifact) at /tsconfigPaths/[]/target (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::crm-connector (@cinatra-ai/crm-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2551,16 +2411,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::crm-connector (@cinatra-ai/crm-connector) at /tsconfigPaths/[]/target (occurrence 6)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::dashboard-artifact (@cinatra-ai/dashboard-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::document-artifact (@cinatra-ai/document-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -2744,16 +2594,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/alias (occurrence 7)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/alias (occurrence 8)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/target",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2780,16 +2620,6 @@
     {
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/target (occurrence 6)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/target (occurrence 7)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::email-artifacts (@cinatra-ai/email-artifacts) at /tsconfigPaths/[]/target (occurrence 8)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
@@ -3074,16 +2904,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::image-artifact (@cinatra-ai/image-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::json-artifact (@cinatra-ai/json-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::linkedin-connector (@cinatra-ai/linkedin-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3201,11 +3021,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::list-curator-agent (@cinatra-ai/list-curator-agent) at /tsconfigPaths/[]/target (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::markdown-artifact (@cinatra-ai/markdown-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -3409,11 +3224,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::pdf-artifact (@cinatra-ai/pdf-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::plane-connector (@cinatra-ai/plane-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3474,36 +3284,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/alias",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/alias (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/alias (occurrence 3)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/target (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::podcast-artifacts (@cinatra-ai/podcast-artifacts) at /tsconfigPaths/[]/target (occurrence 3)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::resend-connector (@cinatra-ai/resend-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3520,46 +3300,6 @@
     {
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::resend-connector (@cinatra-ai/resend-connector) at /tsconfigPaths/[]/target (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::screenshot-artifact (@cinatra-ai/screenshot-artifact) at /tsconfigPaths/[]/alias",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::screenshot-artifact (@cinatra-ai/screenshot-artifact) at /tsconfigPaths/[]/alias (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::screenshot-artifact (@cinatra-ai/screenshot-artifact) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::screenshot-artifact (@cinatra-ai/screenshot-artifact) at /tsconfigPaths/[]/target (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::slide-deck-artifact (@cinatra-ai/slide-deck-artifact) at /tsconfigPaths/[]/alias",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::slide-deck-artifact (@cinatra-ai/slide-deck-artifact) at /tsconfigPaths/[]/alias (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::slide-deck-artifact (@cinatra-ai/slide-deck-artifact) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::slide-deck-artifact (@cinatra-ai/slide-deck-artifact) at /tsconfigPaths/[]/target (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
@@ -3624,11 +3364,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::text-artifact (@cinatra-ai/text-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::twenty-connector (@cinatra-ai/twenty-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3685,31 +3420,6 @@
     {
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::twenty-connector (@cinatra-ai/twenty-connector) at /tsconfigPaths/[]/target (occurrence 6)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::video-artifact (@cinatra-ai/video-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::website-artifacts (@cinatra-ai/website-artifacts) at /tsconfigPaths/[]/alias",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::website-artifacts (@cinatra-ai/website-artifacts) at /tsconfigPaths/[]/alias (occurrence 2)",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::website-artifacts (@cinatra-ai/website-artifacts) at /tsconfigPaths/[]/target",
-      "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::website-artifacts (@cinatra-ai/website-artifacts) at /tsconfigPaths/[]/target (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
@@ -3913,69 +3623,9 @@
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
     {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::zip-artifact (@cinatra-ai/zip-artifact) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5318 removes it, with the root dependency edge."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::audio-artifact (@cinatra-ai/audio-artifact) at /dependencies/@cinatra-ai~1audio-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
       "rule": "pack-slug-in-core-root-json",
       "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
       "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::binary-artifact (@cinatra-ai/binary-artifact) at /dependencies/@cinatra-ai~1binary-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::dashboard-artifact (@cinatra-ai/dashboard-artifact) at /dependencies/@cinatra-ai~1dashboard-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::document-artifact (@cinatra-ai/document-artifact) at /dependencies/@cinatra-ai~1document-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::image-artifact (@cinatra-ai/image-artifact) at /dependencies/@cinatra-ai~1image-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::json-artifact (@cinatra-ai/json-artifact) at /dependencies/@cinatra-ai~1json-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::markdown-artifact (@cinatra-ai/markdown-artifact) at /dependencies/@cinatra-ai~1markdown-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::pdf-artifact (@cinatra-ai/pdf-artifact) at /dependencies/@cinatra-ai~1pdf-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::text-artifact (@cinatra-ai/text-artifact) at /dependencies/@cinatra-ai~1text-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::video-artifact (@cinatra-ai/video-artifact) at /dependencies/@cinatra-ai~1video-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::zip-artifact (@cinatra-ai/zip-artifact) at /dependencies/@cinatra-ai~1zip-artifact (key)",
-      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
     },
     {
       "rule": "pack-slug-reversed-in-core",

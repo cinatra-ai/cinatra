@@ -47,6 +47,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // map from a kind:"artifact" package to the label the PACK declares for
       // its own kind (cinatra.displayName).
       "src/lib/generated/artifact-kind-labels.ts",
+      // The tsconfig alias of every artifact renderer specifier (cinatra#5318).
+      "src/lib/generated/artifact-renderer-aliases.json",
       // Artifact-renderer dispatch spine (cinatra#1629, epic #1620 S2): the
       // literal-import BUILD table of extension-shipped cinatra.artifact.ui
       // renderer modules. Inert until an artifact declares `ui` (S3+/M1).
@@ -1405,11 +1407,7 @@ describe("the generated display map imports through package exports, never a hos
   }
 
   /** The emitted specifiers of entries the generator classified `required` —
-   *  the packages the host acquires in every deployment. A `guardedOptional`
-   *  entry is a package the required set deliberately does NOT carry, so it can
-   *  take no workspace dependency edge (the coverage gate refuses one for a
-   *  package outside `cinatra.extensions`) and keeps its host alias until it
-   *  either joins that set or the guarded road gets a resolution of its own. */
+   *  the packages the host acquires in every deployment. */
   function emittedByResolution(resolution) {
     const src = readFileSync(path.join(REPO_ROOT, MAP_REL), "utf8");
     const found = new Set();
@@ -1422,10 +1420,8 @@ describe("the generated display map imports through package exports, never a hos
     return [...found].sort();
   }
 
-  /** The generator's OWN alias predicate (generate-extension-manifest.mjs:
-   *  `tsconfigText.includes(JSON.stringify(specifier))`), mirrored so this test
-   *  judges resolution the way the generator judges it. tsconfig.json carries
-   *  trailing line comments, so it is read as text, never parsed. */
+  /** Whether tsconfig.json carries an alias for the specifier. tsconfig.json
+   *  carries trailing line comments, so it is read as text, never parsed. */
   function tsconfigResolves(specifier) {
     const tsconfigText = readFileSync(path.join(REPO_ROOT, "tsconfig.json"), "utf8");
     return tsconfigText.includes(JSON.stringify(specifier));
@@ -1451,63 +1447,25 @@ describe("the generated display map imports through package exports, never a hos
     }
   });
 
-  it("no host-maintained path alias stands behind a REQUIRED base's renderer specifier (the eleven are gone)", () => {
+  it("no hand-written path alias stands behind a REQUIRED base's renderer specifier", () => {
     const required = emittedByResolution("required");
     expect(required.length).toBeGreaterThanOrEqual(11);
     const buildConfig = buildConfigAliases();
-    expect(required.filter((s) => tsconfigResolves(s))).toEqual([]);
     expect(required.filter((s) => buildConfig.has(s))).toEqual([]);
   });
 
-  it("the alias-backed remainder is EXACTLY the guarded-optional displays, named and bounded", () => {
-    // The aliases this change does not delete, pinned BY NAME so a
-    // re-introduced one for any other package fails here. A guardedOptional
-    // package is outside `cinatra.extensions`, so it cannot take the workspace
-    // dependency edge a bare specifier needs; its alias goes when it joins the
-    // required set (or the guarded road gets its own resolution).
-    //
-    // The blog-idea display’s two subpaths are on the same guarded-optional
-    // road: the companion tip publishes them through its own `exports`, and the
-    // host alias is their resolution road. The committed companion pin predates
-    // those renderers, so the generated map emits them only once the rolling
-    // dev-lock bump advances that pin — the roster names them either way, and
-    // the emitted alias-backed set stays EXACTLY the roster’s emitted part.
-    //
-    // This wave advances the screenshot and slide-deck display packs on that
-    // same guarded-optional road, so they stand in the roster by name too: the
-    // remainder is the pre-existing guarded packs plus those two, and nothing
-    // else — a re-introduced alias for any other package still fails here.
-    const buildConfig = buildConfigAliases();
+  it("the generated alias file carries exactly the emitted specifiers, each into its own package (cinatra#5318)", () => {
+    // red-first-expect: artifact-renderer-aliases.json
+    const generated = JSON.parse(
+      readFileSync(path.join(REPO_ROOT, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"),
+    ).tsconfigPaths;
     const emitted = emittedRendererSpecifiers();
-    const aliased = emitted.filter((s) => tsconfigResolves(s) || buildConfig.has(s));
-    const ROSTER = [
-      "@cinatra-ai/blog-idea-artifact/src/renderers/detail",
-      "@cinatra-ai/blog-idea-artifact/src/renderers/preview",
-      "@cinatra-ai/cms-snapshot-artifact/src/renderers/detail",
-      "@cinatra-ai/cms-snapshot-artifact/src/renderers/preview",
-      "@cinatra-ai/podcast-artifacts/src/renderers/detail",
-      "@cinatra-ai/podcast-artifacts/src/renderers/list-row",
-      "@cinatra-ai/podcast-artifacts/src/renderers/preview",
-      "@cinatra-ai/screenshot-artifact/src/renderers/detail",
-      "@cinatra-ai/screenshot-artifact/src/renderers/list-row",
-      "@cinatra-ai/slide-deck-artifact/src/renderers/detail",
-      "@cinatra-ai/slide-deck-artifact/src/renderers/list-row",
-      // The email body display joins the same guarded-optional road with the email
-      // pack's pin advance: its detail and list-row subpaths stand in the roster by
-      // name, at the roster's end; the assertion below sorts the roster so its
-      // order carries no meaning.
-      "@cinatra-ai/email-artifacts/src/renderers/detail",
-      "@cinatra-ai/email-artifacts/src/renderers/list-row",
-      // The page display of the website pack joins the same road with its first
-      // pin (cinatra#4366): its detail and list-row subpaths stand in the roster
-      // by name.
-      "@cinatra-ai/website-artifacts/src/renderers/detail",
-      "@cinatra-ai/website-artifacts/src/renderers/list-row",
-    ];
-    expect(aliased).toEqual(ROSTER.filter((s) => emitted.includes(s)).sort());
-    // Anti-vacuity: the CMS snapshot + podcast displays are emitted at every pin.
-    expect(aliased.length).toBeGreaterThanOrEqual(4);
-    expect(emittedByResolution("guardedOptional")).toEqual(aliased);
+    expect(generated.map((e) => e.alias)).toEqual(emitted);
+    for (const { alias, target } of generated) {
+      const [scope, name] = alias.split("/");
+      expect(target.startsWith(`./extensions/${scope.slice(1)}/${name}/`), alias).toBe(true);
+      expect(tsconfigResolves(alias), alias).toBe(true);
+    }
   });
 
   it("the blog-idea display's two renderer subpaths carry the guarded-optional alias road", () => {

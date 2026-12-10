@@ -36,45 +36,24 @@ importers:
       '@cinatra-ai/agents':
         specifier: workspace:*
         version: link:packages/agents
-      '@cinatra-ai/audio-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/audio-artifact
-      '@cinatra-ai/binary-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/binary-artifact
       '@cinatra-ai/connectors':
         specifier: workspace:*
         version: link:packages/connectors
       '@cinatra-ai/connectors-catalog':
         specifier: workspace:*
         version: link:packages/connectors-catalog
-      '@cinatra-ai/dashboard-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/dashboard-artifact
       '@cinatra-ai/dashboards':
         specifier: workspace:*
         version: link:packages/dashboards
-      '@cinatra-ai/document-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/document-artifact
       '@cinatra-ai/errors':
         specifier: workspace:*
         version: link:packages/errors
       '@cinatra-ai/google-oauth-connection':
         specifier: workspace:*
         version: link:packages/google-oauth-connection
-      '@cinatra-ai/image-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/image-artifact
-      '@cinatra-ai/json-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/json-artifact
       '@cinatra-ai/llm':
         specifier: workspace:*
         version: link:packages/llm
-      '@cinatra-ai/markdown-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/markdown-artifact
       '@cinatra-ai/mcp-server':
         specifier: workspace:*
         version: link:packages/mcp-server
@@ -84,9 +63,6 @@ importers:
       '@cinatra-ai/notifications':
         specifier: workspace:*
         version: link:packages/notifications
-      '@cinatra-ai/pdf-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/pdf-artifact
       '@cinatra-ai/permissions':
         specifier: workspace:*
         version: link:packages/permissions
@@ -105,18 +81,9 @@ importers:
       '@cinatra-ai/streams':
         specifier: workspace:*
         version: link:packages/streams
-      '@cinatra-ai/text-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/text-artifact
-      '@cinatra-ai/video-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/video-artifact
       '@cinatra-ai/webhooks':
         specifier: workspace:*
         version: link:packages/webhooks
-      '@cinatra-ai/zip-artifact':
-        specifier: workspace:*
-        version: link:extensions/cinatra-ai/zip-artifact
       '@daveyplate/better-auth-ui':
         specifier: ^3.4.0
         version: 3.4.0(9892afec51a4a6ca5661c31645002143)

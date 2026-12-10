@@ -38,6 +38,9 @@ describe("extension-reference classification taxonomy", () => {
       // the PACK declares for its own kind. Same owner-ruled generated-tree
       // exempt class, same --check byte pin.
       "src/lib/generated/artifact-kind-labels.ts",
+      // The tsconfig alias of every artifact renderer specifier (cinatra#5318):
+      // import-free data, same generated-tree class, same --check byte pin.
+      "src/lib/generated/artifact-renderer-aliases.json",
       // Artifact-renderer dispatch spine (cinatra#1629, epic #1620 S2): the
       // literal-import BUILD table of extension-shipped cinatra.artifact.ui
       // renderer modules (keyed <pkg>::<slot>). Same owner-ruled generated-tree
