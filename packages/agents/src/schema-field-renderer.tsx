@@ -482,6 +482,95 @@ export function numberFieldError(
   return invalid ? "Enter a valid number." : null;
 }
 
+/**
+ * The values of a list box: one value per line, trimmed, blank lines dropped
+ * (the reading the list field has always taken).
+ */
+export function listFieldLines(text: string): string[] {
+  return text.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+export type ListFieldReading =
+  | { ok: true; value: unknown[] }
+  | { ok: false; message: string };
+
+function listFieldBound(source: Record<string, unknown> | undefined, key: string): number | null {
+  const raw = source?.[key];
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+function listFieldQuote(text: string): string {
+  return text.length > 40 ? `"${text.slice(0, 40)}…"` : `"${text}"`;
+}
+
+/**
+ * How a list field reads its box (cinatra#5649), by what its schema declares
+ * for the items, never by the field's name.
+ *
+ *  - Items that are not `integer` or `number` (strings, choices, anything
+ *    else): the values are handed over as the typed lines, exactly as before.
+ *  - `integer` / `number` items: each line is read as that number, so the flow
+ *    receives numbers and not their text. A line that is no number, a fraction
+ *    for an integer item, a value outside the items' declared `minimum` /
+ *    `maximum`, fewer or more lines than the list's `minItems` / `maxItems`,
+ *    and a repeated value in a list declared `uniqueItems` are refused with a
+ *    plain message that names the value and the allowed range. Only plain
+ *    decimal numbers are read (`1e3`, `0x10` and `1,5` are not numbers here).
+ */
+export function readListFieldAnswer(schema: Record<string, unknown>, text: string): ListFieldReading {
+  const lines = listFieldLines(text);
+  const items = (schema as { items?: unknown }).items;
+  const itemSchema =
+    items !== null && typeof items === "object" && !Array.isArray(items)
+      ? (items as Record<string, unknown>)
+      : undefined;
+  const kind = itemSchema?.type;
+  if (kind !== "integer" && kind !== "number") return { ok: true, value: lines };
+
+  const noun = kind === "integer" ? "a whole number" : "a number";
+  const minimum = listFieldBound(itemSchema, "minimum");
+  const maximum = listFieldBound(itemSchema, "maximum");
+  const values: number[] = [];
+  for (const line of lines) {
+    if (!/^-?\d+(\.\d+)?$/.test(line)) {
+      return { ok: false, message: `${listFieldQuote(line)} is not ${noun}. Enter one number on each line.` };
+    }
+    const parsed = Number(line);
+    if (!Number.isFinite(parsed) || (kind === "integer" && !Number.isInteger(parsed))) {
+      return { ok: false, message: `${line} is not ${noun}.` };
+    }
+    if (kind === "integer" && !Number.isSafeInteger(parsed)) {
+      return { ok: false, message: `${listFieldQuote(line)} is too large.` };
+    }
+    if (minimum !== null && maximum !== null && (parsed < minimum || parsed > maximum)) {
+      return { ok: false, message: `${line} is outside the allowed range ${minimum} to ${maximum}.` };
+    }
+    if (minimum !== null && parsed < minimum) {
+      return { ok: false, message: `${line} is below the minimum of ${minimum}.` };
+    }
+    if (maximum !== null && parsed > maximum) {
+      return { ok: false, message: `${line} is above the maximum of ${maximum}.` };
+    }
+    values.push(parsed);
+  }
+  const minItems = listFieldBound(schema, "minItems");
+  if (minItems !== null && values.length < minItems) {
+    return { ok: false, message: `Enter at least ${minItems} ${minItems === 1 ? "value" : "values"}.` };
+  }
+  const maxItems = listFieldBound(schema, "maxItems");
+  if (maxItems !== null && values.length > maxItems) {
+    return { ok: false, message: `Enter at most ${maxItems} ${maxItems === 1 ? "value" : "values"}.` };
+  }
+  if ((schema as { uniqueItems?: unknown }).uniqueItems === true) {
+    const seen = new Set<number>();
+    for (const v of values) {
+      if (seen.has(v)) return { ok: false, message: `${v} is listed more than once.` };
+      seen.add(v);
+    }
+  }
+  return { ok: true, value: values };
+}
+
 export function SchemaFieldRenderer(props: Props) {
   const { fieldName, schema, value, onChange, disabled, required, error: callerError, context, onBusyChange, saveNow, assistResponseKey, mode, registerFlush, hideSubmit, bypassRegistry, onDraftChange } = props;
 
@@ -587,7 +676,11 @@ export function SchemaFieldRenderer(props: Props) {
         const read = numberFlushValue(v, t, onGateRef.current);
         if (read.emit) onChangeRef.current(read.value);
       } else if (t === "array") {
-        onChangeRef.current(v.split("\n").map((s) => s.trim()).filter(Boolean));
+        // A list the schema declares as numbers is handed over as numbers; a
+        // box that is not valid hands over the typed lines, so nothing typed is
+        // dropped and the layer that validates the answer refuses it.
+        const reading = readListFieldAnswer(schema, v);
+        onChangeRef.current(reading.ok ? reading.value : listFieldLines(v));
       } else {
         onChangeRef.current(v);
       }
@@ -865,7 +958,18 @@ export function SchemaFieldRenderer(props: Props) {
   // Array -> textarea (one value per line). Documented v1 limitation: lossy
   // (trims whitespace, drops empty lines). For structured arrays the agent
   // author should register a custom renderer via the registry.
+  //
+  // cinatra#5649 — a list whose schema declares number items is read as numbers
+  // (`readListFieldAnswer`): the answer is handed over as numbers, and a line
+  // that is no number or lies outside the declared range reads as a plain
+  // line under the box (the same line and colour the number field uses), with
+  // the Continue unavailable. A blank box is the blank bar's business, never
+  // an error here.
   if (type === "array") {
+    const listReading = readListFieldAnswer(schema, localValue);
+    const listError =
+      !listReading.ok && listFieldLines(localValue).length > 0 ? listReading.message : null;
+    const displayListError = callerError ?? listError;
     return (
       <div className="flex flex-col gap-2">
         <Label htmlFor={`field-${fieldName}`} className="text-foreground">{label}{declaredRequired ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}</Label>
@@ -876,13 +980,14 @@ export function SchemaFieldRenderer(props: Props) {
           disabled={disabled || submitting}
           rows={4}
           className="border-line"
+          aria-invalid={listError ? true : undefined}
         />
         <p className="text-xs text-muted-foreground">One value per line. {description ?? ""}</p>
-        {callerError ? <p className="text-xs text-destructive">{callerError}</p> : null}
+        {displayListError ? <p className="text-xs text-destructive">{displayListError}</p> : null}
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
+            <Button className="gap-1.5" size="sm" disabled={disabled || submitting || blankBarsSubmit || !!listError} onClick={() => void handleSubmit(listReading.ok ? listReading.value : listFieldLines(localValue))}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
