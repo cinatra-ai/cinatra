@@ -19,7 +19,7 @@ import {
   resolveRunOwnerMembershipOrgRole,
 } from "@/lib/authz/build-actor-context-from-run";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
@@ -949,11 +949,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedStepId: verifiedStepId ?? null,
         },
         actor: alsActorContext,
-        // cinatra#5668, cinatra#5694, cinatra#5278: objects_save_many, list_save
-        // and a tool module's objects.save write under the actor objects_save gets.
-        ...(tool === "objects_save_many" || tool === "list_save" || tool === "extension_tool"
-          ? { saveActor: actor }
-          : {}),
+        // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
+        // objects.save write under the actor objects_save gets.
+        ...(tool === "objects_save_many" || tool === "extension_tool" ? { saveActor: actor } : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(

@@ -90,18 +90,26 @@ export {
   type ArtifactMaterializeForm,
 } from "./artifact-materialize-list-form";
 
-import { LIST_BIND_TOOL, LIST_SAVE_TOOL, readListBindInput, readListSaveInput } from "./list-bind-grammar";
+import {
+  isSaveManyListForm,
+  LIST_BIND_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
+  readListBindInput,
+  readSaveManyListInput,
+} from "./list-bind-grammar";
 
-// The grammars of the list_bind and list_save steps (cinatra#5278) reach the
-// host through this module's own entry, so the host dispatch reads the same
-// functions the collectors below call.
+// The grammars of the list_bind step and of the many-save's list form
+// (cinatra#5278) reach the host through this module's own entry, so the host
+// dispatch reads the same functions the collectors below call.
 export {
   isListBindFieldName,
+  isSaveManyListForm,
   LIST_BIND_MAX_ENTRIES,
   LIST_BIND_TOOL,
-  LIST_SAVE_TOOL,
+  OBJECTS_SAVE_MANY_TOOL,
   readListBindInput,
-  readListSaveInput,
+  readSaveManyListInput,
+  SAVE_MANY_LIST_OPTIONS,
   type ListBindInputReading,
   type ListBindReference,
   type ListBindSpec,
@@ -1185,13 +1193,16 @@ export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>
 }
 
 /**
- * Validate every `list_save` passthrough ApiNode of an OAS document
- * (cinatra#5278, step three), exactly as `collectListBindNodesFromOasDocument`
- * validates the binding step: by `readListSaveInput`, the grammar the host's
- * dispatch reads.
+ * Validate every `objects_save_many` passthrough ApiNode of an OAS document
+ * whose input uses the list form (cinatra#5278, step three), exactly as
+ * `collectListBindNodesFromOasDocument` validates the binding step: by
+ * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
+ * ready-made records is not read here, as before.
  */
-export function collectListSaveNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
-  return collectListStepErrors(doc, LIST_SAVE_TOOL, readListSaveInput);
+export function collectSaveManyListNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
+    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
+  );
 }
 
 function collectListStepErrors(

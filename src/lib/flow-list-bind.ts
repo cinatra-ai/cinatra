@@ -193,8 +193,8 @@ export function bindListByKey(
 
 // ---------------------------------------------------------------------------
 // ONE RECORD PER ENTRY OF A LIST (cinatra#5278, step three): the pure mapping
-// behind the passthrough tool `list_save`, run on the whole list before the
-// first save.
+// behind the list form of the passthrough tool `objects_save_many`, run on the
+// whole list before the first save.
 //
 //   1. The value is a list of 1 to `maxEntries` entries, each an object.
 //   2. Each entry holds every mapped entry field as its own (a value of any

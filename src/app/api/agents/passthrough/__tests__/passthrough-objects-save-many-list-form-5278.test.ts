@@ -1,14 +1,15 @@
 /**
- * A FLOW STEP SAVES ONE OBJECT PER ENTRY OF A LIST THE RUN HOLDS (cinatra#5278,
- * step three): `list_save`.
+ * THE MANY-SAVE TAKES A LIST THE RUN HOLDS (cinatra#5278, step three): the
+ * list form of `objects_save_many`.
  *
- * The step names one object of the run, the path of a list in it, a type, a
- * field map (entry field → object field), constants and, optionally, the object
- * field that receives the run the route bound. The list is read as `list_bind`
- * reads one; the whole list is mapped and every record passes the single
- * save's checks before the first write; the records are then written as
- * `objects_save_many` writes them, under the actor the route builds for
- * `objects_save`.
+ * The input names one object of the run and the path of a list in it
+ * (`listFrom`), a type, a field map from entry field to object field
+ * (`listFields`), constants (`listConstants`) and, optionally, the object field
+ * that receives the run the route bound (`listRunField`). The list is read as
+ * `list_bind` reads one; the whole list is mapped and every record passes the
+ * single save's checks before the first write; the records are then written
+ * as ready-made records are, under the actor the route builds for
+ * `objects_save`. Ready-made records are read as before.
  *
  * Drives the real route, the real run binding, the real argument preparation,
  * the real scoped dispatch, the real objects port, the real objects save
@@ -16,7 +17,7 @@
  * passthrough-objects-save-many-5668.test.ts. Every package, type and field is
  * a made-up one under the scope `example-org`.
  *
- *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-list-save-5278.test.ts
+ *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-objects-save-many-list-form-5278.test.ts
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
@@ -207,14 +208,15 @@ function call(tool: string, input: unknown): Request {
 }
 
 const STEP = {
-  list: { objectId: LIST_ID, path: "bundle.rows" },
+  listFrom: { objectId: LIST_ID, path: "bundle.rows" },
   type: TYPE,
-  fields: { ref: "key", line: "text" },
-  constants: { origin: "fixture-step", rank: 1 },
-  runField: "boundTo",
-  requireNonBlank: ["text"],
+  listFields: { ref: "key", line: "text" },
+  listConstants: { origin: "fixture-step", rank: 1 },
+  listRunField: "boundTo",
+  listRequireNonBlank: ["text"],
 };
-const saveList = (input: Record<string, unknown> = STEP) => call("list_save", input);
+const saveList = (input: Record<string, unknown> = STEP) => call("objects_save_many", input);
+const saveMany = (items: unknown) => call("objects_save_many", { type: TYPE, items });
 const saveOne = (data: Record<string, unknown>) => call("objects_save", { typeHint: TYPE, rawData: data });
 
 type Upserted = { id: string; data: Record<string, unknown>; ownerLevel: string; ownerId: string };
@@ -254,7 +256,32 @@ afterAll(() => {
   vi.resetModules();
 });
 
-describe("list_save: what one call saves (cinatra#5278)", () => {
+describe("objects_save_many, list form: what one call saves (cinatra#5278)", () => {
+  it("still saves ready-made records exactly as before", async () => {
+    const res = await POST(saveMany([{ key: "a", n: 1 }, { key: "b" }]));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { type: string; saved: { objectId: string; isNew: boolean }[] };
+    expect(body.type).toBe(TYPE);
+    expect(upserted().map((u) => u.data)).toEqual([
+      { key: "a", n: 1, cinatraAgentRunId: RUN.id },
+      { key: "b", cinatraAgentRunId: RUN.id },
+    ]);
+    expect(body.saved.map((s) => s.objectId)).toEqual(upserted().map((u) => u.id));
+    // No object was read for a list.
+    expect(h.getObjectById).not.toHaveBeenCalledWith(LIST_ID, expect.anything(), expect.anything());
+  });
+
+  it("refuses an input that mixes ready-made records with the list form, before any read or write", async () => {
+    const res = await POST(saveList({ ...STEP, items: [{ key: "a" }] }));
+    // red-first-expect: expected undefined to be
+    expect(await errorOf(res)).toBe(
+      "objects_save_many: input.items may not stand beside the list form; an input gives either ready-made records or the list form",
+    );
+    expect(res.status).toBe(403);
+    expect(h.getObjectById).not.toHaveBeenCalledWith(LIST_ID, expect.anything(), expect.anything());
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+
   it("saves one object per entry, in order, with the mapped fields, the constants and the bound run only", async () => {
     const res = await POST(saveList());
     // red-first-expect: expected 403 to be 200
@@ -285,59 +312,59 @@ describe("list_save: what one call saves (cinatra#5278)", () => {
   });
 
   it("takes the run from the route, never from the step: a constant naming the run field is refused", async () => {
-    const res = await POST(saveList({ ...STEP, runField: undefined, constants: { cinatraAgentRunId: "run-other" } }));
-    // red-first-expect: Tool "list_save"
+    const res = await POST(saveList({ ...STEP, listRunField: undefined, listConstants: { cinatraAgentRunId: "run-other" } }));
+    // red-first-expect: objects_save_many: `items` must be
     expect(await errorOf(res)).toBe(
-      "list_save: item 0: extension_tool: objects.save: `cinatraAgentRunId` is set by the host and may not stand anywhere in `data`",
+      "objects_save_many: item 0: extension_tool: objects.save: `cinatraAgentRunId` is set by the host and may not stand anywhere in `data`",
     );
     expect(res.status).toBe(403);
     expect(h.upsert).not.toHaveBeenCalled();
   });
 });
 
-describe("list_save: every refusal comes before the first write (cinatra#5278)", () => {
+describe("objects_save_many, list form: every refusal comes before the first write (cinatra#5278)", () => {
   const refused: Array<[string, () => Record<string, unknown>, string | RegExp]> = [
     [
       "a list object outside the run's lineage",
-      () => ({ ...STEP, list: { objectId: "obj-elsewhere", path: "bundle.rows" } }),
+      () => ({ ...STEP, listFrom: { objectId: "obj-elsewhere", path: "bundle.rows" } }),
       "extension_tool: objects.read: obj-elsewhere is not an object of this run or of a run it descends from",
     ],
     [
       "no list at the path",
-      () => ({ ...STEP, list: { objectId: LIST_ID, path: "bundle.missing" } }),
-      `list_save: the object ${LIST_ID} holds no list at bundle.missing`,
+      () => ({ ...STEP, listFrom: { objectId: LIST_ID, path: "bundle.missing" } }),
+      `objects_save_many: the object ${LIST_ID} holds no list at bundle.missing`,
     ],
     [
       "a mapped object field written twice",
-      () => ({ ...STEP, fields: { ref: "key", line: "text", note: "key" } }),
+      () => ({ ...STEP, listFields: { ref: "key", line: "text", note: "key" } }),
       // The route's argument preparation may reorder the keys, so either entry field is named first.
-      /^list_save: input\.fields\.(note|ref) writes the object field "key", which fields\.(ref|note) writes already$/,
+      /^objects_save_many: input\.listFields\.(note|ref) writes the object field "key", which listFields\.(ref|note) writes already$/,
     ],
     [
       "a constant on a mapped object field",
-      () => ({ ...STEP, constants: { text: "x" } }),
-      'list_save: input.constants.text writes the object field "text", which fields.line writes already',
+      () => ({ ...STEP, listConstants: { text: "x" } }),
+      'objects_save_many: input.listConstants.text writes the object field "text", which listFields.line writes already',
     ],
     [
       "a reserved object field name",
-      () => ({ ...STEP, fields: { ref: "key", line: "constructor" } }),
-      /^list_save: input\.fields\.line must map a literal field name/,
+      () => ({ ...STEP, listFields: { ref: "key", line: "constructor" } }),
+      /^objects_save_many: input\.listFields\.line must map a literal field name/,
     ],
     [
       "an option the step does not know",
       () => ({ ...STEP, runId: "run-other" }),
-      "list_save: input.runId is not an option of this step",
+      "objects_save_many: input.runId is not an option of this step",
     ],
     [
       "a type the package declares no dependency for",
       () => ({ ...STEP, type: OTHER_TYPE }),
-      `list_save: item 0: extension_tool: objects.save: ${AGENT} declares no artifact dependency that owns "${OTHER_TYPE}"`,
+      `objects_save_many: item 0: extension_tool: objects.save: ${AGENT} declares no artifact dependency that owns "${OTHER_TYPE}"`,
     ],
   ];
   for (const [name, input, error] of refused) {
     it(`refuses ${name}`, async () => {
       const res = await POST(saveList(input()));
-      // red-first-expect: Tool "list_save"
+      // red-first-expect: objects_save_many: `items` must be
       if (typeof error === "string") expect(await errorOf(res)).toBe(error);
       else expect(await errorOf(res)).toMatch(error);
       expect(res.status).toBe(403);
@@ -346,27 +373,27 @@ describe("list_save: every refusal comes before the first write (cinatra#5278)",
   }
 
   const badLists: Array<[string, unknown, string]> = [
-    ["a list that is not a list", { ref: "k-1" }, `list_save: the object ${LIST_ID} holds no list at bundle.rows`],
-    ["an empty list", [], "list_save: the list holds no entries; this step saves 1 to 50"],
+    ["a list that is not a list", { ref: "k-1" }, `objects_save_many: the object ${LIST_ID} holds no list at bundle.rows`],
+    ["an empty list", [], "objects_save_many: the list holds no entries; this step saves 1 to 50"],
     [
       "51 entries",
       Array.from({ length: 51 }, (_, i) => ({ ref: `k-${i}`, line: "x" })),
-      "list_save: the list has 51 entries; this step saves at most 50",
+      "objects_save_many: the list has 51 entries; this step saves at most 50",
     ],
-    ["an entry that is not an object", [{ ref: "k-1", line: "a" }, "k-2"], "list_save: item 1 is not an object"],
-    ["an entry without a mapped field", [{ ref: "k-1", line: "a" }, { ref: "k-2" }], 'list_save: item 1 has no field "line"'],
-    ["a blank required value", [{ ref: "k-1", line: "a" }, { ref: "k-2", line: "  " }], 'list_save: item 1 has a blank field "text"'],
+    ["an entry that is not an object", [{ ref: "k-1", line: "a" }, "k-2"], "objects_save_many: item 1 is not an object"],
+    ["an entry without a mapped field", [{ ref: "k-1", line: "a" }, { ref: "k-2" }], 'objects_save_many: item 1 has no field "line"'],
+    ["a blank required value", [{ ref: "k-1", line: "a" }, { ref: "k-2", line: "  " }], 'objects_save_many: item 1 has a blank field "text"'],
     [
       "an entry value carrying a host-set key",
       [{ ref: "k-1", line: "a" }, { ref: "k-2", line: { externalId: "x" } }],
-      "list_save: item 1: extension_tool: objects.save: `externalId` is set by the host and may not stand anywhere in `data`",
+      "objects_save_many: item 1: extension_tool: objects.save: `externalId` is set by the host and may not stand anywhere in `data`",
     ],
   ];
   for (const [name, rows, error] of badLists) {
     it(`refuses ${name}, and saves no entry before it`, async () => {
       listRows = rows;
       const res = await POST(saveList());
-      // red-first-expect: Tool "list_save"
+      // red-first-expect: objects_save_many: `items` must be
       expect(await errorOf(res)).toBe(error);
       expect(res.status).toBe(403);
       expect(h.upsert).not.toHaveBeenCalled();
@@ -374,7 +401,7 @@ describe("list_save: every refusal comes before the first write (cinatra#5278)",
   }
 });
 
-describe("list_save: a write that fails after the checks (cinatra#5278)", () => {
+describe("objects_save_many, list form: a write that fails after the checks (cinatra#5278)", () => {
   it("keeps the records before it written, and names the item and how many were", async () => {
     listRows = [
       { ref: "k-1", line: "a" },
@@ -394,7 +421,7 @@ describe("list_save: a write that fails after the checks (cinatra#5278)", () => 
     // red-first-expect: expected 403 to be 500
     expect(res.status).toBe(500);
     const error = await errorOf(res);
-    expect(error.startsWith("list_save: item 1 was not saved, the 1 before it were: ")).toBe(true);
+    expect(error.startsWith("objects_save_many: item 1 was not saved, the 1 before it were: ")).toBe(true);
     expect(error).not.toContain("store down");
     expect(h.upsert).toHaveBeenCalledTimes(2);
   });

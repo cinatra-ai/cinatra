@@ -17,8 +17,8 @@
 // of any package. The compiler's collector (`collectListBindNodesFromOasDocument`)
 // and the host's dispatch (`src/lib/extension-scoped-tools.ts`) both call
 // `readListBindInput`, so they accept and refuse the same shapes. Pure module
-// with no dependencies. The grammar of the list save step (`list_save`, the
-// third list step of the same issue) follows below and reuses these readers.
+// with no dependencies. The grammar of the many-save's list form (the third
+// list step of the same issue) follows below and reuses these readers.
 
 /** The passthrough tool name of the step. */
 export const LIST_BIND_TOOL = "list_bind";
@@ -230,26 +230,44 @@ export function readListBindInput(input: unknown): ListBindInputReading {
 }
 
 // ---------------------------------------------------------------------------
-// THE FLOW STEP THAT SAVES A LIST (cinatra#5278, step three): its one grammar.
+// THE LIST FORM OF THE MANY-SAVE STEP (cinatra#5278, step three): its one
+// grammar.
 //
-// A passthrough step with `tool: "list_save"` names one object of its run, the
-// path of a list in it, one object type, a field map (entry field → object
-// field), constants (object field → value) and, optionally, the object field
-// that receives the run the host bound. The host saves one object of the type
-// per entry, through the objects save the many-save step uses. No other entry
-// field reaches a saved object, and no run id is taken from the step's input.
+// A passthrough step with `tool: "objects_save_many"` takes EITHER its
+// ready-made records (`type`, `items`), read as before, OR this list form: one
+// object of its run and the path of a list in it (`listFrom`), one object type
+// (`type`), a field map from entry field to object field (`listFields`),
+// constants by object field (`listConstants`) and, optionally, the object field
+// that receives the run the host bound (`listRunField`). The host maps each
+// entry to one record and saves the records exactly as ready-made ones. No other
+// entry field reaches a saved object, and no run id is taken from the input. An
+// input with `items` and any list option is refused.
 //
 // No object field may be written twice: a field map target, a constant and the
-// run field are all distinct. `requireNonBlank` names object fields among them.
+// run field are all distinct. `listRequireNonBlank` names object fields among them.
 // ---------------------------------------------------------------------------
 
-/** The passthrough tool name of the step. */
-export const LIST_SAVE_TOOL = "list_save";
+/** The passthrough tool whose input this list form is. */
+export const OBJECTS_SAVE_MANY_TOOL = "objects_save_many";
 
 /** The longest declared type id this grammar reads. */
 const MAX_TYPE_LENGTH = 256;
 
-const SAVE_INPUT_KEYS = new Set(["list", "type", "fields", "constants", "runField", "requireNonBlank"]);
+/** The options only the list form has; any of them makes an input the list form. */
+export const SAVE_MANY_LIST_OPTIONS: readonly string[] = [
+  "listFrom",
+  "listFields",
+  "listConstants",
+  "listRunField",
+  "listRequireNonBlank",
+];
+
+const SAVE_INPUT_KEYS = new Set(["type", ...SAVE_MANY_LIST_OPTIONS]);
+
+/** Does the many-save input use the list form (any list option present)? */
+export function isSaveManyListForm(input: unknown): boolean {
+  return isPlainObject(input) && SAVE_MANY_LIST_OPTIONS.some((key) => Object.prototype.hasOwnProperty.call(input, key));
+}
 
 /** A constant's value: a flow value (text) or a literal scalar. */
 export type ListSaveConstant = string | number | boolean | null;
@@ -280,19 +298,27 @@ function isConstant(value: unknown): value is ListSaveConstant {
 }
 
 /**
- * Read the input of a `list_save` step: the declared step at compile time, the
- * rendered call at run time. Unknown option names are refused, so a step the
- * compiler accepts is one the host reads in full.
+ * Read the list form of a many-save input: the declared step at compile time,
+ * the rendered call at run time. Unknown option names are refused, and so is
+ * `items` beside a list option, so a step the compiler accepts is one the host
+ * reads in full.
  */
-export function readListSaveInput(input: unknown): ListSaveInputReading {
+export function readSaveManyListInput(input: unknown): ListSaveInputReading {
   const errors: Array<{ field: string; message: string }> = [];
   if (!isPlainObject(input)) {
     return { ok: false, errors: [{ field: "input", message: "must be an object" }] };
   }
   for (const key of Object.keys(input)) {
-    if (!SAVE_INPUT_KEYS.has(key)) errors.push({ field: key, message: "is not an option of this step" });
+    if (key === "items") {
+      errors.push({
+        field: "items",
+        message: "may not stand beside the list form; an input gives either ready-made records or the list form",
+      });
+    } else if (!SAVE_INPUT_KEYS.has(key)) {
+      errors.push({ field: key, message: "is not an option of this step" });
+    }
   }
-  const list = readReference(input.list, "list", errors);
+  const list = readReference(input.listFrom, "listFrom", errors);
 
   const type = input.type;
   if (
@@ -318,37 +344,37 @@ export function readListSaveInput(input: unknown): ListSaveInputReading {
   };
 
   const fields: Array<readonly [string, string]> = [];
-  if (!isPlainObject(input.fields) || Object.keys(input.fields).length === 0) {
-    errors.push({ field: "fields", message: "must map at least one entry field to an object field" });
+  if (!isPlainObject(input.listFields) || Object.keys(input.listFields).length === 0) {
+    errors.push({ field: "listFields", message: "must map at least one entry field to an object field" });
   } else {
-    for (const [entryField, objectField] of Object.entries(input.fields)) {
+    for (const [entryField, objectField] of Object.entries(input.listFields)) {
       if (!isListBindFieldName(entryField) || !isListBindFieldName(objectField)) {
         errors.push({
-          field: `fields.${entryField}`,
+          field: `listFields.${entryField}`,
           message: `must map a literal field name to a literal field name (got ${JSON.stringify(objectField)})`,
         });
       } else {
-        claim(objectField, `fields.${entryField}`);
+        claim(objectField, `listFields.${entryField}`);
         fields.push([entryField, objectField]);
       }
     }
   }
 
   const constants: Array<readonly [string, ListSaveConstant]> = [];
-  if (input.constants !== undefined) {
-    if (!isPlainObject(input.constants)) {
-      errors.push({ field: "constants", message: "when present, must be an object of object fields to values" });
+  if (input.listConstants !== undefined) {
+    if (!isPlainObject(input.listConstants)) {
+      errors.push({ field: "listConstants", message: "when present, must be an object of object fields to values" });
     } else {
-      for (const [objectField, value] of Object.entries(input.constants)) {
+      for (const [objectField, value] of Object.entries(input.listConstants)) {
         if (!isListBindFieldName(objectField)) {
-          errors.push({ field: `constants.${objectField}`, message: "must be a literal field name" });
+          errors.push({ field: `listConstants.${objectField}`, message: "must be a literal field name" });
         } else if (!isConstant(value)) {
           errors.push({
-            field: `constants.${objectField}`,
+            field: `listConstants.${objectField}`,
             message: `must be a string, a finite number, a boolean or null (got ${JSON.stringify(value)})`,
           });
         } else {
-          claim(objectField, `constants.${objectField}`);
+          claim(objectField, `listConstants.${objectField}`);
           constants.push([objectField, value]);
         }
       }
@@ -356,23 +382,23 @@ export function readListSaveInput(input: unknown): ListSaveInputReading {
   }
 
   let runField: string | null = null;
-  if (input.runField !== undefined) {
-    if (!isListBindFieldName(input.runField)) {
+  if (input.listRunField !== undefined) {
+    if (!isListBindFieldName(input.listRunField)) {
       errors.push({
-        field: "runField",
-        message: `when present, must be a literal field name (got ${JSON.stringify(input.runField)})`,
+        field: "listRunField",
+        message: `when present, must be a literal field name (got ${JSON.stringify(input.listRunField)})`,
       });
     } else {
-      claim(input.runField, "runField");
-      runField = input.runField;
+      claim(input.listRunField, "listRunField");
+      runField = input.listRunField;
     }
   }
 
-  const requireNonBlank = readFieldNameList(input.requireNonBlank, "requireNonBlank", errors);
+  const requireNonBlank = readFieldNameList(input.listRequireNonBlank, "listRequireNonBlank", errors);
   for (const objectField of requireNonBlank) {
     if (!written.has(objectField) || objectField === runField) {
       errors.push({
-        field: "requireNonBlank",
+        field: "listRequireNonBlank",
         message: `names "${objectField}", which neither the field map nor a constant writes`,
       });
     }

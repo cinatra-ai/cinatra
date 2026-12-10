@@ -647,10 +647,6 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   // The route's own scoped binding (extension-scoped-tools.ts → flow-list-bind.ts):
   // two objects of the proven run's lineage, each read as objects_read reads one; it writes nothing.
   list_bind:               { resourceType: "object",    action: "read",    status: "passthrough_route" },
-  // The route's own scoped save of one object per list entry (extension-scoped-tools.ts →
-  // flow-list-bind.ts, extension-objects-port.ts): the list read as objects_read reads one,
-  // each record created as objects_save_many creates it, so the same resource and action.
-  list_save:               { resourceType: "object",    action: "create",  status: "passthrough_route" },
   objects_classify: viaHostHandler("objects_classify"),
   // The route's own scoped read (extension-scoped-tools.ts → extension-objects-port.ts):
   // one object of the proven run's lineage, as a module's objects port reads it.

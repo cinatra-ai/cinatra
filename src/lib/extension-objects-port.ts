@@ -557,20 +557,16 @@ export class ExtensionObjectsSaveManyWriteFailure extends Error {
  * A write that fails leaves the records before it written, and the failure
  * names them. A later record with the identity of an earlier one updates it,
  * exactly as two single saves would.
- *
- * `tool` names the step in a refusal: `objects_save_many` unless the caller is
- * another step that saves through this one (`list_save`, cinatra#5278).
  */
 export function createExtensionObjectsSaveMany(
-  input: ExtensionObjectsPortInput & { saveActor: PrimitiveActorContext; tool?: string },
+  input: ExtensionObjectsPortInput & { saveActor: PrimitiveActorContext },
   deps: ExtensionObjectsPortDeps = {},
 ): (request: { type: unknown; items: unknown }) => Promise<{ type: string; saved: SavedObject[] }> {
   const port = buildExtensionObjectsPort(input, deps);
-  const tool = input.tool ?? "objects_save_many";
   return async ({ type, items }) => {
     if (!Array.isArray(items) || items.length < 1 || items.length > EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS) {
       throw new ExtensionToolRefusal(
-        `${tool}: \`items\` must be a list of 1 to ${EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS} records`,
+        `objects_save_many: \`items\` must be a list of 1 to ${EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS} records`,
       );
     }
     const prepared: PreparedSave[] = [];
@@ -579,7 +575,7 @@ export function createExtensionObjectsSaveMany(
         prepared.push(await port.prepareSave({ type, data: items[i] }));
       } catch (e) {
         if (e instanceof ExtensionToolRefusal) {
-          throw new ExtensionToolRefusal(`${tool}: item ${i}: ${e.message}`);
+          throw new ExtensionToolRefusal(`objects_save_many: item ${i}: ${e.message}`);
         }
         throw e;
       }
