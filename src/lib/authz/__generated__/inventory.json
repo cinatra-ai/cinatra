@@ -288,7 +288,7 @@
       "primitiveName": "appointment_schedules_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 111
+      "line": 121
     },
     {
       "primitiveName": "approvals_decide",
@@ -540,7 +540,7 @@
       "primitiveName": "connector_inventory_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 89
+      "line": 99
     },
     {
       "primitiveName": "context_list_eligible_assertions",
@@ -655,6 +655,12 @@
       "file": "extensions/cinatra-ai/email-connector/src/register.ts",
       "road": "register_ctx",
       "line": 120
+    },
+    {
+      "primitiveName": "email_sender_identities_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp",
+      "line": 134
     },
     {
       "primitiveName": "email_test_delivery_parse_action",
