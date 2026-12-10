@@ -845,8 +845,9 @@ Stated limits.
   `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
   an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
-  extensions register. One stands on main: the comparison with `"blog_post_update"` in
-  `src/lib/dashboards/portlet-actions.ts`.
+  extensions register. One stands on main: the legacy alias `"blog_post_update"` in
+  `src/lib/dashboards/ref-swap-primitives.ts` (cinatra#5577), kept for stored edit tiles that name
+  it; it is shrink-only and leaves with cinatra#4522.
 - The limits of `pack-named-core-tool` on the name rule hold here too.
 
 Next stage.
