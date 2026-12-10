@@ -623,6 +623,41 @@ export function buildChatGateSubmitPayload(args: {
   };
 }
 
+/** The answer of a gate drawn from its A2UI choice surface (cinatra#5785). */
+export type ChoiceGateAnswer = { selected: Array<{ id: string; title: string }> };
+
+/**
+ * The answer of a choice surface's action (cinatra#5785): the picked row ids
+ * with their titles, read from the action's own context alone (`selected`, the
+ * picked ids, and `rows`, the offered rows, as the choice translator binds
+ * them). Nothing about the gate is read, so two gates that offer the same rows
+ * answer a press alike. An action that carries no selection (a retry), a pick
+ * that names no offered row, or a row without a string title gives null:
+ * nothing is sent.
+ */
+export function choiceGateAnswerFromAction(action: { context: Record<string, unknown> }): ChoiceGateAnswer | null {
+  const { selected, rows } = action.context;
+  if (!Array.isArray(selected) || !Array.isArray(rows)) return null;
+  const titles = new Map<string, string>();
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) return null;
+    const { id, title } = row as Record<string, unknown>;
+    if (typeof id !== "string" || typeof title !== "string") return null;
+    if (!titles.has(id)) titles.set(id, title);
+  }
+  const picked: ChoiceGateAnswer["selected"] = [];
+  const seen = new Set<string>();
+  for (const id of selected) {
+    if (typeof id !== "string") return null;
+    const title = titles.get(id);
+    if (title === undefined) return null;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    picked.push({ id, title });
+  }
+  return { selected: picked };
+}
+
 /**
  * AgenticRunPanel's visible-Continue attachment wrap. Only enters the wrap
  * when attachments are pending; PRESERVES a renderer-authored string

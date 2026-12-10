@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1338,
-    "/chat": 1444,
+    "/chat": 1446,
     "/api/a2a": 1346,
     "/api/llm-bridge": 1356
   },
@@ -27,9 +27,9 @@
       "pr": 0
     },
     "/chat": {
-      "from": 1443,
-      "to": 1444,
-      "reason": "Issue 5278 (a generic host step, list_bind, that binds one list of a run to another by a key) adds exactly one core module to this route, reached through the step's host tool in src/lib/extension-scoped-tools.ts, which every host tool request serves. The step is generic machinery with no domain behaviour and the module is part of the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1443.",
+      "from": 1444,
+      "to": 1446,
+      "reason": "Issue 5785 (the run panel draws a paused gate's A2UI choice surface) mounts the general A2UI renderer in the run panel (packages/agents/src/agentic-run-panel.tsx). That adds exactly two core modules to this route: packages/agents/src/a2ui-surface-renderer.tsx, the renderer, and packages/agent-ui-protocol/src/a2ui-surface-reader.ts, the reader of a surface's frames it draws from. The panel needs both to draw a paused gate's choice surface and answer it with the picked rows. The route graph follows static and dynamic imports alike, so a dynamic import does not keep them off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against origin/main: +2 over the main ceiling of 1444.",
       "pr": 0
     },
     "/sign-in": {
