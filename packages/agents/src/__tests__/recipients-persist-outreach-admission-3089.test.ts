@@ -287,7 +287,8 @@ describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding ma
   it("still refuses a run whose package declares no recipients-review mid-run gate", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/web-research-agent", agentAuthPolicy: null });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toMatch(/serves a campaign-recipients-review mid-run HITL gate/);
+    // red-first-expect: AssertionError: expected 'email_outreach_recipients_update is o…' to match /serves a mid-run HITL recipients revi…/
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
     expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 });

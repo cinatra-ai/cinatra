@@ -457,7 +457,61 @@ from a branch on the GitHub extension; `.includes(...)` and other call arguments
 
 Next stage: the same reading in `.ts` files (core's branches on `stored`, `bound`, `providerRaw`, a
 call result and `event.source`), once a property of the position separates the install source kind
-from an extension identity without a word list.
+from an extension identity without a word list. Stage 4 below does this.
+
+Stage 4 (cinatra#5481, stage 2, rule `vendor-short-name-decision-in-core-code`) is the reading of
+stage 3 in core product files whose name ends in `.ts` (not `.d.ts`): the same equality comparisons
+and `case` labels, the same derived vendor set, and a place that stage 2 reports stays with stage 2.
+One position check is added: a comparison whose other side is a TAG operand, and a `switch` over a
+tag operand, are not read. A tag operand is an identifier or a chain of property accesses whose last
+name is `type` or `kind`, or ends in the camelCase word part `Type` or `Kind` (`source.type`,
+`provenance.type`, `sourceType`, `declaredType`, `sourceKind`). Such a comparison reads the variant of
+a tagged value of core's own; on main it is the install source kind (`github` among `verdaccio`,
+`local` and `bundled`). The check names no vendor and no source kind: the tag is read from the
+position alone. It landed with the comparisons core's `.ts` files held on LLM providers and one
+connector, each recorded with its removing issue; on main the tag position separates every
+comparison with the install source kind and wrongly passes no comparison with a vendor identity.
+
+Stated limits of stage 4: a value of extension identity that is named as a tag
+(`connector.type === "<short name>"`, `providerKind`) is not read; that takes a name chosen against
+the meaning of the value, so it is a stated limit and not a blocker. `.mts`, `.cts` and JavaScript
+files, `.includes(...)` and other call arguments, element access (`x["name"]`), object keys and names
+outside the vendor set are not read.
+
+Next stage: `.includes(...)` on an array literal, element access and object keys in `.ts` and `.tsx`
+files, and the declared identity property of cinatra#5481. Stage 5 below reads the first two, and the
+other source kinds.
+
+Stage 5 (cinatra#5481, stage 3) reads two more forms and the other source kinds.
+
+- The comparisons and `case` labels of stages 3 and 4 are read in every product source kind: a file
+  ending in `.jsx` with stage 3 (`vendor-short-name-decision-in-core-screen`, as a screen file), and
+  a file ending in `.mts`, `.cts`, `.js`, `.mjs` or `.cjs` with stage 4
+  (`vendor-short-name-decision-in-core-code`, with its tag position check). A declaration file is
+  not read.
+- The rule `vendor-short-name-lookup-in-core` reads a vendor short name (the same derived set) used
+  as a lookup key, in a product file of any source kind, at two positions. The first is
+  `.includes(<value>)` (also `?.includes`) called on an array literal (after unwrap) that holds such
+  a string, one finding per short name. Not read: a call whose argument is a tag operand (the install
+  source kind, as in stage 4), and an array that `pack-short-name-set-in-core` reports (two or more
+  short names of two or more packs), which stays with that rule so it is recorded once. The second is
+  an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`).
+
+Measured on main when it landed: no `.includes` on an array literal with one vendor short name (the
+two such calls hold two, and `pack-short-name-set-in-core` records them), no element access with a
+vendor short name key, and no comparison with a vendor short name in the 15 product files of the
+other source kinds. The stage records no entry; it keeps an ordinary new branch of these forms out.
+
+Stated limits of stage 5: `.includes` on anything but an array literal (a named list, or
+`list.includes("<name>")`), other calls (`.has`, `.indexOf`, `.some`), object keys, and names
+outside the vendor set are not read. A tag-named identity value stays a stated limit as in stage 4.
+
+Next stage: object keys. On main 24 object literals hold a vendor short name as a key. The 14 with
+two or more short names are recorded by `pack-short-name-set-in-core`. Of the 10 with one, 2 hold
+per-vendor data of core (a provider's output schema policy, a connector's secret config fields).
+8 do not decide on an extension: a share network's link and icon (3), the install source label
+`github` (1) and the host's own `nango` member (4). No position rule found so far separates them
+without a word list. Then the declared identity property of cinatra#5481.
 
 ### `unbounded-port-member` (cinatra#4872)
 
