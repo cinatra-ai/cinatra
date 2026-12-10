@@ -2407,8 +2407,9 @@ export const VENDOR_SCREEN_DECISION_RULE = "vendor-short-name-decision-in-core-s
  *
  *  NOT READ in this stage: the same comparisons in `.ts` files, where core compares the short name
  *  `github` with the source kind of an installed package (where a package came from, a value of
- *  core's own), which the literal alone cannot tell from a branch on the extension; `.includes(...)`
- *  calls, element access (`x["name"]`) and object keys. */
+ *  core's own), which the literal alone cannot tell from a branch on the extension (stage 2,
+ *  scanVendorCodeDecisions, reads them with a position check); `.includes(...)` calls, element
+ *  access (`x["name"]`) and object keys. */
 export function scanVendorScreenDecisions({ file, text, vendors }) {
   if (!file.endsWith(".tsx")) return [];
   const sf = parseLiteralRuleFile(file, text);
@@ -2436,6 +2437,74 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
       }
     } else if (ts.isSwitchStatement(n)) {
       if (identityOperandText(n.expression, sf)) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
+/** `vendor-short-name-decision-in-core-code` (cinatra#5481, stage 2): the reading of stage 1 in core
+ *  `.ts` files. Its own rule id for the same reason as stage 1: the base guard never lets a rule it
+ *  already ratchets gain an entry, so this reading is seeded once and then only shrinks. */
+export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-code";
+
+/** True when `node` (after unwrap) is a TAG position: an identifier, or a chain of property accesses
+ *  (`?.` allowed) down to an identifier or `this`, whose last name is `type` or `kind`, or ends in
+ *  the camelCase word part `Type` or `Kind` (`sourceType`, `declaredType`, `sourceKind`). A
+ *  comparison of a string with a tag reads the variant of a tagged value of core's own (where an
+ *  installed package came from: `source.type === "github"`), not an extension's identity. */
+function isTagOperand(node) {
+  const u = node && unwrap(node);
+  if (!u) return false;
+  let link = u;
+  while (ts.isPropertyAccessExpression(link)) link = link.expression;
+  if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
+  const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
+  return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
+}
+
+/** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
+ *  scanVendorScreenDecisions reads a `.tsx` file (the same forms, the same derived vendor set, the
+ *  same hand-off of an identity operand to `vendor-short-name-decision-in-core`), in the files the
+ *  leaf rule reads whose name ends in `.ts`, with one position check more: a comparison whose other
+ *  side, or a `switch` whose expression, is a tag operand (isTagOperand) is not read. There core
+ *  compares the short name `github` with the install source kind of a package, a value of its own.
+ *
+ *  NOT READ in this stage: `.mts`, `.cts` and JavaScript files; `.includes(...)` and other call
+ *  arguments; element access (`x["name"]`); object keys; names outside the derived vendor set. A
+ *  value of extension identity that is NAMED as a tag (`connector.type === "<short name>"`) is not
+ *  read; that takes a disguise, so it is a stated limit. */
+export function scanVendorCodeDecisions({ file, text, vendors }) {
+  if (!file.endsWith(".ts") || file.endsWith(".d.ts")) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_CODE_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_CODE_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf) || isTagOperand(other)) continue;
+        report(name, unwrap(other).getText(sf), n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      if (identityOperandText(n.expression, sf) || isTagOperand(n.expression)) return;
       for (const c of n.caseBlock.clauses) {
         if (!ts.isCaseClause(c)) continue;
         const name = stringValue(c.expression);
@@ -4532,6 +4601,8 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-build-text",
   // cinatra#5481, stage 1: one vendor short name compared with any value in a core screen file.
   "vendor-short-name-decision-in-core-screen",
+  // cinatra#5481, stage 2: the same reading in core .ts files, with the tag position check.
+  "vendor-short-name-decision-in-core-code",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4786,6 +4857,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorCodeDecisions({ file, text, vendors }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });

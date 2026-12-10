@@ -457,7 +457,29 @@ from a branch on the GitHub extension; `.includes(...)` and other call arguments
 
 Next stage: the same reading in `.ts` files (core's branches on `stored`, `bound`, `providerRaw`, a
 call result and `event.source`), once a property of the position separates the install source kind
-from an extension identity without a word list.
+from an extension identity without a word list. Stage 4 below does this.
+
+Stage 4 (cinatra#5481, stage 2, rule `vendor-short-name-decision-in-core-code`) is the reading of
+stage 3 in core product files whose name ends in `.ts` (not `.d.ts`): the same equality comparisons
+and `case` labels, the same derived vendor set, and a place that stage 2 reports stays with stage 2.
+One position check is added: a comparison whose other side is a TAG operand, and a `switch` over a
+tag operand, are not read. A tag operand is an identifier or a chain of property accesses whose last
+name is `type` or `kind`, or ends in the camelCase word part `Type` or `Kind` (`source.type`,
+`provenance.type`, `sourceType`, `declaredType`, `sourceKind`). Such a comparison reads the variant of
+a tagged value of core's own; on main it is the install source kind (`github` among `verdaccio`,
+`local` and `bundled`). The check names no vendor and no source kind: the tag is read from the
+position alone. It landed with the comparisons core's `.ts` files held on LLM providers and one
+connector, each recorded with its removing issue; on main the tag position separates every
+comparison with the install source kind and wrongly passes no comparison with a vendor identity.
+
+Stated limits of stage 4: a value of extension identity that is named as a tag
+(`connector.type === "<short name>"`, `providerKind`) is not read; that takes a name chosen against
+the meaning of the value, so it is a stated limit and not a blocker. `.mts`, `.cts` and JavaScript
+files, `.includes(...)` and other call arguments, element access (`x["name"]`), object keys and names
+outside the vendor set are not read.
+
+Next stage: `.includes(...)` on an array literal, element access and object keys in `.ts` and `.tsx`
+files, and the declared identity property of cinatra#5481.
 
 ### `unbounded-port-member` (cinatra#4872)
 

@@ -5549,6 +5549,149 @@ describe("core/extension border — vendor-short-name-decision-in-core-screen", 
   });
 });
 
+// cinatra#5481, stage 2: `vendor-short-name-decision-in-core-code`. The reading of stage 1 in a core
+// `.ts` file, with one position check more: a comparison with a TAG operand (last name `type` or
+// `kind`, or ending in `Type` or `Kind`) reads the install source kind, core's own value, and is not
+// read. A made-up vendor only; a missing function shows as a line of the compared list, so on a tree
+// without the reading every case fails by assertion.
+// RED-FIRST (main c7c2f0de2, the gate of main with these tests): 7 failed, each by assertion, e.g.
+// "AssertionError: expected [ 'not a function' ] to deeply equal [ …(5) ]",
+// "AssertionError: expected false to be true // Object.is equality" (KNOWN_RULES) and
+// "AssertionError: expected 0 to be greater than 0" (the real tree).
+describe("core/extension border — vendor-short-name-decision-in-core-code", () => {
+  const RULE = "vendor-short-name-decision-in-core-code";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor> }) => Finding[];
+  const scan = (gate as unknown as { scanVendorCodeDecisions?: Scan }).scanVendorCodeDecisions;
+  const screen = (gate as unknown as { scanVendorScreenDecisions: Scan }).scanVendorScreenDecisions;
+  const identity = (gate as unknown as { scanVendorIdentityDecisions: Scan }).scanVendorIdentityDecisions;
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string, file = "src/lib/x.ts"): string[] => {
+    if (!scan) return ["not a function"];
+    return scan({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a .ts comparison of a pinned vendor's short name with any value: ===, ==, !==, !=", () => {
+    const text = [
+      'export const a = (stored: string) => stored === "quill";',
+      'export const b = (event: { source: string }) => "quill" !== event.source;',
+      'export const c = (read: (k: string) => string) => read("provider") == "quill";',
+      'export const d = (providerRaw?: string) => providerRaw != ("quill" as const);',
+      "export const e = (bound: string) => (bound === `quill` ? 1 : 0);",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs stored (comparison)`,
+      `${RULE} 2 quill vs event.source (comparison)`,
+      `${RULE} 3 quill vs read("provider") (comparison)`,
+      `${RULE} 4 quill vs providerRaw (comparison)`,
+      `${RULE} 5 quill vs bound (comparison)`,
+    ]);
+  });
+
+  it("refuses a case label of a pinned vendor's short name in a switch over any expression", () => {
+    const text = [
+      "export function f(v: string) {",
+      "  switch (v) {",
+      '    case "quill":',
+      "      return 1;",
+      '    case "local":',
+      "      return 2;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([`${RULE} 3 quill vs v (switch case)`]);
+  });
+
+  it("passes the install source kind in the same positions: a tag operand (.type, .kind, *Type, *Kind)", () => {
+    const text = [
+      'export const a = (source: { type: string }) => source.type === "quill";',
+      'export const b = (row: { source: { type: string } }) => "quill" !== row.source.type;',
+      'export const c = (p?: { provenance: { kind: string } }) => p?.provenance.kind == "quill";',
+      'export const d = (sourceType: string) => sourceType === "quill";',
+      'export const e = (declaredKind: string) => declaredKind !== "quill";',
+      'export const f = (type: string) => type === "quill";',
+      "export function g(v: { type: string }) {",
+      "  switch (v.type) {",
+      '    case "quill":',
+      "      return 1;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+    // The tag check is a whole last word part: a name that only CONTAINS `type` is no tag.
+    expect(read('export const a = (typed: string, prototype: string) => typed === "quill" || prototype === "quill";')).toEqual([
+      `${RULE} 1 quill vs typed (comparison)`,
+      `${RULE} 1 quill vs prototype (comparison)`,
+    ]);
+  });
+
+  it("does not read a name outside the vendor set, a .tsx or .d.ts file, .includes, element access or object keys", () => {
+    expect(read('export const a = (stored: string) => stored === "notes";')).toEqual([]);
+    const compared = 'export const a = (stored: string) => stored === "quill";';
+    expect(read(compared, "src/app/x/page.tsx")).toEqual([]);
+    expect(read(compared, "src/lib/x.d.ts")).toEqual([]);
+    const forms = [
+      'export const a = (list: string[]) => ["quill", "local"].includes(list[0]);',
+      'export const b = (table: Record<string, number>) => table["quill"];',
+      "export const c = { quill: 1 };",
+      'export const d = "quill";',
+    ].join("\n");
+    expect(read(forms)).toEqual([]);
+  });
+
+  it("leaves a place of the identity rule to that rule, and a .tsx place to the screen rule", () => {
+    const identityPlace = 'export const a = (provider: string) => provider === "quill";';
+    expect(read(identityPlace)).toEqual([]);
+    expect(identity({ file: "src/lib/x.ts", text: identityPlace, vendors: VENDORS }).map((f) => f.rule)).toEqual([
+      "vendor-short-name-decision-in-core",
+    ]);
+    const screenPlace = 'export const a = (stored: string) => stored === "quill";';
+    expect(screen({ file: "src/lib/x.ts", text: screenPlace, vendors: VENDORS })).toEqual([]);
+    expect(screen({ file: "src/app/x/page.tsx", text: screenPlace, vendors: VENDORS }).map((f) => f.rule)).toEqual([
+      "vendor-short-name-decision-in-core-screen",
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs stored (comparison)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing comparison recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+      // No install source kind is recorded: no finding compares with a tag operand.
+      expect(found.filter((k) => /vs [\w.?]*(?:\.type|\.kind|Type|Kind) \(/.test(k))).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
 // read the root code files (next.config.*, vitest.config.* and the rest), the code files under
 // migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by
