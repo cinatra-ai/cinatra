@@ -152,6 +152,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      grown list fails, except a new object type key (and the ceiling its module
      then needs) whose file is byte-identical at the base; a section the base
      list does not hold yet is not compared.
+   - `scripts/audit/core-domain-keyed-rule-gate.mjs` (cinatra#5849). It reads,
+     by structure and from core alone, the field renderer conditions that read
+     the field name or compare with a literal (strict-id conditions excepted),
+     the keys of the drawing tables (typed with `FieldRendererProps`,
+     `FieldRendererCondition` or `MidRunTranslator`) that are not components of
+     the surface reader's catalogue, and the enrichers that select a schema
+     property by its name. It runs as a unit test in the job "Perpetual core
+     invariants (loops, ratchets, unit tiers)"; it has no workflow step of its
+     own. List: `scripts/audit/core-domain-keyed-rule-gate.recorded.json`; an
+     unlisted item, a gone or narrowed entry and a widened rule fail, and the
+     list is compared with the base. Not held yet: the limits stated in
+     `scripts/audit/core-domain-keyed-rule-gate.md`.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
