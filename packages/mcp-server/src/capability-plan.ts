@@ -188,7 +188,6 @@ const CORE_EXACT = {
   crm_contact_find_by_email: "read",
   projects_list: "read",
   projects_get: "read",
-  blog_project_get: "read",
   campaigns_list: "read",
   campaigns_get: "read",
   email_outreach_campaign_list: "read",

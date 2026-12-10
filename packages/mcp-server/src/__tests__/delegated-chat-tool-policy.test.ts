@@ -90,7 +90,6 @@ describe("the core delegated-chat surface", () => {
       "campaigns_get",
       "email_outreach_campaign_list",
       "email_outreach_campaign_get",
-      "blog_project_get",
       "dashboards_cube_discover",
       "dashboards_cube_validate",
       "dashboards_cube_load",
@@ -114,7 +113,9 @@ describe("the core delegated-chat surface", () => {
     }
   });
 
-  it("does not admit the blog project list tool core deleted (cinatra#4862)", () => {
+  it("does not admit the blog project tools core deleted (cinatra#4862)", () => {
+    // red-first-expect: expected true to be false
+    expect(isCoreDelegatedChatAdmitted("blog_project_get")).toBe(false);
     expect(isCoreDelegatedChatAdmitted("blog_project_list")).toBe(false);
   });
 
