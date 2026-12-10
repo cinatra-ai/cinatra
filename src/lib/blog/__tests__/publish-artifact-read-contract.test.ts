@@ -23,7 +23,7 @@ import { describe, it, expect } from "vitest";
 describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
   // The schemas of the removed tools: their publish, generate,
   // cancel, media and personal-skill inputs. The schema module keeps only what
-  // the two remaining tools read.
+  // the one remaining tool reads.
   const REMOVED_SCHEMAS = [
     "postIdSchema",
     "startDraftGenerationSchema",
@@ -37,6 +37,7 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     "listProjectsSchema",
     "createProjectSchema",
     "projectIdSchema",
+    "convertWordPressContentSchema",
   ];
 
   it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
@@ -45,13 +46,12 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     expect(schemas[name]).toBeUndefined();
   });
 
-  it("the schema module still exports the inputs of the two remaining tools", async () => {
+  it("the schema module still exports the inputs of the one remaining tool", async () => {
     const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
     for (const name of [
       "updateDraftContentSchema",
       "updateDraftRefsSchema",
       "blogPostUpdateToolSchema",
-      "convertWordPressContentSchema",
     ]) {
       expect(schemas[name], name).toBeDefined();
     }
