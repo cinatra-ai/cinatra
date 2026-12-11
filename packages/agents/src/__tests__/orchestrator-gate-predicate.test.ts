@@ -153,6 +153,47 @@ describe("choiceDeclarationSchema (cinatra#5666)", () => {
   });
 });
 
+describe("choiceDeclarationSchema: the read state and Try again (cinatra#5290)", () => {
+  const declaration = () => ({
+    rowsFrom: "Candidates",
+    selection: "several" as const,
+    minSelected: 1,
+    question: "Which rows?",
+    submitLabel: "Send",
+    emptyText: "No rows",
+    errorText: "Rows unreadable",
+  });
+  it("accepts readFrom naming another input and retry true, and returns them unchanged", () => {
+    // red-first-expect: expected false to be true
+    const full = { ...declaration(), readFrom: "Read state", retry: true as const };
+    const parsed = choiceDeclarationSchema.safeParse(full);
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data).toEqual(full);
+    expect(choiceDeclarationSchema.safeParse({ ...declaration(), readFrom: "Read state" }).success).toBe(true);
+    expect(choiceDeclarationSchema.safeParse({ ...declaration(), retry: true }).success).toBe(true);
+  });
+  it("refuses a readFrom that is empty, not a string or the rows input, and a retry other than true", () => {
+    // red-first-expect: expected [ 'unrecognized_keys' ] to deeply equal [ 'custom' ]
+    const same = choiceDeclarationSchema.safeParse({ ...declaration(), readFrom: "Candidates" });
+    expect(same.success).toBe(false);
+    expect(same.success ? [] : same.error.issues.map((i) => i.code)).toEqual(["custom"]);
+    expect(same.success ? null : same.error.issues[0]!.path).toEqual(["readFrom"]);
+    expect(same.success ? null : same.error.issues[0]!.message).toBe("names the same input as rowsFrom");
+    for (const readFrom of ["", 1, null]) {
+      expect(choiceDeclarationSchema.safeParse({ ...declaration(), readFrom }).success, String(readFrom)).toBe(false);
+    }
+    for (const retry of [false, "true", 1, null]) {
+      expect(choiceDeclarationSchema.safeParse({ ...declaration(), retry }).success, String(retry)).toBe(false);
+    }
+  });
+  it("a stored step whose declaration holds a malformed retry gives no choice at the pause", () => {
+    // red-first-expect: expected undefined to deeply equal
+    const good = { ...declaration(), readFrom: "Read state", retry: true };
+    expect(readPausedStepChoice([{ stepNumber: 2, choice: good, choiceGateNode: "gate-2" }], { stepNumber: 2 })).toEqual({ declaration: good, gateNode: "gate-2" });
+    expect(readPausedStepChoice([{ stepNumber: 2, choice: { ...good, retry: false }, choiceGateNode: "gate-2" }], { stepNumber: 2 })).toBeUndefined();
+  });
+});
+
 describe("readPausedStepChoice (cinatra#5666)", () => {
   const declaration = {
     rowsFrom: "Candidates",

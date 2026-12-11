@@ -2740,7 +2740,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // pausing node on it (docker/wayflow/agent_loader.py). Any other message,
     // model text that looks alike included, gives no rows (the failed read).
     // The template renders every falsy value as null: no rows.
-    const pauseChoiceRows: unknown = (() => {
+    const pauseChoiceMessage: Record<string, unknown> | undefined = (() => {
       if (!pauseChoice || historyText === undefined) return undefined;
       if (signedPauseNode === null || signedPauseNode !== pauseChoice.gateNode) return undefined;
       let gateMessage: unknown;
@@ -2750,10 +2750,22 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         return undefined;
       }
       if (gateMessage === null || typeof gateMessage !== "object" || Array.isArray(gateMessage)) return undefined;
-      if (!Object.prototype.hasOwnProperty.call(gateMessage, pauseChoice.declaration.rowsFrom)) return undefined;
-      const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
+      return gateMessage as Record<string, unknown>;
+    })();
+    const pauseChoiceRows: unknown = (() => {
+      if (!pauseChoice || pauseChoiceMessage === undefined) return undefined;
+      if (!Object.prototype.hasOwnProperty.call(pauseChoiceMessage, pauseChoice.declaration.rowsFrom)) return undefined;
+      const value = pauseChoiceMessage[pauseChoice.declaration.rowsFrom];
       return value === null ? [] : value;
     })();
+    // cinatra#5290: the read state the declaration's `readFrom` input carries in
+    // the same signed message; absent gives none, which the translator draws as
+    // a failed read.
+    const pauseChoiceReadFrom = pauseChoice?.declaration.readFrom;
+    const pauseChoiceRead: unknown =
+      pauseChoiceReadFrom !== undefined && pauseChoiceMessage !== undefined && Object.prototype.hasOwnProperty.call(pauseChoiceMessage, pauseChoiceReadFrom)
+        ? pauseChoiceMessage[pauseChoiceReadFrom]
+        : undefined;
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -3243,7 +3255,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         if (pauseChoice) {
           // cinatra#5666: a step that declares a choice also gets its surface,
           // with the rows of the gate's own signed message (pauseChoiceRows).
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
+          // A declared `readFrom` also hands on its read state (cinatra#5290).
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, {
+            declaration: pauseChoice.declaration,
+            rows: pauseChoiceRows,
+            ...(pauseChoice.declaration.readFrom !== undefined ? { read: pauseChoiceRead } : {}),
+          });
           return;
         }
         adapter.onInterrupt(

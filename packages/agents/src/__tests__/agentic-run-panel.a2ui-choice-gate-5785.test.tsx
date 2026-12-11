@@ -191,6 +191,36 @@ describe("the run panel draws a paused gate's choice surface", () => {
     expect(gateSend.approveReviewTask).not.toHaveBeenCalled();
   });
 
+  it("cinatra#5290: a failed read that declares a retry draws Try again in the alert, and its press answers the gate with a retry", async () => {
+    // red-first-expect: expected [ 'Continue' ] to have a length of 2 but got 1
+    const { translateChoiceStepToA2Ui } = await import("@cinatra-ai/agent-ui-protocol/choice-translator");
+    const declaration = {
+      rowsFrom: "candidates", readFrom: "readState", retry: true as const, selection: "several" as const, minSelected: 1,
+      question: "Which quills?", submitLabel: "Continue", emptyText: "Nothing to pick yet.", errorText: "This list could not be read.",
+    };
+    const frames = translateChoiceStepToA2Ui(`${RUN}:hitl:gate-5290-retry`, { declaration, rows: null, read: "failed" }).map((m) => readA2UiFrame(m, RUN));
+    stream.current = gateStream({ reviewTaskId: "gate-5290-retry", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, stepNumber: 2, frames });
+    await mountPanel();
+    await waitFor(() => expect(surfaceRegion()?.querySelector('[data-conformance-id="run-list-step-error"]')).toBeTruthy());
+    const error = surfaceRegion()!.querySelector('[data-conformance-id="run-list-step-error"]')!;
+    const buttons = Array.from(error.querySelectorAll("button"));
+    expect(buttons.map((b) => b.textContent)).toHaveLength(2);
+    const alert = error.querySelector<HTMLElement>('[role="alert"]')!;
+    const again = buttons.find((b) => b.textContent === "Try again")!;
+    expect(alert.contains(again)).toBe(true);
+    expect(again.disabled).toBe(false);
+    const cont = buttons.find((b) => b.textContent === "Continue")!;
+    expect(cont.disabled).toBe(true);
+    expect(alert.contains(cont)).toBe(false);
+    fireEvent.click(again);
+    await waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
+    const [reviewTaskId, payload] = gateSend.approveReviewTask.mock.calls[0]! as [string, Record<string, unknown>];
+    expect(reviewTaskId).toBe("gate-5290-retry");
+    expect(payload.userResponse).toBe(JSON.stringify({ retry: true }));
+    expect(payload.retry).toBe(true);
+    expect(payload).not.toHaveProperty("selected");
+  });
+
   it("a one-pick list draws its rows without the several-picks anchor", async () => {
     stream.current = gateStream({
       reviewTaskId: "gate-5785-one",
