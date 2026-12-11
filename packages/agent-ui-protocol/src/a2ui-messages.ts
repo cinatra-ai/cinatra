@@ -74,6 +74,53 @@ export type ChoicePickerComponent = {
 };
 
 // ---------------------------------------------------------------------------
+// TextField and CheckBox (cinatra#5649), mirrored from the same
+// basic catalog in the same way: each its own closed type alias with the
+// properties the catalog declares (ComponentCommon's `id`, the catalog's
+// `weight`, Checkable's `checks`, and its own), optional where the catalog
+// does not require them. A test compares each key list with the installed
+// schema. Not modelled: `accessibility` (ComponentCommon), and the function
+// calls of a check other than the five validation functions of the catalog
+// (required, regex, length, numeric, email), which are mirrored below by their
+// argument names.
+// ---------------------------------------------------------------------------
+
+export type A2UiDynamicBoolean = boolean | { path: string };
+
+/** A validation function call of the basic catalog, by its name and arguments. */
+export type A2UiCheckCall =
+  | { call: "required"; args: { value: unknown }; returnType?: "boolean" }
+  | { call: "regex"; args: { value: A2UiDynamicString; pattern: string }; returnType?: "boolean" }
+  | { call: "length"; args: { value: A2UiDynamicString; min?: number; max?: number }; returnType?: "boolean" }
+  | { call: "numeric"; args: { value: number | { path: string }; min?: number; max?: number }; returnType?: "boolean" }
+  | { call: "email"; args: { value: A2UiDynamicString }; returnType?: "boolean" };
+
+/** One rule of Checkable's `checks` (the spec's CheckRule): a condition and the message shown when it fails. */
+export type A2UiCheckRule = { condition: A2UiDynamicBoolean | A2UiCheckCall; message: string };
+
+export type TextFieldComponent = {
+  id: string;
+  component: "TextField";
+  label: A2UiDynamicString;
+  value?: A2UiDynamicString;
+  variant?: "longText" | "number" | "shortText" | "obscured";
+  validationRegexp?: string;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type CheckBoxComponent = {
+  id: string;
+  component: "CheckBox";
+  label: A2UiDynamicString;
+  value: A2UiDynamicBoolean;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+// ---------------------------------------------------------------------------
 // Message variants
 // ---------------------------------------------------------------------------
 
