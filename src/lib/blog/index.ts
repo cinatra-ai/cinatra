@@ -1,11 +1,8 @@
 export * from "./store";
 export * from "./generation";
-// The legacy WP content-converter registry lives in the blog-connector; the
-// one remaining core consumer (the blog_wordpress_content_convert primitive in
-// ./mcp/handlers.ts) resolves it through the `blog-system` capability at call
-// time. The old re-exports here had NO core/packages consumers and were
-// removed with the lazy/guarded host-access cutover — a
-// new converter registration belongs in a BlogConnector registered via the
+// The legacy WP content-converter registry lives in the blog-connector; core
+// no longer reads it (its convert tool was removed, cinatra#4862). Site
+// specific publishing belongs in a BlogConnector registered via the
 // `blog-provider` capability, never a host-side re-export.
 export { createBlogContentModule } from "./integration/module";
 export { registerBlogContentPrimitives } from "./mcp/registry";

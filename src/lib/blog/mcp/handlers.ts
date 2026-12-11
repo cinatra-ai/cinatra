@@ -1,10 +1,5 @@
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import { createBlogContentUseCases } from "../application/use-cases";
-// The legacy WP content-converter lookup resolves through the `blog-system`
-// capability the blog-connector registers at activation (lazy/guarded
-// host-access cutover). Connector ABSENT degrades exactly like "no converter
-// registered": the passthrough result below (converted: false).
-import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import * as schemas from "./schemas";
 
 const useCases = createBlogContentUseCases();
@@ -37,30 +32,6 @@ export function createBlogContentPrimitiveHandlers() {
       const input = schemas.updateDraftContentSchema.parse(request.input);
       await useCases.updateDraftContent(input);
       return { ok: true };
-    },
-
-    "blog_wordpress_content_convert": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.convertWordPressContentSchema.parse(request.input);
-      const converter = resolveBlogSystem()?.getWordPressContentConverter(
-        input.wordpressInstanceId,
-      );
-      if (!converter) {
-        return {
-          title: input.title,
-          excerpt: input.excerpt,
-          content: input.content,
-          contentIsHtml: false,
-          converted: false,
-        };
-      }
-      const result = await converter(input);
-      return {
-        title: result.title ?? input.title,
-        excerpt: result.excerpt ?? input.excerpt,
-        content: result.content,
-        contentIsHtml: result.contentIsHtml ?? false,
-        converted: true,
-      };
     },
   } as const;
 }

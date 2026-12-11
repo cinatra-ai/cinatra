@@ -751,11 +751,6 @@
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
-      "rule": "pack-named-core-tool-table",
-      "key": "src/lib/blog/mcp/registry.ts::blog_wordpress_content_convert",
-      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
       "reason": "A standing run-scoped persist primitive carrying one pack's name. Its write is bound to an answered gate and its scope is derived from the run, so the scope half of the rule already holds and the name is the debt. cinatra#4513 removes it."
@@ -857,17 +852,17 @@
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
         "src/lib/blog/application/use-cases.ts": 180,
-        "src/lib/blog/generation.ts": 761,
-        "src/lib/blog/index.ts": 14,
+        "src/lib/blog/generation.ts": 739,
+        "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
         "src/lib/blog/integration/blog-content-adapters.ts": 122,
         "src/lib/blog/integration/module.ts": 19,
         "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/client/deterministic-client.ts": 61,
-        "src/lib/blog/mcp/handlers.ts": 66,
-        "src/lib/blog/mcp/registry.ts": 63,
-        "src/lib/blog/mcp/schemas.ts": 54,
+        "src/lib/blog/mcp/client/deterministic-client.ts": 46,
+        "src/lib/blog/mcp/handlers.ts": 37,
+        "src/lib/blog/mcp/registry.ts": 58,
+        "src/lib/blog/mcp/schemas.ts": 47,
         "src/lib/blog/member-post-draft-projection.ts": 163,
         "src/lib/blog/ports/blog-content.ts": 132,
         "src/lib/blog/store.ts": 1605,
