@@ -200,6 +200,31 @@ describe("collectPassthroughHostTools: the URL forms of a passthrough step", () 
   });
 });
 
+// cinatra#4968: the product and both copies of the check's rule give one answer for every form of the shared table.
+describe("the product and the check read every URL form of the shared table alike", () => {
+  const ALL_FORMS = [EXACT_PASSTHROUGH_URL, ...URL_TABLE.otherForms, ...URL_TABLE.unrelated];
+  const loadProduct = () => import("../../../packages/agents/src/artifact-binding.ts");
+
+  // red-first-pin: the product counts only the exact form of the shared table as the passthrough
+  it("the product counts only the exact form of the shared table as the passthrough", async () => {
+    const { isHostPassthroughUrl } = await loadProduct();
+    for (const url of ALL_FORMS) expect(isHostPassthroughUrl(url), JSON.stringify(url)).toBe(url === EXACT_PASSTHROUGH_URL);
+  });
+
+  // red-first-expect: expected true to be false
+  it("the pin-advance check answers as the product does for every form of the shared table", async () => {
+    const { isHostPassthroughUrl } = await loadProduct();
+    for (const url of ALL_FORMS) expect(check.isPassthroughUrl(url), JSON.stringify(url)).toBe(isHostPassthroughUrl(url));
+  });
+
+  // red-first-pin: the check's step reader in lib answers as the product does for every form of the shared table
+  it("the check's step reader in lib answers as the product does for every form of the shared table", async () => {
+    const { isHostPassthroughUrl } = await loadProduct();
+    const lib = await import("../lib/passthrough-steps.mjs");
+    for (const url of ALL_FORMS) expect(lib.isPassthroughUrl(url), JSON.stringify(url)).toBe(isHostPassthroughUrl(url));
+  });
+});
+
 describe("collectPassthroughHostTools: a step's data as JSON text", () => {
   const stepWith = (data) => ({ $referenced_components: { a: passthroughNode("text_step", data) } });
 
