@@ -42,7 +42,8 @@
     "pack-slug-in-core-build-text",
     "vendor-short-name-decision-in-core-screen",
     "vendor-short-name-decision-in-core-code",
-    "vendor-short-name-lookup-in-core"
+    "vendor-short-name-lookup-in-core",
+    "vendor-short-name-includes-in-core"
   ],
   "entries": [
     {
@@ -6653,6 +6654,16 @@
       "rule": "vendor-short-name-in-core-table",
       "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_sync carries anthropic",
       "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-includes-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::anthropic vs h (includes argument)",
+      "reason": "A core screen picks one LLM provider's brand icon by its short name in the assistant handle. cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-short-name-includes-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::openai vs h (includes argument)",
+      "reason": "A core screen picks one LLM provider's brand icon by its short name in the assistant handle. cinatra#4517 removes it."
     }
   ]
 }
