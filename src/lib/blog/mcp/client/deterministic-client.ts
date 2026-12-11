@@ -28,9 +28,6 @@ export function createDeterministicBlogContentClient(input: {
   }
 
   return {
-    project: {
-      get: (projectId: string) => invoke("blog_project_get", { projectId }),
-    },
     post: {
       update: (
         input:
@@ -44,21 +41,6 @@ export function createDeterministicBlogContentClient(input: {
               imageRepresentationRevisionId?: string;
             },
       ) => invoke<{ ok: true }>("blog_post_update", input),
-    },
-    wordpress: {
-      convertContent: (input: {
-        wordpressInstanceId: string;
-        title: string;
-        excerpt: string;
-        content: string;
-      }) =>
-        invoke<{
-          title: string;
-          excerpt: string;
-          content: string;
-          contentIsHtml: boolean;
-          converted: boolean;
-        }>("blog_wordpress_content_convert", input),
     },
   };
 }

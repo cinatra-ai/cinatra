@@ -810,6 +810,26 @@ def test_3089_an_uncomposed_mount_sends_its_source_once(
     assert "mountedSource" not in binding
 
 
+def test_5630_the_mount_sends_the_package_manifest_beside_its_source(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """cinatra#5630: the package manifest mounted with the source goes with it,
+    byte for byte, so the host can check the source's artifact bindings against
+    the manifest's `produces`. With no manifest beside the source nothing is
+    sent (the binding test below pins that key set)."""
+    manifest = json.dumps(
+        {
+            "name": "@example-org/under-test",
+            "version": "0.1.0",
+            "cinatra": {"produces": [{"extension": "@example-org/report-artifact"}]},
+        },
+        indent=1,
+    )
+    (tmp_path / "package.json").write_text(manifest, encoding="utf-8")
+    _raw, _fake_loader, mounted = _mount(monkeypatch, tmp_path, _slim_spec([]))
+    assert mounted.selected_source_binding["mountedManifest"] == manifest
+
+
 def test_mount_records_the_selected_source_binding(
     monkeypatch, tmp_path: Path
 ) -> None:

@@ -1,9 +1,5 @@
 import { z } from "zod";
 
-export const projectIdSchema = z.object({
-  projectId: z.string().min(1),
-});
-
 export const updateDraftContentSchema = z.object({
   projectId: z.string().min(1),
   postId: z.string().min(1),
@@ -48,11 +44,4 @@ export const blogPostUpdateToolSchema = z.object({
   postRepresentationRevisionId: z.string().min(1).optional(),
   imageArtifactId: z.string().min(1).optional(),
   imageRepresentationRevisionId: z.string().min(1).optional(),
-});
-
-export const convertWordPressContentSchema = z.object({
-  wordpressInstanceId: z.string().min(1),
-  title: z.string(),
-  excerpt: z.string(),
-  content: z.string(),
 });

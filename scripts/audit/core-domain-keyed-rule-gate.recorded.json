@@ -1,0 +1,53 @@
+{
+  "note": "The rules on main when the check landed (cinatra#5849) that draw an agent input by the field's name, a literal or a domain kind, found by structure (see core-domain-keyed-rule-gate.md). This list only shrinks: an item not on it fails, a listed item that is gone or reads less must be removed or lowered, and against the base branch a new or widened entry fails. Each entry names the issue it is recorded under; the product work that removes the rules is tracked under cinatra#5649.",
+  "conditions": [
+    {
+      "file": "packages/agents/src/gmail-sender-condition.ts",
+      "name": "makeGmailSenderCondition",
+      "readsFieldName": true,
+      "literals": [
+        "email",
+        "from",
+        "fromaddress",
+        "fromemail",
+        "gmail",
+        "replyto",
+        "sender",
+        "senderaddress",
+        "senderemail",
+        "string"
+      ],
+      "comparisons": 4,
+      "issue": "cinatra#5849"
+    }
+  ],
+  "kinds": [
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "drafts-output", "issue": "cinatra#5849" },
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "recipients-output", "issue": "cinatra#5849" },
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "send-output", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "blog-idea-selection", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "campaign-recipients-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "cta", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "email-drafts-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "final-list-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "follow-up-cadence", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "gmail-sender", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "linkedin-draft-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "list-picker", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "scrape-schema-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "send-confirmation", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "test-delivery-input", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wordpress-draft-confirm", "issue": "cinatra#5849" }
+  ],
+  "propertyKeyed": [
+    {
+      "file": "packages/agent-ui-protocol/src/schema-enricher.ts",
+      "name": "isWhitelistedSenderProperty",
+      "literals": ["from", "fromaddress", "fromemail", "replyto", "sender", "senderaddress", "senderemail"],
+      "lookups": 1,
+      "issue": "cinatra#5849"
+    }
+  ]
+}

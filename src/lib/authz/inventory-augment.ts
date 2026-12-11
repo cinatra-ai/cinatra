@@ -208,8 +208,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
-  blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
-  blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
   // cinatra#1037 P5.6 PR2 CUTOVER final teardown (owner ruling 2026-07-21): the
@@ -272,6 +270,14 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // connected source, so it takes the same coarse class as the connector list
   // reads above: connector_instance/list (effect read, connector.read).
   appointment_schedules_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
+
+  // ───── email sender identities capability read (connector_instance) ─────
+  // cinatra#5649 — the host's read of the `email-sender-identities` capability
+  // for the request's user (src/lib/email-sender-identities.ts). The addresses
+  // come from a connected source, so it takes the same coarse class as the
+  // connector list reads above: connector_instance/list (effect read,
+  // connector.read).
+  email_sender_identities_list: { resourceType: "connector_instance", action: "list", status: "enforced" },
 
   // ───── crm (connector_instance) ─────
   crm_account_create:        { resourceType: "connector_instance", action: "execute", status: "enforced" },
