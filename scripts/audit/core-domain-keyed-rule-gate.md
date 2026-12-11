@@ -192,4 +192,7 @@ It has no workflow step of its own.
   tells that from the many generic message checks in core without a list of
   names, so it is left to review.
 - Presentation hint types (`translateHintToA2UiMessages`) are not read.
+- An entry in the catalogue's `custom` part is not checked by this stage: that
+  its value is a strict property schema, that its name is not also a kind,
+  translator or binding key, and that the reader reads it are for a later stage.
 - Deliberate disguise.

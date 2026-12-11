@@ -17,10 +17,10 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
-  A2UI_SURFACE_CATALOGUE_COMPONENTS,
+  A2UI_SURFACE_CATALOGUE,
   readA2UiSurface,
   resolveA2UiAction,
-  type A2UiCatalogueComponentName,
+  type A2UiDefaultComponentName,
   type A2UiJsonValue,
   type A2UiSurfaceModel,
   type A2UiSurfaceNode,
@@ -70,8 +70,11 @@ export type A2UiSurfaceRendererProps = {
   conformanceId?: string;
 };
 
-/** The components the renderer draws: the names of the surface catalogue. */
-const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set(A2UI_SURFACE_CATALOGUE_COMPONENTS);
+/**
+ * The components the renderer draws: the names of the catalogue's default
+ * part, the same names the reader accepts (it reads no custom component yet).
+ */
+const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set(Object.keys(A2UI_SURFACE_CATALOGUE.default));
 
 function plainObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -188,11 +191,13 @@ type DrawContext = {
 };
 
 /**
- * The drawing of each component of the surface catalogue, by its name: the
- * one map from a name to its drawing. Its names are the catalogue's (a test
- * holds them equal), so the renderer draws every component the reader accepts.
+ * The drawing of each default component of the surface catalogue, by its
+ * name: the one map from a name to its drawing. Its names are the catalogue's
+ * default part (a test holds them equal), the components the reader accepts.
+ * Frozen, so no module can replace or add a drawing at run time.
  */
-export const A2UI_SURFACE_DRAWERS: { readonly [K in A2UiCatalogueComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode } = {
+type Drawers = { readonly [K in A2UiDefaultComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode };
+export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   Column: (node, { model, failedRead, choiceSurface, questionRow, draw }) => {
     if (failedRead && node === model.root) {
       // A list that could not be read (spec: run-list-step-error): the
@@ -320,7 +325,7 @@ export const A2UI_SURFACE_DRAWERS: { readonly [K in A2UiCatalogueComponentName]:
       </div>
     );
   },
-};
+});
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);

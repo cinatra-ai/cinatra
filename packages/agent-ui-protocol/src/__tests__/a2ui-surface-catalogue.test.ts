@@ -4,7 +4,7 @@
 //
 // red-first-expect: the catalogue names its components
 // red-first-pin: the reader refuses a component that is not in the catalogue
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "../a2ui-translator";
 import type * as Reader from "../a2ui-surface-reader";
@@ -67,6 +67,70 @@ describe("the catalogue module", () => {
     expect(viaPublic.A2UI_SURFACE_CATALOGUE, "the catalogue names its components").toBeDefined();
     expect(viaPublic.A2UI_SURFACE_CATALOGUE).toBe(catalogue.A2UI_SURFACE_CATALOGUE);
     expect(viaPublic.A2UI_SURFACE_CATALOGUE_COMPONENTS).toBe(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS);
+  });
+});
+
+describe("the catalogue cannot be changed at run time", () => {
+  it("the catalogue, its default part and its custom part are frozen", async () => {
+    const { catalogue } = await load();
+    expect(catalogue.A2UI_SURFACE_CATALOGUE, "the catalogue names its components").toBeDefined();
+    expect(Object.isFrozen(catalogue.A2UI_SURFACE_CATALOGUE)).toBe(true);
+    expect(Object.isFrozen(catalogue.A2UI_SURFACE_CATALOGUE!.default)).toBe(true);
+    expect(Object.isFrozen(catalogue.A2UI_SURFACE_CATALOGUE!.custom)).toBe(true);
+  });
+
+  it("adding or replacing a member, a part or the id throws and changes nothing the reader accepts", async () => {
+    const { catalogue, reader } = await load();
+    expect(catalogue.A2UI_SURFACE_CATALOGUE, "the catalogue names its components").toBeDefined();
+    const cat = catalogue.A2UI_SURFACE_CATALOGUE as unknown as Any;
+    const acceptAll = (_c: unknown, cid: string) => ({ component: "Column", id: cid, children: [] });
+    // This module is strict, so each assignment to a frozen object throws.
+    expect(() => {
+      cat.default.Evil = acceptAll;
+    }).toThrow(TypeError);
+    expect(() => {
+      cat.custom.Evil = { properties: null };
+    }).toThrow(TypeError);
+    expect(() => {
+      cat.default.Column = acceptAll;
+    }).toThrow(TypeError);
+    expect(() => {
+      cat.default = { Evil: acceptAll };
+    }).toThrow(TypeError);
+    expect(() => {
+      cat.id = "elsewhere";
+    }).toThrow(TypeError);
+    expect(cat.id).toBe(A2UI_DEFAULT_CATALOG_ID);
+    expect(reader.readA2UiSurface!(surfaceOf([{ id: "x", component: "Evil" }]))).toEqual({ ok: false, reason: "component x is a component this stage does not read" });
+    expect(reader.readA2UiSurface!(surfaceOf([{ id: "x", component: "Column", children: [], extra: 1 }]))).toEqual({
+      ok: false,
+      reason: "component x has a property this stage does not read",
+    });
+    const elsewhere = surfaceOf([]);
+    elsewhere[0] = frame("createSurface", { catalogId: "elsewhere" });
+    expect(reader.readA2UiSurface!(elsewhere)).toEqual({ ok: false, reason: "the surface uses another catalog" });
+  });
+
+  it("the reader refuses a name that is only in the custom part (it reads the default part only)", async () => {
+    // A copy of the reader module loaded with a no-op Object.freeze, so that a
+    // custom entry can be added to its catalogue: the reader still refuses it.
+    vi.resetModules();
+    const freeze = vi.spyOn(Object, "freeze").mockImplementation(((o: unknown) => o) as typeof Object.freeze);
+    const readerPath = "../a2ui-surface-reader";
+    let fresh: Partial<typeof Reader>;
+    try {
+      fresh = (await import(/* @vite-ignore */ readerPath).catch(() => ({}))) as Partial<typeof Reader>;
+    } finally {
+      freeze.mockRestore();
+      vi.resetModules();
+    }
+    expect(fresh.A2UI_SURFACE_CATALOGUE, "the catalogue names its components").toBeDefined();
+    (fresh.A2UI_SURFACE_CATALOGUE!.custom as Any).MadeUpCustom = { properties: null };
+    expect(Object.keys(fresh.A2UI_SURFACE_CATALOGUE!.custom)).toEqual(["MadeUpCustom"]);
+    expect(fresh.readA2UiSurface!(surfaceOf([{ id: "x", component: "MadeUpCustom" }]))).toEqual({
+      ok: false,
+      reason: "component x is a component this stage does not read",
+    });
   });
 });
 

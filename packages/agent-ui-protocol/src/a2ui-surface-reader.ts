@@ -208,17 +208,21 @@ const checkButton: PropertyCheck<Extract<Checked, { component: "Button" }>> = (c
  */
 export type A2UiCustomComponent = { properties: z.ZodObject<z.ZodRawShape, z.core.$strict> };
 
-/** The catalogue: its id (every surface's createSurface names it) and its two parts. */
-export const A2UI_SURFACE_CATALOGUE = {
+/**
+ * The catalogue: its id (every surface's createSurface names it) and its two
+ * parts. It is frozen, and so is each part, so no module can change at run time
+ * which components the reader accepts: not the id, not a part, not a member.
+ */
+export const A2UI_SURFACE_CATALOGUE = Object.freeze({
   id: A2UI_DEFAULT_CATALOG_ID,
-  default: {
+  default: Object.freeze({
     Column: checkColumn,
     Text: checkText,
     ChoicePicker: checkChoicePicker,
     Button: checkButton,
-  } satisfies { [K in Checked["component"]]: PropertyCheck<Extract<Checked, { component: K }>> },
-  custom: {} satisfies Readonly<Record<string, A2UiCustomComponent>>,
-} as const;
+  } satisfies { [K in Checked["component"]]: PropertyCheck<Extract<Checked, { component: K }>> }),
+  custom: Object.freeze({} satisfies Readonly<Record<string, A2UiCustomComponent>>),
+} as const);
 
 export type A2UiDefaultComponentName = keyof typeof A2UI_SURFACE_CATALOGUE.default;
 export type A2UiCatalogueComponentName = A2UiDefaultComponentName | keyof typeof A2UI_SURFACE_CATALOGUE.custom;
