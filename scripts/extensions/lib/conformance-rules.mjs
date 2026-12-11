@@ -470,8 +470,6 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
  * turns it green. A test of record pins the exact lines.
  */
 export const CONNECTOR_KNOWN_FINDINGS_FLOOR = Object.freeze({
-  "@cinatra-ai/anthropic-connector:src/telemetry.ts:fs-ban.direct-filesystem-access":
-    "fs-ban.direct-filesystem-access — removed by cinatra#3828",
   "@cinatra-ai/openai-connector:src/adapter/openai-adapter.ts:env-ban.direct-process-env-access":
     "env-ban.direct-process-env-access — removed by cinatra#3828",
   "@cinatra-ai/plane-connector:src/dev-setup.ts:env-ban.direct-process-env-access":
