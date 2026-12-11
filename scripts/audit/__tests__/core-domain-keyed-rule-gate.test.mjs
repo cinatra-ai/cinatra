@@ -4,7 +4,8 @@
 // guard in a git fixture. The check is loaded inside each test, so this file loads on a
 // tree from before the check.
 //
-// red-first-expect: core-domain-keyed-rule-gate.mjs
+// The catalogue is read from its declaration in the surface reader (cinatra#5649); before, from a switch there:
+// red-first-expect: holds no switch on <x>.component
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fi
 const load = () => import("../core-domain-keyed-rule-gate.mjs");
 const RECORDED = "scripts/audit/core-domain-keyed-rule-gate.recorded.json";
 const GATE = "scripts/audit/core-domain-keyed-rule-gate.mjs";
-const READER = "packages/agent-ui-protocol/src/a2ui-surface-reader.ts";
+const CATALOGUE = "packages/agent-ui-protocol/src/a2ui-surface-reader.ts";
 const REG = "packages/agents/src/field-renderer-registry.ts";
 
 const roots = [];
@@ -27,11 +28,17 @@ afterEach(() => {
   while (fixtures.length) fixtures.pop().cleanup();
 });
 
-/** The surface reader of the made-up tree: its catalogue is Column, Text, ChoicePicker (plus `extra`). */
-const reader = (extra = []) =>
-  `export function checkComponent(c: { component: string }) {\n  switch (c.component) {\n` +
-  ["Column", "Text", "ChoicePicker", ...extra].map((n) => `    case "${n}":\n      return 1;\n`).join("") +
-  `    default:\n      throw new Error("no");\n  }\n}\n`;
+/**
+ * The surface reader of the made-up tree, with the catalogue's declaration: its default part is Column, Text, ChoicePicker (plus `extra`), its custom
+ * part `custom` (none unless given).
+ */
+const catalogueModule = (extra = [], custom = []) =>
+  `const check = () => 1;\n` +
+  `export const A2UI_SURFACE_CATALOGUE = {\n  id: "made-up",\n  default: {\n` +
+  ["Column", "Text", "ChoicePicker", ...extra].map((n) => `    ${n}: check,\n`).join("") +
+  `  } satisfies Record<string, () => number>,\n  custom: {\n` +
+  custom.map((n) => `    ${n}: { properties: null },\n`).join("") +
+  `  },\n} as const;\n`;
 
 const REGISTRY =
   `export type FieldRendererProps = { fieldName: string };\n` +
@@ -41,7 +48,7 @@ const REGISTRY =
 const EMPTY = { conditions: [], kinds: [], propertyKeyed: [] };
 
 function baseFiles({ recorded = EMPTY, code = {}, catalogue = [] } = {}) {
-  return { [READER]: reader(catalogue), [REG]: REGISTRY, [RECORDED]: recorded, ...code };
+  return { [CATALOGUE]: catalogueModule(catalogue), [REG]: REGISTRY, [RECORDED]: recorded, ...code };
 }
 
 function tree(files) {
@@ -193,13 +200,43 @@ describe("(b) a key of a drawing table", () => {
     expect(failText(r)).toContain("kinds packages/agent-ui-protocol/src/translators.ts :: TRANSLATORS :: made-up-output");
   });
 
-  it("a key that is a component of the renderer's own catalogue is NOT an item; the catalogue is read from the surface reader", async () => {
+  it("a key that is a component of the renderer's own catalogue is NOT an item; the catalogue is read from the catalogue module", async () => {
     const g = await load();
     const code = { "packages/agents/src/kinds.ts": kindTable(["ChoicePicker", "MadeUpComponent"]) };
     expect(g.scan(tree(baseFiles({ code }))).kinds.map((k) => k.key)).toEqual(["MadeUpComponent"]);
     const r = await check({ code, catalogue: ["MadeUpComponent"] });
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.catalogue).toBe(4);
+  });
+
+  it("the catalogue is the default part and the custom part of the catalogue module's declaration", async () => {
+    const g = await load();
+    const read = g.readCatalogue(tree({ [CATALOGUE]: catalogueModule(["Button"], ["MadeUpCustom"]) }));
+    expect(read).toEqual({ ok: true, names: ["Button", "ChoicePicker", "Column", "MadeUpCustom", "Text"] });
+    const code = { "packages/agents/src/kinds.ts": kindTable(["MadeUpCustom", "made-up-kind"]) };
+    expect(g.scan(tree({ ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["MadeUpCustom"]) })).kinds.map((k) => k.key)).toEqual(["made-up-kind"]);
+  });
+
+  it("a switch on <x>.component beside the declaration is not the catalogue", async () => {
+    const g = await load();
+    const withSwitch = `export function f(c: { component: string }) {\n  switch (c.component) {\n    case "MadeUpSwitched":\n      return 1;\n  }\n}\n`;
+    const read = g.readCatalogue(tree({ [CATALOGUE]: catalogueModule() + withSwitch }));
+    expect(read).toEqual({ ok: true, names: ["ChoicePicker", "Column", "Text"] });
+  });
+
+  it("fails closed on a catalogue module without the declaration, without a part, or with a part member that has no fixed name", async () => {
+    const g = await load();
+    const noDecl = g.readCatalogue(tree({ [CATALOGUE]: `export const OTHER = { default: { Column: 1 }, custom: {} };\n` }));
+    expect(noDecl.ok).toBe(false);
+    expect(noDecl.reason).toContain("declares no A2UI_SURFACE_CATALOGUE object literal");
+    const noCustom = g.readCatalogue(tree({ [CATALOGUE]: `export const A2UI_SURFACE_CATALOGUE = { default: { Column: 1 } } as const;\n` }));
+    expect(noCustom.ok).toBe(false);
+    expect(noCustom.reason).toContain("has no `custom` object literal");
+    const spread = g.readCatalogue(tree({ [CATALOGUE]: `const more = {};\nexport const A2UI_SURFACE_CATALOGUE = { default: { Column: 1, ...more }, custom: {} };\n` }));
+    expect(spread.ok).toBe(false);
+    expect(spread.reason).toContain("A2UI_SURFACE_CATALOGUE.default has no fixed name");
+    const empty = g.readCatalogue(tree({ [CATALOGUE]: `export const A2UI_SURFACE_CATALOGUE = { default: {}, custom: {} };\n` }));
+    expect(empty).toEqual({ ok: false, reason: "A2UI_SURFACE_CATALOGUE names no component" });
   });
 
   it("a table whose type names no drawing contract type is not read", async () => {
@@ -217,10 +254,11 @@ describe("(b) a key of a drawing table", () => {
     expect(failText(r)).toContain("kinds packages/agents/src/kinds.ts :: KIND_TABLE :: made-up-review");
   });
 
-  it("fails closed when the surface reader is absent or a table member has no fixed name", async () => {
+  it("fails closed when the catalogue module is absent or a table member has no fixed name", async () => {
     const g = await load();
-    const noReader = g.runCheck({ repoRoot: tree({ ...baseFiles(), [READER]: null }), env: envWithoutBase() });
-    expect(failText(noReader)).toContain("the renderer's catalogue cannot be read");
+    const noCatalogue = g.runCheck({ repoRoot: tree({ ...baseFiles(), [CATALOGUE]: null }), env: envWithoutBase() });
+    expect(failText(noCatalogue)).toContain("the renderer's catalogue cannot be read");
+    expect(failText(noCatalogue)).toContain(`${CATALOGUE} is absent`);
     const spread =
       `import type { FieldRendererProps } from "./field-renderer-registry";\nconst more = {};\n` +
       `export const T: Record<string, (p: FieldRendererProps) => null> = { ...more };\n`;

@@ -1,8 +1,11 @@
 "use client";
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
-// reader accepts (Column, Text, ChoicePicker, Button) with the product's
-// primitives and reports a pressed button's action as the reader resolves it.
+// reader accepts, the components of the surface catalogue (cinatra#5649:
+// Column, Text, ChoicePicker, Button), with the product's primitives, one
+// drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
+// to the catalogue's names), and reports a pressed button's action as the
+// reader resolves it.
 // Every text is drawn as a text node, never as markup. It is mounted by the
 // run panel for a gate's choice surface (cinatra#5785).
 //
@@ -14,9 +17,12 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
+  A2UI_SURFACE_CATALOGUE_COMPONENTS,
   readA2UiSurface,
   resolveA2UiAction,
+  type A2UiCatalogueComponentName,
   type A2UiJsonValue,
+  type A2UiSurfaceModel,
   type A2UiSurfaceNode,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { ArrowRight, CircleAlert } from "lucide-react";
@@ -64,7 +70,8 @@ export type A2UiSurfaceRendererProps = {
   conformanceId?: string;
 };
 
-const CHOICE_SURFACE_COMPONENTS = new Set(["Column", "Text", "ChoicePicker", "Button"]);
+/** The components the renderer draws: the names of the surface catalogue. */
+const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set(A2UI_SURFACE_CATALOGUE_COMPONENTS);
 
 function plainObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -158,6 +165,163 @@ function Unavailable() {
   );
 }
 
+type NodeOf<K extends string> = Extract<A2UiSurfaceNode, { component: K }>;
+
+/** What the drawing of one component reads: the surface's state, and the node's own place. */
+type DrawContext = {
+  model: A2UiSurfaceModel;
+  disabled: boolean;
+  onAction: (action: A2UiSurfaceAction) => void;
+  /** Marks these frames as refused: the reader refused a pressed button's action. */
+  refuseFrames: () => void;
+  pickers: Picker[];
+  selectionOf: (p: Picker) => string[];
+  pick: (p: Picker, next: string[]) => void;
+  failedRead: boolean;
+  choiceSurface: boolean;
+  questionRow: (question: NodeOf<"Text">) => ReactNode;
+  draw: (node: A2UiSurfaceNode, inline: boolean, inAlert?: boolean) => ReactNode;
+  /** The node's element id: its component id encoded, joined with "/", which the encoding never leaves. */
+  elementId: string;
+  inline: boolean;
+  inAlert: boolean;
+};
+
+/**
+ * The drawing of each component of the surface catalogue, by its name: the
+ * one map from a name to its drawing. Its names are the catalogue's (a test
+ * holds them equal), so the renderer draws every component the reader accepts.
+ */
+export const A2UI_SURFACE_DRAWERS: { readonly [K in A2UiCatalogueComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode } = {
+  Column: (node, { model, failedRead, choiceSurface, questionRow, draw }) => {
+    if (failedRead && node === model.root) {
+      // A list that could not be read (spec: run-list-step-error): the
+      // question, then the host's message as an alert in the empty message's
+      // place (any retry the step declares inside it), then Continue
+      // unavailable over a hairline.
+      const [question, ...rest] = node.children;
+      return (
+        <div key={node.id} className="flex flex-col gap-3">
+          {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
+          {/* The design keeps the message in ink; only the icon and the border are red. */}
+          <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
+              <span className="min-w-0 flex-1">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
+              {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
+            </AlertDescription>
+          </Alert>
+          <div className="flex justify-end border-t border-line pt-3">
+            <Button type="button" variant="default" disabled>
+              {A2UI_FAILED_READ_CONTINUE_TEXT}
+              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    if (choiceSurface && node === model.root && node.children[0]?.component === "Text") {
+      const [question, ...rest] = node.children;
+      return (
+        <div key={node.id} className="flex flex-col gap-3">
+          {questionRow(question as NodeOf<"Text">)}
+          {rest.map((child) => draw(child, false))}
+        </div>
+      );
+    }
+    return (
+      <div key={node.id} className="flex flex-col gap-3">
+        {node.children.map((child) => draw(child, false))}
+      </div>
+    );
+  },
+  Text: (node, { elementId, inline }) => {
+    const level = HEADING_LEVEL[node.variant];
+    const Tag = inline ? "span" : "p";
+    return (
+      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
+        {node.text}
+      </Tag>
+    );
+  },
+  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, choiceSurface, draw, inAlert }) => {
+    // The pickers whose selection this button's action reads.
+    const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
+    const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
+    const press = () => {
+      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })));
+      if (!result.ok) {
+        refuseFrames();
+        return;
+      }
+      onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
+    };
+    const control = (
+      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+        {draw(node.child, true)}
+        {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
+      </Button>
+    );
+    // A button inside the failed read's alert is its Try again, drawn small.
+    if (inAlert) return control;
+    return (
+      // The control floor every gate page draws: right-aligned over a hairline.
+      <div key={node.id} className="flex justify-end border-t border-line pt-3">
+        {control}
+      </div>
+    );
+  },
+  ChoicePicker: (node, { elementId, disabled, selectionOf, pick }) => {
+    const selected = selectionOf(node);
+    const optionId = (i: number) => `${elementId}/option-${i}`;
+    const detailId = (i: number) => `${optionId(i)}/detail`;
+    // Each option is a row card; a picked row takes the primary border.
+    const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
+      <div
+        key={o.value}
+        className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
+      >
+        {control}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <Label htmlFor={optionId(i)} className="font-semibold text-foreground">
+            {o.label}
+          </Label>
+          {o.detail === null ? null : (
+            <span id={detailId(i)} className="font-mono text-fact-line text-muted-foreground">
+              {o.detail}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+    const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
+    if (!node.multiple) {
+      return (
+        <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
+          {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
+        </RadioGroup>
+      );
+    }
+    return (
+      <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-2">
+        {node.options.map((o, i) =>
+          option(
+            o,
+            i,
+            <Checkbox
+              id={optionId(i)}
+              checked={selected.includes(o.value)}
+              disabled={disabled}
+              aria-describedby={described(o, i)}
+              onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}
+            />,
+          ),
+        )}
+      </div>
+    );
+  },
+};
+
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
@@ -197,135 +361,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
     // The component id is encoded and every part is joined with "/", which the
     // encoding never leaves, so no two components or options share an element id.
     const elementId = `${domId}/${encodeURIComponent(node.id)}`;
-    switch (node.component) {
-      case "Column": {
-        if (failedRead && node === model.root) {
-          // A list that could not be read (spec: run-list-step-error): the
-          // question, then the host's message as an alert in the empty message's
-          // place (any retry the step declares inside it), then Continue
-          // unavailable over a hairline.
-          const [question, ...rest] = node.children;
-          return (
-            <div key={node.id} className="flex flex-col gap-3">
-              {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
-              {/* The design keeps the message in ink; only the icon and the border are red. */}
-              <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
-                <CircleAlert aria-hidden="true" />
-                <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
-                  <span className="min-w-0 flex-1">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
-                  {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
-                </AlertDescription>
-              </Alert>
-              <div className="flex justify-end border-t border-line pt-3">
-                <Button type="button" variant="default" disabled>
-                  {A2UI_FAILED_READ_CONTINUE_TEXT}
-                  <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-          );
-        }
-        if (choiceSurface && node === model.root && node.children[0]?.component === "Text") {
-          const [question, ...rest] = node.children;
-          return (
-            <div key={node.id} className="flex flex-col gap-3">
-              {questionRow(question as Extract<A2UiSurfaceNode, { component: "Text" }>)}
-              {rest.map((child) => draw(child, false))}
-            </div>
-          );
-        }
-        return (
-          <div key={node.id} className="flex flex-col gap-3">
-            {node.children.map((child) => draw(child, false))}
-          </div>
-        );
-      }
-      case "Text": {
-        const level = HEADING_LEVEL[node.variant];
-        const Tag = inline ? "span" : "p";
-        return (
-          <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
-            {node.text}
-          </Tag>
-        );
-      }
-      case "Button": {
-        // The pickers whose selection this button's action reads.
-        const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
-        const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
-        const press = () => {
-          const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })));
-          if (!result.ok) {
-            setRefusedFrames(frames);
-            return;
-          }
-          onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
-        };
-        const control = (
-          <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
-            {draw(node.child, true)}
-            {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
-          </Button>
-        );
-        // A button inside the failed read's alert is its Try again, drawn small.
-        if (inAlert) return control;
-        return (
-          // The control floor every gate page draws: right-aligned over a hairline.
-          <div key={node.id} className="flex justify-end border-t border-line pt-3">
-            {control}
-          </div>
-        );
-      }
-      case "ChoicePicker": {
-        const selected = selectionOf(node);
-        const optionId = (i: number) => `${elementId}/option-${i}`;
-        const detailId = (i: number) => `${optionId(i)}/detail`;
-        // Each option is a row card; a picked row takes the primary border.
-        const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
-          <div
-            key={o.value}
-            className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
-          >
-            {control}
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Label htmlFor={optionId(i)} className="font-semibold text-foreground">
-                {o.label}
-              </Label>
-              {o.detail === null ? null : (
-                <span id={detailId(i)} className="font-mono text-fact-line text-muted-foreground">
-                  {o.detail}
-                </span>
-              )}
-            </div>
-          </div>
-        );
-        const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
-        if (!node.multiple) {
-          return (
-            <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
-              {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
-            </RadioGroup>
-          );
-        }
-        return (
-          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-2">
-            {node.options.map((o, i) =>
-              option(
-                o,
-                i,
-                <Checkbox
-                  id={optionId(i)}
-                  checked={selected.includes(o.value)}
-                  disabled={disabled}
-                  aria-describedby={described(o, i)}
-                  onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}
-                />,
-              ),
-            )}
-          </div>
-        );
-      }
-    }
+    const drawer = A2UI_SURFACE_DRAWERS[node.component] as (node: A2UiSurfaceNode, at: DrawContext) => ReactNode;
+    return drawer(node, {
+      model,
+      disabled,
+      onAction,
+      refuseFrames: () => setRefusedFrames(frames),
+      pickers,
+      selectionOf,
+      pick,
+      failedRead,
+      choiceSurface,
+      questionRow,
+      draw,
+      elementId,
+      inline,
+      inAlert,
+    });
   };
 
   return (

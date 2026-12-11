@@ -6,10 +6,11 @@
 // It applies the messages in order: createSurface first and once, then
 // component updates (a later definition of an id replaces the earlier one) and
 // data model updates. This stage accepts what core's choice translator emits
-// and nothing more: Column, Text, ChoicePicker and Button with only the
-// properties checked below, data model updates of the whole model (path "/"),
-// and action contexts of bindings. Anything else makes the whole surface
-// "cannot be shown", never a partial model.
+// and nothing more: the default components of the catalogue declared below
+// (Column, Text, ChoicePicker and Button) with only the properties their
+// checks read, data model updates of the whole
+// model (path "/"), and action contexts of bindings. Anything else makes the
+// whole surface "cannot be shown", never a partial model.
 //
 // The reader takes values the transport has already parsed. It bounds what it
 // copies and keeps (lists by their length before any entry is read, the data
@@ -21,6 +22,8 @@
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/surface-reader`.
 // ---------------------------------------------------------------------------
+
+import type { z } from "zod";
 
 import { A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
@@ -43,53 +46,6 @@ export const A2UI_SURFACE_BOUNDS = {
   /** Characters of a binding path. */
   pathLength: 256,
 } as const;
-
-/** The data model place of a picker's minimum (the choice translator writes it); 0 when absent. */
-export const A2UI_MIN_SELECTED_PATH = "/minSelected";
-
-const TEXT_VARIANTS = ["h1", "h2", "h3", "h4", "h5", "caption", "body"] as const;
-const BUTTON_VARIANTS = ["default", "primary", "borderless"] as const;
-const PICKER_VARIANTS = ["mutuallyExclusive", "multipleSelection"] as const;
-export type A2UiTextVariant = (typeof TEXT_VARIANTS)[number];
-export type A2UiButtonVariant = (typeof BUTTON_VARIANTS)[number];
-
-/** A JSON value. An object's keys are the data's own, so it is the one map type here. */
-export type A2UiJsonValue = null | boolean | number | string | A2UiJsonValue[] | A2UiJsonObject;
-export type A2UiJsonObject = { [key: string]: A2UiJsonValue };
-
-export type A2UiChoiceOption = { value: string; label: string; detail: string | null };
-
-export type A2UiSurfaceNode =
-  | { component: "Column"; id: string; children: A2UiSurfaceNode[] }
-  | { component: "Text"; id: string; text: string; variant: A2UiTextVariant }
-  | {
-      component: "ChoicePicker";
-      id: string;
-      /** The group label: the picker's own label, else the Text just before it in its Column, else null. */
-      label: string | null;
-      multiple: boolean;
-      /** `detail`: the string at the sibling `detail` of an option label bound to `<row>/title`, else null. */
-      options: A2UiChoiceOption[];
-      /** Where the selection lives in the data model; null for a literal selection. */
-      valuePath: string | null;
-      /** The data model's selection, reduced to option values (and to one for a single pick). */
-      selected: string[];
-      /** The fewest picks an action that reads `valuePath` needs. */
-      minSelected: number;
-    }
-  | {
-      component: "Button";
-      id: string;
-      variant: A2UiButtonVariant;
-      child: A2UiSurfaceNode;
-      action: { name: string; context: { key: string; path: string }[] };
-    };
-
-export type A2UiSurfaceModel = { surfaceId: string; root: A2UiSurfaceNode; data: A2UiJsonObject };
-export type A2UiSurfaceRead = { ok: true; model: A2UiSurfaceModel } | { ok: false; reason: string };
-export type A2UiActionRead =
-  | { ok: true; name: string; context: { key: string; value: A2UiJsonValue }[] }
-  | { ok: false; reason: string };
 
 class Refusal extends Error {}
 function refuse(reason: string): never {
@@ -152,6 +108,177 @@ function pointer(v: unknown, what: string): string[] {
   return keys;
 }
 
+function binding(v: unknown, what: string): string | null {
+  if (!isObj(v) || !Object.hasOwn(v, "path")) return null;
+  onlyKeys(v, ["path"], what);
+  pointer(v.path, what);
+  return str(v.path, what, A2UI_SURFACE_BOUNDS.pathLength);
+}
+
+// ---------------------------------------------------------------------------
+// THE CATALOGUE (cinatra#5649): the ONE place that declares which components a
+// surface may use. The reader below takes its component names and their
+// property checks from it, and the surface renderer
+// (packages/agents/src/a2ui-surface-renderer.tsx) draws exactly its names (a
+// test holds the two equal). It lives in the reader's own module, which every
+// route that draws a surface already loads. Two parts:
+//   - `default`: the default components, drawn with the product's shadcn
+//     components as they are. Each maps to its property check: the message
+//     object of the component in (its id already checked), its checked shape
+//     out, or a refusal.
+//   - `custom`: the host's own components, each a name with a strict property
+//     schema. None is declared yet; the reader does not read one and refuses
+//     it as it refuses any name that is not a default component.
+
+const TEXT_VARIANTS = ["h1", "h2", "h3", "h4", "h5", "caption", "body"] as const;
+const BUTTON_VARIANTS = ["default", "primary", "borderless"] as const;
+const PICKER_VARIANTS = ["mutuallyExclusive", "multipleSelection"] as const;
+export type A2UiTextVariant = (typeof TEXT_VARIANTS)[number];
+export type A2UiButtonVariant = (typeof BUTTON_VARIANTS)[number];
+
+// A component as checked off its message: its shape only; bindings resolve in build().
+type Dyn = { literal: string } | { path: string };
+type Checked =
+  | { component: "Column"; id: string; children: string[] }
+  | { component: "Text"; id: string; text: Dyn; variant: A2UiTextVariant }
+  | { component: "ChoicePicker"; id: string; label: Dyn | null; multiple: boolean; options: { label: Dyn; value: string }[]; value: string[] | { path: string } }
+  | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] };
+
+/** The property check of a component: its message object `c` (its id `cid` already checked) in, its checked shape out. */
+type PropertyCheck<C extends Checked = Checked> = (c: Obj, cid: string, what: string) => C;
+
+function dyn(v: unknown, what: string): Dyn {
+  const path = binding(v, what);
+  return path === null ? { literal: str(v, what, A2UI_SURFACE_BOUNDS.textLength) } : { path };
+}
+
+function variant<T extends string>(variants: readonly T[], v: unknown, fallback: T, what: string): T {
+  if (v === undefined) return fallback;
+  if (!oneOf(variants, v)) refuse(`${what} has an unknown variant`);
+  return v;
+}
+
+const checkColumn: PropertyCheck<Extract<Checked, { component: "Column" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "children"], what);
+  return { component: "Column", id: cid, children: list(c.children, `the children of ${what}`).map((x) => id(x, `a child of ${what}`)) };
+};
+
+const checkText: PropertyCheck<Extract<Checked, { component: "Text" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "text", "variant"], what);
+  return { component: "Text", id: cid, text: dyn(c.text, `the text of ${what}`), variant: variant(TEXT_VARIANTS, c.variant, "body", what) };
+};
+
+const checkChoicePicker: PropertyCheck<Extract<Checked, { component: "ChoicePicker" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "label", "variant", "options", "value"], what);
+  const options = list(c.options, `the options of ${what}`).map((o, i) => {
+    if (!isObj(o)) refuse(`option ${i} of ${what} is not an object`);
+    onlyKeys(o, ["label", "value"], `option ${i} of ${what}`);
+    return { label: dyn(o.label, `the label of option ${i} of ${what}`), value: str(o.value, `the value of option ${i} of ${what}`, A2UI_SURFACE_BOUNDS.idLength) };
+  });
+  if (new Set(options.map((o) => o.value)).size !== options.length) refuse(`${what} repeats an option value`);
+  const path = binding(c.value, `the value of ${what}`);
+  const value = path === null ? list(c.value, `the value of ${what}`).map((x) => str(x, `a pick of ${what}`, A2UI_SURFACE_BOUNDS.idLength)) : { path };
+  const multiple = variant(PICKER_VARIANTS, c.variant, "mutuallyExclusive", what) === "multipleSelection";
+  return { component: "ChoicePicker", id: cid, label: c.label === undefined ? null : dyn(c.label, `the label of ${what}`), multiple, options, value };
+};
+
+const checkButton: PropertyCheck<Extract<Checked, { component: "Button" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "child", "variant", "action"], what);
+  const action = c.action;
+  if (!isObj(action) || !isObj(action.event)) refuse(`${what} has no event action`);
+  onlyKeys(action, ["event"], `the action of ${what}`);
+  onlyKeys(action.event, ["name", "context"], `the action of ${what}`);
+  // An absent context is an empty one (the spec makes it optional); a present one must be an object.
+  const raw = Object.hasOwn(action.event, "context") ? action.event.context : {};
+  if (!isObj(raw)) refuse(`the context of ${what} is not an object`);
+  const context = ownKeys(raw, A2UI_SURFACE_BOUNDS.items, `the context of ${what}`).map((key) => {
+    if (FORBIDDEN_KEYS.has(key)) refuse(`the context of ${what} has a prototype key`);
+    const path = binding(raw[key], `a context value of ${what}`);
+    if (path === null) refuse(`a context value of ${what} is not a binding`);
+    return { key: str(key, `a context key of ${what}`, A2UI_SURFACE_BOUNDS.idLength), path };
+  });
+  const name = str(action.event.name, `the action name of ${what}`, A2UI_SURFACE_BOUNDS.idLength);
+  return { component: "Button", id: cid, child: id(c.child, `the child of ${what}`), variant: variant(BUTTON_VARIANTS, c.variant, "default", what), name, context };
+};
+
+/**
+ * A custom component of the host's catalogue: its name is its key in the
+ * catalogue's `custom` part, and its properties (all but `id` and `component`)
+ * are checked by a strict schema, which refuses a property it does not name.
+ */
+export type A2UiCustomComponent = { properties: z.ZodObject<z.ZodRawShape, z.core.$strict> };
+
+/** The catalogue: its id (every surface's createSurface names it) and its two parts. */
+export const A2UI_SURFACE_CATALOGUE = {
+  id: A2UI_DEFAULT_CATALOG_ID,
+  default: {
+    Column: checkColumn,
+    Text: checkText,
+    ChoicePicker: checkChoicePicker,
+    Button: checkButton,
+  } satisfies { [K in Checked["component"]]: PropertyCheck<Extract<Checked, { component: K }>> },
+  custom: {} satisfies Readonly<Record<string, A2UiCustomComponent>>,
+} as const;
+
+export type A2UiDefaultComponentName = keyof typeof A2UI_SURFACE_CATALOGUE.default;
+export type A2UiCatalogueComponentName = A2UiDefaultComponentName | keyof typeof A2UI_SURFACE_CATALOGUE.custom;
+
+/** Every component name of the catalogue: the default part, then the custom part. */
+export const A2UI_SURFACE_CATALOGUE_COMPONENTS: readonly A2UiCatalogueComponentName[] = Object.freeze([
+  ...(Object.keys(A2UI_SURFACE_CATALOGUE.default) as A2UiDefaultComponentName[]),
+  ...(Object.keys(A2UI_SURFACE_CATALOGUE.custom) as A2UiCatalogueComponentName[]),
+]);
+
+/** The property check of a default component by its name, or undefined for any other value (an own key only). */
+export function defaultComponentCheck(name: unknown): PropertyCheck | undefined {
+  if (typeof name !== "string" || !Object.hasOwn(A2UI_SURFACE_CATALOGUE.default, name)) return undefined;
+  return A2UI_SURFACE_CATALOGUE.default[name as A2UiDefaultComponentName];
+}
+
+// ---------------------------------------------------------------------------
+// THE READER
+
+/** The data model place of a picker's minimum (the choice translator writes it); 0 when absent. */
+export const A2UI_MIN_SELECTED_PATH = "/minSelected";
+
+/** A JSON value. An object's keys are the data's own, so it is the one map type here. */
+export type A2UiJsonValue = null | boolean | number | string | A2UiJsonValue[] | A2UiJsonObject;
+export type A2UiJsonObject = { [key: string]: A2UiJsonValue };
+
+export type A2UiChoiceOption = { value: string; label: string; detail: string | null };
+
+export type A2UiSurfaceNode =
+  | { component: "Column"; id: string; children: A2UiSurfaceNode[] }
+  | { component: "Text"; id: string; text: string; variant: A2UiTextVariant }
+  | {
+      component: "ChoicePicker";
+      id: string;
+      /** The group label: the picker's own label, else the Text just before it in its Column, else null. */
+      label: string | null;
+      multiple: boolean;
+      /** `detail`: the string at the sibling `detail` of an option label bound to `<row>/title`, else null. */
+      options: A2UiChoiceOption[];
+      /** Where the selection lives in the data model; null for a literal selection. */
+      valuePath: string | null;
+      /** The data model's selection, reduced to option values (and to one for a single pick). */
+      selected: string[];
+      /** The fewest picks an action that reads `valuePath` needs. */
+      minSelected: number;
+    }
+  | {
+      component: "Button";
+      id: string;
+      variant: A2UiButtonVariant;
+      child: A2UiSurfaceNode;
+      action: { name: string; context: { key: string; path: string }[] };
+    };
+
+export type A2UiSurfaceModel = { surfaceId: string; root: A2UiSurfaceNode; data: A2UiJsonObject };
+export type A2UiSurfaceRead = { ok: true; model: A2UiSurfaceModel } | { ok: false; reason: string };
+export type A2UiActionRead =
+  | { ok: true; name: string; context: { key: string; value: A2UiJsonValue }[] }
+  | { ok: false; reason: string };
+
 /** The value a binding path names, or undefined when it names none. */
 function resolve(data: A2UiJsonObject, path: string): A2UiJsonValue | undefined {
   let at: A2UiJsonValue | undefined = data;
@@ -161,13 +288,6 @@ function resolve(data: A2UiJsonObject, path: string): A2UiJsonValue | undefined 
     else return undefined;
   }
   return at;
-}
-
-function binding(v: unknown, what: string): string | null {
-  if (!isObj(v) || !Object.hasOwn(v, "path")) return null;
-  onlyKeys(v, ["path"], what);
-  pointer(v.path, what);
-  return str(v.path, what, A2UI_SURFACE_BOUNDS.pathLength);
 }
 
 /** A copy of a JSON value: each value is counted against the budget before it is read, and no value past the budget is read. */
@@ -194,70 +314,14 @@ function json(v: unknown, depth: number, budget: { left: number }): A2UiJsonValu
   return out;
 }
 
-// A component as checked off its message: its shape only; bindings resolve in build().
-type Dyn = { literal: string } | { path: string };
-type Checked =
-  | { component: "Column"; id: string; children: string[] }
-  | { component: "Text"; id: string; text: Dyn; variant: A2UiTextVariant }
-  | { component: "ChoicePicker"; id: string; label: Dyn | null; multiple: boolean; options: { label: Dyn; value: string }[]; value: string[] | { path: string } }
-  | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] };
-
-function dyn(v: unknown, what: string): Dyn {
-  const path = binding(v, what);
-  return path === null ? { literal: str(v, what, A2UI_SURFACE_BOUNDS.textLength) } : { path };
-}
-
-function variant<T extends string>(variants: readonly T[], v: unknown, fallback: T, what: string): T {
-  if (v === undefined) return fallback;
-  if (!oneOf(variants, v)) refuse(`${what} has an unknown variant`);
-  return v;
-}
-
+/** A component off its message: a default component of the catalogue, checked by its property check; any other name is refused. */
 function checkComponent(c: unknown): Checked {
   if (!isObj(c)) refuse("a component is not an object");
   const cid = id(c.id, "a component id");
   const what = `component ${cid}`;
-  switch (c.component) {
-    case "Column":
-      onlyKeys(c, ["id", "component", "children"], what);
-      return { component: "Column", id: cid, children: list(c.children, `the children of ${what}`).map((x) => id(x, `a child of ${what}`)) };
-    case "Text":
-      onlyKeys(c, ["id", "component", "text", "variant"], what);
-      return { component: "Text", id: cid, text: dyn(c.text, `the text of ${what}`), variant: variant(TEXT_VARIANTS, c.variant, "body", what) };
-    case "ChoicePicker": {
-      onlyKeys(c, ["id", "component", "label", "variant", "options", "value"], what);
-      const options = list(c.options, `the options of ${what}`).map((o, i) => {
-        if (!isObj(o)) refuse(`option ${i} of ${what} is not an object`);
-        onlyKeys(o, ["label", "value"], `option ${i} of ${what}`);
-        return { label: dyn(o.label, `the label of option ${i} of ${what}`), value: str(o.value, `the value of option ${i} of ${what}`, A2UI_SURFACE_BOUNDS.idLength) };
-      });
-      if (new Set(options.map((o) => o.value)).size !== options.length) refuse(`${what} repeats an option value`);
-      const path = binding(c.value, `the value of ${what}`);
-      const value = path === null ? list(c.value, `the value of ${what}`).map((x) => str(x, `a pick of ${what}`, A2UI_SURFACE_BOUNDS.idLength)) : { path };
-      const multiple = variant(PICKER_VARIANTS, c.variant, "mutuallyExclusive", what) === "multipleSelection";
-      return { component: "ChoicePicker", id: cid, label: c.label === undefined ? null : dyn(c.label, `the label of ${what}`), multiple, options, value };
-    }
-    case "Button": {
-      onlyKeys(c, ["id", "component", "child", "variant", "action"], what);
-      const action = c.action;
-      if (!isObj(action) || !isObj(action.event)) refuse(`${what} has no event action`);
-      onlyKeys(action, ["event"], `the action of ${what}`);
-      onlyKeys(action.event, ["name", "context"], `the action of ${what}`);
-      // An absent context is an empty one (the spec makes it optional); a present one must be an object.
-      const raw = Object.hasOwn(action.event, "context") ? action.event.context : {};
-      if (!isObj(raw)) refuse(`the context of ${what} is not an object`);
-      const context = ownKeys(raw, A2UI_SURFACE_BOUNDS.items, `the context of ${what}`).map((key) => {
-        if (FORBIDDEN_KEYS.has(key)) refuse(`the context of ${what} has a prototype key`);
-        const path = binding(raw[key], `a context value of ${what}`);
-        if (path === null) refuse(`a context value of ${what} is not a binding`);
-        return { key: str(key, `a context key of ${what}`, A2UI_SURFACE_BOUNDS.idLength), path };
-      });
-      const name = str(action.event.name, `the action name of ${what}`, A2UI_SURFACE_BOUNDS.idLength);
-      return { component: "Button", id: cid, child: id(c.child, `the child of ${what}`), variant: variant(BUTTON_VARIANTS, c.variant, "default", what), name, context };
-    }
-    default:
-      refuse(`${what} is a component this stage does not read`);
-  }
+  const check = defaultComponentCheck(c.component);
+  if (check === undefined) refuse(`${what} is a component this stage does not read`);
+  return check(c, cid, what);
 }
 
 function text(d: Dyn, data: A2UiJsonObject, what: string): string {
@@ -357,7 +421,7 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
       if ((i === 0) !== (kind === "createSurface")) refuse(`${what}: createSurface must come first and only once`);
       if (kind === "createSurface") {
         onlyKeys(body, ["surfaceId", "catalogId", "sendDataModel"], what);
-        if (body.catalogId !== A2UI_DEFAULT_CATALOG_ID) refuse("the surface uses another catalog");
+        if (body.catalogId !== A2UI_SURFACE_CATALOGUE.id) refuse("the surface uses another catalog");
         if (body.sendDataModel !== undefined && typeof body.sendDataModel !== "boolean") refuse(`${what} has a sendDataModel that is not a boolean`);
       } else if (kind === "updateComponents") {
         onlyKeys(body, ["surfaceId", "components"], what);
