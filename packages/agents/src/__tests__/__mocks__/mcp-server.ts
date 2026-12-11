@@ -32,3 +32,17 @@ export function createMcpServerMount(_options: unknown) {
     TransportHandlers: {},
   } as never;
 }
+
+// cinatra#5196: the mark of a handler that uses its sending call's release itself, as the real request-context
+// module writes and reads it (the same registered symbol).
+const USES_PUBLISH_RELEASE_ITSELF = Symbol.for("cinatra.primitive.usesPublishReleaseItself");
+
+export function markUsesPublishReleaseItself<T extends (...args: never[]) => unknown>(handler: T): T {
+  Object.defineProperty(handler, USES_PUBLISH_RELEASE_ITSELF, { value: true });
+  return handler;
+}
+
+export function usesPublishReleaseItself(handler: unknown): boolean {
+  if (typeof handler !== "function") return false;
+  return Object.getOwnPropertyDescriptor(handler, USES_PUBLISH_RELEASE_ITSELF)?.value === true;
+}

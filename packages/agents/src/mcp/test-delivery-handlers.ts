@@ -563,6 +563,8 @@ export async function handleEmailTestDeliveryRunSend(
       });
     }
 
+    // cinatra#5196: the call's release is used up here, after every check, before the ledger claim and the send.
+    await spendPublishReleaseOfCall();
     // ---- Claim: the atomic exactly-once fence on (run, submission). Pins EXACTLY
     // the not-yet-delivered ids as the durable expected batch. ----
     const claim = await claimTestSend({
@@ -753,6 +755,19 @@ async function approvedCardOfCall(runId: string, plan: TestDeliveryPinnedPlan, p
   return { ok: true, shownDrafts: shown.map(({ subject, preview }) => ({ subject, preview })) };
 }
 
+/**
+ * cinatra#5196: use up the release of this call, once, through the frame's `spendPublishRelease`, which only the
+ * passthrough route writes, for a call it claimed under a released decision (the consumption is the shared one of the
+ * model road). With no such function the call has no release to use here: no publishing step governs it, or the
+ * model road's boundary used it before the handler ran. Called after the replay of a finished submission and every
+ * check, right before the ledger claim; a refusal throws, so nothing is claimed or sent. The order is consumption, then
+ * claim, then send: a stop between them leaves the release used and nothing sent, never a send without a used release.
+ */
+async function spendPublishReleaseOfCall(): Promise<void> {
+  const spend = mcpRequestContextStorage.getStore()?.spendPublishRelease;
+  if (spend !== undefined) await spend();
+}
+
 type PreClaimFail = (result: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 /** The pinned send, after the run, its authz, its gate owner, its campaign and its owner were proven by the caller. */
@@ -800,6 +815,9 @@ async function performPinnedTestSend(args: {
     });
   }
   const selectedDraftIds = plan.drafts.map((d) => d.id);
+  // cinatra#5196: the call's release is used up here, after the replay of a finished submission and every check above
+  // (card, limit, plan), before the ledger claim and the send. A refusal throws: nothing is claimed or sent.
+  await spendPublishReleaseOfCall();
   const claim = await claimTestSend({
     runId,
     submissionId,

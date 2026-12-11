@@ -16,6 +16,7 @@ import {
   setTestDeliverySendPort,
   type TestDeliverySendPort,
 } from "../test-delivery-send-port";
+import * as testDeliveryHandlers from "../mcp/test-delivery-handlers";
 
 // --- auth-session (resolveRoleHintsFromSession) -----------------------------
 const authSessionMock = vi.hoisted(() => ({
@@ -559,5 +560,115 @@ describe("the selection send without a pinned plan: unchanged with no claim, ref
     expect(fakePort.performSend).not.toHaveBeenCalled();
     expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
     expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#5196: under a claim, the passthrough route hands the send the use of its release (`spendPublishRelease` on the
+// frame); the send uses it after its replay of a finished submission and all its checks, right before the ledger claim.
+// red-first-expect: expected false to be true
+describe("a pinned send under a claim uses its release at the moment it sends", () => {
+  const CARD = [
+    { label: "From", input: "sender" },
+    { label: "To", input: "recipient" },
+    { kind: "list", label: "Drafts", input: "drafts", columns: [{ label: "Subject", field: "subject" }, { label: "Preview", field: "preview" }] },
+  ];
+  const SHOWN = {
+    planJson: PLAN_JSON, sender: "Sales <sales@example.com>", recipient: "tester@example.com",
+    drafts: [
+      { subject: "Hello", preview: "Hi there.", draftId: "d1", revision: REV1 },
+      { subject: "Follow", preview: "Second.", draftId: "d2", revision: REV2 },
+    ],
+  };
+  const RELEASED = { id: "dec-1", runId: RUN_ID, nodeId: "test_send_flow", status: "released", declaredRows: CARD, surfacedValues: SHOWN };
+  let use: ReturnType<typeof vi.fn>;
+
+  /** The send under the claim of `dec-1`, with the route's use of its release on the frame. */
+  async function releasedSend(pinnedPlanJson: string, submissionId = CARD_TASK): Promise<Record<string, unknown>> {
+    const fn = await handler("email_test_delivery_run_send");
+    return (await mcpRequestContextStorage.run(
+      { verifiedRunScopeId: RUN_ID, verifiedSubmissionId: submissionId, userId: OWNER_ID, orgId: ORG_ID,
+        verifiedStepId: "perform_test_send", publishCallClaim: { runId: RUN_ID, decisionId: "dec-1" },
+        spendPublishRelease: use as unknown as () => Promise<void> },
+      () => fn({ primitiveName: "email_test_delivery_run_send", input: { pinnedPlanJson }, actor: OWNER_ACTOR, mode: "deterministic" }),
+    )) as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    decisionMock.readDecisionOfRun.mockResolvedValue(RELEASED);
+    use = vi.fn(async () => undefined);
+  });
+
+  it("the registry's test send carries the mark of a handler that uses its release itself", async () => {
+    const context = await import("@cinatra-ai/mcp-server/request-context");
+    const usesItself = (context as unknown as Record<string, unknown>).usesPublishReleaseItself;
+    expect(typeof usesItself === "function" && (usesItself as (h: unknown) => boolean)(await handler("email_test_delivery_run_send"))).toBe(true);
+  });
+
+  it("uses the release once, after the checks and right before the ledger claim and the send", async () => {
+    expect(await releasedSend(PLAN_JSON)).toMatchObject({ ok: true });
+    expect(use).toHaveBeenCalledTimes(1);
+    expect(decisionMock.readDecisionOfRun.mock.invocationCallOrder[0]! < use.mock.invocationCallOrder[0]!).toBe(true);
+    expect(use.mock.invocationCallOrder[0]! < ledgerMock.claimTestSend.mock.invocationCallOrder[0]!).toBe(true);
+    expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: answers a repeat of a finished submission from its record, using no release and sending nothing
+  it("answers a repeat of a finished submission from its record, using no release and sending nothing", async () => {
+    ledgerMock.readTestSendBySubmission.mockResolvedValue(row({ status: "sent", resultJson: { ok: true, sentTo: "tester@example.com" } }));
+    expect(await releasedSend(PLAN_JSON)).toMatchObject({ ok: true, seq: 3 });
+    expect(use).not.toHaveBeenCalled();
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
+  it("leaves the release unused when it refuses a changed plan or the send limit, then sends a correct call once", async () => {
+    const changed = JSON.stringify({ ...PLAN_WIRE, recipientEmail: "someone@example.com" });
+    expect(await releasedSend(changed, "task-a")).toMatchObject({ ok: false, reason: "plan_not_approved" });
+    ledgerMock.readSentCountForRun.mockResolvedValueOnce(25);
+    expect(await releasedSend(PLAN_JSON, "task-b")).toMatchObject({ ok: false, reason: "send_limit_reached" });
+    expect(use).not.toHaveBeenCalled();
+    expect(await releasedSend(PLAN_JSON, "task-c")).toMatchObject({ ok: true });
+    expect(use).toHaveBeenCalledTimes(1);
+    expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims and sends nothing when the use of its release is refused (a second call, a new submission)", async () => {
+    use.mockRejectedValue(Object.assign(new Error("action_person_decision_already_consumed"), { code: "action_person_decision_already_consumed" }));
+    const result = await releasedSend(PLAN_JSON, "task-new");
+    expect(result).toHaveProperty("error");
+    expect(use).toHaveBeenCalledTimes(1);
+    expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
+  it("two concurrent first calls under one release: the release has one winner and one mail goes out", async () => {
+    let won = false;
+    use.mockImplementation(async () => {
+      if (won) throw new Error("action_person_decision_already_consumed");
+      won = true;
+    });
+    const results = await Promise.all([releasedSend(PLAN_JSON, "task-1"), releasedSend(PLAN_JSON, "task-2")]);
+    expect(results.filter((r) => r.ok === true)).toHaveLength(1);
+    expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The send every case above reaches through the handler table of ../mcp/handlers is the function of
+// ../mcp/test-delivery-handlers: the table's entry hands its one request to that export and answers what it answers.
+describe("the registry's test send is the send of the test-delivery handlers module", () => {
+  // red-first-pin: hands one call, with its request, to handleEmailTestDeliveryRunSend and answers its answer
+  it("hands one call, with its request, to handleEmailTestDeliveryRunSend and answers its answer", async () => {
+    const registered = await handler("email_test_delivery_run_send");
+    const answer = { ok: true, seq: 41, marker: "the module's own answer" };
+    const moduleSend = vi.spyOn(testDeliveryHandlers, "handleEmailTestDeliveryRunSend").mockResolvedValue(answer as never);
+    try {
+      const request = { primitiveName: "email_test_delivery_run_send", input: { pinnedPlanJson: PLAN_JSON }, actor: OWNER_ACTOR, mode: "deterministic" };
+      expect(await registered(request)).toBe(answer);
+      expect(moduleSend).toHaveBeenCalledTimes(1);
+      expect(moduleSend).toHaveBeenCalledWith(request);
+      expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+      expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+    } finally {
+      moduleSend.mockRestore();
+    }
   });
 });
