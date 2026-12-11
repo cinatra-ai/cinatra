@@ -16,6 +16,7 @@ import {
   setTestDeliverySendPort,
   type TestDeliverySendPort,
 } from "../test-delivery-send-port";
+import * as testDeliveryHandlers from "../mcp/test-delivery-handlers";
 
 // --- auth-session (resolveRoleHintsFromSession) -----------------------------
 const authSessionMock = vi.hoisted(() => ({
@@ -648,5 +649,26 @@ describe("a pinned send under a claim uses its release at the moment it sends", 
     const results = await Promise.all([releasedSend(PLAN_JSON, "task-1"), releasedSend(PLAN_JSON, "task-2")]);
     expect(results.filter((r) => r.ok === true)).toHaveLength(1);
     expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The send every case above reaches through the handler table of ../mcp/handlers is the function of
+// ../mcp/test-delivery-handlers: the table's entry hands its one request to that export and answers what it answers.
+describe("the registry's test send is the send of the test-delivery handlers module", () => {
+  // red-first-pin: hands one call, with its request, to handleEmailTestDeliveryRunSend and answers its answer
+  it("hands one call, with its request, to handleEmailTestDeliveryRunSend and answers its answer", async () => {
+    const registered = await handler("email_test_delivery_run_send");
+    const answer = { ok: true, seq: 41, marker: "the module's own answer" };
+    const moduleSend = vi.spyOn(testDeliveryHandlers, "handleEmailTestDeliveryRunSend").mockResolvedValue(answer as never);
+    try {
+      const request = { primitiveName: "email_test_delivery_run_send", input: { pinnedPlanJson: PLAN_JSON }, actor: OWNER_ACTOR, mode: "deterministic" };
+      expect(await registered(request)).toBe(answer);
+      expect(moduleSend).toHaveBeenCalledTimes(1);
+      expect(moduleSend).toHaveBeenCalledWith(request);
+      expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+      expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+    } finally {
+      moduleSend.mockRestore();
+    }
   });
 });
