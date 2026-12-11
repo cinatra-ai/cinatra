@@ -24,6 +24,9 @@
 //       renderer's own catalogue. The catalogue is read from its declaration in the
 //       surface reader (`packages/agent-ui-protocol/src/a2ui-surface-reader.ts`): the
 //       member names of the `default` and `custom` parts of `A2UI_SURFACE_CATALOGUE`.
+//       A name counts only when the surface renderer also draws it: a member name of
+//       `A2UI_SURFACE_DRAWERS` (`packages/agents/src/a2ui-surface-renderer.tsx`). A
+//       declared name the renderer does not draw fails.
 //   (c) property-keyed: every lookup of a JSON schema's PROPERTY NAME in a literal: the
 //       key of `Object.entries` / `Object.keys` / `for...in` over `<x>.properties` (also
 //       through a same-file const, or a parameter that a same-file call passes it to),
@@ -71,6 +74,9 @@ export const BASE_VAR = "CORE_DOMAIN_KEYED_RULE_BASE";
 export const CATALOGUE_REL = "packages/agent-ui-protocol/src/a2ui-surface-reader.ts";
 /** The catalogue's declaration in that module (its `default` and `custom` parts). */
 export const CATALOGUE_NAME = "A2UI_SURFACE_CATALOGUE";
+/** The surface renderer, and its one map from a component name to its drawing. */
+export const DRAWINGS_REL = "packages/agents/src/a2ui-surface-renderer.tsx";
+export const DRAWINGS_NAME = "A2UI_SURFACE_DRAWERS";
 export const ISSUE_RE = /^cinatra#\d+$/;
 
 /** Core's own contract types for drawing a field or a surface (reading b). */
@@ -720,6 +726,32 @@ export function readCatalogue(repoRoot, read = makeReader(repoRoot)) {
   return { ok: true, names: [...names].sort() };
 }
 
+/**
+ * The names the surface renderer draws: the member names of the top-level
+ * `A2UI_SURFACE_DRAWERS` object literal in the renderer module (through `as`,
+ * `satisfies` and `Object.freeze(...)`). Fails closed when the module or the
+ * declaration is absent, it is not an object literal, or a member has no fixed name.
+ */
+export function readDrawings(repoRoot, read = makeReader(repoRoot)) {
+  const r = read(DRAWINGS_REL);
+  if (!r) return { ok: false, reason: `${DRAWINGS_REL} is absent` };
+  let decl = null;
+  for (const st of r.sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === DRAWINGS_NAME) decl = d;
+  }
+  const obj = decl ? unwrapValue(decl.initializer) : null;
+  if (!obj || !ts.isObjectLiteralExpression(obj)) return { ok: false, reason: `${DRAWINGS_REL} declares no ${DRAWINGS_NAME} object literal` };
+  const names = new Set();
+  for (const m of obj.properties) {
+    const k = memberName(m);
+    if (k === undefined) continue;
+    if (k === null) return { ok: false, reason: `a member of ${DRAWINGS_NAME} has no fixed name` };
+    names.add(k);
+  }
+  return { ok: true, names: [...names].sort() };
+}
+
 /** The drawing tables of one file: [{ table, keys, unreadable }]. */
 function collectTables(rel, sf) {
   const out = [];
@@ -945,7 +977,17 @@ export function scan(repoRoot, { files } = {}) {
   const errors = [];
   const catalogue = readCatalogue(repoRoot, read);
   if (!catalogue.ok) errors.push(`the renderer's catalogue cannot be read: ${catalogue.reason}`);
-  const catalogueNames = new Set(catalogue.ok ? catalogue.names : []);
+  // A name counts as a catalogue component only when the catalogue declares it AND the
+  // renderer's map draws it; a declared name the renderer does not draw fails.
+  const drawings = readDrawings(repoRoot, read);
+  if (!drawings.ok) errors.push(`the renderer's drawings cannot be read: ${drawings.reason}`);
+  const drawn = new Set(drawings.ok ? drawings.names : []);
+  const catalogueNames = new Set((catalogue.ok ? catalogue.names : []).filter((n) => drawn.has(n)));
+  if (catalogue.ok && drawings.ok) {
+    for (const n of catalogue.names) {
+      if (!drawn.has(n)) errors.push(`${CATALOGUE_NAME} declares "${n}", which ${DRAWINGS_NAME} in ${DRAWINGS_REL} does not draw (a catalogue component is declared and drawn)`);
+    }
+  }
   const list = files ?? listScanFiles(repoRoot);
   const condMap = new Map();
   const kinds = [];
@@ -981,7 +1023,7 @@ export function scan(repoRoot, { files } = {}) {
     kinds,
     propertyKeyed,
     errors,
-    counts: { filesRead: list.length, conditionsRead, tablesRead, catalogue: catalogue.ok ? catalogue.names.length : 0 },
+    counts: { filesRead: list.length, conditionsRead, tablesRead, catalogue: catalogueNames.size },
   };
 }
 

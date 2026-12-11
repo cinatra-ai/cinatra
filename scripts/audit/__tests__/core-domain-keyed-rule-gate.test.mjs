@@ -40,6 +40,13 @@ const catalogueModule = (extra = [], custom = []) =>
   custom.map((n) => `    ${n}: { properties: null },\n`).join("") +
   `  },\n} as const;\n`;
 
+const DRAWINGS = "packages/agents/src/a2ui-surface-renderer.tsx";
+/** The surface renderer of the made-up tree: its map of drawings draws Column, Text, ChoicePicker (plus `extra`). */
+const drawingsModule = (extra = []) =>
+  `export const A2UI_SURFACE_DRAWERS = Object.freeze({\n` +
+  ["Column", "Text", "ChoicePicker", ...extra].map((n) => `  ${n}: () => null,\n`).join("") +
+  `} satisfies Record<string, () => null>);\n`;
+
 const REGISTRY =
   `export type FieldRendererProps = { fieldName: string };\n` +
   `export type FieldRendererCondition = (fieldName: string, schema: Record<string, unknown>, context: { connectedApps: string[] }) => boolean;\n` +
@@ -48,7 +55,7 @@ const REGISTRY =
 const EMPTY = { conditions: [], kinds: [], propertyKeyed: [] };
 
 function baseFiles({ recorded = EMPTY, code = {}, catalogue = [] } = {}) {
-  return { [CATALOGUE]: catalogueModule(catalogue), [REG]: REGISTRY, [RECORDED]: recorded, ...code };
+  return { [CATALOGUE]: catalogueModule(catalogue), [DRAWINGS]: drawingsModule(catalogue), [REG]: REGISTRY, [RECORDED]: recorded, ...code };
 }
 
 function tree(files) {
@@ -214,7 +221,48 @@ describe("(b) a key of a drawing table", () => {
     const read = g.readCatalogue(tree({ [CATALOGUE]: catalogueModule(["Button"], ["MadeUpCustom"]) }));
     expect(read).toEqual({ ok: true, names: ["Button", "ChoicePicker", "Column", "MadeUpCustom", "Text"] });
     const code = { "packages/agents/src/kinds.ts": kindTable(["MadeUpCustom", "made-up-kind"]) };
-    expect(g.scan(tree({ ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["MadeUpCustom"]) })).kinds.map((k) => k.key)).toEqual(["made-up-kind"]);
+    expect(g.scan(tree({ ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["MadeUpCustom"]), [DRAWINGS]: drawingsModule(["MadeUpCustom"]) })).kinds.map((k) => k.key)).toEqual(["made-up-kind"]);
+  });
+
+  it("RED: a name in the catalogue's custom part that the renderer's map does not draw fails, and a table key of that name stays an item", async () => {
+    // red-first-expect: a declared name the renderer does not draw fails
+    const g = await load();
+    const code = { "packages/agents/src/kinds.ts": kindTable(["madeUpKind"]) };
+    const files = { ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["madeUpKind"]) };
+    const r = g.runCheck({ repoRoot: tree(files), env: envWithoutBase() });
+    expect(r.ok, "a declared name the renderer does not draw fails").toBe(false);
+    expect(failText(r)).toContain('A2UI_SURFACE_CATALOGUE declares "madeUpKind", which A2UI_SURFACE_DRAWERS in packages/agents/src/a2ui-surface-renderer.tsx does not draw');
+    expect(g.scan(tree(files)).kinds.map((k) => k.key)).toEqual(["madeUpKind"]);
+  });
+
+  it("RED: a recorded kind given a custom name without a drawing and taken off the list fails; with a drawing and its kind entry removed it passes", async () => {
+    // red-first-expect: a kind relabelled custom without a drawing fails
+    const kinds = [{ file: "packages/agents/src/kinds.ts", table: "KIND_TABLE", key: "madeUpPick", issue: ISSUE }];
+    const listed = await check({ code: { "packages/agents/src/kinds.ts": kindTable(["madeUpPick"]) }, recorded: { ...EMPTY, kinds } });
+    expect(listed.ok, failText(listed)).toBe(true);
+    const g = await load();
+    const relabelled = { ...baseFiles({ code: { "packages/agents/src/kinds.ts": kindTable(["madeUpPick"]) } }), [CATALOGUE]: catalogueModule([], ["madeUpPick"]) };
+    const r = g.runCheck({ repoRoot: tree(relabelled), env: envWithoutBase() });
+    expect(r.ok, "a kind relabelled custom without a drawing fails").toBe(false);
+    expect(failText(r)).toContain("does not draw");
+    expect(failText(r)).toContain("kinds packages/agents/src/kinds.ts :: KIND_TABLE :: madeUpPick");
+    const moved = {
+      ...baseFiles({ code: { "packages/agents/src/kinds.ts": kindTable([]) } }),
+      [CATALOGUE]: catalogueModule([], ["MadeUpPick"]),
+      [DRAWINGS]: drawingsModule(["MadeUpPick"]),
+    };
+    const ok = g.runCheck({ repoRoot: tree(moved), env: envWithoutBase() });
+    expect(ok.ok, failText(ok)).toBe(true);
+    expect(ok.counts.catalogue).toBe(4);
+  });
+
+  it("fails closed when the renderer module is absent, declares no map of drawings, or the map has a member without a fixed name", async () => {
+    // red-first-expect: the renderer's drawings cannot be read
+    const g = await load();
+    const run = (drawings) => g.runCheck({ repoRoot: tree({ ...baseFiles(), [DRAWINGS]: drawings }), env: envWithoutBase() });
+    expect(failText(run(null)), "the renderer's drawings cannot be read").toContain(`the renderer's drawings cannot be read: ${DRAWINGS} is absent`);
+    expect(failText(run(`export const OTHER = { Column: 1 };\n`))).toContain("declares no A2UI_SURFACE_DRAWERS object literal");
+    expect(failText(run(`const more = {};\nexport const A2UI_SURFACE_DRAWERS = Object.freeze({ Column: 1, ...more });\n`))).toContain("a member of A2UI_SURFACE_DRAWERS has no fixed name");
   });
 
   it("a switch on <x>.component beside the declaration is not the catalogue", async () => {
