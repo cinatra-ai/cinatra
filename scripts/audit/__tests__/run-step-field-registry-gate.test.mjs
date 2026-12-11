@@ -766,6 +766,330 @@ describe("the rule mounts", () => {
   });
 });
 
+// The rule `mounts`, the forms of reaching a component: namespace re-exports
+// and the other re-exports, a name read in its lexical scope, and type
+// positions. Each form that reaches a derived component gives an item; a local
+// binding that shadows the import, and a type position, give none.
+// red-first-expect: a mount through a namespace re-export is read
+// red-first-expect: a mount through a star re-export is read
+// red-first-expect: a mount through a namespace import in JSX is read
+// red-first-expect: a mount through a renamed re-export is read
+// red-first-expect: a mount of a default export re-exported by name is read
+// red-first-expect: a mount through a two-level chain of re-exports is read
+// red-first-expect: a mount through a namespace import that is exported again is read
+// red-first-expect: a mount of an imported default exported again as the default is read
+// red-first-expect: a mount beside a shadow in another scope is read
+// red-first-expect: a mount of a resolving component beside its typed neighbours is read
+// red-first-pin: shadowed by a local const: no mount item
+// red-first-pin: shadowed by a local let: no mount item
+// red-first-pin: shadowed by a var of an inner block: no mount item
+// red-first-pin: shadowed by a local function: no mount item
+// red-first-pin: shadowed by a local class: no mount item
+// red-first-pin: shadowed by a parameter: no mount item
+// red-first-pin: shadowed by a destructured parameter: no mount item
+// red-first-pin: shadowed by a destructured variable: no mount item
+// red-first-pin: shadowed by a catch binding: no mount item
+// red-first-pin: shadowed by a loop variable: no mount item
+// red-first-pin: shadowed by the name of a function expression: no mount item
+// red-first-pin: a shadowed namespace: no mount item
+// red-first-pin: an alias declared in another function: no mount item
+// red-first-pin: a component typed by the props of a resolving component is not derived
+// red-first-pin: a component typed through a type alias of a resolving component is not derived
+// red-first-pin: a component with a resolving component in a type argument is not derived
+// red-first-pin: a component with a resolving component in the type of as is not derived
+// red-first-pin: a component with a resolving component in the type of satisfies is not derived
+// red-first-pin: a class that implements an interface over a resolving component is not derived
+// red-first-pin: a component whose parameter has the name of a resolving component is not derived
+// red-first-pin: a component whose local variable has the name of a resolving component is not derived
+// red-first-pin: an import used only in type positions is no mount
+const SRC = `${KIT}/src`;
+
+/** A made-up default export whose own code resolves. */
+const DEFAULT_COMPONENT = `
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+export default function PretendDefault({ field }) {
+  const e = fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : null;
+}
+`;
+
+/** Re-exports of every form: renamed, a default by name, a namespace, an import exported again. */
+const BARREL = `
+import * as held from "./pretend-wrapper";
+import PretendDefault from "./pretend-default";
+export { PretendWrapper as Renamed } from "./pretend-wrapper";
+export { default as DefaultByName } from "./pretend-default";
+export * as inner from "./pretend-star";
+export { held };
+export default PretendDefault;
+`;
+
+/**
+ * A made-up resolving component and a resolving class, and plain components
+ * that name them only in type positions or hold a local binding of that name.
+ */
+const TYPED = `
+import { useState, type ComponentProps } from "react";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+export function PretendResolver({ field }) {
+  const e = fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : null;
+}
+export class PretendBase {
+  render() {
+    return fieldRendererRegistry.resolve("f", {}, {});
+  }
+}
+export class PretendChild extends PretendBase {}
+
+type ResolverProps = ComponentProps<typeof PretendResolver>;
+interface ResolverBox extends Partial<ResolverProps> {
+  of: typeof PretendResolver;
+}
+
+export function TypedByProps(props: ComponentProps<typeof PretendResolver>) {
+  return <span>{String(props.field)}</span>;
+}
+export function TypedByAlias(props: ResolverProps) {
+  return <span>{String(props.field)}</span>;
+}
+export function TypedByGeneric() {
+  const [held] = useState<typeof PretendResolver | null>(null);
+  return <span>{String(held)}</span>;
+}
+export function TypedByAs(p: unknown) {
+  const q = p as ComponentProps<typeof PretendResolver>;
+  return <span>{String(q.field)}</span>;
+}
+export function TypedBySatisfies() {
+  const q = { field: null } satisfies Partial<ComponentProps<typeof PretendResolver>>;
+  return <span>{String(q.field)}</span>;
+}
+export class TypedByImplements implements ResolverBox {
+  of!: typeof PretendResolver;
+  render() {
+    return null;
+  }
+}
+export function NamedByParameter({ PretendResolver }) {
+  return <PretendResolver />;
+}
+export function NamedByLocal(p) {
+  const PretendResolver = p.plain;
+  return <PretendResolver />;
+}
+`;
+
+const TYPED_PLAIN = ["TypedByProps", "TypedByAlias", "TypedByGeneric", "TypedByAs", "TypedBySatisfies", "TypedByImplements", "NamedByParameter", "NamedByLocal"];
+const mountFile = (name) => `${SRC}/mount-${name}.tsx`;
+const mountOf = (name) => `import { ${name} } from "./pretend-typed";\nexport function Mount(p) {\n  return <${name} {...p} />;\n}\n`;
+
+/** One made-up screen per local binding that shadows the import of the resolving component. */
+const SHADOW_HEAD = `import { kit } from "@pretend/kit";\nimport { PretendWrapper, PretendLabel } from "./pretend-wrapper";\nexport const kept = [kit, PretendWrapper, PretendLabel];\n`;
+const SHADOWS = {
+  const: `export function Shadow() {\n  const PretendWrapper = PretendLabel;\n  return <PretendWrapper text="x" />;\n}\n`,
+  let: `export function Shadow() {\n  let PretendWrapper = PretendLabel;\n  return <PretendWrapper text="x" />;\n}\n`,
+  var: `export function Shadow(p) {\n  if (p.plain) {\n    var PretendWrapper = PretendLabel;\n  }\n  return <PretendWrapper text="x" />;\n}\n`,
+  function: `export function Shadow() {\n  function PretendWrapper() {\n    return <PretendLabel text="x" />;\n  }\n  return <PretendWrapper />;\n}\n`,
+  class: `export function Shadow() {\n  class PretendWrapper {\n    render() {\n      return null;\n    }\n  }\n  return <PretendWrapper />;\n}\n`,
+  parameter: `export function Shadow(PretendWrapper) {\n  return <PretendWrapper />;\n}\n`,
+  "destructured-parameter": `export function Shadow({ Slot: PretendWrapper }) {\n  return <PretendWrapper />;\n}\n`,
+  "destructured-variable": `export function Shadow(p) {\n  const { PretendWrapper } = p.slots;\n  return <PretendWrapper />;\n}\n`,
+  catch: `export function Shadow() {\n  try {\n    return null;\n  } catch (PretendWrapper) {\n    return <PretendWrapper />;\n  }\n}\n`,
+  loop: `export function Shadow(p) {\n  for (const PretendWrapper of p.slots) return <PretendWrapper />;\n  return null;\n}\n`,
+  "function-expression": `export const Shadow = function PretendWrapper() {\n  return <PretendWrapper />;\n};\n`,
+  namespace: `export function Shadow({ kit }) {\n  return <kit.PretendWrapper />;\n}\n`,
+  "other-function": `function pick() {\n  const Slot = PretendWrapper;\n  return Slot;\n}\nexport function Shadow({ Slot }) {\n  return <Slot picked={pick} />;\n}\n`,
+};
+const shadowFile = (form) => `${SRC}/shadow-${form}.tsx`;
+
+const FORM_FILES = {
+  [`${KIT}/package.json`]: KIT_PACKAGE,
+  [`${SRC}/pretend-wrapper.tsx`]: WRAPPER,
+  [`${SRC}/pretend-default.tsx`]: DEFAULT_COMPONENT,
+  [`${SRC}/pretend-typed.tsx`]: TYPED,
+  [`${SRC}/pretend-star.ts`]: `export * from "./pretend-wrapper";\n`,
+  [`${SRC}/pretend-barrel.ts`]: BARREL,
+  [`${SRC}/index.ts`]: `export * as kit from "./pretend-wrapper";\nexport * from "./pretend-barrel";\n`,
+  [`${SRC}/reach-namespace-export.tsx`]: `import { kit } from "@pretend/kit";\nexport function NsExport({ f }) {\n  return <kit.PretendWrapper field={f} />;\n}\n`,
+  [`${SRC}/reach-star.tsx`]: `import { PretendFloor } from "./pretend-star";\nexport function StarExport({ f }) {\n  return <PretendFloor field={f} />;\n}\n`,
+  [`${SRC}/reach-namespace-import.tsx`]: `import * as ns from "./pretend-wrapper";\nexport function NsImport({ f }) {\n  return <ns.PretendWrapper field={f} />;\n}\n`,
+  [`${SRC}/reach-renamed.tsx`]: `import { Renamed } from "./pretend-barrel";\nexport function RenamedExport({ f }) {\n  return <Renamed field={f} />;\n}\n`,
+  [`${SRC}/reach-default-by-name.tsx`]: `import { DefaultByName } from "./pretend-barrel";\nexport function DefaultNamed({ f }) {\n  return <DefaultByName field={f} />;\n}\n`,
+  // The package entry stars the barrel, the barrel names a namespace of the star file, the star file stars the wrapper.
+  [`${SRC}/reach-two-level.tsx`]:
+    `import { inner } from "@pretend/kit";\nimport * as all from "@pretend/kit";\n` +
+    `export function TwoLevel({ f }) {\n  return <><inner.PretendFloor field={f} /><all.kit.PretendWrapper field={f} /></>;\n}\n`,
+  [`${SRC}/reach-held.tsx`]: `import { held } from "./pretend-barrel";\nexport function HeldNamespace({ f }) {\n  return <held.PretendWrapper field={f} />;\n}\n`,
+  [`${SRC}/reach-default-again.tsx`]: `import Again from "./pretend-barrel";\nexport function DefaultAgain({ f }) {\n  return <Again field={f} />;\n}\n`,
+  // A shadow in one scope, and beside it the import mounted in another scope and through an alias of its own scope.
+  [`${SRC}/scope-beside.tsx`]:
+    `import { PretendWrapper, PretendLabel } from "./pretend-wrapper";\n` +
+    `export function ShadowHere() {\n  const PretendWrapper = PretendLabel;\n  return <PretendWrapper text="x" />;\n}\n` +
+    `export function MountThere({ f }) {\n  {\n    const PretendWrapper = 1;\n    void PretendWrapper;\n  }\n  return <PretendWrapper field={f} />;\n}\n` +
+    `export function AliasInScope({ f }) {\n  const Local = PretendWrapper;\n  const show = () => <Local field={f} />;\n  return show();\n}\n`,
+  [`${SRC}/type-only-use.tsx`]:
+    `import type { ComponentProps } from "react";\nimport { PretendWrapper } from "./pretend-wrapper";\ntype P = ComponentProps<typeof PretendWrapper>;\n` +
+    `export function TypeOnlyUse(props: P) {\n  const q = props as ComponentProps<typeof PretendWrapper>;\n  return <span>{String(q.field)}</span>;\n}\n`,
+  ...Object.fromEntries(["PretendResolver", "PretendChild", ...TYPED_PLAIN].map((name) => [mountFile(name), mountOf(name)])),
+  ...Object.fromEntries(Object.entries(SHADOWS).map(([form, body]) => [shadowFile(form), `${SHADOW_HEAD}${body}`])),
+};
+
+let formScan = null;
+/** The mount items of one file of the made-up tree above (scanned once). */
+async function formItems(rel) {
+  const m = await gate();
+  formScan ??= m.scanRunStepRegistry(makeRoot(FORM_FILES)).mounts ?? {};
+  return formScan[rel]?.items ?? [];
+}
+
+describe("the rule mounts: re-exports, scope and type positions", () => {
+  it("a component re-exported as a namespace and mounted as a member of it is an item", async () => {
+    expect(await formItems(`${SRC}/reach-namespace-export.tsx`), "a mount through a namespace re-export is read").toEqual(["NsExport:PretendWrapper#1"]);
+  });
+
+  it("a component reached through a star re-export is an item", async () => {
+    expect(await formItems(`${SRC}/reach-star.tsx`), "a mount through a star re-export is read").toEqual(["StarExport:PretendFloor#1"]);
+  });
+
+  it("a member of a namespace import mounted in JSX is an item", async () => {
+    expect(await formItems(`${SRC}/reach-namespace-import.tsx`), "a mount through a namespace import in JSX is read").toEqual(["NsImport:PretendWrapper#1"]);
+  });
+
+  it("a component re-exported under another name is an item", async () => {
+    expect(await formItems(`${SRC}/reach-renamed.tsx`), "a mount through a renamed re-export is read").toEqual(["RenamedExport:PretendWrapper#1"]);
+  });
+
+  it("a default export re-exported by name is an item", async () => {
+    expect(await formItems(`${SRC}/reach-default-by-name.tsx`), "a mount of a default export re-exported by name is read").toEqual([
+      "DefaultNamed:PretendDefault#1",
+    ]);
+  });
+
+  it("a component reached through a two-level chain of star and namespace re-exports is an item", async () => {
+    expect(await formItems(`${SRC}/reach-two-level.tsx`), "a mount through a two-level chain of re-exports is read").toEqual([
+      "TwoLevel:PretendFloor#1",
+      "TwoLevel:PretendWrapper#1",
+    ]);
+  });
+
+  it("a member of a namespace import that a module exports again is an item", async () => {
+    expect(await formItems(`${SRC}/reach-held.tsx`), "a mount through a namespace import that is exported again is read").toEqual([
+      "HeldNamespace:PretendWrapper#1",
+    ]);
+  });
+
+  it("an imported default that a module exports again as its default is an item", async () => {
+    expect(await formItems(`${SRC}/reach-default-again.tsx`), "a mount of an imported default exported again as the default is read").toEqual([
+      "DefaultAgain:PretendDefault#1",
+    ]);
+  });
+
+  it("a shadow in one scope leaves the mounts of the import in the other scopes of the file", async () => {
+    expect(await formItems(`${SRC}/scope-beside.tsx`), "a mount beside a shadow in another scope is read").toEqual([
+      "MountThere:PretendWrapper#1",
+      "AliasInScope.show:PretendWrapper#1",
+    ]);
+  });
+
+  it("the resolving component of the typed file, and a class that extends its resolving class, are items", async () => {
+    expect(await formItems(mountFile("PretendResolver")), "a mount of a resolving component beside its typed neighbours is read").toEqual([
+      "Mount:PretendResolver#1",
+    ]);
+    expect(await formItems(mountFile("PretendChild"))).toEqual(["Mount:PretendChild#1"]);
+  });
+
+  it("shadowed by a local const: no mount item", async () => {
+    expect(await formItems(shadowFile("const"))).toEqual([]);
+  });
+
+  it("shadowed by a local let: no mount item", async () => {
+    expect(await formItems(shadowFile("let"))).toEqual([]);
+  });
+
+  it("shadowed by a var of an inner block: no mount item", async () => {
+    expect(await formItems(shadowFile("var"))).toEqual([]);
+  });
+
+  it("shadowed by a local function: no mount item", async () => {
+    expect(await formItems(shadowFile("function"))).toEqual([]);
+  });
+
+  it("shadowed by a local class: no mount item", async () => {
+    expect(await formItems(shadowFile("class"))).toEqual([]);
+  });
+
+  it("shadowed by a parameter: no mount item", async () => {
+    expect(await formItems(shadowFile("parameter"))).toEqual([]);
+  });
+
+  it("shadowed by a destructured parameter: no mount item", async () => {
+    expect(await formItems(shadowFile("destructured-parameter"))).toEqual([]);
+  });
+
+  it("shadowed by a destructured variable: no mount item", async () => {
+    expect(await formItems(shadowFile("destructured-variable"))).toEqual([]);
+  });
+
+  it("shadowed by a catch binding: no mount item", async () => {
+    expect(await formItems(shadowFile("catch"))).toEqual([]);
+  });
+
+  it("shadowed by a loop variable: no mount item", async () => {
+    expect(await formItems(shadowFile("loop"))).toEqual([]);
+  });
+
+  it("shadowed by the name of a function expression: no mount item", async () => {
+    expect(await formItems(shadowFile("function-expression"))).toEqual([]);
+  });
+
+  it("a shadowed namespace: no mount item", async () => {
+    expect(await formItems(shadowFile("namespace"))).toEqual([]);
+  });
+
+  it("an alias declared in another function: no mount item", async () => {
+    expect(await formItems(shadowFile("other-function"))).toEqual([]);
+  });
+
+  it("a component typed by the props of a resolving component is not derived", async () => {
+    expect(await formItems(mountFile("TypedByProps"))).toEqual([]);
+  });
+
+  it("a component typed through a type alias of a resolving component is not derived", async () => {
+    expect(await formItems(mountFile("TypedByAlias"))).toEqual([]);
+  });
+
+  it("a component with a resolving component in a type argument is not derived", async () => {
+    expect(await formItems(mountFile("TypedByGeneric"))).toEqual([]);
+  });
+
+  it("a component with a resolving component in the type of as is not derived", async () => {
+    expect(await formItems(mountFile("TypedByAs"))).toEqual([]);
+  });
+
+  it("a component with a resolving component in the type of satisfies is not derived", async () => {
+    expect(await formItems(mountFile("TypedBySatisfies"))).toEqual([]);
+  });
+
+  it("a class that implements an interface over a resolving component is not derived", async () => {
+    expect(await formItems(mountFile("TypedByImplements"))).toEqual([]);
+  });
+
+  it("a component whose parameter has the name of a resolving component is not derived", async () => {
+    expect(await formItems(mountFile("NamedByParameter"))).toEqual([]);
+  });
+
+  it("a component whose local variable has the name of a resolving component is not derived", async () => {
+    expect(await formItems(mountFile("NamedByLocal"))).toEqual([]);
+  });
+
+  it("an import used only in type positions is no mount", async () => {
+    expect(await formItems(`${SRC}/type-only-use.tsx`)).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // TEST OF RECORD: the real tree against the committed list and, on a pull
 // request's run (GITHUB_BASE_REF, GITHUB_EVENT_NAME), the list against the base.

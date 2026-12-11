@@ -57,12 +57,16 @@
 // code holds a resolution, or uses another such declaration of its file (so a
 // component that mounts one with the registry switched off, the schema-only
 // floor, is one too). Each mount of one in ANOTHER file (`<C …>`, `<ns.C …>`,
-// `createElement(C, …)`; `C` an import that leads to it through re-exports and
+// `createElement(C, …)`; `C` an import that leads to it through re-exports
+// (named, renamed, star, and namespace re-exports `export * as ns`) and
 // workspace package entries, or a same-file alias `const S = a ?? C`) is an
 // item of the mounting file, `<scope>:<component>#<n>`, under the list's
 // `mounts`, with the same judgment as the items. Its seed names cinatra#5649.
-// The design fixtures (`src/app/design-fixtures/`) draw no run and are not
-// read for mounts (isMountScanFile).
+// A name is read in its lexical scope (the syntax tree, no type checker): a
+// local declaration that shadows the import is not the import. A type position
+// (`ComponentProps<typeof C>`, an annotation, `as`, `satisfies`, `import type`)
+// is no use and no mount. The design fixtures (`src/app/design-fixtures/`)
+// draw no run and are not read for mounts (isMountScanFile).
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - One step only: a component that mounts a resolving component of another
@@ -70,9 +74,9 @@
 //     item is at the first mount outside the resolving file). A call of a
 //     resolving helper of another file is not a mount and is not read.
 //   - A mount through a lazy or dynamic import, a value handed on (a prop, a
-//     table entry, a registry entry), an import the resolver cannot lead to a
-//     read file (a path alias other than `@/`, a package outside packages/),
-//     or `export * as ns`.
+//     table entry, a registry entry, a binding destructured from a namespace),
+//     or an import the resolver cannot lead to a read file (a path alias other
+//     than `@/`, a package outside packages/).
 //   - Drawing a step with neither the registry nor the surface renderer and
 //     without a resolving component (for example a field component mounted
 //     straight from its own module): next stage.
@@ -400,7 +404,8 @@ export function itemsOfSource(rel, text) {
 // is one. A mount of such a component in ANOTHER file is an item of the rule
 // `mounts` in the mounting file: a JSX element `<C …>` or `<ns.C …>`, or a
 // `createElement(C, …)` call, with `C` an import that leads to the component
-// (through re-exports), or a same-file alias of one (`const S = a ?? C`).
+// (through re-exports), or a same-file alias of one (`const S = a ?? C`), each
+// name read in its lexical scope.
 
 const SOURCE_EXTS = [".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"];
 
@@ -510,8 +515,121 @@ function isReference(id) {
   if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)) && p.name === id) return false;
   if (ts.isJsxAttribute(p) && p.name === id) return false;
   if ((ts.isBindingElement(p) && p.propertyName === id) || (ts.isImportSpecifier(p) || ts.isExportSpecifier(p))) return false;
+  if ((ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p) || ts.isEnumMember(p)) && p.name === id) return false;
   if ((ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isVariableDeclaration(p)) && p.name === id) return false;
   return true;
+}
+
+/**
+ * Is `node` a type position? Nothing in it runs: a type annotation, a type
+ * argument, `typeof X` inside a type, the type of `as` and `satisfies`, a type
+ * alias, an interface, a type parameter, an `implements` clause. The expression
+ * of an `extends` clause runs and is read.
+ */
+function isTypePosition(node) {
+  if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isTypeParameterDeclaration(node)) return true;
+  if (ts.isHeritageClause(node)) return node.token === ts.SyntaxKind.ImplementsKeyword;
+  if (ts.isExpressionWithTypeArguments(node)) return false; // its expression runs; its type arguments are type nodes
+  return ts.isTypeNode(node);
+}
+
+// --- Lexical scope --------------------------------------------------------
+//
+// A name is read in the scope it is written in. The reader below gives, for an
+// identifier, the innermost declaration of its name that is visible there: a
+// variable (`const`, `let`, `var`, also of a `for` statement), a parameter, a
+// destructured binding, a function, a class, an enum, a namespace, the name of
+// a function or class expression, a catch binding. It reads the syntax tree
+// only (no type checker). Import bindings are not declarations here: a name
+// with no declaration is the caller's to look up among the imports.
+
+const OPAQUE = Object.freeze({ declaration: null });
+
+function bindingNames(name, out = []) {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) if (ts.isBindingElement(el)) bindingNames(el.name, out);
+  }
+  return out;
+}
+
+/**
+ * A reader of the lexical scope of one parsed file: `(identifier) =>
+ * { declaration, scope } | null`. `declaration` is the variable declaration
+ * when the name is a variable with an identifier name, else null (any other
+ * local binding); `scope` is the node that holds the binding (the source file
+ * for a top-level one). null: the file declares no such name around the
+ * identifier (an import, or a global).
+ */
+function scopeReader() {
+  const cache = new WeakMap();
+  const set = (map, name, binding) => {
+    if (!map.has(name)) map.set(name, binding);
+  };
+  const declare = (map, d) => {
+    if (ts.isIdentifier(d.name)) set(map, d.name.text, { declaration: d });
+    else for (const n of bindingNames(d.name)) set(map, n, OPAQUE);
+  };
+  const statements = (map, list) => {
+    for (const st of list) {
+      if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) declare(map, d);
+      else if (
+        (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st) || ts.isModuleDeclaration(st)) &&
+        st.name &&
+        ts.isIdentifier(st.name)
+      ) {
+        set(map, st.name.text, OPAQUE);
+      }
+    }
+  };
+  // `var` belongs to the enclosing function (or the file), from any block of it.
+  const hoist = (map, root) => {
+    const visit = (n) => {
+      if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+      if (ts.isVariableDeclarationList(n) && !(n.flags & ts.NodeFlags.BlockScoped)) for (const d of n.declarations) declare(map, d);
+      ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(root, visit);
+  };
+  const bindingsOf = (p) => {
+    if (cache.has(p)) return cache.get(p);
+    let map = null;
+    if (ts.isSourceFile(p)) {
+      map = new Map();
+      statements(map, p.statements);
+      hoist(map, p);
+    } else if (ts.isBlock(p) || ts.isModuleBlock(p)) {
+      map = new Map();
+      statements(map, p.statements);
+    } else if (ts.isCaseBlock(p)) {
+      map = new Map();
+      for (const clause of p.clauses) statements(map, clause.statements);
+    } else if (ts.isFunctionLike(p)) {
+      map = new Map();
+      for (const param of p.parameters) for (const n of bindingNames(param.name)) set(map, n, OPAQUE);
+      if (ts.isFunctionExpression(p) && p.name) set(map, p.name.text, OPAQUE);
+      if (p.body) hoist(map, p.body);
+    } else if (ts.isClassExpression(p) && p.name) {
+      map = new Map([[p.name.text, OPAQUE]]);
+    } else if (ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p)) {
+      if (p.initializer && ts.isVariableDeclarationList(p.initializer)) {
+        map = new Map();
+        for (const d of p.initializer.declarations) declare(map, d);
+      }
+    } else if (ts.isCatchClause(p) && p.variableDeclaration) {
+      map = new Map();
+      for (const n of bindingNames(p.variableDeclaration.name)) set(map, n, OPAQUE);
+    }
+    cache.set(p, map);
+    return map;
+  };
+  return (id) => {
+    for (let p = id.parent; p; p = p.parent) {
+      const binding = bindingsOf(p)?.get(id.text);
+      if (binding) return { declaration: binding.declaration, scope: p };
+    }
+    return null;
+  };
 }
 
 /**
@@ -534,12 +652,17 @@ function resolvingDeclarationsOf(sf) {
   };
   const resolving = new Set();
   const uses = new Map([...decls.keys()].map((k) => [k, new Set()]));
+  const bindingOf = scopeReader();
   const visit = (node) => {
+    // A type position runs nothing: `ComponentProps<typeof C>` neither mounts nor calls `C`.
+    if (isTypePosition(node)) return;
     if (ts.isCallExpression(node) && isResolveCall(node, names)) {
       const owner = ownerOf(node);
       if (owner) resolving.add(owner.name);
     } else if (ts.isIdentifier(node) && decls.has(node.text) && isReference(node)) {
-      const owner = ownerOf(node);
+      // A local binding of the same name (a parameter, a local variable) is not the top-level declaration.
+      const binding = bindingOf(node);
+      const owner = !binding || binding.scope === sf ? ownerOf(node) : null;
       if (owner && owner.name !== node.text) uses.get(owner.name).add(node.text);
     }
     ts.forEachChild(node, visit);
@@ -558,11 +681,29 @@ function resolvingDeclarationsOf(sf) {
   return [...resolving].sort().map((name) => ({ name, exported: [...decls.get(name).exported].sort() }));
 }
 
+const STAR_RE = /(?:export|import)\s*\*/;
+const DEFAULT_IMPORT_RE = /import\s+[A-Za-z_$][\w$]*\s*(?:,|from)/;
+
+/**
+ * Can `text` reach one of the export names `names`? Every form that is read
+ * spells the name; a default export is reached by a default import or by the
+ * word `default`; with `star`, a star export or a namespace import hands names
+ * on without spelling them.
+ */
+function mayReach(text, names, { star = false } = {}) {
+  if (star && STAR_RE.test(text)) return true;
+  if (names.some((n) => n !== "default" && text.includes(n))) return true;
+  return names.includes("default") && (text.includes("default") || DEFAULT_IMPORT_RE.test(text));
+}
+
 /**
  * The export table of the tree: file -> Map(export name -> { file, name }) for
  * each component whose own code resolves through the registry, with the
  * re-exports that lead to it (`export { C } from`, `export { C as D } from`,
- * `export * from`, and an import exported again).
+ * `export { default as C } from`, `export * from`, an import exported again by
+ * name or as the default). An export that is a namespace (`export * as ns
+ * from`, or `import * as ns` exported again) is `{ members }`, the export map
+ * of the module it names: `ns.C` leads to the component.
  */
 function resolvingExports(files, textOf, parse, ctx) {
   const table = new Map();
@@ -581,29 +722,38 @@ function resolvingExports(files, textOf, parse, ctx) {
   }
   for (let grew = true; grew; ) {
     grew = false;
-    const known = new Set([...table.values()].flatMap((m) => [...m.keys()]));
+    const known = [...new Set([...table.values()].flatMap((m) => [...m.keys()]))];
     for (const rel of files) {
-      const text = textOf(rel);
-      if (!/export\s*\*/.test(text) && ![...known].some((n) => text.includes(n))) continue;
+      if (!mayReach(textOf(rel), known, { star: true })) continue;
       const sf = parse(rel);
       const imported = importBindings(sf, rel, table, ctx);
       for (const st of sf.statements) {
+        // `import C from …; export default C`.
+        if (ts.isExportAssignment(st) && !st.isExportEquals) {
+          const e = unwrap(st.expression);
+          const value = e && ts.isIdentifier(e) ? imported.get(e.text) : null;
+          if (value && put(rel, "default", value)) grew = true;
+          continue;
+        }
         if (!ts.isExportDeclaration(st) || st.isTypeOnly) continue;
         if (st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier)) {
           const target = table.get(resolveSpecifier(rel, st.moduleSpecifier.text, ctx));
           if (!target) continue;
           if (!st.exportClause) {
-            for (const [n, comp] of target) if (n !== "default" && put(rel, n, comp)) grew = true;
+            for (const [n, value] of target) if (n !== "default" && put(rel, n, value)) grew = true;
+          } else if (ts.isNamespaceExport(st.exportClause)) {
+            // `export * as ns from …`: the name is the target's whole export map.
+            if (put(rel, st.exportClause.name.text, { members: target })) grew = true;
           } else if (ts.isNamedExports(st.exportClause)) {
             for (const el of st.exportClause.elements) {
-              const comp = target.get((el.propertyName ?? el.name).text);
-              if (comp && put(rel, el.name.text, comp)) grew = true;
+              const value = target.get((el.propertyName ?? el.name).text);
+              if (value && put(rel, el.name.text, value)) grew = true;
             }
           }
         } else if (!st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) {
           for (const el of st.exportClause.elements) {
-            const comp = imported.locals.get((el.propertyName ?? el.name).text);
-            if (comp && put(rel, el.name.text, comp)) grew = true;
+            const value = imported.get((el.propertyName ?? el.name).text);
+            if (value && put(rel, el.name.text, value)) grew = true;
           }
         }
       }
@@ -612,64 +762,82 @@ function resolvingExports(files, textOf, parse, ctx) {
   return table;
 }
 
-/** The import bindings of a file that lead to a resolving component: { locals: name -> comp, namespaces: name -> Map }. */
+/**
+ * The import bindings of a file that lead to a resolving component: local name
+ * -> the component `{ file, name }`, or a namespace `{ members }` (`import * as
+ * ns`, or an import of a namespace export).
+ */
 function importBindings(sf, rel, table, ctx) {
-  const locals = new Map();
-  const namespaces = new Map();
+  const imports = new Map();
   for (const st of sf.statements) {
     if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly || !ts.isStringLiteralLike(st.moduleSpecifier)) continue;
     const target = table.get(resolveSpecifier(rel, st.moduleSpecifier.text, ctx));
     if (!target) continue;
     const clause = st.importClause;
-    if (clause.name && target.has("default")) locals.set(clause.name.text, target.get("default"));
+    if (clause.name && target.has("default")) imports.set(clause.name.text, target.get("default"));
     const b = clause.namedBindings;
-    if (b && ts.isNamespaceImport(b)) namespaces.set(b.name.text, target);
+    if (b && ts.isNamespaceImport(b)) imports.set(b.name.text, { members: target });
     if (b && ts.isNamedImports(b)) {
       for (const el of b.elements) {
         if (el.isTypeOnly) continue;
-        const comp = target.get((el.propertyName ?? el.name).text);
-        if (comp) locals.set(el.name.text, comp);
+        const value = target.get((el.propertyName ?? el.name).text);
+        if (value) imports.set(el.name.text, value);
       }
     }
   }
-  return { locals, namespaces };
+  return imports;
 }
 
-/** The component an expression names (an import, `ns.C`, or a same-file alias), or null. */
-function componentOf(expr, bindings) {
+/** The sides of an alias initializer: `C`, `a ?? C`, `a || C`, `c ? C : D`. */
+function aliasSides(initializer) {
+  const init = unwrap(initializer);
+  if (!init) return [];
+  if (ts.isBinaryExpression(init) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(init.operatorToken.kind)) {
+    return [init.left, init.right];
+  }
+  return ts.isConditionalExpression(init) ? [init.whenTrue, init.whenFalse] : [init];
+}
+
+/**
+ * What an expression names in its lexical scope: a component `{ file, name }`,
+ * a namespace `{ members }`, or null. An identifier is read at its innermost
+ * declaration: a variable is an alias of what its initializer names
+ * (`const S = C`, `const S = a ?? C`, `const S = c ? C : D`); any other local
+ * binding (a parameter, a destructured binding, a function, a class, a catch
+ * binding) names nothing, also when an import has the same name; a name with
+ * no declaration is the import of that name. `ns.C` is the member of what
+ * `ns` names.
+ */
+function valueOf(expr, env, path = new Set()) {
   const e = unwrap(expr);
   if (!e) return null;
-  if (ts.isIdentifier(e)) return bindings.locals.get(e.text) ?? null;
-  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) return bindings.namespaces.get(e.expression.text)?.get(e.name.text) ?? null;
+  if (ts.isIdentifier(e)) {
+    const binding = env.bindingOf(e);
+    if (!binding) return env.imports.get(e.text) ?? null;
+    const d = binding.declaration;
+    if (!d || !d.initializer || path.has(d)) return null;
+    path.add(d);
+    const values = aliasSides(d.initializer)
+      .map((s) => valueOf(s, env, path))
+      .filter(Boolean);
+    path.delete(d);
+    return values.find((v) => v.file) ?? values[0] ?? null;
+  }
+  if (ts.isPropertyAccessExpression(e)) return valueOf(e.expression, env, path)?.members?.get(e.name.text) ?? null;
   return null;
+}
+
+/** The component an expression names (an import, `ns.C`, or a same-file alias of one, in its scope), or null. */
+function componentOf(expr, env) {
+  const value = valueOf(expr, env);
+  return value?.file ? value : null;
 }
 
 /** The mount items of one parsed file: `<scope>:<component>#<n>`, in source order. */
 function mountItemsOf(sf, rel, table, ctx) {
-  const bindings = importBindings(sf, rel, table, ctx);
-  if (!bindings.locals.size && !bindings.namespaces.size) return [];
-  // Same-file aliases: `const S = C`, `const S = a ?? C`, `const S = c ? C : D`.
-  for (let grew = true; grew; ) {
-    grew = false;
-    const visit = (node) => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && !bindings.locals.has(node.name.text)) {
-        const init = unwrap(node.initializer);
-        const sides =
-          ts.isBinaryExpression(init) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(init.operatorToken.kind)
-            ? [init.left, init.right]
-            : ts.isConditionalExpression(init)
-              ? [init.whenTrue, init.whenFalse]
-              : [init];
-        const comp = sides.map((s) => componentOf(s, bindings)).find(Boolean);
-        if (comp) {
-          bindings.locals.set(node.name.text, comp);
-          grew = true;
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
-  }
+  const imports = importBindings(sf, rel, table, ctx);
+  if (!imports.size) return [];
+  const bindings = { imports, bindingOf: scopeReader() };
   const found = [];
   const visit = (node) => {
     let comp = null;
@@ -718,16 +886,14 @@ export function scanRunStepRegistry(repoRoot) {
   const ctx = { packages: workspacePackages(repoRoot), fileSet: new Set(files) };
   const table = resolvingExports(files, (rel) => texts.get(rel), parse, ctx);
   // A file is parsed for mounts when its text names an export that leads to
-  // such a component (every import form below spells it), or, when one is a
-  // default export, when it holds a default import.
+  // such a component (every import form read spells it: `C`, `ns.C`), or, when
+  // one is a default export, when it holds a default import or the word
+  // `default` (mayReach).
   const exportNames = [...new Set([...table.values()].flatMap((m) => [...m.keys()]))];
-  const anyDefault = exportNames.includes("default");
   const mounts = Object.create(null);
   for (const rel of files) {
     if (!isMountScanFile(rel)) continue;
-    const text = texts.get(rel);
-    const named = exportNames.some((n) => n !== "default" && text.includes(n));
-    if (!named && !(anyDefault && /import\s+[A-Za-z_$][\w$]*\s*(?:,|from)/.test(text))) continue;
+    if (!mayReach(texts.get(rel), exportNames)) continue;
     const found = mountItemsOf(parse(rel), rel, table, ctx);
     if (found.length) mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found };
   }

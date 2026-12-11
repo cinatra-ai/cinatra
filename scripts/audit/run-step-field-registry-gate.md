@@ -52,18 +52,31 @@ list's `mounts`. This stage (stage 3) reads:
   names) another top-level declaration of the same file that counts. So a component that
   mounts such a component with the registry switched off counts as well: on main that is the
   schema-only floor (`SchemaOnlyFloorRenderer`), which mounts `SchemaFieldRenderer` with
-  `bypassRegistry`.
+  `bypassRegistry`. A use is a name that runs. A type position is no use: a type annotation,
+  a type argument, `typeof C` inside a type (`ComponentProps<typeof C>`), the type of `as` and
+  `satisfies`, a type alias, an interface, an `implements` clause. The class of an `extends`
+  clause is a use. A local binding that has the name of a top-level declaration (a parameter,
+  a local variable) is not that declaration.
 - **Where a component is reached.** Its file's exports (`export function C`, `export const C`,
-  `export default`, `export { C as D }`), and the re-exports that lead to it in other files
-  (`export { C } from`, `export { C as D } from`, `export * from`, and an import that is
-  exported again).
+  `export default`, `export { C as D }`), and the re-exports that lead to it in other files:
+  `export { C } from`, `export { C as D } from`, `export { default as C } from`,
+  `export * from`, a namespace re-export `export * as ns from` (the component is then `ns.C`),
+  and an import that is exported again (by name, as the default, or a namespace import
+  exported by name). The re-exports are followed through any number of files.
 - **The item.** In a file other than the component's own file, a mount of the component:
-  a JSX element `<C …>` or `<ns.C …>`, or a call `createElement(C, …)`. `C` is an import that
-  leads to the component (a named or default import, also renamed, or a namespace import;
-  not `import type`), or a same-file alias of one (`const S = C`, `const S = a ?? C`,
-  `const S = c ? C : D`). The import is followed from its module specifier: a relative path,
-  `@/` (the `src/` folder), or a workspace package under `packages/` (its `exports` entry for
-  the subpath, else its `main`, else `src/`).
+  a JSX element `<C …>` or `<ns.C …>` (also `<a.ns.C …>`), or a call `createElement(C, …)`.
+  `C` is an import that leads to the component (a named or default import, also renamed, or a
+  namespace import; not `import type`), or a same-file alias of one (`const S = C`,
+  `const S = a ?? C`, `const S = c ? C : D`). The import is followed from its module
+  specifier: a relative path, `@/` (the `src/` folder), or a workspace package under
+  `packages/` (its `exports` entry for the subpath, else its `main`, else `src/`).
+- **Scope.** A name is read in its lexical scope, from the syntax tree (the check runs no
+  type checker). The innermost declaration of the name around the mount decides: a variable
+  is an alias of what its initializer names; any other local binding (a parameter, a
+  destructured binding, a function, a class, the name of a function or class expression, a
+  loop variable, a catch binding) is not the import, also when an import has the same name.
+  So `const C = Plain; return <C />` is no mount of an imported `C`, and an alias declared in
+  one function is not read in another.
 - **The files read for mounts** are the files above, except the design fixtures
   (`src/app/design-fixtures/`): a design fixture draws no run, and the sibling border checks
   (`artifact-ui-boundary-gate.mjs`, `host-display-floor-gate.mjs`) leave that folder out in
@@ -184,12 +197,15 @@ These are not read. The first one is the next stage; the others are limits of th
   screens that mount the run card).
 - **Mounts that are not read:** a lazy or dynamic import (`lazy(() => import(…))`); a
   component handed on as a value (a prop, a table entry, a registry entry) and mounted
-  elsewhere under another name; an alias by a later assignment; an import that the check
+  elsewhere under another name; an alias by a later assignment (`let S; S = C`, also to a
+  local variable that shadows the import); a binding destructured from a namespace
+  (`const { C } = ns`) or a member read by a string (`ns["C"]`); an import that the check
   cannot lead to a read file (a path alias other than `@/`, a package outside `packages/`,
-  a conditional `exports` entry it cannot read); `export * as ns from`; `React.createElement`
-  under another name. A call of a resolving helper of another file is not a mount.
-- **A same-file shadow.** A local variable that has the name of a top-level declaration is
-  read as that declaration when the check derives the components of its file.
+  a conditional `exports` entry it cannot read); `React.createElement` under another name.
+  A call of a resolving helper of another file is not a mount.
+- **Scope without a type checker.** The scope of a name is read from the syntax tree: `var`
+  belongs to its function, every other declaration to its block. The registry itself (the
+  first rule) is still followed by its name in the file, not by scope.
 - **A helper in another file.** A function written in another file that calls `resolve` for
   its caller is recorded in its own file (when that file is read), never at the caller. A new
   caller of an existing helper adds no item.
