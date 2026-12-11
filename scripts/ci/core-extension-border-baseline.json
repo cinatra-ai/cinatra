@@ -721,11 +721,6 @@
       "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
     },
     {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "vitest.config.ts::pack-slug-in-core-regex: nango-connector (@cinatra-ai/nango-connector)",
-      "reason": "The root test config replaces the Nango connector's bare package name with a stub for the tests that mock it. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
       "rule": "pack-named-core-tool-table",
       "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
       "reason": "Core registers this draft-edit primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
