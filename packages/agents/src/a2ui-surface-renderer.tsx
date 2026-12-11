@@ -2,7 +2,7 @@
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
-// Column, Text, ChoicePicker, Button, TextField, CheckBox),
+// Column, Text, ChoicePicker, Button, TextField, CheckBox, DateTimeInput),
 // with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
@@ -31,6 +31,7 @@ import {
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -156,7 +157,7 @@ function pickersOf(node: A2UiSurfaceNode): Picker[] {
 }
 
 const isField = (node: A2UiSurfaceNode): node is A2UiFieldNode =>
-  node.component === "TextField" || node.component === "CheckBox";
+  node.component === "TextField" || node.component === "CheckBox" || node.component === "DateTimeInput";
 
 function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
   if (isField(node)) return [node];
@@ -411,6 +412,14 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </Label>
     </div>
   ),
+  DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownError }) => {
+    const error = shownError(node);
+    return (
+      <FieldFrame key={node.id} controlId={elementId} label={node.label} required={node.required} error={error} errorId={`${elementId}/error`}>
+        <DatePicker id={elementId} className="border-line" value={String(valueOf(node))} disabled={disabled} onValueChange={(day) => setValue(node, day)} />
+      </FieldFrame>
+    );
+  },
 });
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {

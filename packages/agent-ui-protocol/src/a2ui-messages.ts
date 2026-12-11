@@ -74,7 +74,7 @@ export type ChoicePickerComponent = {
 };
 
 // ---------------------------------------------------------------------------
-// TextField and CheckBox (cinatra#5649), mirrored from the same
+// TextField, CheckBox and DateTimeInput (cinatra#5649), mirrored from the same
 // basic catalog in the same way: each its own closed type alias with the
 // properties the catalog declares (ComponentCommon's `id`, the catalog's
 // `weight`, Checkable's `checks`, and its own), optional where the catalog
@@ -115,6 +115,21 @@ export type CheckBoxComponent = {
   component: "CheckBox";
   label: A2UiDynamicString;
   value: A2UiDynamicBoolean;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type DateTimeInputComponent = {
+  id: string;
+  component: "DateTimeInput";
+  /** An ISO 8601 date and/or time; an empty string when not yet set. */
+  value: A2UiDynamicString;
+  enableDate?: boolean;
+  enableTime?: boolean;
+  min?: A2UiDynamicString;
+  max?: A2UiDynamicString;
+  label?: A2UiDynamicString;
   checks?: A2UiCheckRule[];
   /** Relative weight inside a Row or Column (CatalogComponentCommon). */
   weight?: number;

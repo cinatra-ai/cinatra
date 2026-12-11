@@ -21,7 +21,7 @@ describe("the renderer and the catalogue", () => {
     const { A2UI_SURFACE_DRAWERS } = await load();
     expect(A2UI_SURFACE_DRAWERS, "the renderer draws the catalogue's components").toBeDefined();
     const names = Object.keys(A2UI_SURFACE_CATALOGUE?.default ?? {});
-    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "TextField", "CheckBox"]);
+    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "TextField", "CheckBox", "DateTimeInput"]);
     expect(Object.keys(A2UI_SURFACE_DRAWERS!).sort(), "the renderer draws the catalogue's components").toEqual([...names].sort());
     for (const name of names) expect(typeof (A2UI_SURFACE_DRAWERS as Record<string, unknown>)[name], name).toBe("function");
   });
@@ -52,6 +52,6 @@ describe("the renderer and the catalogue", () => {
     ];
     expect(isA2UiChoiceSurface!(frames("Column"))).toBe(true);
     // An input of the catalogue makes no choice surface either: a gate keeps its own screen for a form.
-    for (const other of ["TextField", "CheckBox", "Slider", "__proto__", "constructor"]) expect(isA2UiChoiceSurface!(frames(other)), other).toBe(false);
+    for (const other of ["TextField", "CheckBox", "DateTimeInput", "Slider", "__proto__", "constructor"]) expect(isA2UiChoiceSurface!(frames(other)), other).toBe(false);
   });
 });

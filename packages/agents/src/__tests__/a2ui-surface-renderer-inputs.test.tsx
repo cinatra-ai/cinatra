@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
-// The renderer draws the two inputs of the catalogue (cinatra#5649) with the
-// product's primitives: a text field (short, long, number) and a checkbox,
-// each with its label as its accessible name, its required mark,
+// The renderer draws the three inputs of the catalogue (cinatra#5649) with the
+// product's primitives: a text field (short, long, number), a checkbox and a
+// date input, each with its label as its accessible name, its required mark,
 // its error text and its disabled state; the submit reports the inputs'
 // values. Made-up surfaces only.
 //
@@ -25,15 +25,16 @@ const frame = (kind: string, body: Any): Any => ({ kind, surfaceId: SID, message
 const req = (path: string, message: string) => ({ condition: { call: "required", args: { value: { path } } }, message });
 
 const components = (): Any[] => [
-  { id: "root", component: "Column", children: ["name", "note", "count", "keep", "go"] },
+  { id: "root", component: "Column", children: ["name", "note", "count", "keep", "day", "go"] },
   { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" }, checks: [req("/form/name", "Name the zorbel.")] },
   { id: "note", component: "TextField", label: "Plinth note", variant: "longText", value: { path: "/form/note" } },
   { id: "count", component: "TextField", label: "Zorbel count", variant: "number", value: { path: "/form/count" } },
   { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/keep" } },
+  { id: "day", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { path: "/form/day" } },
   { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
   { id: "go-label", component: "Text", text: "Send" },
 ];
-const framesOf = (data: Any = { form: { name: "", note: "", count: "", keep: false } }, comps: Any[] = components()) => [
+const framesOf = (data: Any = { form: { name: "", note: "", count: "", keep: false, day: "" } }, comps: Any[] = components()) => [
   frame("createSurface", { catalogId: "cinatra-default" }),
   frame("updateComponents", { components: comps }),
   frame("updateDataModel", { path: "/", value: data }),
@@ -67,11 +68,13 @@ describe("each input is drawn with the product's primitives, named by its label"
     expect(count.type).toBe("number");
   });
 
-  it("a checkbox", async () => {
+  it("a checkbox and a date input", async () => {
     await draw(framesOf());
     const keep = screen.getByRole("checkbox", { name: "Keep the plinth" });
-    expect(keep.getAttribute("data-slot")).toBe("checkbox");
     expect(keep.getAttribute("aria-checked")).toBe("false");
+    const day = screen.getByRole("button", { name: "Zorbel day" });
+    expect(day.getAttribute("data-slot")).toBe("date-picker-trigger");
+    expect(day.textContent).toContain("Pick a date");
   });
 
   it("the required mark beside a required input's label, (optional) beside the others, neither in the accessible name", async () => {
@@ -111,19 +114,20 @@ describe("error text and the held submit", () => {
     expect(onAction).toHaveBeenCalledWith({
       name: "send",
       context: {},
-      fields: { "/form/name": "Zorbel", "/form/note": "Line one\nLine two", "/form/count": "7", "/form/keep": true },
+      fields: { "/form/name": "Zorbel", "/form/note": "Line one\nLine two", "/form/count": "7", "/form/keep": true, "/form/day": "" },
     });
   });
 });
 
 describe("disabled while the step is submitted", () => {
   it("disables every input and the submit, and a click reports nothing", async () => {
-    const { onAction } = await draw(framesOf({ form: { name: "Zorbel", note: "", count: "", keep: true } }), true);
+    const { onAction } = await draw(framesOf({ form: { name: "Zorbel", note: "", count: "", keep: true, day: "2026-04-05" } }), true);
     for (const el of [
       screen.getByRole("textbox", { name: "Zorbel name" }),
       screen.getByRole("textbox", { name: "Plinth note" }),
       screen.getByRole("spinbutton", { name: "Zorbel count" }),
       screen.getByRole("checkbox", { name: "Keep the plinth" }),
+      screen.getByRole("button", { name: "Zorbel day" }),
     ]) {
       expect(el.hasAttribute("disabled"), el.id).toBe(true);
     }

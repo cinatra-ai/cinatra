@@ -1,4 +1,4 @@
-// The hand-written TextField and CheckBox types (a2ui-messages.ts)
+// The hand-written TextField, CheckBox and DateTimeInput types (a2ui-messages.ts)
 // against the installed spec 0.9 basic catalog (cinatra#5649), as the
 // ChoicePicker type is compared in a2ui-choice-translator.test.ts: each type's
 // own key list is the schema's (less `accessibility`, left out on purpose), its
@@ -52,6 +52,7 @@ describe("the input types against the installed spec 0.9 schema", () => {
   for (const [component, typeName] of [
     ["TextField", "TextFieldComponent"],
     ["CheckBox", "CheckBoxComponent"],
+    ["DateTimeInput", "DateTimeInputComponent"],
   ] as const) {
     it(`${typeName}: the closed type alias's own key list, its required keys and its variants are the schema's`, (ctx) => {
       const { props, required } = componentSchema(need(ctx), component);

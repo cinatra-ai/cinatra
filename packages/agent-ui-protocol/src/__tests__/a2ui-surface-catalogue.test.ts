@@ -41,13 +41,14 @@ const SMALLEST: Record<string, () => unknown[]> = {
     surfaceOf([{ id: "b", component: "Button", child: "b-label", action: { event: { name: "go" } } }], [{ id: "b-label", component: "Text", text: "Go" }]),
   TextField: () => surfaceOf([{ id: "f", component: "TextField", label: "Zorbel", value: { path: "/f" } }], [], { f: "" }),
   CheckBox: () => surfaceOf([{ id: "k", component: "CheckBox", label: "Zorbel", value: { path: "/k" } }], [], { k: false }),
+  DateTimeInput: () => surfaceOf([{ id: "d", component: "DateTimeInput", enableDate: true, value: { path: "/d" } }], [], { d: "" }),
 };
 
-/** The default part of the catalogue: the four of the choice surface, then the two inputs (cinatra#5649). */
-const DEFAULT_NAMES = ["Column", "Text", "ChoicePicker", "Button", "TextField", "CheckBox"];
+/** The default part of the catalogue: the four of the choice surface, then the three inputs (cinatra#5649). */
+const DEFAULT_NAMES = ["Column", "Text", "ChoicePicker", "Button", "TextField", "CheckBox", "DateTimeInput"];
 
 describe("the catalogue module", () => {
-  it("lists exactly the six default components and no custom one", async () => {
+  it("lists exactly the seven default components and no custom one", async () => {
     const { catalogue } = await load();
     expect(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS, "the catalogue names its components").toEqual(DEFAULT_NAMES);
     expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.default ?? {})).toEqual(DEFAULT_NAMES);
@@ -154,7 +155,7 @@ describe("the reader reads the catalogue", () => {
 
   it("the reader refuses a component that is not in the catalogue", async () => {
     const { reader } = await load();
-    for (const component of ["Slider", "DateTimeInput", "__proto__", "constructor", "toString", "column", 7, null]) {
+    for (const component of ["Slider", "Image", "__proto__", "constructor", "toString", "column", 7, null]) {
       const read = reader.readA2UiSurface!(surfaceOf([{ id: "x", component }]));
       expect(read, String(component)).toEqual({ ok: false, reason: "component x is a component this stage does not read" });
     }
