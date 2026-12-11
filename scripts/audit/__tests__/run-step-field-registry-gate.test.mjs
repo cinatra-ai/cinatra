@@ -549,6 +549,369 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
   );
 });
 
+// The third stage: the rule `mounts`, one form only. A file that imports a
+// component by its name from the file that declares it, and mounts that name
+// as a JSX element, has an item when the component's own code resolves through
+// the registry. Every other form of reaching a component is the next stage and
+// gives no item here.
+// red-first-expect: a direct mount through a relative import is read
+// red-first-expect: two direct mounts in one scope are counted
+// red-first-expect: a direct mount of a const arrow component that resolves through a same-file helper is read
+// red-first-expect: a direct mount of a class component that mounts a same-file resolving component is read
+// red-first-expect: a direct mount through a package subpath that is the declaring file is read
+// red-first-expect: a direct mount through the @/ path is read
+// red-first-expect: the derived components are the exported declarations whose own code resolves
+// red-first-expect: a renamed scope of a mount is a re-key
+// red-first-expect: a new mount in a recorded file fails
+// red-first-expect: a base list from before the rule seeds the mounts
+// red-first-expect: a list without mounts fails closed
+// red-first-pin: the first rule's items of the made-up declaring file are unchanged
+// red-first-pin: a mount through a named re-export of a package entry gives no item (next stage)
+// red-first-pin: a mount through a star re-export gives no item (next stage)
+// red-first-pin: a mount through a namespace import gives no item (next stage)
+// red-first-pin: a mount of a default import gives no item (next stage)
+// red-first-pin: a mount of a renamed import gives no item (next stage)
+// red-first-pin: a mount through a same-file alias gives no item (next stage)
+// red-first-pin: a mount by createElement gives no item (next stage)
+// red-first-pin: a mount through a lazy import gives no item (next stage)
+// red-first-pin: a parameter that shadows the import is not a mount of it
+// red-first-pin: a local constant that shadows the import is not a mount of it
+// red-first-pin: an import used only in type positions is no mount
+// red-first-pin: a design fixture that mounts a derived component gives no item
+// red-first-pin: a test file that mounts a derived component gives no item
+// red-first-pin: a mount of a plain component of a resolving file gives no item
+// red-first-pin: a mount of a component that names a resolving one only in a type position gives no item
+// red-first-pin: a mount of a component whose parameter has the name of a resolving one gives no item
+// red-first-pin: a mount of an overloaded declaration gives no item (next stage)
+// red-first-pin: a mount of a wrapper expression gives no item (next stage)
+// red-first-pin: a mount of a name exported by an export list gives no item (next stage)
+// red-first-pin: a screen that mounts a mounting screen gives no item (one step)
+const KIT = "packages/pretend-kit";
+const KIT_SRC = `${KIT}/src`;
+const DECLARING = `${KIT_SRC}/pretend-wrapper.tsx`;
+const NEIGHBOURS = `${KIT_SRC}/pretend-neighbours.tsx`;
+const STEP_A = `${KIT_SRC}/pretend-step-a.tsx`;
+const CASE = `${KIT_SRC}/pretend-case.tsx`;
+
+/** A made-up declaring file: a function, a const arrow function and a class that resolve, and a plain label. */
+const DECLARING_TEXT = `
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+function pickPretendEntry(field) {
+  return fieldRendererRegistry.resolve(field.name, field.schema, {});
+}
+
+export function PretendWrapper({ field }) {
+  const e = fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : <input name={field.name} />;
+}
+
+export const PretendArrow = ({ field }) => {
+  const e = pickPretendEntry(field);
+  return e ? <e.renderer schema={field.schema} /> : null;
+};
+
+export class PretendClassCard {
+  render() {
+    return <PretendWrapper field={this.field} />;
+  }
+}
+
+export function PretendLabel({ text }) {
+  return <span>{text}</span>;
+}
+`;
+
+/**
+ * A made-up file of neighbouring forms around one resolving component
+ * (PretendCore): only PretendDirect is a derived component of this stage.
+ */
+const NEIGHBOURS_TEXT = `
+import { memo, type ComponentProps } from "react";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+function PretendCore({ field }) {
+  const e = fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : null;
+}
+export function PretendDirect({ field }) {
+  return <PretendCore field={field} />;
+}
+export function PretendTyped(props: ComponentProps<typeof PretendCore>) {
+  return <span>{String(props.field)}</span>;
+}
+export function PretendShadowed({ PretendCore }) {
+  return <PretendCore />;
+}
+export function PretendOverloaded(field: string): null;
+export function PretendOverloaded(field: number): null;
+export function PretendOverloaded(field) {
+  return <PretendCore field={field} />;
+}
+export const PretendWrapped = memo(function PretendInner({ field }) {
+  return <PretendCore field={field} />;
+});
+function PretendUnexported({ field }) {
+  return <PretendCore field={field} />;
+}
+export { PretendUnexported as PretendListed };
+export default PretendUnexported;
+`;
+
+const KIT_FILES = {
+  [`${KIT}/package.json`]: JSON.stringify({ name: "@pretend/kit", exports: { ".": "./src/index.ts", "./wrapper": "./src/pretend-wrapper.tsx" } }),
+  [DECLARING]: DECLARING_TEXT,
+  [NEIGHBOURS]: NEIGHBOURS_TEXT,
+  [`${KIT_SRC}/index.ts`]: `export { PretendWrapper } from "./pretend-wrapper";\n`,
+  [`${KIT_SRC}/pretend-star.ts`]: `export * from "./pretend-wrapper";\n`,
+  [STEP_A]: `import { PretendWrapper } from "./pretend-wrapper";\nexport function StepA({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`,
+};
+const KIT_ITEMS = { [DECLARING]: entry("PretendWrapper#1", "pickPretendEntry#1"), [NEIGHBOURS]: entry("PretendCore#1") };
+const mountEntry = (...items) => ({ issue: "cinatra#5649", count: items.length, items });
+const KIT_MOUNTS = { [STEP_A]: mountEntry("StepA:PretendWrapper#1") };
+const writeBothRules = (m, root, mounts = KIT_MOUNTS) => writeFile(join(root, m.LIST_REL), m.listDocument(KIT_ITEMS, {}, mounts));
+const readText = (m, root) => readFileSync(join(root, m.LIST_REL), "utf8");
+
+/** The mount items of the made-up file `text` at `rel`, beside the kit. */
+function mountsOfCase(m, text, rel = CASE) {
+  const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, [rel]: text })).mounts ?? {};
+  return mounts[rel]?.items ?? [];
+}
+
+/**
+ * The made-up file `text` at `rel` has no mount item. Where the rule exists,
+ * the same scan still reads the direct mount beside it (the control).
+ */
+async function expectNoMount(text, rel = CASE) {
+  const m = await gate();
+  const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, [rel]: text })).mounts;
+  expect(mounts?.[rel]?.items ?? []).toEqual([]);
+  if (mounts) expect(mounts[STEP_A]?.items).toEqual(["StepA:PretendWrapper#1"]);
+}
+
+describe("the rule mounts: a direct mount of a component that resolves", () => {
+  it("the first rule's items of the made-up declaring file are unchanged", async () => {
+    const m = await gate();
+    expect(m.itemsOfSource("w.tsx", DECLARING_TEXT)).toEqual(["pickPretendEntry#1", "PretendWrapper#1"]);
+    expect(m.itemsOfSource("n.tsx", NEIGHBOURS_TEXT)).toEqual(["PretendCore#1"]);
+  });
+
+  it("a function component imported by name through a relative path and mounted in JSX is an item", async () => {
+    const m = await gate();
+    const scan = m.scanRunStepRegistry(makeRoot(KIT_FILES));
+    expect(scan.mounts?.[STEP_A], "a direct mount through a relative import is read").toEqual(mountEntry("StepA:PretendWrapper#1"));
+    expect(Object.keys(scan.mounts)).toEqual([STEP_A]);
+  });
+
+  it("two mounts in one scope are counted in source order", async () => {
+    const m = await gate();
+    const twice =`import { PretendWrapper } from "./pretend-wrapper";\nexport function StepTwo({ f }) {\n  return <div><PretendWrapper field={f} /><PretendWrapper field={f}></PretendWrapper></div>;\n}\n`;
+    expect(mountsOfCase(m, twice), "two direct mounts in one scope are counted").toEqual(["StepTwo:PretendWrapper#1", "StepTwo:PretendWrapper#2"]);
+  });
+
+  it("a const arrow component that resolves through a same-file helper is a derived component", async () => {
+    const m = await gate();
+    const text = `import { PretendArrow } from "./pretend-wrapper";\nexport const StepB = ({ f }) => <PretendArrow field={f} />;\n`;
+    expect(mountsOfCase(m, text), "a direct mount of a const arrow component that resolves through a same-file helper is read").toEqual([
+      "StepB:PretendArrow#1",
+    ]);
+  });
+
+  it("a class component that mounts a same-file resolving component is a derived component", async () => {
+    const m = await gate();
+    const text = `import { PretendClassCard, PretendLabel } from "./pretend-wrapper.tsx";\nexport function StepC() {\n  return <PretendClassCard><PretendLabel text="x" /></PretendClassCard>;\n}\n`;
+    expect(mountsOfCase(m, text), "a direct mount of a class component that mounts a same-file resolving component is read").toEqual([
+      "StepC:PretendClassCard#1",
+    ]);
+  });
+
+  it("a package subpath whose exports entry is the declaring file is read", async () => {
+    const m = await gate();
+    const text = `import { PretendWrapper } from "@pretend/kit/wrapper";\nexport default function PretendPage({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`;
+    expect(mountsOfCase(m, text, "src/app/pretend/page.tsx"), "a direct mount through a package subpath that is the declaring file is read").toEqual([
+      "PretendPage:PretendWrapper#1",
+    ]);
+  });
+
+  it("the @/ path of the src folder is read", async () => {
+    const m = await gate();
+    const card = "src/components/pretend-src-card.tsx";
+    const page = "src/app/pretend/src-page.tsx";
+    const root = makeRoot({
+      ...KIT_FILES,
+      [card]: DECLARING_TEXT.replace("PretendWrapper", "PretendSrcCard"),
+      [page]: `import { PretendSrcCard } from "@/components/pretend-src-card";\nexport function SrcPage({ f }) {\n  return <PretendSrcCard field={f} />;\n}\n`,
+    });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    expect(mounts[page]?.items ?? [], "a direct mount through the @/ path is read").toEqual(["SrcPage:PretendSrcCard#1"]);
+  });
+
+  it("the derived components of a file are its exported declarations whose own code resolves, directly or through the same file", async () => {
+    const m = await gate();
+    const derived = m.derivedComponents ?? (() => null);
+    expect(derived("w.tsx", DECLARING_TEXT), "the derived components are the exported declarations whose own code resolves").toEqual([
+      "PretendArrow",
+      "PretendClassCard",
+      "PretendWrapper",
+    ]);
+    expect(derived("n.tsx", NEIGHBOURS_TEXT)).toEqual(["PretendDirect"]);
+    expect(derived("plain.tsx", `export function Plain() {\n  return null;\n}\n`)).toEqual([]);
+  });
+
+  it("a mount through a named re-export of a package entry gives no item (next stage)", () =>
+    expectNoMount(`import { PretendWrapper } from "@pretend/kit";\nexport function Case({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`));
+
+  it("a mount through a star re-export gives no item (next stage)", () =>
+    expectNoMount(`import { PretendWrapper } from "./pretend-star";\nexport function Case({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`));
+
+  it("a mount through a namespace import gives no item (next stage)", () =>
+    expectNoMount(`import * as kit from "./pretend-wrapper";\nexport function Case({ f }) {\n  return <kit.PretendWrapper field={f} />;\n}\n`));
+
+  it("a mount of a default import gives no item (next stage)", () =>
+    expectNoMount(`import PretendUnexported from "./pretend-neighbours";\nexport function Case({ f }) {\n  return <PretendUnexported field={f} />;\n}\n`));
+
+  it("a mount of a renamed import gives no item (next stage)", () =>
+    expectNoMount(`import { PretendWrapper as Renamed } from "./pretend-wrapper";\nexport function Case({ f }) {\n  return <Renamed field={f} />;\n}\n`));
+
+  it("a mount through a same-file alias gives no item (next stage)", () =>
+    expectNoMount(
+      `import { PretendWrapper } from "./pretend-wrapper";\nexport function Case(p) {\n  const Sub = p.override ?? PretendWrapper;\n  return <Sub field={p.f} />;\n}\n`,
+    ));
+
+  it("a mount by createElement gives no item (next stage)", () =>
+    expectNoMount(
+      `import { createElement } from "react";\nimport { PretendWrapper } from "./pretend-wrapper";\nexport function Case(p) {\n  return createElement(PretendWrapper, p);\n}\n`,
+    ));
+
+  it("a mount through a lazy import gives no item (next stage)", () =>
+    expectNoMount(
+      `import { lazy } from "react";\nconst Lazy = lazy(() => import("./pretend-wrapper").then((mod) => ({ default: mod.PretendWrapper })));\nexport function Case(p) {\n  return <Lazy field={p.f} />;\n}\n`,
+    ));
+
+  it("a parameter that shadows the import is not a mount of it", () =>
+    expectNoMount(`import { PretendWrapper } from "./pretend-wrapper";\nexport function Case({ PretendWrapper, f }) {\n  return <PretendWrapper field={f} />;\n}\n`));
+
+  it("a local constant that shadows the import is not a mount of it", () =>
+    expectNoMount(
+      `import { PretendWrapper, PretendLabel } from "./pretend-wrapper";\nexport function Case({ f }) {\n  if (f) {\n    const PretendWrapper = PretendLabel;\n    return <PretendWrapper text="x" />;\n  }\n  return null;\n}\n`,
+    ));
+
+  it("an import used only in type positions is no mount", () =>
+    expectNoMount(
+      `import type { ComponentProps } from "react";\nimport type { PretendWrapper } from "./pretend-wrapper";\nimport { type PretendArrow, PretendLabel } from "./pretend-wrapper";\n` +
+        `export function Case(props: ComponentProps<typeof PretendWrapper> & ComponentProps<typeof PretendArrow>) {\n  return <PretendLabel text={String(props.field)} />;\n}\n`,
+    ));
+
+  it("a design fixture that mounts a derived component gives no item", () =>
+    expectNoMount(
+      `import { PretendWrapper } from "@pretend/kit/wrapper";\nexport function Fixture({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`,
+      "src/app/design-fixtures/pretend/pretend-fixture.tsx",
+    ));
+
+  it("a test file that mounts a derived component gives no item", () =>
+    expectNoMount(
+      `import { PretendWrapper } from "../pretend-wrapper";\nexport function Harness({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`,
+      `${KIT_SRC}/__tests__/pretend-step.test.tsx`,
+    ));
+
+  it("a mount of a plain component of a resolving file gives no item", () =>
+    expectNoMount(`import { PretendLabel } from "./pretend-wrapper";\nexport function Case() {\n  return <PretendLabel text="x" />;\n}\n`));
+
+  it("a mount of a component that names a resolving one only in a type position gives no item", () =>
+    expectNoMount(`import { PretendTyped } from "./pretend-neighbours";\nexport function Case({ f }) {\n  return <PretendTyped field={f} />;\n}\n`));
+
+  it("a mount of a component whose parameter has the name of a resolving one gives no item", () =>
+    expectNoMount(`import { PretendShadowed, PretendLabel } from "./pretend-neighbours";\nexport function Case() {\n  return <PretendShadowed PretendCore={PretendLabel} />;\n}\n`));
+
+  it("a mount of an overloaded declaration gives no item (next stage)", () =>
+    expectNoMount(`import { PretendOverloaded } from "./pretend-neighbours";\nexport function Case() {\n  return <PretendOverloaded field="x" />;\n}\n`));
+
+  it("a mount of a wrapper expression gives no item (next stage)", () =>
+    expectNoMount(`import { PretendWrapped } from "./pretend-neighbours";\nexport function Case({ f }) {\n  return <PretendWrapped field={f} />;\n}\n`));
+
+  it("a mount of a name exported by an export list gives no item (next stage)", () =>
+    expectNoMount(`import { PretendListed } from "./pretend-neighbours";\nexport function Case({ f }) {\n  return <PretendListed field={f} />;\n}\n`));
+
+  it("a screen that mounts a mounting screen gives no item (one step)", () =>
+    expectNoMount(`import { StepA } from "./pretend-step-a";\nexport function Case({ f }) {\n  return <StepA f={f} />;\n}\n`));
+
+  it("a renamed scope of a mount inside its file is a re-key, and the write mode rewrites it; the first rule's list is untouched", async () => {
+    const m = await gate();
+    const root = makeRoot(KIT_FILES);
+    writeBothRules(m, root);
+    writeFile(join(root, STEP_A), KIT_FILES[STEP_A].replace("StepA", "StepRenamed"));
+    const r = run(m, root);
+    expect(r.out, "a renamed scope of a mount is a re-key").toContain(`~ [mounts] ${STEP_A}: StepRenamed:PretendWrapper#1 (was ${STEP_A}: StepA:PretendWrapper#1)`);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).not.toContain(`+ [mounts]`);
+    expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+    expect(m.parseMounts(readText(m, root))).toEqual({ [STEP_A]: mountEntry("StepRenamed:PretendWrapper#1") });
+    expect(m.parseList(readText(m, root))).toEqual(KIT_ITEMS);
+    expect(run(m, root).status).toBe(0);
+  });
+
+  it("a new mount in a recorded file fails, the write mode refuses it, and a gone mount shrinks the list", async () => {
+    const m = await gate();
+    const root = makeRoot(KIT_FILES);
+    writeBothRules(m, root);
+    const clean = run(m, root);
+    expect(clean.status, clean.out).toBe(0);
+
+    writeFile(join(root, STEP_A), `import { PretendWrapper } from "./pretend-wrapper";\nexport function StepA({ f }) {\n  return <><PretendWrapper field={f} /><PretendWrapper field={f} /></>;\n}\n`);
+    const grew = run(m, root);
+    expect(grew.status, `a new mount in a recorded file fails\n${grew.out}`).toBe(1);
+    expect(grew.out).toContain(`+ [mounts] ${STEP_A}: StepA:PretendWrapper#2`);
+    expect(run(m, root, ["--write-baseline"]).status).toBe(1);
+
+    writeFile(join(root, STEP_A), `export function StepA() {\n  return null;\n}\n`);
+    const gone = run(m, root);
+    expect(gone.status, gone.out).toBe(1);
+    expect(gone.out).toContain(`- [mounts] ${STEP_A}: StepA:PretendWrapper#1`);
+    expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+    expect(m.parseMounts(readText(m, root))).toEqual({});
+    expect(run(m, root).status).toBe(0);
+  });
+
+  it(
+    "a base list from before the rule seeds the mounts once; when the base holds them, a new mounting file fails against it",
+    async () => {
+      const m = await gate();
+      const root = makeRoot({ ...KIT_FILES, ".gitignore": "node_modules/\n" });
+      writeFile(join(root, m.LIST_REL), JSON.stringify({ note: "before the rule", items: KIT_ITEMS }));
+      git(root, "init", "-q");
+      const before = commitAll(root, "base before the rule");
+      git(root, "update-ref", "refs/remotes/origin/main", before);
+      writeBothRules(m, root);
+      commitAll(root, "seed the mounts");
+      const seed = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(seed.guard.lines.join("\n"), "a base list from before the rule seeds the mounts").toMatch(/introduces the rule `mounts`/);
+      expect(seed.fresh).toEqual([]);
+      expect(seed.guard.ok, seed.guard.lines.join("\n")).toBe(true);
+
+      const base = commitAll(root, "base with the mounts");
+      git(root, "update-ref", "refs/remotes/origin/main", base);
+      const extra = `${KIT_SRC}/pretend-step-d.tsx`;
+      writeFile(join(root, extra), `import { PretendArrow } from "./pretend-wrapper";\nexport function StepD() {\n  return <PretendArrow />;\n}\n`);
+      writeBothRules(m, root, { ...KIT_MOUNTS, [extra]: mountEntry("StepD:PretendArrow#1") });
+      commitAll(root, "a new mounting file, written into the list by hand");
+      const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(pr.fresh).toEqual([]);
+      expect(pr.guard.ok, pr.guard.lines.join("\n")).toBe(false);
+      expect(pr.guard.growth).toEqual([`[mounts] ${extra}: StepD:PretendArrow#1 (the base does not hold it)`]);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it("a list without the mounts of the second rule fails closed", async () => {
+    const m = await gate();
+    const root = makeRoot(KIT_FILES);
+    writeFile(join(root, m.LIST_REL), JSON.stringify({ note: "x", items: KIT_ITEMS }));
+    const r = run(m, root);
+    expect(r.status, `a list without mounts fails closed\n${r.out}`).toBe(2);
+    expect(r.out).toMatch(/no mounts object/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // TEST OF RECORD: the real tree against the committed list and, on a pull
 // request's run (GITHUB_BASE_REF, GITHUB_EVENT_NAME), the list against the base.

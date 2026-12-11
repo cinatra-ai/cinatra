@@ -40,6 +40,47 @@ may only shrink.
   top level. `<n>` counts the items of that scope in the file, in source order. No line
   number is recorded, so moving unrelated lines does not change an item.
 
+## The rule `mounts`: a screen that mounts a component that resolves
+
+A component whose own code resolves through the registry draws an agent's input through the
+registry wherever it is mounted. A screen that mounts it has an item of its own, under the
+list's `mounts`. This stage (stage 3) reads ONE form and nothing else. No export is followed
+and no alias is read; every other form is listed under "Not read by the rule `mounts`" below.
+
+- **Which components count.** They are derived from the code, never listed. In each file the
+  check reads, a top-level declaration counts when its own code holds a resolution (an item
+  of the first rule), or when it uses (calls, mounts or names) another top-level declaration
+  of the same file that counts. A top-level declaration is a function declaration, a class
+  declaration, or `const C = ` an arrow function or a function expression, with its name
+  declared once in the file. A use is a name that runs. A type position is no use: a type
+  annotation, a type argument, `typeof C` inside a type (`ComponentProps<typeof C>`), the
+  type of `as` and `satisfies`, a type alias, an interface, an `implements` clause. The class
+  of an `extends` clause is a use. A local declaration that has the name of a top-level
+  declaration (a parameter, a local variable) is not that declaration.
+- **Where a component is reached.** Only in its own declaration: the declaration carries
+  `export` itself (`export function C`, `export class C`, `export const C = …`).
+- **The item.** A file other than the component's own file imports the component by that
+  name from the file that declares it (`import { C } from "<module>"`; not `import type`,
+  not `{ type C }`, not renamed), and mounts the name as a JSX element (`<C …>`). The module
+  is a relative path, `@/` (the `src/` folder), or a subpath of a workspace package under
+  `packages/` whose `exports` entry for that subpath is a plain path. The path must name the
+  declaring file itself.
+- **Scope.** A local declaration of the name around the mount (a variable, a parameter, a
+  destructured binding, a function, a class, the name of a function or class expression, a
+  loop variable, a catch binding) is not the import: `const C = Plain; return <C />` is no
+  mount of an imported `C`. The scope is read from the syntax tree (the check runs no type
+  checker): `var` belongs to its function, every other declaration to its block.
+- **The files read for mounts** are the files above, except the design fixtures
+  (`src/app/design-fixtures/`): a design fixture draws no run, and the sibling border checks
+  (`artifact-ui-boundary-gate.mjs`, `host-display-floor-gate.mjs`) leave that folder out in
+  the same form. The rule `items` still reads it.
+- **The record.** Per file, `<scope>:<component>#<n>`: the scope of the mount (as for the
+  first rule), the component's declared name, and the count of that pair in the file.
+- **The judgment** is the one of the first rule below, per rule: a count that grows fails, a
+  rename is a re-key, a gone mount shrinks the list, and the base comparison refuses growth.
+  A base list from before this rule (no `mounts`) holds no judgment for it: the change that
+  introduces the rule seeds it. A list without `mounts` fails closed.
+
 ## Agent inputs and core's lifecycle cards
 
 The check tells the two apart by the road, not by a name. The field renderer registry draws
@@ -55,7 +96,8 @@ views and the UI override registry, for example.
 
 ## Judgment
 
-What the list bounds is the number of items per file. The names inside a file may change.
+The judgment below is the same for both rules; a line of the rule `mounts` starts with
+`[mounts]`. What the list bounds is the number of items per file. The names inside a file may change.
 
 - **A new item fails.** A file whose count grows fails with each name the list does not hold
   (a second resolution in a recorded file, in the same scope or in another one). A file that
@@ -111,21 +153,69 @@ only through a resolution of the first three files. They are recorded so that a 
 resolution there is seen as well. Every item names cinatra#5851. The list is empty when
 every run screen draws these inputs through the surface renderer (cinatra#5649).
 
+The rule `mounts` starts with these items (seeded by stage 3), each naming cinatra#5649, the
+issue that removes them:
+
+| File | Mounts |
+|---|---|
+| `packages/agents/src/agentic-run-panel.tsx` | `AgenticRunPanel:AgentHitlScreenCard#1` |
+| `packages/agents/src/instance-screens.tsx` | `SetupScreen:OrchestratorStepperPanel#1` |
+| `packages/agents/src/setup-completion-watcher.tsx` | `SetupCompletionWatcher:AgenticRunPanel#1` |
+| `packages/chat/src/chat-messages-view.tsx` | `AgentRunTurnSlot:AgentHitlScreenCard#1` |
+| `src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx` | `AgentRunReviewPage:AgentHitlScreenCard#1` |
+
+5 mounts in 5 files. The components that the check derives on main and that another file
+mounts in the form read: `AgentHitlScreenCard` (it uses `AgentHitlScreenFields` and
+`resolveHitlGateEntry`), `AgenticRunPanel` and `OrchestratorStepperPanel` (it mounts
+`HitlApprovalCard`). The first three files import the component by a relative path, the last
+two by the package subpath that is the declaring file.
+
+## Not read by the rule `mounts` (next stage)
+
+The rule reads the one form above. These forms reach a resolving component as well and are
+NOT read yet; each is a later stage of cinatra#5851, and a mount written in one of them has
+no item today:
+
+- **Re-exports of every kind:** `export { C } from`, `export { C as D } from`,
+  `export * from`, `export * as ns from`, `export { default as C } from`, an import that is
+  exported again, and a package entry that re-exports. On main, the chat thread's inline run
+  card mounts the run panel through such an entry (the client entry of the agents package
+  re-exports it): no item yet.
+- **Imports other than by the declared name:** a renamed import (`{ C as D }`), a default
+  import, a namespace import (`<ns.C …>`), a lazy or dynamic import
+  (`lazy(() => import(…))`).
+- **Mounts other than a JSX element of the imported name:** `createElement(C, …)` (on main,
+  the extension field renderer wrapper mounts the schema-only floor this way: no item yet);
+  a same-file alias (`const S = a ?? C`; on main, the grouped setup form falls back to the
+  schema field renderer this way: no item yet); a component handed on as a value (a prop, a
+  table entry, a registry entry).
+- **Declarations other than the three read:** a default export (`export default function`),
+  an export list (`export { C }`, also renamed), a wrapper expression
+  (`export const C = memo(…)`, `forwardRef(…)`), an overloaded function declaration, a
+  `let` or `var` declaration.
+- **Modules the check does not lead to the declaring file:** a path alias other than `@/`,
+  a package outside `packages/`, a package with no `exports` entry for the subpath, and an
+  `exports` entry that is a condition object or a pattern.
+
 ## Stated limits
 
-These are not read. The first two are next stages; the others are limits of this check.
+These are not read. The first one is a next stage; the others are limits of this check.
 
-- **A wrapper in another file.** A resolution is recorded where it is written. A screen that
-  mounts a component whose own code resolves through the registry gets no item of its own.
-  On main these wrappers are `SchemaFieldRenderer` (it asks the registry first),
-  `GroupedSetupFormRenderer` (it resolves each start input) and, in the same file as its
-  callers, `resolveHitlGateEntry` in the shared step card. The extension field renderer
-  wrapper (`makeExtensionFieldRenderer`) does not resolve through the registry. No screen
-  mounts `SchemaFieldRenderer` or `GroupedSetupFormRenderer` directly on main; the registry
-  returns them. The mounts of such a component are not recorded yet.
-- **A step drawn with neither road.** Mounting the schema-only floor renderer
-  (`SchemaOnlyFloorRenderer`) directly draws a field without the registry and without the
-  surface renderer. It is not read yet.
+- **A step drawn with neither road and without a resolving component.** A field component
+  mounted straight from its own module (for example an extension's field renderer loaded
+  through the component loader and mounted by a screen) draws a field with neither the
+  registry nor the surface renderer. On main no run screen does so: the component loader is
+  reached behind the registry (the extension field renderer wrapper that the registry
+  returns), and directly only by a design fixture
+  (`src/app/design-fixtures/conformance/gate-field-fixtures.tsx`, a lazy component over the
+  generated component map), which draws no run. It is not read yet. Next stage.
+- **One step of mounts.** A component that mounts a resolving component of another file is
+  not itself derived: a screen that mounts it has no item, the item is at the first mount
+  outside the resolving file (for example the setup completion watcher has the item for the
+  run panel, not the screens that mount the watcher). A call of a resolving helper of
+  another file is not a mount.
+- **Scope without a type checker.** The scope of a name is read from the syntax tree. The
+  registry itself (the first rule) is still followed by its name in the file, not by scope.
 - **A helper in another file.** A function written in another file that calls `resolve` for
   its caller is recorded in its own file (when that file is read), never at the caller. A new
   caller of an existing helper adds no item.
