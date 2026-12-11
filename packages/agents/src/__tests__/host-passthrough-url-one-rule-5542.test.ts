@@ -9,52 +9,30 @@
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/host-passthrough-url-one-rule-5542.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkPublishingCallRoutes, compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
-import { collectArtifactMaterializeNodesFromOasDocument } from "../artifact-binding";
+import {
+  collectArtifactMaterializeNodesFromOasDocument,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
+} from "../artifact-binding";
 import { scanOasForArtifactParityFindings } from "../validate-oas-runtime-invariants";
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
-const EXACT = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
-
-/** Every other form that names the passthrough path; the flow service would send the passthrough headers to most. */
-const OTHER_FORMS = [
-  `${EXACT}/`,
-  `${EXACT}?x=1`,
-  `${EXACT}#part`,
-  `${EXACT}/status`,
-  " {{CINATRA_BASE_URL}}/api/agents/passthrough",
-  "{{CINATRA_BASE_URL}}/API/Agents/Passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/pass%74hrough",
-  "{{CINATRA_BASE_URL}}/api//agents/./passthrough",
-  "{{CINATRA_BASE_URL}}\\api\\agents\\passthrough",
-  "{{CINATRA_BASE_URL}}/api/other?next=/api/agents/passthrough",
-  "{{ base_url }}/api/agents/passthrough",
-  "http://localhost:3000/api/agents/passthrough",
-  "https://example-org.example/api/agents/passthrough",
-  "/api/agents/passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/x/../passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/x/%2e%2e/passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/x/%252e%252e/passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents%2fpassthrough",
-  "{{CINATRA_BASE_URL}}/api/agents%5cpassthrough",
-  "{{CINATRA_BASE_URL}}/api/agents//passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents;x/passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/pass\tthrough",
-  "http://user@localhost:3000/api/agents/x/../passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/{{ x }}",
-  "{{CINATRA_BASE_URL}}/api/{{ seg }}/passthrough",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough-x/../other",
-];
-const UNRELATED = [
-  "{{CINATRA_BASE_URL}}/api/objects/save",
-  "https://example-org.example/v2/posts",
-  "https://example-org.example/v2/posts/{{ id }}",
-  "{{CINATRA_BASE_URL}}/api/agents/other/../../objects/save",
-];
+/** The one table of URL forms, shared with the pin-advance check's test (cinatra#4968): the exact form, every other
+ *  form that names the passthrough path (the flow service would send the passthrough headers to most), and
+ *  URLs that name no passthrough path. */
+const TABLE = JSON.parse(readFileSync(path.join(__dirname, "__fixtures__", "host-passthrough-url-forms.json"), "utf8")) as {
+  exact: string;
+  otherForms: string[];
+  unrelated: string[];
+};
+const EXACT = TABLE.exact;
+const OTHER_FORMS = TABLE.otherForms;
+const UNRELATED = TABLE.unrelated;
 const FORMS = [EXACT, ...OTHER_FORMS, ...UNRELATED];
 
 const stepAt = (url: string, data: unknown): Record<string, unknown> => ({
@@ -83,6 +61,19 @@ function writeFlow(url: string): Record<string, unknown> {
     },
   };
 }
+
+describe("cinatra#4968: the shared table of URL forms", () => {
+  // red-first-pin: isHostPassthroughUrl answers yes for the exact form of the shared table and no for every other
+  it("isHostPassthroughUrl answers yes for the exact form of the shared table and no for every other", () => {
+    expect(EXACT).toBe("{{CINATRA_BASE_URL}}/api/agents/passthrough");
+    expect(HOST_PASSTHROUGH_URL).toBe(EXACT);
+    expect(new Set(FORMS).size).toBe(FORMS.length);
+    for (const url of FORMS) expect(isHostPassthroughUrl(url), JSON.stringify(url)).toBe(url === EXACT);
+    for (const notAUrl of [undefined, null, 7, {}, ["{{CINATRA_BASE_URL}}/api/agents/passthrough"]]) {
+      expect(isHostPassthroughUrl(notAUrl)).toBe(false);
+    }
+  });
+});
 
 describe("cinatra#5542: every reader of a step gives the same answer for every URL form", () => {
   it("the publish check, the artifact collector, the runtime lint and the border check's copy agree", async () => {

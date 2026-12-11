@@ -156,69 +156,47 @@ describe("collectPassthroughHostTools", () => {
   });
 });
 
-// The URL forms of a step that calls the passthrough route. A call reaches the route when the URL's path, without
-// its query, its fragment and its trailing slashes, ends at the route path; the base before it is the template
-// `{{CINATRA_BASE_URL}}`, an absolute address or nothing (the same reading the validator applies to the model
-// bridge route, packages/agents/src/validate-oas-runtime-invariants.ts, urlPathOf).
-const PLAIN_PASSTHROUGH_URL_FORMS = [
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough",
-  "/api/agents/passthrough",
-  "https://host.example/api/agents/passthrough",
-  "  {{CINATRA_BASE_URL}}/api/agents/passthrough  ",
-];
-const EXTENDED_PASSTHROUGH_URL_FORMS = [
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough/",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough#part",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a#part",
-  "https://host.example/api/agents/passthrough/",
-];
-const PASSTHROUGH_URL_FORMS = [...PLAIN_PASSTHROUGH_URL_FORMS, ...EXTENDED_PASSTHROUGH_URL_FORMS];
-// Forms that name another route; the check does not read them as a passthrough call.
-const OTHER_ROUTE_URL_FORMS = [
-  "{{CINATRA_BASE_URL}}/api/llm-bridge",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough-other",
-  "{{CINATRA_BASE_URL}}/api/agents/passthrough/status",
-  "{{CINATRA_BASE_URL}}/api/other?next=/api/agents/passthrough",
-  "{{CINATRA_BASE_URL}}/api/other#/api/agents/passthrough",
-];
+// The URL forms of a step that calls the passthrough route: the one table the product's own test reads
+// (packages/agents/src/__tests__/host-passthrough-url-one-rule-5542.test.ts, cinatra#4968). Only the exact
+// form `{{CINATRA_BASE_URL}}/api/agents/passthrough` is the passthrough, as the product counts it
+// (isHostPassthroughUrl); every other written form is refused by the compile (cinatra#5542), so the check
+// does not read it. The model bridge route names no host tool and is not read either.
+const URL_TABLE = JSON.parse(
+  readFileSync(path.join(REPO_ROOT, "packages/agents/src/__tests__/__fixtures__/host-passthrough-url-forms.json"), "utf8"),
+);
+const EXACT_PASSTHROUGH_URL = URL_TABLE.exact;
+const OTHER_URL_FORMS = [...URL_TABLE.otherForms, ...URL_TABLE.unrelated, "{{CINATRA_BASE_URL}}/api/llm-bridge"];
 
 describe("collectPassthroughHostTools: the URL forms of a passthrough step", () => {
   const stepAt = (url, data = { tool: "a_tool_the_host_does_not_carry", input: {} }) => ({
     $referenced_components: { a: { ...passthroughNode("form_step", data), url } },
   });
 
-  // red-first-pin: reads a step at the bare route, a relative path, an absolute address and with surrounding spaces
-  it("reads a step at the bare route, a relative path, an absolute address and with surrounding spaces", () => {
-    for (const url of PLAIN_PASSTHROUGH_URL_FORMS) {
-      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([
-        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
-      ]);
+  // red-first-expect: expected true to be false
+  it("isPassthroughUrl answers yes for the exact form of the shared table and no for every other", () => {
+    expect(EXACT_PASSTHROUGH_URL).toBe("{{CINATRA_BASE_URL}}/api/agents/passthrough");
+    expect(check.isPassthroughUrl(EXACT_PASSTHROUGH_URL)).toBe(true);
+    for (const url of OTHER_URL_FORMS) expect(check.isPassthroughUrl(url), JSON.stringify(url)).toBe(false);
+    for (const notAUrl of [undefined, null, 7, {}]) expect(check.isPassthroughUrl(notAUrl)).toBe(false);
+  });
+
+  it("reads a step at the exact form", () => {
+    expect(collectPassthroughHostTools(stepAt(EXACT_PASSTHROUGH_URL))).toEqual([
+      { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
+    ]);
+  });
+
+  it("leaves a step at any other form unread", () => {
+    for (const url of OTHER_URL_FORMS) {
+      expect(collectPassthroughHostTools(stepAt(url)), JSON.stringify(url)).toEqual([]);
     }
   });
 
-  for (const url of EXTENDED_PASSTHROUGH_URL_FORMS) {
-    it(`reads the step at ${JSON.stringify(url)}`, () => {
-      expect(collectPassthroughHostTools(stepAt(url))).toEqual([
-        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
-      ]);
-    });
-  }
-
-  it("leaves a step at another route unread", () => {
-    for (const url of OTHER_ROUTE_URL_FORMS) {
-      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([]);
-    }
-  });
-
-  it("refuses an unlisted tool named by a step whose URL carries a query, a fragment or a trailing slash", () => {
+  it("refuses an unlisted tool named by a step at the exact form", () => {
     const allowlist = readPassthroughAllowlist(REPO_ROOT);
-    for (const url of PASSTHROUGH_URL_FORMS) {
-      const calls = collectPassthroughHostTools(stepAt(url));
-      const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist });
-      expect(result.findings.map((f) => [f.nodeId, f.tool]), url).toEqual([["form_step", "a_tool_the_host_does_not_carry"]]);
-    }
+    const calls = collectPassthroughHostTools(stepAt(EXACT_PASSTHROUGH_URL));
+    const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist });
+    expect(result.findings.map((f) => [f.nodeId, f.tool])).toEqual([["form_step", "a_tool_the_host_does_not_carry"]]);
   });
 });
 
@@ -273,16 +251,13 @@ describe("collectPassthroughHostTools: a step's data as JSON text", () => {
     expect(call.unreadable).toContain("text that is not a JSON object");
   });
 
-  it("the one-flow command line exits 1 on an unlisted tool in JSON text at a URL with a query, and 0 on an allowed one", () => {
+  it("the one-flow command line exits 1 on an unlisted tool in JSON text at the exact URL, and 0 on an allowed one", () => {
     const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-4968-")));
     try {
       const allowed = [...readPassthroughAllowlist(REPO_ROOT)][0];
       const flowFor = (tool) => ({
         $referenced_components: {
-          a: {
-            ...passthroughNode("cli_step", JSON.stringify({ tool, input: {} })),
-            url: "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
-          },
+          a: passthroughNode("cli_step", JSON.stringify({ tool, input: {} })),
         },
       });
       const run = (tool) => {
@@ -465,8 +440,12 @@ describe("the per-pack route reading (cinatra#3664)", () => {
     // A copy of the check and the counter over a tree whose tsconfig.json is not JSON.
     const tree = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-3664-")));
     try {
-      mkdirSync(path.join(tree, "scripts", "ci"), { recursive: true });
+      mkdirSync(path.join(tree, "scripts", "ci", "lib"), { recursive: true });
       copyFileSync(path.join(REPO_ROOT, "scripts/route-graph.mjs"), path.join(tree, "scripts/route-graph.mjs"));
+      copyFileSync(
+        path.join(REPO_ROOT, "scripts/ci/lib/passthrough-steps.mjs"),
+        path.join(tree, "scripts/ci/lib/passthrough-steps.mjs"),
+      );
       copyFileSync(SCRIPT, path.join(tree, "scripts/ci/pin-advance-host-tools.mjs"));
       writeFileSync(path.join(tree, "tsconfig.json"), "{ not json");
       const result = spawnSync(process.execPath, [path.join(tree, "scripts/ci/pin-advance-host-tools.mjs"), "--flow"], {

@@ -24,15 +24,15 @@
 // refused, because the route refuses it.
 //
 // What the flow reader reads (cinatra#4968): every `ApiNode` anywhere in a
-// pinned `cinatra/oas.json` whose `url` ends, once its query (`?`), fragment
-// (`#`) and trailing slashes are cut off, in `/api/agents/passthrough`; the base
-// before the path is not read. Its `data` is read as the product reads it
-// (packages/agents/src/artifact-binding.ts): an object, or a string that parses
-// once to a JSON object; any other string is refused as unreadable, as the
-// product refuses it. Stated limits: a URL that reaches the route only by a
-// disguise (an encoded path, a doubled slash, another host that redirects) is
-// not read; a step at the model bridge (`/api/llm-bridge`) calls no host tool
-// by name and is not read here.
+// pinned `cinatra/oas.json` whose `url` is exactly
+// `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts
+// as the passthrough (isHostPassthroughUrl, packages/agents/src/artifact-binding.ts;
+// the compile refuses every other written form of that path, cinatra#5542). Its
+// `data` is read as the product reads it: an object, or a string that parses once
+// to a JSON object; any other string is refused as unreadable, as the product
+// refuses it. Stated limits: a step written in another form is not read here (the
+// compile refuses it); a step at the model bridge (`/api/llm-bridge`) calls no
+// host tool by name and is not read here.
 //
 // The allowlist is read STATICALLY from the route's source, and every entry the
 // reader cannot resolve (a spread of a call, an unknown import, a non-literal)
@@ -61,6 +61,8 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isPassthroughUrl, readStepData } from "./lib/passthrough-steps.mjs";
+
 // The counter is loaded guarded: loading it reads this tree's tsconfig.json, and
 // a failure there must reach the reading line, never the check's exit code.
 let routeGraph = null;
@@ -74,7 +76,6 @@ try {
 export const ROUTE_FILE = "src/app/api/agents/passthrough/route.ts";
 export const ALLOWLIST_NAME = "ALLOWED_TOOLS";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-const PASSTHROUGH_PATH = "/api/agents/passthrough";
 const PREFIX = "pin-advance host-tool check:";
 const TOOL_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -283,51 +284,13 @@ export function readPassthroughAllowlist(repoRoot, { readText = (abs) => readFil
 // ---------------------------------------------------------------------------
 // The flow reader.
 
-/**
- * The URL up to its first `?` or `#`, without trailing slashes: the reading the
- * validator applies to the model bridge route (urlPathOf in
- * packages/agents/src/validate-oas-runtime-invariants.ts). Plain index work.
- */
-function urlPathOf(url) {
-  const query = url.indexOf("?");
-  const fragment = url.indexOf("#");
-  let end = url.length;
-  if (query !== -1) end = query;
-  if (fragment !== -1 && fragment < end) end = fragment;
-  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
-  return url.slice(0, end);
-}
-
-/**
- * A step calls the passthrough when its URL's path, without the query, the
- * fragment and the trailing slashes, ends at the route path. The base before
- * the path (the `{{CINATRA_BASE_URL}}` template, an absolute address, or none)
- * is not read. A route whose path only continues past the route path
- * (`/api/agents/passthrough/status`, `/api/agents/passthrough-other`) is another
- * route, and so is a URL that names the route path only inside its query.
- */
-export function isPassthroughUrl(url) {
-  return typeof url === "string" && urlPathOf(url.trim()).endsWith(PASSTHROUGH_PATH);
-}
-
-/**
- * A step's `data` block as the product reads it (collectArtifactMaterializeNodesFromOasDocument
- * in packages/agents/src/artifact-binding.ts): an object as it is, a string that
- * parses once to a JSON object as that object, anything else is no object.
- */
-function readStepData(data) {
-  if (data && typeof data === "object" && !Array.isArray(data)) return { data };
-  if (typeof data === "string") {
-    try {
-      const parsed = JSON.parse(data);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { data: parsed };
-    } catch {
-      // not JSON: handled as text below
-    }
-    return { data: null, text: true };
-  }
-  return { data: null, text: false };
-}
+// A step calls the passthrough when its `url` is the one form the product counts
+// (isHostPassthroughUrl in packages/agents/src/artifact-binding.ts), and its `data`
+// is read as the product reads it: both come from the border check's step reader,
+// scripts/ci/lib/passthrough-steps.mjs, so the two checks of a flow read a step alike.
+// A test of each side feeds it the one table of URL forms,
+// packages/agents/src/__tests__/__fixtures__/host-passthrough-url-forms.json.
+export { isPassthroughUrl };
 
 /**
  * Every passthrough ApiNode of a flow: `{ nodeId, tool }`, or, when `data.tool`

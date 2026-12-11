@@ -1,6 +1,7 @@
 // The passthrough steps of a flow, as the core/extension border check reads them (cinatra#5354):
 // which components of a flow are steps, which of them call the passthrough route, and how a step's
-// `data` is read. The border check's own reader; the pin-advance host-tool check keeps its own.
+// `data` is read. The one reader of both checks: the core/extension border check and the pin-advance
+// host-tool check (scripts/ci/pin-advance-host-tools.mjs, cinatra#4968).
 
 /**
  * The one URL form the product counts as a call to the host's passthrough route: the exact string
