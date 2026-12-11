@@ -2555,8 +2555,9 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  - an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`),
  *    `<name> vs <receiver> (element access)`.
  *
- *  NOT READ: `.includes` on anything but an array literal (a named list, `list.includes("<name>")`),
- *  other calls (`.has`, `.indexOf`, `.some`), object keys, and names outside the derived vendor set.
+ *  NOT READ: `.includes` on anything but an array literal (a named list, `list.includes("<name>")`;
+ *  stage 4, scanVendorIncludesArguments, reads a short name as the argument), other calls (`.has`,
+ *  `.indexOf`, `.some`), object keys, and names outside the derived vendor set.
  *  A list built elsewhere and named reaches the membership test only through a binding; following
  *  bindings is a later stage. */
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map() }) {
@@ -2588,6 +2589,47 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map() 
       const name = stringValue(n.argumentExpression);
       if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), n, "element access");
     }
+  });
+  return out;
+}
+
+/** `vendor-short-name-includes-in-core` (cinatra#5481, stage 4): one vendor short name as the
+ *  argument of `.includes`. Its own rule id for the reason of the stages before it: the base guard
+ *  never lets a rule it already ratchets gain an entry, so this reading is seeded once and then only
+ *  shrinks. */
+export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
+
+/** One vendor short name as the argument of `.includes` in a core product file of any source kind
+ *  (cinatra#5481, stage 4). Read with the TypeScript parser, in the files the leaf rule reads: a call
+ *  `<receiver>.includes(<name>)` (also `?.includes`) whose first argument (after unwrap) is a string
+ *  literal or a template without a substitution equal to a short name of `vendors`
+ *  (deriveVendorShortNames), whatever the receiver is (a named list, a string, a call result),
+ *  `<name> vs <receiver> (includes argument)`. Not read: a receiver that is a tag operand
+ *  (isTagOperand: the install source kind, as in scanVendorCodeDecisions).
+ *
+ *  NOT READ: other calls with such an argument (`.has`, `.indexOf`, `.startsWith`, a lookup function
+ *  such as `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names
+ *  outside the derived vendor set. A string assembled at run time (`"open" + "ai"`) is not a literal;
+ *  that takes a disguise, so it is a stated limit. */
+export function scanVendorIncludesArguments({ file, text, vendors }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== "includes") return;
+    const name = n.arguments[0] ? stringValue(n.arguments[0]) : null;
+    if (name === null || !vendors.has(name) || isTagOperand(n.expression.expression)) return;
+    const receiver = unwrap(n.expression.expression).getText(sf);
+    out.push(
+      finding(
+        VENDOR_INCLUDES_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_INCLUDES_RULE, `${name} vs ${receiver.split(/\s+/).join("")} (includes argument)`),
+        `core tests a value for the vendor extension ${vendors.get(name).packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
   });
   return out;
 }
@@ -4682,6 +4724,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-decision-in-core-code",
   // cinatra#5481, stage 3: one vendor short name as a lookup key (.includes on an array literal, element access).
   "vendor-short-name-lookup-in-core",
+  // cinatra#5481, stage 4: one vendor short name as the argument of .includes on any receiver.
+  "vendor-short-name-includes-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4941,6 +4985,7 @@ export function scanRepository({
       if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorCodeDecisions({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorLookups({ file, text, vendors, shortNames }));
+      if (vendors) findings.push(...scanVendorIncludesArguments({ file, text, vendors }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
