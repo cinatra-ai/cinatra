@@ -17,6 +17,7 @@
  */
 
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import { formStepAnswerProblem, readFormStepAnswer, readFormStepSchema } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
@@ -1230,4 +1231,87 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
   const { userResponse: _u, ...rest } = valuesObj;
   void _u;
   return Object.keys(rest).length > 0 ? rest : null;
+}
+
+// ---------------------------------------------------------------------------
+// The form surface of a plain input step (cinatra#5649)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a gate's schema is drawn as a form surface: the form draws it whole
+ * (`readFormStepSchema`) AND the schema form's own reading answers exactly the
+ * same fields (`readSchemaFieldGate`), so the surface's answer is the one the
+ * schema form would send. Any other schema keeps the schema form.
+ */
+export function gateSchemaTakesFormSurface(schema: unknown): boolean {
+  const form = readFormStepSchema(schema);
+  const reading = readSchemaFieldGate(schema);
+  if (form === null || reading.kind !== "fields" || reading.fields.length !== form.length) return false;
+  return form.every((field, i) => reading.fields[i] === field.name);
+}
+
+/**
+ * The approval payload of a form surface's submit (cinatra#5649): the
+ * answer read from the pressed action (`readFormStepAnswer`), sent through
+ * `buildSchemaFieldGatePayload` exactly as the schema form sends the same
+ * answer for the same schema. Null when the schema takes no form surface or
+ * the action is not its form's submit; nothing is then sent.
+ */
+export function buildFormSurfaceGatePayload(args: {
+  schema: unknown;
+  action: { context: Record<string, unknown>; fields?: Record<string, unknown> };
+  now?: string;
+}): Record<string, unknown> | null {
+  if (!gateSchemaTakesFormSurface(args.schema)) return null;
+  const answer = readFormStepAnswer(args.schema, args.action);
+  if (answer === null) return null;
+  try {
+    return buildSchemaFieldGatePayload({ schema: args.schema, next: answer, now: args.now });
+  } catch {
+    return null;
+  }
+}
+
+/** A declared field's answer, with the values `buildSchemaFieldGatePayload` leaves out (absent, null, a blank text) read as none. */
+function answeredValue(obj: Record<string, unknown>, name: string): unknown {
+  const v = ownValue(obj, name);
+  return v === null || (typeof v === "string" && v.trim() === "") ? undefined : v;
+}
+
+/**
+ * What is wrong with an approval of a gate whose schema takes a form surface
+ * (cinatra#5649), read on the server before the run goes on, or null.
+ *
+ * An approval built by `buildSchemaFieldGatePayload` (the schema form's and the
+ * form surface's) carries each declared field's answer as its own key, and
+ * the resume text the flow receives (`userResponse`) is either one declared
+ * field's text or the JSON object of the answered fields. So:
+ *  - the declared fields' answers are checked against the schema
+ *    (`formStepAnswerProblem`: required, kind, bounds, pattern, format, enum);
+ *  - a resume text must carry exactly those answers: the text of a declared
+ *    field as answered, or a JSON object whose declared fields equal the
+ *    answers. Any other text (free text, another value) is not of the step's
+ *    shape and is refused.
+ * Keys the schema does not declare are not read. Any other gate: null,
+ * nothing is checked here.
+ */
+export function formGateAnswerProblem(schema: unknown, values: unknown): string | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null || !gateSchemaTakesFormSurface(schema)) return null;
+  const valuesObj = isPlainSchemaObject(values) ? values : {};
+  const problem = formStepAnswerProblem(schema, valuesObj);
+  if (problem !== null) return problem;
+  const resumeText = ownValue(valuesObj, "userResponse");
+  if (typeof resumeText !== "string" || resumeText.trim().length === 0) return null;
+  if (fields.some((f) => f.kind === "text" && answeredValue(valuesObj, f.name) === resumeText)) return null;
+  let sent: unknown;
+  try {
+    sent = JSON.parse(resumeText);
+  } catch {
+    sent = undefined;
+  }
+  if (isPlainSchemaObject(sent) && fields.every((f) => answeredValue(sent as Record<string, unknown>, f.name) === answeredValue(valuesObj, f.name))) {
+    return null;
+  }
+  return "the answer is not of the shape the step asks for";
 }

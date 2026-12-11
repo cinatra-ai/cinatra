@@ -8,7 +8,8 @@
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
 // Every text is drawn as a text node, never as markup. It is mounted by the
-// run panel for a gate's choice surface (cinatra#5785).
+// run panel for a gate's choice surface (cinatra#5785) and for a plain input
+// step's form surface (cinatra#5649).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -115,6 +116,38 @@ export function isA2UiChoiceSurface(frames: unknown): boolean {
     if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
   }
   return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows);
+}
+
+/** The components a plain input step's form surface is made of (cinatra#5649). */
+const FORM_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "TextField", "CheckBox", "ChoicePicker", "Button"]);
+
+/**
+ * Whether the frames of a gate's surface are a form surface as core's form
+ * compiler publishes it (cinatra#5649): every component it defines is one of
+ * the form's kinds, and its latest whole data model holds the form's lists of
+ * `names` and `values` and no `rows` (so it is no choice surface). The run
+ * panel draws it only for a gate whose schema takes the form.
+ */
+export function isA2UiFormSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  let components = 0;
+  for (const frame of frames) {
+    const message = plainObject(plainObject(frame)?.message);
+    if (message === null) return false;
+    const update = plainObject(message.updateComponents);
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const kind = plainObject(c)?.component;
+        if (typeof kind !== "string" || !FORM_SURFACE_COMPONENTS.has(kind)) return false;
+        components += 1;
+      }
+    }
+    const model = plainObject(message.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
+  }
+  return components > 0 && data !== null && Array.isArray(data.names) && Array.isArray(data.values) && !Object.hasOwn(data, "rows");
 }
 
 /** The list step anchors of the artifact review spec (section I) a choice surface draws. */
@@ -317,7 +350,8 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     const control = (
       <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
         {draw(node.child, true)}
-        {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
+        {/* The gate's primary Continue carries its arrow, on a choice or a form surface alike. */}
+        {(choiceSurface || node.variant === "primary") && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
       </Button>
     );
     // A button inside the failed read's alert is its Try again, drawn small.

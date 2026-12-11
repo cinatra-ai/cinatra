@@ -25,7 +25,7 @@
 
 import type { z } from "zod";
 
-import { A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES } from "./a2ui-messages";
+import { A2UI_EMAIL_PATTERN, A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
 /** The bounds of a surface; one past any of them cannot be shown. Frozen, so no module can widen them at run time. */
@@ -485,7 +485,7 @@ function text(d: Dyn, data: A2UiJsonObject, what: string): string {
 /** A number written out, as a number text field holds it. */
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 /** The basic catalog's own `email` check: a generic address syntax. */
-const EMAIL = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const EMAIL = A2UI_EMAIL_PATTERN;
 
 /**
  * A value of an input, as the data model holds it or a person gives it: a

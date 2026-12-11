@@ -53,7 +53,7 @@ import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-reg
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
-import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
+import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import {
   LifecycleCardSurfaceProvider,
   answeredHitlQuestionKey,
@@ -92,7 +92,9 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
+  buildFormSurfaceGatePayload,
   choiceGateAnswerFromAction,
+  gateSchemaTakesFormSurface,
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
@@ -155,6 +157,7 @@ import {
   A2UiSurfaceRenderer,
   choiceSurfaceListStepAnchor,
   isA2UiChoiceSurface,
+  isA2UiFormSurface,
   type A2UiSurfaceAction,
 } from "./a2ui-surface-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
@@ -1591,6 +1594,35 @@ export function AgenticRunPanel({
     },
     [performGateSubmit],
   );
+  // THE GATE'S FORM SURFACE (cinatra#5649). A plain input step whose schema
+  // compiles to a form surface is drawn by the same renderer, and the surface's
+  // own button is the gate's send. The answer is the one the schema form sends
+  // for the same input (`buildFormSurfaceGatePayload`), through the same submit
+  // core; an action that is not the form's submit draws the line for a view
+  // that cannot be drawn, as a refused choice does, and sends nothing.
+  const submitFormSurface = useCallback(
+    async (action: A2UiSurfaceAction) => {
+      const ctx = latestHitlContextRef.current;
+      if (!ctx) return;
+      const gateKey = hitlGateIdentityKey(ctx);
+      const payload = buildFormSurfaceGatePayload({ schema: ctx.inputSchema, action });
+      if (payload === null) {
+        setRefusedChoiceGate(gateKey);
+        return;
+      }
+      await performGateSubmit({
+        reviewTaskId: ctx.reviewTaskId,
+        xRenderer: ctx.xRenderer,
+        payload,
+        trackApproving: true,
+        suppressGate: true,
+        clearAttachmentsOnSuccess: false,
+        errorMode: "toast",
+        holdKey: gateKey,
+      });
+    },
+    [performGateSubmit],
+  );
   const choiceSurfaceId = effectiveHitlContext
     ? a2uiGateSurfaceId(runId, effectiveHitlContext.reviewTaskId)
     : null;
@@ -1603,6 +1635,19 @@ export function AgenticRunPanel({
       : undefined;
   const choiceSurfaceFrames =
     gateSurfaceFrames !== undefined && isA2UiChoiceSurface(gateSurfaceFrames) ? gateSurfaceFrames : undefined;
+  // A form surface takes over only a plain input step of the run (the schema
+  // form's gate, not a setup question) whose schema takes it; any other gate
+  // keeps its own screen (cinatra#5649).
+  const formSurfaceFrames =
+    choiceSurfaceFrames === undefined &&
+    gateSurfaceFrames !== undefined &&
+    effectiveHitlContext?.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID &&
+    !isSetupGateTaskId(effectiveHitlContext.reviewTaskId) &&
+    isA2UiFormSurface(gateSurfaceFrames) &&
+    gateSchemaTakesFormSurface(effectiveHitlContext.inputSchema)
+      ? gateSurfaceFrames
+      : undefined;
+  const gateSurfaceFramesDrawn = choiceSurfaceFrames ?? formSurfaceFrames;
 
   // cinatra#2566 — the SERVER-MINTED opaque ref a marked review gate carries.
   // It is the only handle the run card has on the gate: the run panel never
@@ -3238,7 +3283,7 @@ export function AgenticRunPanel({
               it can be selected". Nothing replaces it — the settled chips above
               the card are the reading. */}
           {drawSkillPicker ? <HitlSkillChips skills={hitlSkills} /> : null}
-          {choiceSurfaceFrames !== undefined ? (
+          {gateSurfaceFramesDrawn !== undefined ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"
@@ -3255,12 +3300,14 @@ export function AgenticRunPanel({
                 <A2UiSurfaceRenderer
                   // A new instance for each gate, so no pick carries over.
                   key={hitlGateIdentityKey(effectiveHitlContext)}
-                  frames={choiceSurfaceFrames}
-                  onAction={(action) => void submitChoiceSurface(action)}
+                  frames={gateSurfaceFramesDrawn}
+                  onAction={(action) =>
+                    void (choiceSurfaceFrames !== undefined ? submitChoiceSurface(action) : submitFormSurface(action))
+                  }
                   disabled={isApproving}
                   // The list step's anchor of the artifact review spec (section I)
                   // for the reading drawn: several picks, or a list not read.
-                  conformanceId={choiceSurfaceListStepAnchor(choiceSurfaceFrames) ?? undefined}
+                  conformanceId={choiceSurfaceListStepAnchor(gateSurfaceFramesDrawn) ?? undefined}
                 />
               )}
             </div>

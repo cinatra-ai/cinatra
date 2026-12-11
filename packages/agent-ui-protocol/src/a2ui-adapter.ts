@@ -9,7 +9,7 @@ import {
   type A2UiMessage,
 } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
-import { translateChoiceStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
+import { translateChoiceStepToA2Ui, translateFormStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
@@ -24,6 +24,10 @@ import {
 // ---------------------------------------------------------------------------
 
 const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-form";
+/** The host's generic schema form renderer (agent-builder-ids.ts SCHEMA_FIELD_FALLBACK_RENDERER_ID). */
+const SCHEMA_FIELD_FALLBACK_RENDERER_ID = "@cinatra-ai/agent-builder:schema-field-fallback";
+/** The review task id prefix of a setup question before the run (run-surface-status.ts SETUP_GATE_TASK_ID_PREFIX). */
+const SETUP_GATE_TASK_ID_PREFIX = "setup-";
 
 // ---------------------------------------------------------------------------
 // Mid-run xRenderer translator KINDS (cinatra#151 Stage 5).
@@ -279,6 +283,24 @@ export class A2UiAdapter implements AgentUIAdapter {
       for (const msg of messages) {
         void this.publish(msg).catch(() => {});
       }
+      return;
+    }
+
+    // cinatra#5649: a plain input step of a run (drawn by the host's generic
+    // schema form, and not a setup question before the run) whose schema the
+    // form surface draws whole gets that surface. A schema it does not draw
+    // whole publishes nothing, and so does a surface with a frame above the byte
+    // bound: the step stays on the generic schema form, as before.
+    if (xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID && !reviewTaskId.startsWith(SETUP_GATE_TASK_ID_PREFIX)) {
+      const form = translateFormStepToA2Ui(surfaceId, schema);
+      if (form === null || form.some(isA2UiFrameAboveBound)) return;
+      void (async () => {
+        for (const msg of form) {
+          await this.publish(msg);
+        }
+      })().catch((err) => {
+        console.error("[a2ui-adapter] form surface publish failed", err instanceof Error ? err.message : String(err));
+      });
       return;
     }
 

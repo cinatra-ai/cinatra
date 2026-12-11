@@ -4,7 +4,9 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the surface comes from the input; this file adds none.
+// Every text on the choice surface comes from the input; this file adds none.
+// It also compiles a plain input step's schema into a form surface (cinatra#5649,
+// below), whose only texts of its own are the host's submit and check messages.
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
@@ -12,10 +14,13 @@
 // ---------------------------------------------------------------------------
 
 import type {
+  A2UiCheckRule,
   A2UiMessage,
   ChoicePickerComponent,
   ComponentDefinition,
+  TextFieldComponent,
 } from "./a2ui-messages";
+import { A2UI_EMAIL_PATTERN } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
 /** The A2UI protocol version this package mirrors, bare (no leading "v").
@@ -285,4 +290,365 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
   });
+}
+
+// ---------------------------------------------------------------------------
+// THE FORM OF A PLAIN INPUT STEP (cinatra#5649)
+//
+// A human-input step whose requested input its JSON schema describes, and only
+// with kinds the catalogue draws today, compiles to one form surface: a text
+// field, a number field, a checkbox or a single pick per property, and one
+// submit button. Every reading is generic: the schema's type, enum, format and
+// bounds, its title, description and `required`; never a property's name. A
+// schema with anything else (an object, an array, a date or another format, a
+// default, a renderer or enrichment hint, a combinator) gives no form, and the
+// step stays on the host's generic schema form.
+// ---------------------------------------------------------------------------
+
+/** Data-model place of the inputs' values, one per property, in the schema's order. */
+export const FORM_VALUES_PATH = "/values";
+/** Data-model place of the property names, in the same order (the submit reads it). */
+export const FORM_NAMES_PATH = "/names";
+/** Event name of the form's submit button. */
+export const FORM_SUBMIT_EVENT = "submit";
+/** The submit button's text: the host's word for going on with a run. */
+export const FORM_SUBMIT_LABEL = "Continue";
+/** The context key of the submit under which the property names come back. */
+export const FORM_NAMES_KEY = "names";
+/** The context key of the submit under which a single pick's selection comes back. */
+export const formPickKey = (index: number): string => `pick-${index}`;
+/** The binding path of the input of the property at `index`. */
+export const formValuePath = (index: number): string => `${FORM_VALUES_PATH}/${index}`;
+
+/** The most properties a form draws (each takes up to three components). */
+const FORM_MAX_FIELDS = 50;
+/** The longest drawn text (the surface reader's text bound). */
+const FORM_TEXT_MAX = 2000;
+/** The longest pattern and option value (the surface reader's id bound). */
+const FORM_SHORT_MAX = 128;
+/** The most options of one pick (the surface reader's item bound). */
+const FORM_MAX_OPTIONS = 200;
+/** A whole number written out. */
+const WHOLE_NUMBER_PATTERN = "^[+-]?[0-9]+$";
+
+const FORM_TEXT = {
+  required: "Required",
+  pattern: "Value does not match required pattern.",
+  email: "Enter a valid email address.",
+  whole: "Enter a whole number.",
+} as const;
+
+type FormFieldCommon = { name: string; label: string; helper: string | null; required: boolean };
+
+/** One property of a form step's schema, as the form draws and checks it. */
+export type FormStepField =
+  | (FormFieldCommon & {
+      kind: "text";
+      long: boolean;
+      email: boolean;
+      minLength: number | null;
+      maxLength: number | null;
+      pattern: string | null;
+    })
+  | (FormFieldCommon & { kind: "number"; integer: boolean; minimum: number | null; maximum: number | null })
+  | (FormFieldCommon & { kind: "boolean" })
+  | (FormFieldCommon & { kind: "choice"; options: string[] });
+
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const ownOf = (o: Record<string, unknown>, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
+const optionalText = (v: unknown): string | null | false =>
+  v === undefined ? null : typeof v === "string" && v.length <= FORM_TEXT_MAX ? v : false;
+const wholeBound = (v: unknown): number | null | false =>
+  v === undefined ? null : typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : false;
+const finiteBound = (v: unknown): number | null | false =>
+  v === undefined ? null : typeof v === "number" && Number.isFinite(v) ? v : false;
+
+/**
+ * A pattern the surface reader is sure to accept: at most its bound, valid in
+ * the unicode mode, with no group (so no repeated group) and no back reference.
+ * Any other pattern gives no form.
+ */
+function drawablePattern(v: unknown): string | null | false {
+  if (v === undefined) return null;
+  if (typeof v !== "string" || v.length > FORM_SHORT_MAX || v.includes("(") || /\\[1-9k]/.test(v)) return false;
+  try {
+    new RegExp(v, "u");
+  } catch {
+    return false;
+  }
+  return v;
+}
+
+/** The keys a property of each kind may carry; any other key gives no form. */
+const FIELD_KEYS = {
+  text: ["type", "title", "description", "format", "minLength", "maxLength", "pattern", "x-multiline"],
+  choice: ["type", "title", "description", "enum"],
+  number: ["type", "title", "description", "minimum", "maximum"],
+  boolean: ["type", "title", "description"],
+} as const;
+
+/** The keys of the step's schema itself that are read; an `x-` key other than `x-renderer` is a host note on the step and is not read. */
+const SCHEMA_KEYS = ["type", "properties", "required", "title", "description", "$schema", "additionalProperties"];
+
+function readFormField(name: string, sub: unknown, required: boolean): FormStepField | null {
+  if (!isPlain(sub)) return null;
+  const type = ownOf(sub, "type");
+  const kind =
+    type === "string" ? (Object.hasOwn(sub, "enum") ? "choice" : "text")
+    : type === "number" || type === "integer" ? "number"
+    : type === "boolean" ? "boolean"
+    : null;
+  if (kind === null) return null;
+  const allowed: readonly string[] = FIELD_KEYS[kind];
+  if (Object.keys(sub).some((k) => !allowed.includes(k))) return null;
+  const title = optionalText(ownOf(sub, "title"));
+  const description = optionalText(ownOf(sub, "description"));
+  if (title === false || description === false) return null;
+  const label = title !== null && title.trim() !== "" ? title : name;
+  if (label.length > FORM_TEXT_MAX) return null;
+  const common: FormFieldCommon = { name, label, helper: description !== null && description.trim() !== "" ? description : null, required };
+  if (kind === "boolean") return { ...common, kind };
+  if (kind === "choice") {
+    const options = ownOf(sub, "enum");
+    if (!Array.isArray(options) || options.length === 0 || options.length > FORM_MAX_OPTIONS) return null;
+    if (!options.every((o) => typeof o === "string" && o.length > 0 && o.length <= FORM_SHORT_MAX)) return null;
+    if (new Set(options).size !== options.length) return null;
+    return { ...common, kind, options: [...(options as string[])] };
+  }
+  if (kind === "number") {
+    const minimum = finiteBound(ownOf(sub, "minimum"));
+    const maximum = finiteBound(ownOf(sub, "maximum"));
+    if (minimum === false || maximum === false || (minimum !== null && maximum !== null && minimum > maximum)) return null;
+    return { ...common, kind, integer: type === "integer", minimum, maximum };
+  }
+  const format = ownOf(sub, "format");
+  if (format !== undefined && format !== "email" && format !== "multiline") return null;
+  const multiline = ownOf(sub, "x-multiline");
+  if (multiline !== undefined && typeof multiline !== "boolean") return null;
+  const minLength = wholeBound(ownOf(sub, "minLength"));
+  const maxLength = wholeBound(ownOf(sub, "maxLength"));
+  const pattern = drawablePattern(ownOf(sub, "pattern"));
+  if (minLength === false || maxLength === false || pattern === false) return null;
+  if (minLength !== null && maxLength !== null && minLength > maxLength) return null;
+  // Long text by the generic signals the schema form reads (isLikelyMultiline):
+  // an explicit `x-multiline`, else the `multiline` format or a long description.
+  const long = typeof multiline === "boolean" ? multiline : format === "multiline" || (description ?? "").length > 80;
+  return { ...common, kind, long, email: format === "email", minLength, maxLength, pattern };
+}
+
+/**
+ * The fields of a plain input step's form, in the schema's property order, or
+ * null when the schema is not one the form draws whole: not an object with
+ * one to FORM_MAX_FIELDS properties; a property of another kind or with a key
+ * the form does not read; a `required` that names no property; a renderer hint
+ * on the schema; or single picks of which some are required and some not (a
+ * surface holds one minimum for its picks).
+ */
+export function readFormStepSchema(schema: unknown): FormStepField[] | null {
+  if (!isPlain(schema) || ownOf(schema, "type") !== "object") return null;
+  for (const key of Object.keys(schema)) {
+    if (key.startsWith("x-") ? key === "x-renderer" : !SCHEMA_KEYS.includes(key)) return null;
+  }
+  const properties = ownOf(schema, "properties");
+  const required = ownOf(schema, "required") ?? [];
+  if (!isPlain(properties) || !Array.isArray(required)) return null;
+  const names = Object.keys(properties);
+  if (names.length === 0 || names.length > FORM_MAX_FIELDS) return null;
+  if (!required.every((r) => typeof r === "string" && Object.hasOwn(properties, r))) return null;
+  const fields: FormStepField[] = [];
+  for (const name of names) {
+    const field = readFormField(name, properties[name], required.includes(name));
+    if (field === null) return null;
+    fields.push(field);
+  }
+  const picks = fields.filter((f) => f.kind === "choice");
+  if (picks.some((f) => f.required) && picks.some((f) => !f.required)) return null;
+  return fields;
+}
+
+function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
+  const value = { path };
+  const rule = (condition: A2UiCheckRule["condition"], message: string): A2UiCheckRule => ({ condition, message });
+  const out: A2UiCheckRule[] = [];
+  if (field.required) out.push(rule({ call: "required", args: { value } }, FORM_TEXT.required));
+  if (field.kind === "text") {
+    const { minLength: min, maxLength: max } = field;
+    if (min !== null || max !== null) {
+      const message =
+        min !== null && max !== null ? `Enter ${min} to ${max} characters.`
+        : min !== null ? `Enter at least ${min} characters.`
+        : `Enter at most ${max} characters.`;
+      out.push(rule({ call: "length", args: { value, ...(min !== null ? { min } : {}), ...(max !== null ? { max } : {}) } }, message));
+    }
+    if (field.pattern !== null) out.push(rule({ call: "regex", args: { value, pattern: field.pattern } }, FORM_TEXT.pattern));
+    if (field.email) out.push(rule({ call: "email", args: { value } }, FORM_TEXT.email));
+  }
+  if (field.kind === "number") {
+    if (field.integer) out.push(rule({ call: "regex", args: { value, pattern: WHOLE_NUMBER_PATTERN } }, FORM_TEXT.whole));
+    const { minimum: min, maximum: max } = field;
+    if (min !== null || max !== null) {
+      const message =
+        min !== null && max !== null ? `Enter a number from ${min} to ${max}.`
+        : min !== null ? `Enter a number of at least ${min}.`
+        : `Enter a number of at most ${max}.`;
+      out.push(rule({ call: "numeric", args: { value, ...(min !== null ? { min } : {}), ...(max !== null ? { max } : {}) } }, message));
+    }
+  }
+  return out;
+}
+
+/**
+ * Compile a plain input step's schema into its form surface: createSurface +
+ * updateComponents + updateDataModel, or null when the schema gives no form
+ * (readFormStepSchema). Per property, in order: a TextField (long text, short
+ * text or number) or a CheckBox with the title as its label, or the title and
+ * a single-pick ChoicePicker over the enum; the description below it as a
+ * caption. One primary Button submits; its context carries the property names
+ * (FORM_NAMES_KEY) and each pick's selection (formPickKey); the text fields'
+ * and checkboxes' values come back as the action's fields (formValuePath).
+ */
+export function translateFormStepToA2Ui(surfaceId: string, schema: unknown): A2UiMessage[] | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null) return null;
+  const components: ComponentDefinition[] = [];
+  const rootChildren: string[] = [];
+  const context: Record<string, { path: string }> = { [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH } };
+  const values: unknown[] = [];
+  fields.forEach((field, i) => {
+    const id = `field-${i}`;
+    const path = formValuePath(i);
+    if (field.kind === "choice") {
+      components.push({ id: `${id}-label`, component: "Text", text: field.label, variant: "body" });
+      rootChildren.push(`${id}-label`);
+      const picker: ChoicePickerComponent = {
+        id,
+        component: "ChoicePicker",
+        label: field.label,
+        variant: "mutuallyExclusive",
+        options: field.options.map((o) => ({ label: o, value: o })),
+        value: { path },
+      };
+      components.push(picker);
+      context[formPickKey(i)] = { path };
+      values.push([]);
+    } else if (field.kind === "boolean") {
+      components.push({ id, component: "CheckBox", label: field.label, value: { path } });
+      values.push(false);
+    } else {
+      const input: TextFieldComponent = {
+        id,
+        component: "TextField",
+        label: field.label,
+        value: { path },
+        variant: field.kind === "number" ? "number" : field.long ? "longText" : "shortText",
+      };
+      const checks = formChecks(field, path);
+      components.push(checks.length > 0 ? { ...input, checks } : input);
+      values.push("");
+    }
+    rootChildren.push(id);
+    if (field.helper !== null) {
+      components.push({ id: `${id}-help`, component: "Text", text: field.helper, variant: "caption" });
+      rootChildren.push(`${id}-help`);
+    }
+  });
+  components.push(...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", context));
+  rootChildren.push("submit-btn");
+  const picks = fields.filter((f) => f.kind === "choice");
+  const dataModel = {
+    names: fields.map((f) => f.name),
+    values,
+    minSelected: picks.length > 0 && picks.every((f) => f.required) ? 1 : 0,
+  };
+  return [
+    { version: VERSION, createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+    {
+      version: VERSION,
+      updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: rootChildren }, ...components] },
+    },
+    { version: VERSION, updateDataModel: { surfaceId, path: "/", value: dataModel } },
+  ];
+}
+
+/**
+ * The answer of a form surface's submit, as the step's schema asks for it:
+ * each answered property under its name (a text as typed, a number as a
+ * number, a checkbox as a boolean, a pick as its value); a blank text, an
+ * empty number and no pick are left out. Null when the schema gives no form or
+ * the action is not that form's submit (other names, a value of another kind,
+ * a number that is not finite, a pick that is no option).
+ */
+export function readFormStepAnswer(
+  schema: unknown,
+  action: { context: Record<string, unknown>; fields?: Record<string, unknown> },
+): Record<string, unknown> | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null) return null;
+  const names = ownOf(action.context, FORM_NAMES_KEY);
+  if (!Array.isArray(names) || names.length !== fields.length || fields.some((f, i) => names[i] !== f.name)) return null;
+  const given = action.fields ?? {};
+  const answer = Object.create(null) as Record<string, unknown>;
+  for (const [i, field] of fields.entries()) {
+    const set = (v: unknown) => Object.defineProperty(answer, field.name, { value: v, enumerable: true, writable: true, configurable: true });
+    if (field.kind === "choice") {
+      const picks = ownOf(action.context, formPickKey(i));
+      if (!Array.isArray(picks) || picks.length > 1) return null;
+      if (picks.length === 0) continue;
+      if (typeof picks[0] !== "string" || !field.options.includes(picks[0])) return null;
+      set(picks[0]);
+      continue;
+    }
+    const raw = ownOf(given, formValuePath(i));
+    if (field.kind === "boolean") {
+      if (typeof raw !== "boolean") return null;
+      set(raw);
+      continue;
+    }
+    if (typeof raw !== "string") return null;
+    if (raw === "") continue;
+    if (field.kind === "number") {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return null;
+      set(n);
+    } else set(raw);
+  }
+  return { ...answer };
+}
+
+/**
+ * What is wrong with an answer to a form step, checked on the server against
+ * the step's schema before the run goes on (cinatra#5649): the first property
+ * that is required and missing, of another kind than declared, or outside a
+ * bound, pattern, format or enum the schema states; null when the answer may
+ * be sent, and null when the schema gives no form (nothing is checked here).
+ * Missing is absent, null or a blank text, as the answer leaves those out.
+ * Keys the schema does not declare are not read.
+ */
+export function formStepAnswerProblem(schema: unknown, answer: Record<string, unknown>): string | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null) return null;
+  for (const field of fields) {
+    const v = ownOf(answer, field.name);
+    const what = `the answer to "${field.label}"`;
+    if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) {
+      if (field.required) return `${what} is missing`;
+      continue;
+    }
+    if (field.kind === "boolean") {
+      if (typeof v !== "boolean") return `${what} is not a yes or no`;
+    } else if (field.kind === "choice") {
+      if (typeof v !== "string" || !field.options.includes(v)) return `${what} is not one of its options`;
+    } else if (field.kind === "number") {
+      if (typeof v !== "number" || !Number.isFinite(v)) return `${what} is not a number`;
+      if (field.integer && !Number.isInteger(v)) return `${what} is not a whole number`;
+      if ((field.minimum !== null && v < field.minimum) || (field.maximum !== null && v > field.maximum)) return `${what} is out of its range`;
+    } else {
+      if (typeof v !== "string") return `${what} is not a text`;
+      if ((field.minLength !== null && v.length < field.minLength) || (field.maxLength !== null && v.length > field.maxLength)) return `${what} has a length out of its range`;
+      if (field.pattern !== null && !new RegExp(field.pattern, "u").test(v)) return `${what} does not match its pattern`;
+      if (field.email && !A2UI_EMAIL_PATTERN.test(v)) return `${what} is not an email address`;
+    }
+  }
+  return null;
 }

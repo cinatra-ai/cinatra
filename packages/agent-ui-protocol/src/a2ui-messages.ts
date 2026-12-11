@@ -120,6 +120,13 @@ export type CheckBoxComponent = {
   weight?: number;
 };
 
+/**
+ * The basic catalog's own `email` check: a generic address syntax. One
+ * definition for the surface reader's check and the server's check of a form
+ * step's answer (cinatra#5649), so the two cannot disagree.
+ */
+export const A2UI_EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
 // ---------------------------------------------------------------------------
 // Message variants
 // ---------------------------------------------------------------------------

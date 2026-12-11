@@ -39,6 +39,8 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { formGateAnswerProblem } from "./hitl-gate-submit";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -966,6 +968,30 @@ export async function approveReviewTaskInternal(
       );
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
+
+    // THE ANSWER OF A FORM STEP IS CHECKED HERE (cinatra#5649). A plain input
+    // step whose schema the form surface draws (the gate stored for this pause,
+    // drawn by the generic schema form's renderer) is answered only with an
+    // answer of the shape and within the bounds its schema states, whichever
+    // screen sent it. Checked before the claim: a refused answer changes
+    // nothing, and the person can answer again. The stored gate is read as the
+    // continue road below reads it: a pause whose gate is not stored or cannot
+    // be read, and any other gate, is not checked here, as before (a stated
+    // limit: the gate row is written before every WayFlow pause parks).
+    {
+      let storedGate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
+      try {
+        storedGate = await readDurableHitlGateForContinue(run.id, reviewTaskId);
+      } catch {
+        storedGate = null;
+      }
+      if (storedGate !== null && storedGate.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID) {
+        const problem = formGateAnswerProblem(storedGate.inputSchema, values);
+        if (problem !== null) {
+          throw new Error(`WayFlow approval rejected: gate ${taskId} on run ${run.id}: ${problem}`);
+        }
+      }
+    }
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
