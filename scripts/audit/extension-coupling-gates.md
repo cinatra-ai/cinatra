@@ -152,6 +152,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      grown list fails, except a new object type key (and the ceiling its module
      then needs) whose file is byte-identical at the base; a section the base
      list does not hold yet is not compared.
+   - `scripts/audit/core-domain-keyed-rule-gate.mjs` (cinatra#5849). It reads,
+     by structure and from core alone, the field renderer conditions that read
+     the field name or compare with a literal (strict-id conditions excepted),
+     the keys of the drawing tables (typed with `FieldRendererProps`,
+     `FieldRendererCondition` or `MidRunTranslator`) that are not components of
+     the surface reader's catalogue, and the enrichers that select a schema
+     property by its name. It runs as a unit test in the job "Perpetual core
+     invariants (loops, ratchets, unit tiers)"; it has no workflow step of its
+     own. List: `scripts/audit/core-domain-keyed-rule-gate.recorded.json`; an
+     unlisted item, a gone or narrowed entry and a widened rule fail, and the
+     list is compared with the base. Not held yet: the limits stated in
+     `scripts/audit/core-domain-keyed-rule-gate.md`.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -365,6 +377,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items | `file -> <scope>#<n>` resolution calls | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -1505,6 +1518,54 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
 
+## An agent asks a person through a surface of catalogue components (cinatra#5850)
+
+When an agent needs input from a person, it asks through a declared step that
+core draws as a surface of catalogue components (A2UI). The check
+`scripts/audit/input-step-surface-gate.mjs` lists every input over the pinned
+extensions that is no such surface. It fails on main, so it keeps a list that
+may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`
+(`steps` and `startInputs`, each item `<package>: <flow file> <step id or
+start input name>`).
+
+- **How it decides, without names.** It compiles each flow file with the
+  product's compiler (`compileOasAgentJson`), calls the product's A2UI adapter
+  (`A2UiAdapter.onInterrupt`) with the arguments a run passes for each input,
+  and reads the frames with the product's frame and surface readers
+  (`readA2UiFrame`, `readA2UiSurface`). The catalogue is the surface reader:
+  it accepts only the components the renderer draws. An input is an item when
+  the adapter publishes no surface for it, or one the reader refuses. A
+  declared choice is read with no readable rows, with no rows and with made-up
+  rows; all three must read.
+- **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
+  artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
+  review card and is not counted. A publishing step
+  (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
+  raises its publish card in front of it, and the check does not read it. Both
+  are told apart by the step's own declaration. A context selection gate asks
+  the person which context to use and counts.
+- **Positions read.** A gate the root flow lists in its own `nodes`, as the
+  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
+  FlowNode embeds as its `subflow`; each start input that `required` names and
+  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
+  setup form).
+- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
+  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
+  flow; a surface that depends on a value of the run's message (the
+  `presentation` road); the optional inputs the grouped setup form shows. The
+  run reports how many input steps it did not read.
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named on the run and its recorded items are not judged; a pack of the
+  required lock that is missing is a scanner error. The same list holds for the
+  full pinned set and for the required set alone.
+- **Where it runs.** The check imports the product's TypeScript sources, so it
+  runs in the root vitest suite (`pnpm test:root`, job "Perpetual core
+  invariants (loops, ratchets, unit tiers)", step "Root Vitest suite") through
+  its test of record in `scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
+  Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
@@ -1529,6 +1590,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
+| `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
 
 The rules the helper holds for every gate:
 

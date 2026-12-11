@@ -95,6 +95,24 @@ describe("the loader's selected source, read before dispatch", () => {
   }
  });
 
+ it("carries the package manifest mounted beside the file, only with the mounted file, and refuses one that is not text (cinatra#5630)", async () => {
+  env();
+  const file = JSON.stringify({ flow: { id: "mounted" } });
+  const manifest = JSON.stringify({ name: "@example-org/made-up-agent", cinatra: { produces: [{ extension: "@example-org/made-up-artifact" }] } });
+  const select = (b: Record<string, unknown>) => selectWayflowRunStepToolPolicy({ agentUrl: "http://wayflow.test:3010/agents/v/s", contextId: "c" },
+   answer({ selectedSourceBinding: b }) as unknown as typeof fetch);
+  expect((await select({ ...binding, sourceSha256: sha(file), mountedSource: file, mountedManifest: manifest })).mountedManifest).toBe(manifest);
+  expect((await select({ ...binding, sourceSha256: sha(graph), mountedSourceIsDeclarationSource: true, mountedManifest: manifest })).mountedManifest).toBe(manifest);
+  expect((await select({ ...binding, sourceSha256: sha(file), mountedSource: file })).mountedManifest).toBeUndefined();
+  for (const bad of [
+   { ...binding, sourceSha256: sha(file), mountedSource: file, mountedManifest: "" },
+   { ...binding, sourceSha256: sha(file), mountedSource: file, mountedManifest: { produces: [] } },
+   { ...binding, mountedManifest: manifest },
+  ]) {
+   await expect(select(bad)).rejects.toThrow("step_tool_loader_binding_invalid");
+  }
+ });
+
  it("a mounted file that is the declaration source byte for byte is sent once, as a marker; its digest is still checked (cinatra#3089)", async () => {
   env();
   const select = (b: Record<string, unknown>) => selectWayflowRunStepToolPolicy({ agentUrl: "http://wayflow.test:3010/agents/v/s", contextId: "c" },

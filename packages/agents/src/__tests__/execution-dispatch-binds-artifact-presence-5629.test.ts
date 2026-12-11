@@ -268,4 +268,29 @@ describe("cinatra#5629 - the dispatch binds whether the mounted source binds an 
     await run();
     expect(boundPresence()).toBe(true);
   });
+
+  // cinatra#5630: with the manifest the loader mounted beside the source, the bind carries the full declaration of
+  // that compile, so the run's end resolves its outputs from the run's own record.
+  it("a mounted source with its manifest binds the declaration its compile checked against that manifest (cinatra#5630)", async () => {
+    const pkg = "@example-org/made-up-agent";
+    const ext = "@example-org/made-up-artifact";
+    bindTemplate({ ...makeTemplate(), packageName: pkg, approvalPolicy: { steps: rowSteps(false) } });
+    const source = withEndOutputs([
+      { title: "draft", type: "string", cinatra: { artifact: { extension: ext, contentFrom: "draft", declaredMime: "text/markdown", titleFrom: "title" } } },
+      { title: "title", type: "string" },
+    ]);
+    const manifest = JSON.stringify({ name: pkg, version: "0.1.0", cinatra: { produces: [{ extension: ext }] } });
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({ version: 1,
+      contextId: input.contextId, source: "{}", sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64),
+      declarationSourceSha256: "c".repeat(64), mountedSource: source, mountedManifest: manifest }));
+    await run();
+    const [{ pauseSteps }] = storeMock.bindRunStepToolPolicy.mock.calls[0]! as unknown as [{ pauseSteps: { artifactBindings?: unknown } | undefined }];
+    const { parseArtifactBindingDeclaration } = await import("../artifact-binding");
+    const declaration = parseArtifactBindingDeclaration(pauseSteps?.artifactBindings as string | undefined);
+    expect(declaration).toMatchObject({
+      bindings: [expect.objectContaining({ outputId: "draft", binding: expect.objectContaining({ extension: ext }) })],
+      producesRefs: [{ extension: ext }],
+    });
+    expect(boundPresence()).toBe(true);
+  });
 });

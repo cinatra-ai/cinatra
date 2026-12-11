@@ -1,0 +1,43 @@
+{
+  "note": "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through the field renderer registry instead of the surface renderer, recorded as <scope>#<n>; a list that may only shrink. Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.",
+  "items": {
+    "packages/agents/src/agent-hitl-screen-card.tsx": {
+      "issue": "cinatra#5851",
+      "count": 2,
+      "items": [
+        "AgentHitlScreenFields#1",
+        "resolveHitlGateEntry#1"
+      ]
+    },
+    "packages/agents/src/agentic-run-panel.tsx": {
+      "issue": "cinatra#5851",
+      "count": 1,
+      "items": [
+        "AgenticRunPanel.hitlRendererEntry#1"
+      ]
+    },
+    "packages/agents/src/grouped-setup-form-renderer.tsx": {
+      "issue": "cinatra#5851",
+      "count": 1,
+      "items": [
+        "GroupedSetupFormRenderer#1"
+      ]
+    },
+    "packages/agents/src/orchestrator-stepper-panel.tsx": {
+      "issue": "cinatra#5851",
+      "count": 2,
+      "items": [
+        "HitlApprovalCard#1",
+        "ReadOnlyHitlReplay#1"
+      ]
+    },
+    "packages/agents/src/schema-field-renderer.tsx": {
+      "issue": "cinatra#5851",
+      "count": 2,
+      "items": [
+        "SchemaFieldRenderer#1",
+        "SchemaFieldRenderer#2"
+      ]
+    }
+  }
+}
