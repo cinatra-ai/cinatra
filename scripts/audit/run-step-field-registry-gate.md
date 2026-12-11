@@ -40,6 +40,37 @@ may only shrink.
   top level. `<n>` counts the items of that scope in the file, in source order. No line
   number is recorded, so moving unrelated lines does not change an item.
 
+## The rule `mounts`: a screen that mounts a component that resolves
+
+A component whose own code resolves through the registry draws an agent's input through the
+registry wherever it is mounted. A screen that mounts it has an item of its own, under the
+list's `mounts`. This stage (stage 3) reads:
+
+- **Which components count.** They are derived from the code, never listed. In each file the
+  check reads, a top-level declaration (a function, a class, or a variable) counts when its
+  own code holds a resolution (an item of the first rule), or when it uses (calls, mounts or
+  names) another top-level declaration of the same file that counts. So a component that
+  mounts such a component with the registry switched off counts as well: on main that is the
+  schema-only floor (`SchemaOnlyFloorRenderer`), which mounts `SchemaFieldRenderer` with
+  `bypassRegistry`.
+- **Where a component is reached.** Its file's exports (`export function C`, `export const C`,
+  `export default`, `export { C as D }`), and the re-exports that lead to it in other files
+  (`export { C } from`, `export { C as D } from`, `export * from`, and an import that is
+  exported again).
+- **The item.** In a file other than the component's own file, a mount of the component:
+  a JSX element `<C …>` or `<ns.C …>`, or a call `createElement(C, …)`. `C` is an import that
+  leads to the component (a named or default import, also renamed, or a namespace import;
+  not `import type`), or a same-file alias of one (`const S = C`, `const S = a ?? C`,
+  `const S = c ? C : D`). The import is followed from its module specifier: a relative path,
+  `@/` (the `src/` folder), or a workspace package under `packages/` (its `exports` entry for
+  the subpath, else its `main`, else `src/`).
+- **The record.** Per file, `<scope>:<component>#<n>`: the scope of the mount (as for the
+  first rule), the component's declared name, and the count of that pair in the file.
+- **The judgment** is the one of the first rule below, per rule: a count that grows fails, a
+  rename is a re-key, a gone mount shrinks the list, and the base comparison refuses growth.
+  A base list from before this rule (no `mounts`) holds no judgment for it: the change that
+  introduces the rule seeds it. A list without `mounts` fails closed.
+
 ## Agent inputs and core's lifecycle cards
 
 The check tells the two apart by the road, not by a name. The field renderer registry draws
@@ -55,7 +86,8 @@ views and the UI override registry, for example.
 
 ## Judgment
 
-What the list bounds is the number of items per file. The names inside a file may change.
+The judgment below is the same for both rules; a line of the rule `mounts` starts with
+`[mounts]`. What the list bounds is the number of items per file. The names inside a file may change.
 
 - **A new item fails.** A file whose count grows fails with each name the list does not hold
   (a second resolution in a recorded file, in the same scope or in another one). A file that
@@ -111,21 +143,49 @@ only through a resolution of the first three files. They are recorded so that a 
 resolution there is seen as well. Every item names cinatra#5851. The list is empty when
 every run screen draws these inputs through the surface renderer (cinatra#5649).
 
+The rule `mounts` starts with these items (seeded by stage 3), each naming cinatra#5649, the
+issue that removes them:
+
+| File | Mounts |
+|---|---|
+| `packages/agents/src/agentic-run-panel.tsx` | `AgenticRunPanel:AgentHitlScreenCard#1` |
+| `packages/agents/src/extension-field-renderer.tsx` | `makeExtensionFieldRenderer.ExtensionFieldRenderer:SchemaOnlyFloorRenderer#1` |
+| `packages/agents/src/grouped-setup-form-renderer.tsx` | `GroupedSetupFormRenderer:SchemaFieldRenderer#1` |
+| `packages/agents/src/instance-screens.tsx` | `SetupScreen:OrchestratorStepperPanel#1` |
+| `packages/agents/src/setup-completion-watcher.tsx` | `SetupCompletionWatcher:AgenticRunPanel#1` |
+| `packages/chat/src/chat-messages-view.tsx` | `AgentRunTurnSlot:AgentHitlScreenCard#1` |
+| `packages/chat/src/inline-agent-run-card.tsx` | `InlineAgentRunCard:AgenticRunPanel#1` |
+| `src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx` | `AgentRunReviewPage:AgentHitlScreenCard#1` |
+| `src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx` | `RunWindowOwnershipFixture:AgenticRunPanel#1` |
+| `src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx` | `RunGateCardGroundFixture:OrchestratorStepperPanel#1`, `RunPageRailWidthFixtures:OrchestratorStepperPanel#1` |
+
+11 mounts in 10 files. The components that the check derives on main and that another file
+mounts: `AgentHitlScreenCard` (it uses `AgentHitlScreenFields` and `resolveHitlGateEntry`),
+`AgenticRunPanel`, `OrchestratorStepperPanel` (it mounts `HitlApprovalCard`),
+`SchemaFieldRenderer` and `SchemaOnlyFloorRenderer`.
+
 ## Stated limits
 
-These are not read. The first two are next stages; the others are limits of this check.
+These are not read. The first one is the next stage; the others are limits of this check.
 
-- **A wrapper in another file.** A resolution is recorded where it is written. A screen that
-  mounts a component whose own code resolves through the registry gets no item of its own.
-  On main these wrappers are `SchemaFieldRenderer` (it asks the registry first),
-  `GroupedSetupFormRenderer` (it resolves each start input) and, in the same file as its
-  callers, `resolveHitlGateEntry` in the shared step card. The extension field renderer
-  wrapper (`makeExtensionFieldRenderer`) does not resolve through the registry. No screen
-  mounts `SchemaFieldRenderer` or `GroupedSetupFormRenderer` directly on main; the registry
-  returns them. The mounts of such a component are not recorded yet.
-- **A step drawn with neither road.** Mounting the schema-only floor renderer
-  (`SchemaOnlyFloorRenderer`) directly draws a field without the registry and without the
-  surface renderer. It is not read yet.
+- **A step drawn with neither road and without a resolving component.** A field component
+  mounted straight from its own module (for example an extension's field renderer loaded
+  through the component loader and mounted by a screen) draws a field with neither the
+  registry nor the surface renderer. On main the component loader is reached only behind
+  the registry (the extension field renderer wrapper that the registry returns), so no
+  screen does so; it is not read yet. Next stage.
+- **One step of mounts.** A component that mounts a resolving component of another file is
+  not itself derived: a screen that mounts it has no item, the item is at the first mount
+  outside the resolving file (for example the chat thread's run card has the item, not the
+  screens that mount the run card).
+- **Mounts that are not read:** a lazy or dynamic import (`lazy(() => import(…))`); a
+  component handed on as a value (a prop, a table entry, a registry entry) and mounted
+  elsewhere under another name; an alias by a later assignment; an import that the check
+  cannot lead to a read file (a path alias other than `@/`, a package outside `packages/`,
+  a conditional `exports` entry it cannot read); `export * as ns from`; `React.createElement`
+  under another name. A call of a resolving helper of another file is not a mount.
+- **A same-file shadow.** A local variable that has the name of a top-level declaration is
+  read as that declaration when the check derives the components of its file.
 - **A helper in another file.** A function written in another file that calls `resolve` for
   its caller is recorded in its own file (when that file is read), never at the caller. A new
   caller of an existing helper adds no item.

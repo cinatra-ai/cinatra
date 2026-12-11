@@ -51,15 +51,29 @@
 // renderers of artifact views, the UI override registry) is not this export
 // and is not read.
 //
+// THE RULE `mounts` (stage 3). A screen that mounts a component whose own code
+// resolves through the registry draws the input through the registry as well.
+// Those components are derived, never listed: a top-level declaration whose own
+// code holds a resolution, or uses another such declaration of its file (so a
+// component that mounts one with the registry switched off, the schema-only
+// floor, is one too). Each mount of one in ANOTHER file (`<C …>`, `<ns.C …>`,
+// `createElement(C, …)`; `C` an import that leads to it through re-exports and
+// workspace package entries, or a same-file alias `const S = a ?? C`) is an
+// item of the mounting file, `<scope>:<component>#<n>`, under the list's
+// `mounts`, with the same judgment as the items. Its seed names cinatra#5649.
+//
 // STATED LIMITS (not read here; see the documentation):
-//   - A registry call reached through a wrapper or a helper in another file:
-//     the call is recorded where it is written (for example inside
-//     `SchemaFieldRenderer` or `GroupedSetupFormRenderer`), and a screen that
-//     mounts such a wrapper or calls such a helper gets no item of its own.
-//     Next stage: record the mounts of a component whose own code resolves
-//     through the registry.
-//   - Drawing a step without the registry and without the surface renderer
-//     (mounting the schema-only floor renderer directly): next stage.
+//   - One step only: a component that mounts a resolving component of another
+//     file is not itself derived, so a screen that mounts IT gets no item (the
+//     item is at the first mount outside the resolving file). A call of a
+//     resolving helper of another file is not a mount and is not read.
+//   - A mount through a lazy or dynamic import, a value handed on (a prop, a
+//     table entry, a registry entry), an import the resolver cannot lead to a
+//     read file (a path alias other than `@/`, a package outside packages/),
+//     or `export * as ns`.
+//   - Drawing a step with neither the registry nor the surface renderer and
+//     without a resolving component (for example a field component mounted
+//     straight from its own module): next stage.
 //   - Forms that are not read: `.bind`/`.call`/`.apply` on the resolve method,
 //     an alias by a later assignment (`r = fieldRendererRegistry`), a default
 //     parameter or a class field that holds the registry, a re-export of the
@@ -108,7 +122,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
@@ -122,10 +136,13 @@ export const LIST_REL = "scripts/audit/run-step-field-registry-gate.baseline.jso
 export const GATE_REL = "scripts/audit/run-step-field-registry-gate.mjs";
 export const LIST_BASE_VAR = "RUN_STEP_FIELD_REGISTRY_BASE";
 export const ISSUE = "cinatra#5851";
+/** The issue that removes the items of the rule `mounts` (every run screen draws through the surface renderer). */
+export const MOUNTS_ISSUE = "cinatra#5649";
 const GATE = "run-step-field-registry";
 const NOTE =
   "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through " +
-  "the field renderer registry instead of the surface renderer, recorded as <scope>#<n>; a list that may only shrink. " +
+  "the field renderer registry instead of the surface renderer, recorded as <scope>#<n> (items); and per file, each mount of a " +
+  "component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#5649); a list that may only shrink. " +
   "Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.";
 
 /** The registry's export name and the method that picks a component. */
@@ -361,21 +378,347 @@ export function itemsOfSource(rel, text) {
   });
 }
 
-/** The live items: `{ items: { <file>: { issue, count, items } }, fileCount }`. Throws ScannerError. */
+// --- The mounts (the rule `mounts`, stage 3) -----------------------------
+//
+// A component whose own code resolves through the registry draws an agent's
+// input through the registry wherever it is mounted. Which components those
+// are is DERIVED from the code, never listed: a top-level declaration of a file
+// is one when its own code holds a resolution (an item above), or when it uses
+// (calls, mounts, or names) another top-level declaration of the same file that
+// is one. A mount of such a component in ANOTHER file is an item of the rule
+// `mounts` in the mounting file: a JSX element `<C …>` or `<ns.C …>`, or a
+// `createElement(C, …)` call, with `C` an import that leads to the component
+// (through re-exports), or a same-file alias of one (`const S = a ?? C`).
+
+const SOURCE_EXTS = [".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs"];
+
+/** The workspace packages under packages/: name -> { dir, exports, main }. */
+function workspacePackages(repoRoot) {
+  const map = new Map();
+  let dirs = [];
+  try {
+    dirs = readdirSync(join(repoRoot, "packages"), { withFileTypes: true });
+  } catch {
+    return map;
+  }
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    let pkg;
+    try {
+      pkg = JSON.parse(readFileSync(join(repoRoot, "packages", d.name, "package.json"), "utf8"));
+    } catch {
+      continue; // a folder with no readable package.json is no package to import from
+    }
+    if (typeof pkg?.name === "string") map.set(pkg.name, { dir: `packages/${d.name}`, exports: pkg.exports, main: pkg.main });
+  }
+  return map;
+}
+
+function exportTarget(pkg, sub) {
+  const pick = (v) => {
+    if (typeof v === "string") return v;
+    if (isPlainObject(v)) for (const k of ["import", "default", "types", "require"]) if (typeof v[k] === "string") return v[k];
+    return null;
+  };
+  const ex = pkg.exports;
+  if (typeof ex === "string") return sub === "." ? ex : null;
+  if (isPlainObject(ex)) {
+    if (Object.prototype.hasOwnProperty.call(ex, sub)) return pick(ex[sub]);
+    for (const [k, v] of Object.entries(ex)) {
+      const star = k.indexOf("*");
+      if (star < 0 || !sub.startsWith(k.slice(0, star)) || !sub.endsWith(k.slice(star + 1))) continue;
+      const t = pick(v);
+      if (t) return t.replace("*", sub.slice(star, sub.length - (k.length - star - 1)));
+    }
+    if (Object.keys(ex).some((k) => k.startsWith("."))) return null;
+  }
+  if (sub === ".") return typeof pkg.main === "string" ? pkg.main : "./src/index";
+  return `./src${sub.slice(1)}`;
+}
+
+/** The read file a module specifier of `fromRel` leads to, or null (not a file the check reads). */
+export function resolveSpecifier(fromRel, spec, { packages, fileSet }) {
+  let base;
+  if (spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
+    base = posix.normalize(posix.join(posix.dirname(fromRel), spec));
+  } else if (spec.startsWith("@/")) {
+    base = `src/${spec.slice(2)}`;
+  } else {
+    const m = /^(@[^/]+\/[^/]+|[^@./][^/]*)(\/.+)?$/.exec(spec);
+    const pkg = m && packages.get(m[1]);
+    if (!pkg) return null;
+    const target = exportTarget(pkg, m[2] ? `.${m[2]}` : ".");
+    if (!target) return null;
+    base = posix.normalize(posix.join(pkg.dir, target));
+  }
+  const stem = base.replace(/\.[mc]?js$/, "");
+  for (const c of [base, ...SOURCE_EXTS.map((e) => `${stem}${e}`), ...SOURCE_EXTS.map((e) => `${base}/index${e}`)]) {
+    if (fileSet.has(c)) return c;
+  }
+  return null;
+}
+
+const hasModifier = (node, kind) => Boolean(ts.canHaveModifiers?.(node) && ts.getModifiers(node)?.some((m) => m.kind === kind));
+
+/** The top-level declarations of a file: name -> { node, exported: Set<export name> }. */
+function topLevelDeclarations(sf) {
+  const decls = new Map();
+  const add = (name, node, exportedAs) => {
+    const d = decls.get(name) ?? { name, node, exported: new Set() };
+    if (exportedAs) d.exported.add(exportedAs);
+    decls.set(name, d);
+  };
+  for (const st of sf.statements) {
+    const exported = hasModifier(st, ts.SyntaxKind.ExportKeyword);
+    const isDefault = hasModifier(st, ts.SyntaxKind.DefaultKeyword);
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && (st.name || isDefault)) {
+      add(st.name ? st.name.text : "default", st, exported ? (isDefault ? "default" : st.name.text) : null);
+    } else if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) add(d.name.text, d, exported ? d.name.text : null);
+    }
+  }
+  for (const st of sf.statements) {
+    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      for (const el of st.exportClause.elements) {
+        const local = (el.propertyName ?? el.name).text;
+        if (decls.has(local)) decls.get(local).exported.add(el.name.text);
+      }
+    } else if (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(unwrap(st.expression)) && decls.has(unwrap(st.expression).text)) {
+      decls.get(unwrap(st.expression).text).exported.add("default");
+    }
+  }
+  return decls;
+}
+
+/** Is `id` an identifier in a reference position (not a property name, a key or an attribute name)? */
+function isReference(id) {
+  const p = id.parent;
+  if (!p) return false;
+  if ((ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) && p.name === id) return false;
+  if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)) && p.name === id) return false;
+  if (ts.isJsxAttribute(p) && p.name === id) return false;
+  if ((ts.isBindingElement(p) && p.propertyName === id) || (ts.isImportSpecifier(p) || ts.isExportSpecifier(p))) return false;
+  if ((ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isVariableDeclaration(p)) && p.name === id) return false;
+  return true;
+}
+
+/**
+ * The top-level declarations of one source text whose own code resolves through
+ * the registry, directly or through another such declaration of the same file:
+ * `[{ name, exported: [<export name>, …] }]`.
+ */
+export function resolvingDeclarations(rel, text) {
+  if (!text.includes(REGISTRY_EXPORT)) return [];
+  return resolvingDeclarationsOf(ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel)));
+}
+
+function resolvingDeclarationsOf(sf) {
+  const names = collectAliases(sf, importedRegistryNames(sf));
+  const decls = topLevelDeclarations(sf);
+  const byNode = new Map([...decls.values()].map((d) => [d.node, d]));
+  const ownerOf = (node) => {
+    for (let p = node.parent; p; p = p.parent) if (byNode.has(p)) return byNode.get(p);
+    return null;
+  };
+  const resolving = new Set();
+  const uses = new Map([...decls.keys()].map((k) => [k, new Set()]));
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && isResolveCall(node, names)) {
+      const owner = ownerOf(node);
+      if (owner) resolving.add(owner.name);
+    } else if (ts.isIdentifier(node) && decls.has(node.text) && isReference(node)) {
+      const owner = ownerOf(node);
+      if (owner && owner.name !== node.text) uses.get(owner.name).add(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, used] of uses) {
+      if (resolving.has(name)) continue;
+      if ([...used].some((u) => resolving.has(u))) {
+        resolving.add(name);
+        grew = true;
+      }
+    }
+  }
+  return [...resolving].sort().map((name) => ({ name, exported: [...decls.get(name).exported].sort() }));
+}
+
+/**
+ * The export table of the tree: file -> Map(export name -> { file, name }) for
+ * each component whose own code resolves through the registry, with the
+ * re-exports that lead to it (`export { C } from`, `export { C as D } from`,
+ * `export * from`, and an import exported again).
+ */
+function resolvingExports(files, textOf, parse, ctx) {
+  const table = new Map();
+  const put = (file, exportName, comp) => {
+    if (!table.has(file)) table.set(file, new Map());
+    const m = table.get(file);
+    if (m.has(exportName)) return false;
+    m.set(exportName, comp);
+    return true;
+  };
+  for (const rel of files) {
+    if (!textOf(rel).includes(REGISTRY_EXPORT)) continue;
+    for (const d of resolvingDeclarationsOf(parse(rel))) {
+      for (const e of d.exported) put(rel, e, { file: rel, name: d.name });
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    const known = new Set([...table.values()].flatMap((m) => [...m.keys()]));
+    for (const rel of files) {
+      const text = textOf(rel);
+      if (!/export\s*\*/.test(text) && ![...known].some((n) => text.includes(n))) continue;
+      const sf = parse(rel);
+      const imported = importBindings(sf, rel, table, ctx);
+      for (const st of sf.statements) {
+        if (!ts.isExportDeclaration(st) || st.isTypeOnly) continue;
+        if (st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier)) {
+          const target = table.get(resolveSpecifier(rel, st.moduleSpecifier.text, ctx));
+          if (!target) continue;
+          if (!st.exportClause) {
+            for (const [n, comp] of target) if (n !== "default" && put(rel, n, comp)) grew = true;
+          } else if (ts.isNamedExports(st.exportClause)) {
+            for (const el of st.exportClause.elements) {
+              const comp = target.get((el.propertyName ?? el.name).text);
+              if (comp && put(rel, el.name.text, comp)) grew = true;
+            }
+          }
+        } else if (!st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) {
+          for (const el of st.exportClause.elements) {
+            const comp = imported.locals.get((el.propertyName ?? el.name).text);
+            if (comp && put(rel, el.name.text, comp)) grew = true;
+          }
+        }
+      }
+    }
+  }
+  return table;
+}
+
+/** The import bindings of a file that lead to a resolving component: { locals: name -> comp, namespaces: name -> Map }. */
+function importBindings(sf, rel, table, ctx) {
+  const locals = new Map();
+  const namespaces = new Map();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly || !ts.isStringLiteralLike(st.moduleSpecifier)) continue;
+    const target = table.get(resolveSpecifier(rel, st.moduleSpecifier.text, ctx));
+    if (!target) continue;
+    const clause = st.importClause;
+    if (clause.name && target.has("default")) locals.set(clause.name.text, target.get("default"));
+    const b = clause.namedBindings;
+    if (b && ts.isNamespaceImport(b)) namespaces.set(b.name.text, target);
+    if (b && ts.isNamedImports(b)) {
+      for (const el of b.elements) {
+        if (el.isTypeOnly) continue;
+        const comp = target.get((el.propertyName ?? el.name).text);
+        if (comp) locals.set(el.name.text, comp);
+      }
+    }
+  }
+  return { locals, namespaces };
+}
+
+/** The component an expression names (an import, `ns.C`, or a same-file alias), or null. */
+function componentOf(expr, bindings) {
+  const e = unwrap(expr);
+  if (!e) return null;
+  if (ts.isIdentifier(e)) return bindings.locals.get(e.text) ?? null;
+  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) return bindings.namespaces.get(e.expression.text)?.get(e.name.text) ?? null;
+  return null;
+}
+
+/** The mount items of one parsed file: `<scope>:<component>#<n>`, in source order. */
+function mountItemsOf(sf, rel, table, ctx) {
+  const bindings = importBindings(sf, rel, table, ctx);
+  if (!bindings.locals.size && !bindings.namespaces.size) return [];
+  // Same-file aliases: `const S = C`, `const S = a ?? C`, `const S = c ? C : D`.
+  for (let grew = true; grew; ) {
+    grew = false;
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && !bindings.locals.has(node.name.text)) {
+        const init = unwrap(node.initializer);
+        const sides =
+          ts.isBinaryExpression(init) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(init.operatorToken.kind)
+            ? [init.left, init.right]
+            : ts.isConditionalExpression(init)
+              ? [init.whenTrue, init.whenFalse]
+              : [init];
+        const comp = sides.map((s) => componentOf(s, bindings)).find(Boolean);
+        if (comp) {
+          bindings.locals.set(node.name.text, comp);
+          grew = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  const found = [];
+  const visit = (node) => {
+    let comp = null;
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) comp = componentOf(node.tagName, bindings);
+    else if (ts.isCallExpression(node) && node.arguments.length) {
+      const callee = unwrap(node.expression);
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+      if (name === "createElement") comp = componentOf(node.arguments[0], bindings);
+    }
+    if (comp && comp.file !== rel) found.push(`${scopeOf(node)}:${comp.name}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const seen = new Map();
+  return found.map((s) => {
+    const n = (seen.get(s) ?? 0) + 1;
+    seen.set(s, n);
+    return `${s}#${n}`;
+  });
+}
+
+/**
+ * The live items of both rules: `{ items, mounts, fileCount }`, each
+ * `{ <file>: { issue, count, items } }`. Throws ScannerError.
+ */
 export function scanRunStepRegistry(repoRoot) {
   const files = listScanFiles(repoRoot);
-  const items = Object.create(null);
+  const texts = new Map();
   for (const rel of files) {
-    let text;
     try {
-      text = readFileSync(join(repoRoot, rel), "utf8");
+      texts.set(rel, readFileSync(join(repoRoot, rel), "utf8"));
     } catch (err) {
       throw new ScannerError(`${rel} cannot be read (${err?.message ?? err})`);
     }
-    const found = itemsOfSource(rel, text);
+  }
+  const items = Object.create(null);
+  for (const rel of files) {
+    const found = itemsOfSource(rel, texts.get(rel));
     if (found.length) items[rel] = { issue: ISSUE, count: found.length, items: found };
   }
-  return { items, fileCount: files.length };
+  const parsed = new Map();
+  const parse = (rel) => {
+    if (!parsed.has(rel)) parsed.set(rel, ts.createSourceFile(rel, texts.get(rel), ts.ScriptTarget.Latest, true, scriptKind(rel)));
+    return parsed.get(rel);
+  };
+  const ctx = { packages: workspacePackages(repoRoot), fileSet: new Set(files) };
+  const table = resolvingExports(files, (rel) => texts.get(rel), parse, ctx);
+  // A file is parsed for mounts when its text names an export that leads to
+  // such a component (every import form below spells it), or, when one is a
+  // default export, when it holds a default import.
+  const exportNames = [...new Set([...table.values()].flatMap((m) => [...m.keys()]))];
+  const anyDefault = exportNames.includes("default");
+  const mounts = Object.create(null);
+  for (const rel of files) {
+    const text = texts.get(rel);
+    const named = exportNames.some((n) => n !== "default" && text.includes(n));
+    if (!named && !(anyDefault && /import\s+[A-Za-z_$][\w$]*\s*(?:,|from)/.test(text))) continue;
+    const found = mountItemsOf(parse(rel), rel, table, ctx);
+    if (found.length) mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found };
+  }
+  return { items, mounts, fileCount: files.length };
 }
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -384,8 +727,24 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 export function parseList(text) {
   const doc = JSON.parse(text);
   if (!isPlainObject(doc) || !isPlainObject(doc.items)) throw new Error("the list carries no items object");
+  return parseEntries(doc.items);
+}
+
+/**
+ * Parse the list's `mounts` (the rule `mounts`): `{ <file>: { issue, count, items } }`.
+ * A list without it is malformed; with `{ optional: true }` (a base's copy from
+ * before the rule) it is null.
+ */
+export function parseMounts(text, { optional = false } = {}) {
+  const doc = JSON.parse(text);
+  if (isPlainObject(doc) && !Object.prototype.hasOwnProperty.call(doc, "mounts") && optional) return null;
+  if (!isPlainObject(doc) || !isPlainObject(doc.mounts)) throw new Error("the list carries no mounts object");
+  return parseEntries(doc.mounts);
+}
+
+function parseEntries(entries) {
   const out = Object.create(null);
-  for (const [k, v] of Object.entries(doc.items)) {
+  for (const [k, v] of Object.entries(entries)) {
     if (
       !isPlainObject(v) ||
       typeof v.issue !== "string" ||
@@ -543,33 +902,64 @@ export function listGrowth(base, head, renames = new Map()) {
   );
 }
 
-/** The list file's text. An entry keeps the issue the list names for it. */
-export function listDocument(items, previous = {}) {
-  const sorted = Object.fromEntries(
-    Object.keys(items)
+const sortedEntries = (entries, previous, fallbackIssue) =>
+  Object.fromEntries(
+    Object.keys(entries)
       .sort()
-      .map((k) => [k, { issue: previous[k]?.issue ?? items[k].issue ?? ISSUE, count: items[k].items.length, items: [...items[k].items].sort() }]),
+      .map((k) => [
+        k,
+        { issue: previous[k]?.issue ?? entries[k].issue ?? fallbackIssue, count: entries[k].items.length, items: [...entries[k].items].sort() },
+      ]),
   );
-  return `${JSON.stringify({ note: NOTE, items: sorted }, null, 2)}\n`;
+
+/** The list file's text, with both rules. An entry keeps the issue the list names for it. */
+export function listDocument(items, previous = {}, mounts = {}, previousMounts = {}) {
+  return `${JSON.stringify(
+    { note: NOTE, items: sortedEntries(items, previous, ISSUE), mounts: sortedEntries(mounts, previousMounts, MOUNTS_ISSUE) },
+    null,
+    2,
+  )}\n`;
 }
+
+/** A line of the rule `mounts`, told apart from a line of the rule `items`. */
+const MOUNT_TAG = "[mounts] ";
+const tagMounts = (lines) => lines.map((l) => `${MOUNT_TAG}${l}`);
 
 /**
  * The committed list against the base (lib/floor-base-guard.mjs). The base's
  * copy is read with the renames git reads from that base (or from the merge
  * base the guard settles on) to the working tree; growth is a count that grows
- * per file or per renamed pair, or a file with no origin at the base.
+ * per file or per renamed pair, or a file with no origin at the base, in either
+ * rule. A base whose list has no `mounts` (from before the rule) holds no
+ * judgment for that rule: this change introduces it, and its mounts are the seed.
  */
-export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList }) {
+export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList, headMounts = {} }) {
   const result = compareFloorWithBase({
     gate: GATE,
     envVar: LIST_BASE_VAR,
     floorPath: LIST_REL,
-    headFloor: headList,
-    parse: (text, at) => ({ list: parseList(text), renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref) }),
-    grown: (base, head) => listGrowth(base.list, head, base.renames),
+    headFloor: { list: headList, mounts: headMounts },
+    parse: (text, at) => ({
+      list: parseList(text),
+      mounts: parseMounts(text, { optional: true }),
+      renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref),
+    }),
+    grown: (base, head) => [
+      ...listGrowth(base.list, head.list, base.renames),
+      ...(base.mounts === null ? [] : tagMounts(listGrowth(base.mounts, head.mounts, base.renames))),
+    ],
     repoRoot,
     env,
   });
+  if (result.ok && result.baseFloor && result.baseFloor.mounts === null) {
+    return {
+      ...result,
+      lines: [
+        ...result.lines,
+        `[${GATE}] floor base guard: the list on "${result.ref}" has no mounts — this change introduces the rule \`mounts\`, and its mounts are the seed.`,
+      ],
+    };
+  }
   if (result.status !== "unreadable" || !result.ref) return result;
   const listAtBase = readFileAtBase(repoRoot, result.ref, LIST_REL);
   const gateAtBase = readFileAtBase(repoRoot, result.ref, GATE_REL);
@@ -583,12 +973,28 @@ export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, 
   };
 }
 
+/**
+ * Both rules against the list: `{ fresh, rekeyed, stale }`, the lines of the
+ * rule `mounts` tagged `[mounts] `.
+ */
+export function diffBoth(scan, list, mounts, renames = new Map()) {
+  const a = diffWithList(scan.items, list, renames);
+  const b = diffWithList(scan.mounts, mounts, renames);
+  return {
+    fresh: [...a.fresh, ...tagMounts(b.fresh)],
+    rekeyed: [...a.rekeyed, ...tagMounts(b.rekeyed)],
+    stale: [...a.stale, ...tagMounts(b.stale)],
+  };
+}
+
 /** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, rekeyed, stale, guard }`. */
 export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
-  const list = parseList(readFileSync(join(repoRoot, LIST_REL), "utf8"));
-  const { items } = scanRunStepRegistry(repoRoot);
-  const { fresh, rekeyed, stale } = diffWithList(items, list, renamedFiles(repoRoot, lastListCommit(repoRoot)));
-  const guard = checkListAgainstBase({ repoRoot, env, headList: list });
+  const text = readFileSync(join(repoRoot, LIST_REL), "utf8");
+  const list = parseList(text);
+  const mounts = parseMounts(text);
+  const scan = scanRunStepRegistry(repoRoot);
+  const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renamedFiles(repoRoot, lastListCommit(repoRoot)));
+  const guard = checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts });
   return { fresh, rekeyed, stale, guard };
 }
 
@@ -603,11 +1009,14 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   const listPath = join(repoRoot, LIST_REL);
   let scan;
   let list = null;
+  let mounts = null;
   try {
     scan = scanRunStepRegistry(repoRoot);
     if (!existsSync(listPath)) throw new ScannerError(`${LIST_REL} is missing`);
     try {
-      list = parseList(readFileSync(listPath, "utf8"));
+      const text = readFileSync(listPath, "utf8");
+      list = parseList(text);
+      mounts = parseMounts(text);
     } catch (err) {
       throw new ScannerError(`${LIST_REL} is not a readable list (${err?.message ?? err})`);
     }
@@ -616,17 +1025,22 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     return 2;
   }
   const total = Object.values(scan.items).reduce((n, e) => n + e.count, 0);
-  const summary = `${total} registry resolution(s) in ${Object.keys(scan.items).length} file(s) over ${scan.fileCount} file(s) read`;
+  const mountTotal = Object.values(scan.mounts).reduce((n, e) => n + e.count, 0);
+  const summary =
+    `${total} registry resolution(s) in ${Object.keys(scan.items).length} file(s) over ${scan.fileCount} file(s) read; ` +
+    `${mountTotal} mount(s) of a component that resolves through the registry in ${Object.keys(scan.mounts).length} file(s)`;
   if (argv.includes("--report")) {
     out.log(`[${GATE}] ${summary}.`);
-    for (const k of Object.keys(scan.items).sort()) {
-      out.log(`  ${k}: ${scan.items[k].count}`);
-      for (const i of scan.items[k].items) out.log(`    ${i}`);
+    for (const [tag, entries] of [["", scan.items], [MOUNT_TAG, scan.mounts]]) {
+      for (const k of Object.keys(entries).sort()) {
+        out.log(`  ${tag}${k}: ${entries[k].count}`);
+        for (const i of entries[k].items) out.log(`    ${i}`);
+      }
     }
     return 0;
   }
   const renames = renamedFiles(repoRoot, lastListCommit(repoRoot));
-  const { fresh, rekeyed, stale } = diffWithList(scan.items, list, renames);
+  const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renames);
   if (argv.includes("--write-baseline")) {
     if (fresh.length) {
       out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks (a file's count may not grow, and a file the list does not hold may not join it):`);
@@ -634,16 +1048,22 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
       return 1;
     }
     // A moved file keeps the issue its old path names.
-    const previous = { ...list };
-    for (const [k, o] of compareItems(list, scan.items, renames).origin) if (o !== null && !holds(previous, k)) previous[k] = list[o];
-    writeFileSync(listPath, listDocument(scan.items, previous));
+    const keep = (recorded, found) => {
+      const previous = { ...recorded };
+      for (const [k, o] of compareItems(recorded, found, renames).origin) if (o !== null && !holds(previous, k)) previous[k] = recorded[o];
+      return previous;
+    };
+    writeFileSync(listPath, listDocument(scan.items, keep(list, scan.items), scan.mounts, keep(mounts, scan.mounts)));
     out.log(`[${GATE}] wrote ${relative(repoRoot, listPath)}: ${summary}.`);
     return 0;
   }
   let failed = false;
   if (fresh.length) {
     failed = true;
-    out.error(`[${GATE}] FAIL — registry resolutions the list does not hold (a screen draws an input the agent asks for through the field renderer registry):`);
+    out.error(
+      `[${GATE}] FAIL — items the list does not hold (a screen draws an input the agent asks for through the field renderer registry: ` +
+        `a resolution, or [mounts] a mount of a component whose own code resolves through it):`,
+    );
     for (const f of fresh) out.error(`  + ${f}`);
   }
   if (rekeyed.length) {
@@ -656,7 +1076,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     out.error(`[${GATE}] FAIL — recorded items that are gone (shrink the list: --write-baseline):`);
     for (const s of stale) out.error(`  - ${s}`);
   }
-  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list }), out)) failed = true;
+  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts }), out)) failed = true;
   if (failed) {
     out.error(`[${GATE}] Fix: draw the step through the surface renderer (A2UiSurfaceRenderer) from the step's declared surface, not through fieldRendererRegistry.resolve.`);
     return 1;

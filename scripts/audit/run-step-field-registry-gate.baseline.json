@@ -1,5 +1,5 @@
 {
-  "note": "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through the field renderer registry instead of the surface renderer, recorded as <scope>#<n>; a list that may only shrink. Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.",
+  "note": "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through the field renderer registry instead of the surface renderer, recorded as <scope>#<n> (items); and per file, each mount of a component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#5649); a list that may only shrink. Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.",
   "items": {
     "packages/agents/src/agent-hitl-screen-card.tsx": {
       "issue": "cinatra#5851",
@@ -37,6 +37,79 @@
       "items": [
         "SchemaFieldRenderer#1",
         "SchemaFieldRenderer#2"
+      ]
+    }
+  },
+  "mounts": {
+    "packages/agents/src/agentic-run-panel.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "AgenticRunPanel:AgentHitlScreenCard#1"
+      ]
+    },
+    "packages/agents/src/extension-field-renderer.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "makeExtensionFieldRenderer.ExtensionFieldRenderer:SchemaOnlyFloorRenderer#1"
+      ]
+    },
+    "packages/agents/src/grouped-setup-form-renderer.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "GroupedSetupFormRenderer:SchemaFieldRenderer#1"
+      ]
+    },
+    "packages/agents/src/instance-screens.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "SetupScreen:OrchestratorStepperPanel#1"
+      ]
+    },
+    "packages/agents/src/setup-completion-watcher.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "SetupCompletionWatcher:AgenticRunPanel#1"
+      ]
+    },
+    "packages/chat/src/chat-messages-view.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "AgentRunTurnSlot:AgentHitlScreenCard#1"
+      ]
+    },
+    "packages/chat/src/inline-agent-run-card.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "InlineAgentRunCard:AgenticRunPanel#1"
+      ]
+    },
+    "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "AgentRunReviewPage:AgentHitlScreenCard#1"
+      ]
+    },
+    "src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "RunWindowOwnershipFixture:AgenticRunPanel#1"
+      ]
+    },
+    "src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx": {
+      "issue": "cinatra#5649",
+      "count": 2,
+      "items": [
+        "RunGateCardGroundFixture:OrchestratorStepperPanel#1",
+        "RunPageRailWidthFixtures:OrchestratorStepperPanel#1"
       ]
     }
   }

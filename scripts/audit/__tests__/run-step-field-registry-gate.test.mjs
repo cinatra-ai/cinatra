@@ -549,6 +549,162 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
   );
 });
 
+// The third stage: the rule `mounts`. A screen that mounts a component whose
+// own code resolves through the registry has an item of its own; the
+// components are derived from the code, never listed.
+// red-first-expect: a screen that mounts a component whose own code resolves through the registry has an item of its own
+// red-first-expect: a direct mount of the schema-only floor component is read
+// red-first-expect: a new mount in a recorded file fails
+// red-first-expect: a base list from before the rule seeds the mounts
+// red-first-expect: a list without mounts fails closed
+// red-first-pin: the first rule's items of a made-up wrapper are unchanged
+const KIT = "packages/pretend-kit";
+const KIT_PACKAGE = JSON.stringify({ name: "@pretend/kit", exports: { ".": "./src/index.ts", "./wrapper": "./src/pretend-wrapper.tsx" } });
+
+/** A made-up wrapper whose own code resolves, its floor (the registry switched off), and a plain label. */
+const WRAPPER = `
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+export function PretendWrapper({ field, skipRegistry }) {
+  const e = skipRegistry ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : <input name={field.name} />;
+}
+
+export function PretendFloor(props) {
+  return <PretendWrapper {...props} skipRegistry />;
+}
+
+export function PretendLabel({ text }) {
+  return <span>{text}</span>;
+}
+`;
+
+const KIT_INDEX = `export { PretendWrapper as Wrapper } from "./pretend-wrapper";\nexport * from "./pretend-wrapper";\n`;
+
+const MOUNT_FILES = {
+  [`${KIT}/package.json`]: KIT_PACKAGE,
+  [`${KIT}/src/pretend-wrapper.tsx`]: WRAPPER,
+  [`${KIT}/src/index.ts`]: KIT_INDEX,
+  // A relative import, mounted in JSX.
+  [`${KIT}/src/pretend-step-a.tsx`]: `import { PretendWrapper } from "./pretend-wrapper";\nexport function StepA({ f }) {\n  return <PretendWrapper field={f} />;\n}\n`,
+  // The floor, mounted directly.
+  [`${KIT}/src/pretend-step-b.tsx`]: `import { PretendFloor } from "./pretend-wrapper";\nexport function StepB({ f }) {\n  return <PretendFloor field={f} />;\n}\n`,
+  // A package import of a renamed re-export.
+  "src/app/pretend/page.tsx": `import { Wrapper as W } from "@pretend/kit";\nexport default function PretendPage({ f }) {\n  return <W field={f} />;\n}\n`,
+  // A namespace import of a package subpath, through a same-file alias, by createElement.
+  [`${KIT}/src/pretend-step-c.tsx`]:
+    `import { createElement } from "react";\nimport * as kit from "@pretend/kit/wrapper";\n` +
+    `export function StepC(p) {\n  const Sub = p.override ?? kit.PretendWrapper;\n  return createElement(Sub, p);\n}\n`,
+  // Not items: a plain component, a type-only import, and a screen that mounts a mounting screen (one step).
+  [`${KIT}/src/pretend-plain.tsx`]:
+    `import { PretendLabel } from "./pretend-wrapper";\nimport type { PretendWrapper } from "./pretend-wrapper";\nimport { StepA } from "./pretend-step-a";\n` +
+    `export function Plain({ f }) {\n  return <div><PretendLabel text="x" /><StepA f={f} /></div>;\n}\n`,
+};
+
+const MOUNTS_SEEN = {
+  [`${KIT}/src/pretend-step-a.tsx`]: ["StepA:PretendWrapper#1"],
+  [`${KIT}/src/pretend-step-b.tsx`]: ["StepB:PretendFloor#1"],
+  [`${KIT}/src/pretend-step-c.tsx`]: ["StepC:PretendWrapper#1"],
+  "src/app/pretend/page.tsx": ["PretendPage:PretendWrapper#1"],
+};
+const mountEntry = (...items) => ({ issue: "cinatra#5649", count: items.length, items });
+const seenMounts = () => Object.fromEntries(Object.entries(MOUNTS_SEEN).map(([k, v]) => [k, mountEntry(...v)]));
+const STEP_A = `${KIT}/src/pretend-step-a.tsx`;
+
+describe("the rule mounts", () => {
+  it("the first rule's items of a made-up wrapper are unchanged", async () => {
+    const m = await gate();
+    expect(m.itemsOfSource("w.tsx", WRAPPER)).toEqual(["PretendWrapper#1"]);
+  });
+
+  it("each mount of a derived component in another file is an item of the mounting file; nothing else is", async () => {
+    const m = await gate();
+    const root = makeRoot(MOUNT_FILES);
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    const of = (rel) => mounts[rel]?.items ?? [];
+    expect(of(STEP_A), "a screen that mounts a component whose own code resolves through the registry has an item of its own").toEqual(
+      MOUNTS_SEEN[STEP_A],
+    );
+    expect(of(`${KIT}/src/pretend-step-b.tsx`), "a direct mount of the schema-only floor component is read").toEqual(["StepB:PretendFloor#1"]);
+    expect(of("src/app/pretend/page.tsx"), "a screen that mounts a component whose own code resolves through the registry has an item of its own").toEqual([
+      "PretendPage:PretendWrapper#1",
+    ]);
+    expect(of(`${KIT}/src/pretend-step-c.tsx`), "a screen that mounts a component whose own code resolves through the registry has an item of its own").toEqual([
+      "StepC:PretendWrapper#1",
+    ]);
+    expect(Object.keys(mounts).sort()).toEqual(Object.keys(MOUNTS_SEEN).sort());
+    for (const v of Object.values(mounts)) expect(v.issue).toBe("cinatra#5649");
+  });
+
+  it(
+    "a new mount in a recorded file fails, the write mode refuses it, and a gone mount shrinks the list",
+    async () => {
+      const m = await gate();
+      const root = makeRoot(MOUNT_FILES);
+      writeFile(join(root, m.LIST_REL), m.listDocument({ [`${KIT}/src/pretend-wrapper.tsx`]: entry("PretendWrapper#1") }, {}, seenMounts()));
+      const clean = run(m, root);
+      expect(clean.status, clean.out).toBe(0);
+
+      writeFile(join(root, STEP_A), `import { PretendWrapper } from "./pretend-wrapper";\nexport function StepA({ f }) {\n  return <><PretendWrapper field={f} /><PretendWrapper field={f} /></>;\n}\n`);
+      const grew = run(m, root);
+      expect(grew.status, `a new mount in a recorded file fails\n${grew.out}`).toBe(1);
+      expect(grew.out).toContain(`+ [mounts] ${STEP_A}: StepA:PretendWrapper#2`);
+      const refused = run(m, root, ["--write-baseline"]);
+      expect(refused.status, refused.out).toBe(1);
+
+      writeFile(join(root, STEP_A), `export function StepA() {\n  return null;\n}\n`);
+      const gone = run(m, root);
+      expect(gone.status, gone.out).toBe(1);
+      expect(gone.out).toContain(`- [mounts] ${STEP_A}: StepA:PretendWrapper#1`);
+      expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+      const left = m.parseMounts(readFileSync(join(root, m.LIST_REL), "utf8"));
+      expect(Object.keys(left)).not.toContain(STEP_A);
+      expect(run(m, root).status).toBe(0);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "a base list from before the rule seeds the mounts; once the base holds them, a new mounting file fails against it",
+    async () => {
+      const m = await gate();
+      const items = { [`${KIT}/src/pretend-wrapper.tsx`]: entry("PretendWrapper#1") };
+      const root = makeRoot({ ...MOUNT_FILES, ".gitignore": "node_modules/\n" });
+      writeFile(join(root, "scripts/audit/run-step-field-registry-gate.baseline.json"), JSON.stringify({ note: "before the rule", items }));
+      git(root, "init", "-q");
+      const before = commitAll(root, "base before the rule");
+      git(root, "update-ref", "refs/remotes/origin/main", before);
+      writeFile(join(root, m.LIST_REL), m.listDocument(items, {}, seenMounts()));
+      commitAll(root, "seed the mounts");
+      const seed = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(seed.fresh).toEqual([]);
+      expect(seed.guard.ok, seed.guard.lines.join("\n")).toBe(true);
+      expect(seed.guard.lines.join("\n"), "a base list from before the rule seeds the mounts").toMatch(/introduces the rule `mounts`/);
+
+      const base = commitAll(root, "base with the mounts");
+      git(root, "update-ref", "refs/remotes/origin/main", base);
+      const extra = `${KIT}/src/pretend-step-d.tsx`;
+      writeFile(join(root, extra), `import { PretendFloor } from "./pretend-wrapper";\nexport function StepD() {\n  return <PretendFloor />;\n}\n`);
+      writeFile(join(root, m.LIST_REL), m.listDocument(items, {}, { ...seenMounts(), [extra]: mountEntry("StepD:PretendFloor#1") }));
+      commitAll(root, "a new mounting file, written into the list by hand");
+      const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(pr.fresh).toEqual([]);
+      expect(pr.guard.ok, pr.guard.lines.join("\n")).toBe(false);
+      expect(pr.guard.growth).toEqual([`[mounts] ${extra}: StepD:PretendFloor#1 (the base does not hold it)`]);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it("a list without mounts fails closed", async () => {
+    const m = await gate();
+    const root = makeRoot(MOUNT_FILES);
+    writeFile(join(root, m.LIST_REL), JSON.stringify({ note: "x", items: { [`${KIT}/src/pretend-wrapper.tsx`]: entry("PretendWrapper#1") } }));
+    const r = run(m, root);
+    expect(r.status, `a list without mounts fails closed\n${r.out}`).toBe(2);
+    expect(r.out).toMatch(/no mounts object/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // TEST OF RECORD: the real tree against the committed list and, on a pull
 // request's run (GITHUB_BASE_REF, GITHUB_EVENT_NAME), the list against the base.
