@@ -342,9 +342,6 @@ describe("the list against the base", () => {
 
 // The second stage: a rename keeps its recorded item. The count per file (or
 // per renamed pair) is bounded; the names inside a file may change.
-// red-first-expect: a rename inside the file reads as a re-key, not as a new item
-// red-first-expect: a whole-file move carries its items, not a new item
-// red-first-expect: a call that changes scope inside its file is a re-key
 // red-first-pin: the same rename plus one added call fails: the count of the file grows
 // red-first-pin: a second call added in another scope of a recorded file fails, also with a list edited by hand
 // red-first-pin: removing a recorded call shrinks the list and passes
@@ -557,6 +554,9 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a new mount in a recorded file fails
 // red-first-expect: a base list from before the rule seeds the mounts
 // red-first-expect: a list without mounts fails closed
+// red-first-expect: a design fixture that mounts a derived component gives no item, while the same mount in a screen does
+// red-first-expect: a renamed scope of a mount is a re-key
+// red-first-expect: a whole-file move carries its mounts
 // red-first-pin: the first rule's items of a made-up wrapper are unchanged
 const KIT = "packages/pretend-kit";
 const KIT_PACKAGE = JSON.stringify({ name: "@pretend/kit", exports: { ".": "./src/index.ts", "./wrapper": "./src/pretend-wrapper.tsx" } });
@@ -625,7 +625,6 @@ describe("the rule mounts", () => {
     expect(of(STEP_A), "a screen that mounts a component whose own code resolves through the registry has an item of its own").toEqual(
       MOUNTS_SEEN[STEP_A],
     );
-    expect(of(`${KIT}/src/pretend-step-b.tsx`), "a direct mount of the schema-only floor component is read").toEqual(["StepB:PretendFloor#1"]);
     expect(of("src/app/pretend/page.tsx"), "a screen that mounts a component whose own code resolves through the registry has an item of its own").toEqual([
       "PretendPage:PretendWrapper#1",
     ]);
@@ -635,6 +634,68 @@ describe("the rule mounts", () => {
     expect(Object.keys(mounts).sort()).toEqual(Object.keys(MOUNTS_SEEN).sort());
     for (const v of Object.values(mounts)) expect(v.issue).toBe("cinatra#5649");
   });
+
+  it("a direct mount of a made-up floor (the wrapper with the registry switched off) is an item", async () => {
+    const m = await gate();
+    const mounts = m.scanRunStepRegistry(makeRoot(MOUNT_FILES)).mounts ?? {};
+    expect(mounts[`${KIT}/src/pretend-step-b.tsx`]?.items ?? [], "a direct mount of the schema-only floor component is read").toEqual([
+      "StepB:PretendFloor#1",
+    ]);
+  });
+
+  it("a design fixture that mounts a derived component gives no item", async () => {
+    const m = await gate();
+    const fixture = "src/app/design-fixtures/pretend/pretend-fixture.tsx";
+    const root = makeRoot({ ...MOUNT_FILES, [fixture]: MOUNT_FILES["src/app/pretend/page.tsx"] });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    expect(Object.keys(mounts), "a design fixture that mounts a derived component gives no item, while the same mount in a screen does").toContain(
+      "src/app/pretend/page.tsx",
+    );
+    expect(Object.keys(mounts)).not.toContain(fixture);
+    // The rule `items` still reads the folder.
+    expect(m.isScanFile(fixture)).toBe(true);
+    expect(m.isMountScanFile(fixture)).toBe(false);
+  });
+
+  it("a renamed scope of a mount inside its file is a re-key, and the write mode rewrites it", async () => {
+    const m = await gate();
+    const root = makeRoot(MOUNT_FILES);
+    writeFile(join(root, m.LIST_REL), m.listDocument({ [`${KIT}/src/pretend-wrapper.tsx`]: entry("PretendWrapper#1") }, {}, seenMounts()));
+    writeFile(join(root, STEP_A), MOUNT_FILES[STEP_A].replace("StepA", "StepRenamed"));
+    const r = run(m, root);
+    expect(r.out, "a renamed scope of a mount is a re-key").toContain(`~ [mounts] ${STEP_A}: StepRenamed:PretendWrapper#1 (was ${STEP_A}: StepA:PretendWrapper#1)`);
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).not.toContain(`+ [mounts]`);
+    expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+    expect(m.parseMounts(readFileSync(join(root, m.LIST_REL), "utf8"))[STEP_A]).toEqual(mountEntry("StepRenamed:PretendWrapper#1"));
+    expect(run(m, root).status).toBe(0);
+  });
+
+  it(
+    "a mounting file moved whole (git mv) carries its mounts and their issue",
+    async () => {
+      const m = await gate();
+      const moved = `${KIT}/src/pretend-step-moved.tsx`;
+      const root = makeRoot({ ...MOUNT_FILES, ".gitignore": "node_modules/\n" });
+      writeFile(join(root, m.LIST_REL), m.listDocument({ [`${KIT}/src/pretend-wrapper.tsx`]: entry("PretendWrapper#1") }, {}, seenMounts()));
+      git(root, "init", "-q");
+      const base = commitAll(root, "base");
+      git(root, "update-ref", "refs/remotes/origin/main", base);
+      git(root, "mv", STEP_A, moved);
+      const before = run(m, root);
+      expect(before.out, "a whole-file move carries its mounts").toContain(`~ [mounts] ${moved}: StepA:PretendWrapper#1 (was ${STEP_A}: StepA:PretendWrapper#1)`);
+      expect(before.status, before.out).toBe(1);
+      expect(before.out).not.toContain(`+ [mounts]`);
+      expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+      const after = m.parseMounts(readFileSync(join(root, m.LIST_REL), "utf8"));
+      expect(after[moved]).toEqual(mountEntry("StepA:PretendWrapper#1"));
+      expect(Object.keys(after)).not.toContain(STEP_A);
+      commitAll(root, "move the mounting file");
+      const pr = run(m, root, [], PR);
+      expect(pr.status, pr.out).toBe(0);
+    },
+    FIXTURE_TIMEOUT,
+  );
 
   it(
     "a new mount in a recorded file fails, the write mode refuses it, and a gone mount shrinks the list",

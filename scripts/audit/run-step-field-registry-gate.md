@@ -64,6 +64,10 @@ list's `mounts`. This stage (stage 3) reads:
   `const S = c ? C : D`). The import is followed from its module specifier: a relative path,
   `@/` (the `src/` folder), or a workspace package under `packages/` (its `exports` entry for
   the subpath, else its `main`, else `src/`).
+- **The files read for mounts** are the files above, except the design fixtures
+  (`src/app/design-fixtures/`): a design fixture draws no run, and the sibling border checks
+  (`artifact-ui-boundary-gate.mjs`, `host-display-floor-gate.mjs`) leave that folder out in
+  the same form. The rule `items` still reads it.
 - **The record.** Per file, `<scope>:<component>#<n>`: the scope of the mount (as for the
   first rule), the component's declared name, and the count of that pair in the file.
 - **The judgment** is the one of the first rule below, per rule: a count that grows fails, a
@@ -156,10 +160,8 @@ issue that removes them:
 | `packages/chat/src/chat-messages-view.tsx` | `AgentRunTurnSlot:AgentHitlScreenCard#1` |
 | `packages/chat/src/inline-agent-run-card.tsx` | `InlineAgentRunCard:AgenticRunPanel#1` |
 | `src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx` | `AgentRunReviewPage:AgentHitlScreenCard#1` |
-| `src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx` | `RunWindowOwnershipFixture:AgenticRunPanel#1` |
-| `src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx` | `RunGateCardGroundFixture:OrchestratorStepperPanel#1`, `RunPageRailWidthFixtures:OrchestratorStepperPanel#1` |
 
-11 mounts in 10 files. The components that the check derives on main and that another file
+8 mounts in 8 files. The components that the check derives on main and that another file
 mounts: `AgentHitlScreenCard` (it uses `AgentHitlScreenFields` and `resolveHitlGateEntry`),
 `AgenticRunPanel`, `OrchestratorStepperPanel` (it mounts `HitlApprovalCard`),
 `SchemaFieldRenderer` and `SchemaOnlyFloorRenderer`.
@@ -171,9 +173,11 @@ These are not read. The first one is the next stage; the others are limits of th
 - **A step drawn with neither road and without a resolving component.** A field component
   mounted straight from its own module (for example an extension's field renderer loaded
   through the component loader and mounted by a screen) draws a field with neither the
-  registry nor the surface renderer. On main the component loader is reached only behind
-  the registry (the extension field renderer wrapper that the registry returns), so no
-  screen does so; it is not read yet. Next stage.
+  registry nor the surface renderer. On main no run screen does so: the component loader is
+  reached behind the registry (the extension field renderer wrapper that the registry
+  returns), and directly only by a design fixture
+  (`src/app/design-fixtures/conformance/gate-field-fixtures.tsx`, a lazy component over the
+  generated component map), which draws no run. It is not read yet. Next stage.
 - **One step of mounts.** A component that mounts a resolving component of another file is
   not itself derived: a screen that mounts it has no item, the item is at the first mount
   outside the resolving file (for example the chat thread's run card has the item, not the

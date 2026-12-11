@@ -61,6 +61,8 @@
 // workspace package entries, or a same-file alias `const S = a ?? C`) is an
 // item of the mounting file, `<scope>:<component>#<n>`, under the list's
 // `mounts`, with the same judgment as the items. Its seed names cinatra#5649.
+// The design fixtures (`src/app/design-fixtures/`) draw no run and are not
+// read for mounts (isMountScanFile).
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - One step only: a component that mounts a resolving component of another
@@ -163,6 +165,16 @@ export function isScanFile(rel) {
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.split("/").some((p) => PRUNED_DIRS.has(p))) return false;
   return !TEST_PATH_RE.test(rel);
+}
+
+/**
+ * Is the read file `rel` a file the rule `mounts` reads for mounts? The design
+ * fixtures (`src/app/design-fixtures/`) draw no run: they are left out, in the
+ * form of the sibling border checks (artifact-ui-boundary-gate.mjs,
+ * host-display-floor-gate.mjs). The rule `items` still reads them.
+ */
+export function isMountScanFile(rel) {
+  return isScanFile(rel) && !rel.startsWith("src/app/design-fixtures/");
 }
 
 function walk(dir, rel, acc) {
@@ -712,6 +724,7 @@ export function scanRunStepRegistry(repoRoot) {
   const anyDefault = exportNames.includes("default");
   const mounts = Object.create(null);
   for (const rel of files) {
+    if (!isMountScanFile(rel)) continue;
     const text = texts.get(rel);
     const named = exportNames.some((n) => n !== "default" && text.includes(n));
     if (!named && !(anyDefault && /import\s+[A-Za-z_$][\w$]*\s*(?:,|from)/.test(text))) continue;
