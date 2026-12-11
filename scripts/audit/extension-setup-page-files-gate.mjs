@@ -16,8 +16,7 @@
 // dead in the product. A pinned pack whose `cinatra.kind` is not `connector`
 // ships no file at one of those paths.
 //
-// WHERE IT RUNS. As the setup surface gate (extension-setup-surface-gate.mjs,
-// rule 8), this is a gate of its own with its own list; it takes its list
+// WHERE IT RUNS. This is a gate of its own with its own list; it takes its list
 // helpers from the UI imports gate, so it needs the dependencies installed.
 // Its test of record (scripts/audit/__tests__/extension-setup-page-files-gate.test.mjs)
 // runs in the root unit suite (the vitest include `scripts/audit/__tests__/**`,
@@ -55,7 +54,8 @@
 //     for a connector with the file; next stage.
 //   - A symlink or a gitlink at one of the exact paths (see above): next
 //     stage, with the resolution of a link target inside the pinned tree.
-//   - `cinatra.uiSurface`: rule 8 (extension-setup-surface-gate.mjs).
+//   - `cinatra.uiSurface`: rule 8, the shared check's `setupSurfaceFindings`
+//     (scripts/extensions/lib/conformance-rules.mjs).
 //   - `cinatra.configSchema`: read by the product for every kind; next stage
 //     of rule 8.
 //

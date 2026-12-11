@@ -333,15 +333,21 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      exports). A store directory without `package.json` is left to the
      skill-packaging verdict. It is a run-time refusal, not a CI job. It does
      not run the agent role rule or the UI imports rule yet.
-   - The same six decisions also run in core's CI over the pinned extensions,
-     as unit tests in the job "Perpetual core invariants (loops, ratchets, unit
-     tiers)": `scripts/audit/extension-artifact-display-gate.mjs`,
-     `scripts/audit/extension-artifact-claim-gate.mjs`,
-     `scripts/audit/extension-dashboard-contribution-gate.mjs`,
-     `scripts/audit/extension-setup-surface-gate.mjs`,
+   - Four of the six kind role rules (artifact display, artifact claim,
+     dashboard contribution, setup surface) have one copy: `checkKindRoles`.
+     Core's CI runs them over the pinned extensions in the enforcing workflow
+     `.github/workflows/extension-conformance-gate.yml`, which a change to
+     either lock file or to the root `package.json` starts. Their core-only
+     copies and lists are removed (cinatra#3828).
+   - Two core-only checks over the pinned extensions remain, as unit tests in
+     the job "Perpetual core invariants (loops, ratchets, unit tiers)":
      `scripts/audit/extension-setup-page-files-gate.mjs` and
      `scripts/audit/extension-setup-page-exports-gate.mjs`. Each keeps its list
-     in the file of the same name with the ending `.baseline.json`.
+     in the file of the same name with the ending `.baseline.json`. They stay
+     because each refuses a form the shared rule passes: the files check reads
+     every file of the pinned commit, the shared rule only the published
+     files; the exports check stops on `exports` that is `null` or an array,
+     the shared rule reads both as no subpath map.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).

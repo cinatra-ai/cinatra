@@ -509,14 +509,15 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
 // parsed package.json and, for the page files, the list of its published
-// files (relative paths inside the package's `files` scope). The decisions are
-// those of the core-only checks over the pinned packs
-// (scripts/audit/extension-artifact-display-gate.mjs,
-// extension-artifact-claim-gate.mjs, extension-dashboard-contribution-gate.mjs,
-// extension-setup-surface-gate.mjs, extension-setup-page-files-gate.mjs,
-// extension-setup-page-exports-gate.mjs), so an extension's own repository
-// meets them too. Where a core check stops with "form not read yet", the
-// shared check reports a finding of the same rule: never a pass. No rule names
+// files (relative paths inside the package's `files` scope). An extension's own
+// repository meets them, and core's run over the pinned packs is this same
+// check. The artifact display, artifact claim, dashboard contribution and setup
+// surface rules live only here. Two core-only checks over the pinned packs
+// remain, because each refuses a form the shared rule passes
+// (scripts/audit/extension-setup-page-files-gate.mjs: a page file in the pinned
+// tree that the package does not publish; extension-setup-page-exports-gate.mjs:
+// `exports` that is null or an array). A form not read yet is a finding of its
+// rule here: never a pass. No rule names
 // an extension; the kind is the manifest's `cinatra.kind`, spelled exactly.
 // ---------------------------------------------------------------------------
 
