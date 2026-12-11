@@ -45,10 +45,3 @@ export const blogPostUpdateToolSchema = z.object({
   imageArtifactId: z.string().min(1).optional(),
   imageRepresentationRevisionId: z.string().min(1).optional(),
 });
-
-export const convertWordPressContentSchema = z.object({
-  wordpressInstanceId: z.string().min(1),
-  title: z.string(),
-  excerpt: z.string(),
-  content: z.string(),
-});

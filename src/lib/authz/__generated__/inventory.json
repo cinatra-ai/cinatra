@@ -483,12 +483,6 @@
       "line": 24
     },
     {
-      "primitiveName": "blog_wordpress_content_convert",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 30
-    },
-    {
       "primitiveName": "campaign_test_send_plan",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
