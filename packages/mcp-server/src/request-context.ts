@@ -330,6 +330,14 @@ export type McpRequestContext = {
    */
   publishCallClaim?: { runId: string; decisionId: string };
   /**
+   * cinatra#5196: uses up, once, the released publish decision this frame's sending call was claimed under. Written
+   * only by the passthrough route, for a call of a sending tool whose handler uses its release itself
+   * (`usesPublishReleaseItself`); the route uses up the release of every other sending call before its tool runs. The
+   * handler calls it at the last moment before it sends, after every check of its own; it throws the consumption's
+   * refusal, and the handler then sends nothing. Never from request input.
+   */
+  spendPublishRelease?: () => Promise<void>;
+  /**
    * The agent-run OBO scope-ceiling chain for this frame, forwarded from the
    * delegated `agent_run` actor (the signed token claim). Present only for
    * agent-run-OBO delegations; undefined for chat / session / machine callers.
@@ -437,6 +445,22 @@ export type McpRequestContext = {
  * is the only writer of an authenticated frame; downstream registries read it.
  */
 export const mcpRequestContextStorage = new AsyncLocalStorage<McpRequestContext>();
+
+/** cinatra#5196: the mark of a primitive handler that uses up its sending call's release itself, through the frame's
+ *  `spendPublishRelease`, at the last moment before it sends. A registered symbol, so a copy of the module reads it. */
+const USES_PUBLISH_RELEASE_ITSELF = Symbol.for("cinatra.primitive.usesPublishReleaseItself");
+
+/** Marks `handler` as one that uses up its sending call's release itself, and returns it. */
+export function markUsesPublishReleaseItself<T extends (...args: never[]) => unknown>(handler: T): T {
+  Object.defineProperty(handler, USES_PUBLISH_RELEASE_ITSELF, { value: true });
+  return handler;
+}
+
+/** True only for a handler `markUsesPublishReleaseItself` marked (an own property, never inherited or written). */
+export function usesPublishReleaseItself(handler: unknown): boolean {
+  if (typeof handler !== "function") return false;
+  return Object.getOwnPropertyDescriptor(handler, USES_PUBLISH_RELEASE_ITSELF)?.value === true;
+}
 
 // ---------------------------------------------------------------------------
 // The LENT-ACTION GRANT header, admitted (cinatra#2932, lifecycle-b W5a).

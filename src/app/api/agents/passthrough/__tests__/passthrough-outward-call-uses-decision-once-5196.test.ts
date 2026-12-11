@@ -1,19 +1,23 @@
 /**
  * cinatra#5196 — on the deterministic passthrough road, a sending call made under a released publish decision uses
- * that decision up once, with the model road's own consumption, before the tool runs.
+ * that decision up once, with the model road's own consumption.
  *
- *   - the first sending call under the released decision is served and uses the decision up (the whole decision, as
- *     the host built-in that owns the tool, with no item);
- *   - a second sending call under that decision is refused (403, the consumption's fixed code) and sends nothing,
- *     whether it repeats the first call's gate submission or comes with a new one;
- *   - the decision is used up before the tool runs: a tool that fails afterwards leaves it used;
- *   - a refused consumption, or one whose store fails, runs no tool;
- *   - a call that does not send, and a sending call that no publishing step governs (no claim), use nothing.
+ *   - a sending tool whose handler is marked as using its release itself gets the use as the frame's
+ *     `spendPublishRelease`, and uses it right before it sends, after its own replay of a finished submission and its own
+ *     checks: an identical repeat of a finished submission is answered from its record, a call the handler refuses
+ *     leaves the release unused, and a second sending call with a new gate submission is refused (403, the
+ *     consumption's fixed code) and sends nothing;
+ *   - the release of every other sending call is used up by the route before its tool runs;
+ *   - a tool that fails after the use leaves it used; a refused use, or a failing store, sends nothing;
+ *   - a call that does not send, and a sending call that no publishing step governs (no claim), use nothing;
+ *   - every tool on the passthrough allow list that the outward tool list names is one of these sending tools.
  *
- * Drives the real route, the real request-frame checks of the guarded outward action and the real outward tool set;
- * the run store (its consumption included), the handler registry, the bridge-auth check, the actor builder and the
- * run-authority mint are test doubles, as in passthrough-publish-decision-4860.test.ts. The consumption's own rule
- * (one use of a decision, a refusal that writes nothing) is the store's, tested with the store.
+ * Drives the real route, the real request-frame checks of the guarded outward action, the real handler mark and the
+ * real outward tool set; the run store (its consumption included), the handler registry (a fake send that keeps the
+ * real handler's order: replay, checks, use of the release, send), the bridge-auth check, the actor builder and the
+ * run-authority mint are test doubles, as in passthrough-publish-decision-4860.test.ts. The consumption's own rule (one
+ * use of a decision, one winner, a refusal that writes nothing) is the store's, tested with the store; the real send
+ * handler's order is tested in packages/agents (campaign-test-send-plan-4150.test.ts).
  */
 // red-first-expect: expected 200 to be 403
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,8 +43,18 @@ const h = vi.hoisted(() => {
     /** How the next consumptions answer: as the store does, refused with a code, or a store failure. */
     consumeMode: "store" as "store" | { refuse: string } | "fail",
     consumed: [] as Array<Record<string, unknown>>,
+    /** Holds a consumption until the test lets it go (by the consumption's number). */
+    consumeGate: null as null | ((n: number) => Promise<void>),
+    /** The order of the steps the route and the fake send took. */
+    steps: [] as string[],
+    /** The fake send's record per gate submission (its ledger). */
+    finished: new Map<string, unknown>(),
     sends: [] as Array<{ submission: unknown; input: unknown }>,
+    /** The fake send refuses the next call before it uses its release (a changed plan, the send limit). */
+    refuseNext: null as string | null,
     failNextSend: false,
+    /** Whether the registry's send handler carries the mark. */
+    markSend: true,
     observed: [] as string[],
   };
 });
@@ -66,6 +80,8 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
   consumeRunActionDecision: async (input: Record<string, unknown>) => {
     h.consumed.push(input);
+    h.steps.push("consume");
+    if (h.consumeGate) await h.consumeGate(h.consumed.length);
     const mode = h.consumeMode;
     if (mode === "fail") throw new Error("connection refused under test");
     if (typeof mode === "object") throw new h.RunStepToolPolicyRefusal(mode.refuse);
@@ -94,21 +110,43 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
 vi.mock("@/lib/extension-scoped-tools", () => ({ EXTENSION_SCOPED_TOOLS: new Set<string>() }));
 vi.mock("@/lib/run-folder-tools", () => ({ RUN_FOLDER_TOOLS: new Set<string>() }));
 vi.mock("@/lib/primitive-handlers", async () => {
-  const { mcpRequestContextStorage } = await vi.importActual<
-    typeof import("@cinatra-ai/mcp-server/request-context")
-  >("@cinatra-ai/mcp-server/request-context");
+  const context = await vi.importActual<typeof import("@cinatra-ai/mcp-server/request-context")>(
+    "@cinatra-ai/mcp-server/request-context",
+  );
+  // A sending tool in the real handler's order: the record of a finished submission, its own checks, the use of the
+  // release (when the frame carries one), then the send. Like the real handler it answers its failures as data.
+  const send = async (request: { input: unknown }) => {
+    h.observed.push("send");
+    const store = context.mcpRequestContextStorage.getStore();
+    const submission = String(store?.verifiedSubmissionId);
+    if (h.finished.has(submission)) return h.finished.get(submission);
+    if (h.refuseNext !== null) {
+      const reason = h.refuseNext;
+      h.refuseNext = null;
+      return { ok: false, reason };
+    }
+    try {
+      if (store?.spendPublishRelease) await store.spendPublishRelease();
+    } catch (err) {
+      return { error: `Test delivery send failed: ${(err as Error).message}` };
+    }
+    h.steps.push("send");
+    if (h.failNextSend) {
+      h.failNextSend = false;
+      throw new Error("the mail transport failed under test");
+    }
+    h.sends.push({ submission, input: request.input });
+    const answer = { ok: true, seq: h.sends.length };
+    h.finished.set(submission, answer);
+    return answer;
+  };
+  // The real mark (read before the fix, when the module has none, as an unmarked handler).
+  const mark = (context as { markUsesPublishReleaseItself?: <T>(fn: T) => T }).markUsesPublishReleaseItself;
+  const marked = typeof mark === "function" ? mark((request: { input: unknown }) => send(request)) : send;
+  const unmarked = (request: { input: unknown }) => send(request);
   return {
     collectAllPrimitiveHandlers: async () => ({
-      // A sending tool: each call that reaches it sends once.
-      email_test_delivery_run_send: async (request: { input: unknown }) => {
-        h.observed.push("email_test_delivery_run_send");
-        if (h.failNextSend) {
-          h.failNextSend = false;
-          throw new Error("the mail transport failed under test");
-        }
-        h.sends.push({ submission: mcpRequestContextStorage.getStore()?.verifiedSubmissionId, input: request.input });
-        return { ok: true };
-      },
+      email_test_delivery_run_send: h.markSend ? marked : unmarked,
       // A call that does not send.
       trigger_config_set: async () => {
         h.observed.push("trigger_config_set");
@@ -119,6 +157,7 @@ vi.mock("@/lib/primitive-handlers", async () => {
 });
 
 import { POST } from "@/app/api/agents/passthrough/route";
+import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 
 const ATTEST_KEY = "step-attest-key-under-test";
 const CTX = "ctx-run-1";
@@ -134,10 +173,14 @@ const VERIFIED_SOURCE = Object.freeze({ contextId: CTX, stepId: NODE, executionA
 const AUTHORITY = Object.freeze({ authority: "run-authority-under-test" });
 const ATTEST_BEFORE = process.env.CINATRA_CONTEXT_ATTEST_KEY;
 const REFUSED = (code: string) => ({ error: expect.any(String), code });
+const USED = `publish_decision:${DECISION}`;
 
 /** The runtime's source-bound pair (`s2`) and the publish decision pair (`s3`) of the call. */
+let signed = 0;
 function signedHeaders(): Record<string, string> {
-  const expiry = Math.floor(Date.now() / 1000) + 300;
+  // Each call signs its own pair (its own expiry), as the runtime does for each call it makes.
+  signed += 1;
+  const expiry = Math.floor(Date.now() / 1000) + 300 + signed;
   const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = SOURCE;
   const stepSig = createHmac("sha256", ATTEST_KEY)
     .update(`s2\n${CTX}\n${NODE}\n${ATTEMPT}\n${sourceSha256}\n${executedSourceSha256}\n${declarationSourceSha256}\n${expiry}`)
@@ -160,7 +203,8 @@ function signedHeaders(): Record<string, string> {
 
 /** One call of `tool` as the run's gate submission `submission`. */
 async function call(tool: string, submission: string, input: Record<string, unknown> = { planJson: PLAN }) {
-  h.resolveLatestWayflowGateTaskId.mockResolvedValue(submission);
+  // Read once per sending call, in the order the calls reach it, so two concurrent calls keep their own submissions.
+  if (tool === SEND) h.resolveLatestWayflowGateTaskId.mockResolvedValueOnce(submission);
   return POST(new Request("http://localhost:3000/api/agents/passthrough", {
     method: "POST",
     headers: { "content-type": "application/json", "x-cinatra-a2a-context-id": CTX, ...signedHeaders() },
@@ -174,8 +218,13 @@ beforeEach(() => {
   h.used.clear();
   h.consumeMode = "store";
   h.consumed.length = 0;
+  h.consumeGate = null;
+  h.steps.length = 0;
+  h.finished.clear();
   h.sends.length = 0;
+  h.refuseNext = null;
   h.failNextSend = false;
+  h.markSend = true;
   h.observed.length = 0;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.readAgentRunByContextId.mockReset().mockImplementation(async (ctx: string) => (ctx === CTX ? RUN : null));
@@ -201,11 +250,35 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.released).toBe(2);
   });
 
-  it("refuses an identical second sending call, which sends nothing", async () => {
-    expect((await call(SEND, "gate-task-1")).status).toBe(200);
+  // red-first-pin: answers a repeat of a finished submission from its record, sending nothing
+  it("answers a repeat of a finished submission from its record, sending nothing", async () => {
+    const first = await call(SEND, "gate-task-1");
+    expect(first.status).toBe(200);
+    const recorded = await first.json();
     const again = await call(SEND, "gate-task-1");
-    expect(again.status).toBe(403);
-    expect(await again.json()).toEqual(REFUSED("action_person_decision_already_consumed"));
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(recorded);
+    expect(h.sends).toHaveLength(1);
+  });
+
+  it("uses the release right before the send, once, after the handler's own replay and checks", async () => {
+    expect((await call(SEND, "gate-task-1")).status).toBe(200);
+    expect(h.steps).toEqual(["consume", "send"]);
+    expect((await call(SEND, "gate-task-1")).status).toBe(200);
+    expect(h.consumed).toHaveLength(1);
+  });
+
+  it("leaves the release unused when the handler refuses the call, and a following correct call sends once", async () => {
+    for (const reason of ["plan_not_approved", "send_limit_reached"]) {
+      h.refuseNext = reason;
+      const refused = await call(SEND, `gate-task-${reason}`);
+      expect(refused.status, reason).toBe(200);
+      expect(await refused.json()).toEqual({ ok: false, reason });
+    }
+    expect(h.consumed).toHaveLength(0);
+    expect(h.used.size).toBe(0);
+    expect((await call(SEND, "gate-task-3")).status).toBe(200);
+    expect(h.consumed).toHaveLength(1);
     expect(h.sends).toHaveLength(1);
   });
 
@@ -219,34 +292,60 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(used).not.toHaveProperty("perItem");
   });
 
-  it("uses the decision up before the tool runs: a tool that then fails leaves it used", async () => {
+  it("leaves the release used when the tool fails after its use, and refuses the next call", async () => {
     h.failNextSend = true;
     const failed = await call(SEND, "gate-task-1");
     expect(failed.status).toBe(500);
-    expect(h.used.has(`publish_decision:${DECISION}`)).toBe(true);
+    expect(h.used.has(USED)).toBe(true);
     const retry = await call(SEND, "gate-task-2");
     expect(retry.status).toBe(403);
     expect(await retry.json()).toEqual(REFUSED("action_person_decision_already_consumed"));
     expect(h.sends).toHaveLength(0);
   });
 
-  it("runs no tool when the consumption refuses, and passes its code on", async () => {
+  it("sends nothing when the use of the release is refused, and answers the refusal's code", async () => {
     for (const code of ["action_person_decision_not_affirmative", "action_release_on_earlier_reviews"]) {
       h.consumeMode = { refuse: code };
-      const res = await call(SEND, "gate-task-1");
+      const res = await call(SEND, `gate-task-${code}`);
       expect(res.status, code).toBe(403);
       expect(await res.json()).toEqual(REFUSED(code));
     }
-    expect(h.observed).toHaveLength(0);
+    expect(h.sends).toHaveLength(0);
     expect(h.used.size).toBe(0);
   });
 
-  it("refuses, running no tool, when the consumption's store fails", async () => {
+  it("refuses, sending nothing, when the consumption's store fails", async () => {
     h.consumeMode = "fail";
     const res = await call(SEND, "gate-task-1");
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual(REFUSED("action_person_decision_unavailable"));
-    expect(h.observed).toHaveLength(0);
+    expect(h.sends).toHaveLength(0);
+  });
+
+  it("two concurrent first calls under one release: one sends, the other is refused", async () => {
+    // The first call waits inside its use of the release until the second call reaches its own use: both are in
+    // flight at the store at once, and the store's rule decides.
+    let arrived!: () => void;
+    const secondArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    h.consumeGate = async (n) => { if (n === 1) await secondArrived; else arrived(); };
+    const first = call(SEND, "gate-task-1");
+    await vi.waitFor(() => expect(h.consumed).toHaveLength(1));
+    const answers = await Promise.all([first, call(SEND, "gate-task-2")]);
+    const bodies = await Promise.all(answers.map(async (res) => ({ status: res.status, body: await res.json() })));
+    expect(bodies.map((a) => a.status).sort()).toEqual([200, 403]);
+    expect(bodies.find((a) => a.status === 403)!.body).toEqual(REFUSED("action_person_decision_already_consumed"));
+    expect(h.sends).toHaveLength(1);
+    expect(h.consumed).toHaveLength(2);
+  });
+
+  it("uses the release of a sending tool whose handler does not use it itself before the tool runs", async () => {
+    h.markSend = false;
+    expect((await call(SEND, "gate-task-1")).status).toBe(200);
+    expect(h.steps).toEqual(["consume", "send"]);
+    const second = await call(SEND, "gate-task-2");
+    expect(second.status).toBe(403);
+    expect(await second.json()).toEqual(REFUSED("action_person_decision_already_consumed"));
+    expect(h.observed).toEqual(["send"]);
   });
 
   // red-first-pin: a call that does not send under the claimed decision uses nothing
@@ -264,5 +363,17 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(res.status).toBe(200);
     expect(h.consumed).toHaveLength(0);
     expect(h.sends).toHaveLength(1);
+  });
+
+  // red-first-pin: every tool on the passthrough allow list that the outward tool list names is the test send
+  it("every tool on the passthrough allow list that the outward tool list names is the test send", async () => {
+    const res = await call("not_a_passthrough_tool", "gate-task-1", {});
+    expect(res.status).toBe(403);
+    const { error } = (await res.json()) as { error: string };
+    const allowed = error.slice(error.indexOf("Allowed: ") + "Allowed: ".length).replace(/\.$/, "").split(", ");
+    expect(allowed).toContain(NOT_SENDING);
+    // A new sending tool on this road must be added here, and its release is then used up by the route before it
+    // runs, or by its handler when the handler carries the mark (see packages/agents for the test send's mark).
+    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name))).toEqual([SEND]);
   });
 });

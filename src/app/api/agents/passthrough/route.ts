@@ -20,6 +20,7 @@ import {
 } from "@/lib/authz/build-actor-context-from-run";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { usesPublishReleaseItself } from "@cinatra-ai/mcp-server/request-context";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
@@ -663,6 +664,30 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     if (verifiedExecutedSource && !orgWriteAuthority) {
       return NextResponse.json({ error: "Executing source could not be verified" }, { status: 403 });
     }
+    // cinatra#5196: a sending call under the released decision the check claimed uses that decision up once, with the
+    // model road's own consumption (consumePassthroughOutwardCall). A handler marked as using its release itself gets
+    // it as the frame's `spendPublishRelease` and uses it right before it sends, after its own replay and checks; the
+    // release of every other sending call is used up below, before any branch runs. A refusal of a handler's use is
+    // answered as the route's own, whatever the handler made of it.
+    let releaseUsedByRoute = false;
+    let releaseRefusal: { error: unknown } | undefined;
+    let spendPublishRelease: (() => Promise<void>) | undefined;
+    if (publishCallClaim) {
+      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
+      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+        if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
+          spendPublishRelease = async () => {
+            const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
+            try {
+              await consumePassthroughOutwardCall(tool, input);
+            } catch (error) {
+              releaseRefusal ??= { error };
+              throw error;
+            }
+          };
+        } else releaseUsedByRoute = true;
+      }
+    }
     return await mcpRequestContextStorage.run({ runId: binding.runId,
       userId: run.runBy ?? undefined, orgId: run.orgId,
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
@@ -672,6 +697,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
       ...(orgWriteAuthority ? { orgWriteAuthority } : {}),
       ...(publishCallClaim ? { publishCallClaim } : {}),
+      ...(spendPublishRelease ? { spendPublishRelease } : {}),
     }, async () => {
     // Every deterministic branch shares the verified executing-source frame;
     // no materializer, extension-data branch or primitive gets a legacy bypass.
@@ -679,15 +705,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // current verified executing source and name a tool the step declares, and
     // every branch gets the frozen copy of the input.
     input = await prepareDeclaredRunToolArguments(tool, input) as Record<string, unknown>;
-    // cinatra#5196: an outward call under the released decision the check claimed uses that decision up once, before
-    // any branch runs, with the model road's own consumption: a second call under it is refused, whatever its
-    // arguments or gate submission. A handler that fails afterwards leaves it used, as on the model road.
-    if (publishCallClaim) {
-      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
-      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
-        const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
-        await consumePassthroughOutwardCall(tool, input);
-      }
+    // cinatra#5196: the release of a sending call whose handler does not use it itself, used up before any branch
+    // runs; a tool that fails afterwards leaves it used, as on the model road.
+    if (releaseUsedByRoute) {
+      const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
+      await consumePassthroughOutwardCall(tool, input);
     }
     let result: unknown;
     if (tool === "artifact_materialize") {
@@ -1070,6 +1092,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           )
         : await invokeHandler();
     }
+    // cinatra#5196: a handler's use of its release that was refused is the call's answer (the handler sent nothing).
+    if (releaseRefusal) throw releaseRefusal.error;
 
     // Optional response shaping for nodes whose OAS-declared
     // outputs include the input payload (e.g. a watcher orchestrator's

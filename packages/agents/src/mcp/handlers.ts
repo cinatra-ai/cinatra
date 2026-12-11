@@ -93,7 +93,7 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // surface). Used by agent_run to tag the new agent_runs row's projectId
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
   validateOasAgentJson,
   type ReviewFinding,
@@ -5724,8 +5724,9 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunHitlPromptsExclude(req as Parameters<typeof handleAgentRunHitlPromptsExclude>[0]),
     // run-scoped test-delivery send + parse primitives (#1625) — run,
     // declaring package, campaign, and submission id all context-derived.
-    email_test_delivery_run_send: (req) =>
-      handleEmailTestDeliveryRunSend(req as Parameters<typeof handleEmailTestDeliveryRunSend>[0]),
+    // cinatra#5196: it uses up its release itself, after its own replay and checks, just before it sends.
+    email_test_delivery_run_send: markUsesPublishReleaseItself((req: unknown) =>
+      handleEmailTestDeliveryRunSend(req as Parameters<typeof handleEmailTestDeliveryRunSend>[0])),
     email_test_delivery_parse_action: (req) =>
       handleEmailTestDeliveryParseAction(req as Parameters<typeof handleEmailTestDeliveryParseAction>[0]),
     // cinatra#4150: the pinned plan of a test send (what its publish card shows and its send mails).

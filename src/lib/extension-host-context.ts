@@ -2386,8 +2386,9 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
  * cinatra#5196: the deterministic passthrough road's outward call under a released decision uses that decision up
  * once, as the model road's boundary does (`enforceMcpBoundary` step 3): the same checks of the request frame
  * (`checkOutwardRunAction`, with the host built-in owner the passthrough's direct handlers are) and the same
- * consumption (`consumeOutwardRunAction`). The caller runs it inside the run's frame, after the arguments were
- * prepared and before the handler runs. A refusal, and any failure, throws one of the refusal classes with a fixed
+ * consumption (`consumeOutwardRunAction`). It runs inside the run's frame, after the arguments were prepared: before
+ * the tool runs, or, for a handler that uses its release itself, from that handler right before it sends (the frame's
+ * `spendPublishRelease`, cinatra#5196). A refusal, and any failure, throws one of the refusal classes with a fixed
  * code; the decision is then not used (the consumption writes nothing when it refuses). A handler that fails after a
  * consumption leaves the decision used, as on the model road.
  */
