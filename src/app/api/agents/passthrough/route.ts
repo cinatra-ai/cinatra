@@ -679,6 +679,16 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // current verified executing source and name a tool the step declares, and
     // every branch gets the frozen copy of the input.
     input = await prepareDeclaredRunToolArguments(tool, input) as Record<string, unknown>;
+    // cinatra#5196: an outward call under the released decision the check claimed uses that decision up once, before
+    // any branch runs, with the model road's own consumption: a second call under it is refused, whatever its
+    // arguments or gate submission. A handler that fails afterwards leaves it used, as on the model road.
+    if (publishCallClaim) {
+      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
+      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+        const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
+        await consumePassthroughOutwardCall(tool, input);
+      }
+    }
     let result: unknown;
     if (tool === "artifact_materialize") {
       // Deterministic artifact materialization (cinatra#925) — NOT an MCP
