@@ -6,7 +6,8 @@
 // user pick one or several of them, with the A2UI ChoicePicker.
 // Every text on the choice surface comes from the input; this file adds none.
 // It also compiles a plain input step's schema into a form surface (cinatra#5649,
-// below), whose only texts of its own are the host's submit and check messages.
+// below), whose only texts of its own are the host's submit and check messages,
+// and reads the answer of a step that names a custom component (at the end).
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
@@ -651,4 +652,53 @@ export function formStepAnswerProblem(schema: unknown, answer: Record<string, un
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// THE ANSWER OF A STEP THAT NAMES A CUSTOM COMPONENT (cinatra#5649)
+//
+// A step may ask for one custom component of the host's catalogue by its name
+// (`metadata.cinatra.component`; the surface is compiled where the catalogue is
+// declared, in the surface reader's module). The component holds ONE value, and
+// the step's schema asks for ONE property: the value answers that property.
+// It comes back as the form's values do, in the pressed action's `fields`, and
+// the answer is of the schema's shape, so the server checks it with the form
+// step's own check (`formStepAnswerProblem`). Nothing here reads the catalogue,
+// a component's name or a property's name.
+// ---------------------------------------------------------------------------
+
+/** Data-model place of the value of a component step's one component. */
+export const COMPONENT_STEP_VALUE_PATH = "/value";
+
+/**
+ * The one property a component step's schema asks for, or null: a schema the
+ * form reads whole (`readFormStepSchema`) with exactly one property. A step
+ * with any other schema gets no component surface.
+ */
+export function readComponentStepField(schema: unknown): FormStepField | null {
+  const fields = readFormStepSchema(schema);
+  return fields !== null && fields.length === 1 ? fields[0]! : null;
+}
+
+/**
+ * The answer of a component surface's submit, as the step's schema asks for
+ * it: the component's value under the schema's one property (a text or a pick
+ * as a string, a number as a number, a checkbox as a boolean); a blank text is
+ * left out, as the form leaves it out. Null when the schema asks for no single
+ * property, the action carries no value of the component, or the value is not
+ * of the property's kind.
+ */
+export function readComponentStepAnswer(schema: unknown, action: { fields?: Record<string, unknown> }): Record<string, unknown> | null {
+  const field = readComponentStepField(schema);
+  const given = action.fields ?? {};
+  if (field === null || !Object.hasOwn(given, COMPONENT_STEP_VALUE_PATH)) return null;
+  const value = given[COMPONENT_STEP_VALUE_PATH];
+  const ofKind =
+    field.kind === "boolean" ? typeof value === "boolean"
+    : field.kind === "number" ? typeof value === "number" && Number.isFinite(value)
+    : typeof value === "string";
+  if (!ofKind) return null;
+  const answer = Object.create(null) as Record<string, unknown>;
+  if (value !== "") Object.defineProperty(answer, field.name, { value, enumerable: true, writable: true, configurable: true });
+  return { ...answer };
 }
