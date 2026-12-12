@@ -181,7 +181,7 @@ describe("violationsOf with a baseline (temporary migration-debt ratchet)", () =
     expect(staleBaselineEntries(hits, baseline)).toEqual(["@cinatra-ai/gemini-connector::src/index.ts"]);
   });
 
-  it("the real committed baseline covers exactly the cinatra#981-migrated connectors' pre-migration logging files (incl. the anthropic provider log-writing relocated into the connector by cinatra#1715), and stays disjoint from the (now-empty) permanent allowlist", async () => {
+  it("the real committed baseline is empty (every cinatra#981-migrated connector is pinned at its migrated commit) and stays disjoint from the (now-empty) permanent allowlist", async () => {
     const { readFileSync } = await import("node:fs");
     const { fileURLToPath } = await import("node:url");
     const { dirname, join } = await import("node:path");
@@ -195,17 +195,9 @@ describe("violationsOf with a baseline (temporary migration-debt ratchet)", () =
     for (const allowlisted of FS_IMPORT_ALLOWLIST) {
       expect(keys.has(allowlisted)).toBe(false);
     }
-    expect(keys).toEqual(
-      new Set([
-        "@cinatra-ai/anthropic-connector::src/telemetry.ts",
-        "@cinatra-ai/gemini-connector::src/index.ts",
-        "@cinatra-ai/gemini-connector::src/log-retention.ts",
-        "@cinatra-ai/openai-connector::src/index.ts",
-        "@cinatra-ai/openai-connector::src/log-retention.ts",
-        "@cinatra-ai/apollo-connector::src/index.ts",
-        "@cinatra-ai/apollo-connector::src/log-retention.ts",
-      ]),
-    );
+    // Every connector pin now sits at or after its migration to the host's
+    // capture port, so the baseline holds no hit (cinatra#4905).
+    expect(keys).toEqual(new Set());
   });
 });
 
