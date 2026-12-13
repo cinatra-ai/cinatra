@@ -77,12 +77,16 @@ or `MidRunTranslator`. On main these are `RENDERER_KIND_TABLE`
 `A2UI_MID_RUN_TRANSLATOR_KINDS` (`packages/agent-ui-protocol/src/a2ui-adapter.ts`).
 
 Every key that is not a component of the renderer's own catalogue is an item.
-The catalogue is read from the surface reader
-(`packages/agent-ui-protocol/src/a2ui-surface-reader.ts`): the string labels of
-its `switch` on `<x>.component` (`Column`, `Text`, `ChoicePicker`, `Button` on
-main). It is not written into the check. A surface reader that is absent or
-holds no such switch, and a table member without a fixed name (a spread or a
-computed key), fail closed.
+The catalogue is read from its declaration in the surface reader
+(`packages/agent-ui-protocol/src/a2ui-surface-reader.ts`), from which the
+reader and the renderer both take their components: the member names of the
+`default` and `custom` parts of its `A2UI_SURFACE_CATALOGUE` object literal
+(`Column`, `Text`, `ChoicePicker`, `Button` on main; no custom component). A
+`switch` on `<x>.component` is not read. The catalogue is not written into the
+check. A reader module that is absent, declares no such
+object literal or no such part, or names no component, a part member without a
+fixed name, and a table member without a fixed name (a spread or a computed
+key), fail closed.
 
 The validator's kind list (`KNOWN_FIELD_RENDERER_KINDS` in
 `scripts/extensions/agent-binding-kinds.mjs`) is not read a second time: a test
@@ -188,4 +192,7 @@ It has no workflow step of its own.
   tells that from the many generic message checks in core without a list of
   names, so it is left to review.
 - Presentation hint types (`translateHintToA2UiMessages`) are not read.
+- An entry in the catalogue's `custom` part is not checked by this stage: that
+  its value is a strict property schema, that its name is not also a kind,
+  translator or binding key, and that the reader reads it are for a later stage.
 - Deliberate disguise.
