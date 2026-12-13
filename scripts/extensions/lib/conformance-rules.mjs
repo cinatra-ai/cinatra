@@ -531,7 +531,14 @@ export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"
 /** The exact page file paths the manifest generator looks for (`entryFlags` in generate-extension-manifest.mjs). */
 export const SETUP_PAGE_FILES = Object.freeze(["src/setup-page.tsx", "src/settings-page.tsx", "src/skills-settings-page.tsx"]);
 /** The connector subpaths of EXTENSION_PACKAGE_EXPORT_CONTRACTS (packages/sdk-extensions/src/register.ts). */
-export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+export const CONTRACT_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+/**
+ * The connector subpaths the manifest generator loads that the contract does not
+ * list (`emitConnectorSetupPages` in generate-extension-manifest.mjs, cinatra#3828).
+ */
+export const GENERATOR_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./skills-settings-page"]);
+/** Every subpath only a connector exports: the setup page exports rule reads exactly these keys. */
+export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze([...CONTRACT_CONNECTOR_EXPORT_SUBPATHS, ...GENERATOR_CONNECTOR_EXPORT_SUBPATHS]);
 /** The contract's other subpaths, each with the reason the setup page exports rule does not read it. */
 export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
   "./register": "the one universal contract: every kind exposes it",
@@ -616,7 +623,27 @@ function exportsPatternMatch(key) {
   return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS. */
+const RESOLVER_CONDITIONS = Object.freeze(["import", "default", "require"]);
+
+/**
+ * Whether an `exports` subpath value resolves to no target, read exactly as the
+ * pinned resolver `resolveExportsSubpath` (packages/sdk-extensions/src/runtime-loader.ts)
+ * reads one (a drift test runs both over one table of value shapes): a string is a
+ * target when it starts with "./"; a plain object is a target when its first of
+ * `import`, `default`, `require` that is neither null nor undefined is such a string
+ * (one level: a nested object is no target); null, an array (empty or not), an
+ * empty object and any other value resolve to no target.
+ */
+export function exportValueResolvesToNoTarget(value) {
+  const isTarget = (t) => typeof t === "string" && t.startsWith("./");
+  if (typeof value === "string") return !isTarget(value);
+  if (!isPlainObject(value)) return true;
+  // The first condition whose value is neither null nor undefined decides (`a ?? b ?? c`).
+  const first = RESOLVER_CONDITIONS.map((c) => value[c]).find((v) => v !== undefined && v !== null);
+  return !isTarget(first);
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value resolves to a target (null and the other values that resolve to none export nothing). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
@@ -638,6 +665,8 @@ export function setupPageExportFindings(pkg) {
   const items = [];
   for (const key of keys) {
     if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
+      // A value that resolves to no target exports nothing (null blocks the subpath).
+      if (exportValueResolvesToNoTarget(value[key])) continue;
       items.push(`exports[${JSON.stringify(key)}]`);
       continue;
     }
