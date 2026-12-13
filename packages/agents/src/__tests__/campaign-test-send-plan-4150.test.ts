@@ -718,6 +718,21 @@ describe("a release that already sent before its use was recorded is not used ag
     expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
   });
 
+  // A provider that took the mail and then threw leaves a claimed `failed` row with no delivered draft
+  // (`send_failed`): it may have sent, so it counts as the release's use.
+  // red-first-expect: expected false to be true
+  it("counts a claimed send that failed in the transport with no delivered draft as the release's use", async () => {
+    ledgerMock.readTestSendsForRun.mockResolvedValue([
+      row({ submissionId: "task-before-upgrade", status: "failed", selectedDraftIds: ["d1", "d2"],
+        resultJson: { ok: false, reason: "send_failed", deliveredDraftIds: [] }, claimedAt: new Date(GIVEN_AT.getTime() + 60_000) }),
+    ]);
+    const result = await releasedSend("task-after-upgrade");
+    expect(use.mock.calls.length === 1 && (use.mock.calls[0]![0] as { alreadyUsed?: boolean } | undefined)?.alreadyUsed === true).toBe(true);
+    expect(result).toHaveProperty("error");
+    expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
   it("refuses when sends exist and the release carries no readable time (fail closed)", async () => {
     decisionMock.readDecisionOfRun.mockResolvedValue({ ...RELEASED, decidedAt: null });
     ledgerMock.readTestSendsForRun.mockResolvedValue([row({ status: "sent", claimedAt: new Date(GIVEN_AT.getTime() - 3_600_000) })]);
@@ -731,8 +746,9 @@ describe("a release that already sent before its use was recorded is not used ag
       row({ id: "arts_old_1", submissionId: "task-old-1", status: "sent", claimedAt: new Date(GIVEN_AT.getTime() - 3_600_000) }),
       row({ id: "arts_old_2", submissionId: "task-old-2", status: "failed", resultJson: { ok: false, deliveredDraftIds: ["d9"] },
         claimedAt: new Date(GIVEN_AT.getTime() - 1) }),
-      row({ id: "arts_old_3", submissionId: "task-old-3", status: "failed", resultJson: { ok: false, reason: "invalid_recipient" },
-        claimedAt: new Date(GIVEN_AT.getTime() + 60_000) }),
+      // A pre-claim refusal as recordPreClaimFailure writes it (no selected draft): no attempt, even after the release.
+      row({ id: "arts_old_3", submissionId: "task-old-3", status: "failed", selectedDraftIds: [],
+        resultJson: { ok: false, reason: "invalid_recipient" }, claimedAt: new Date(GIVEN_AT.getTime() + 60_000) }),
     ];
     ledgerMock.readTestSendsForRun.mockResolvedValue(older);
     expect(await releasedSend("task-new-1")).toMatchObject({ ok: true });

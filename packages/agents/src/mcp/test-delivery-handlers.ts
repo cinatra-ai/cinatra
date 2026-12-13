@@ -775,18 +775,24 @@ async function spendPublishReleaseOfCall(runId: string): Promise<void> {
 }
 
 /**
- * cinatra#5196: true when the run's test-send ledger holds a send (`sent`, `sending`, or a `failed` row that delivered
- * a draft) claimed at or after the moment the call's release was given (its `decidedAt`, the database clock, as is the
- * row's `claimedAt`). Reached only before the use of the release, so such a send was not made under a recorded use:
- * it was made under this release before the use existed. A send claimed before the release belongs to an earlier
- * release and never counts, so a first send under a fresh release on a run with older sends goes through. With such
- * sends present, a release without a readable time, or a row without one, counts as sent (fail closed); with none, the
- * release has nothing to compare and is not touched here (its use checks it).
+ * cinatra#5196: true when the run's test-send ledger holds a send attempt claimed at or after the moment the call's
+ * release was given (its `decidedAt`, the database clock, as is the row's `claimedAt`). Reached only before the use of
+ * the release, so such an attempt was not made under a recorded use: it was made under this release before the use
+ * existed. An attempt is every row but a pre-claim refusal: a claimed row (`claimTestSend`, always with at least one
+ * selected draft) may have reached the provider whatever its status or reason, even a `failed` one that reports no
+ * delivered draft (a provider that took a mail and then threw). Only a `failed` row with no selected and no delivered
+ * draft is no attempt: `recordPreClaimFailure` writes it, with an empty selection, before any claim and any send.
+ * An attempt claimed before the release belongs to an earlier release and never counts, so a first send under a fresh
+ * release on a run with older sends goes through. With attempts present, a release without a readable time, or a row
+ * without one, counts as used (fail closed); with none, the release has nothing to compare and is not touched here
+ * (its use checks it).
  */
 async function releaseSentBeforeItsUse(runId: string, decisionId: string | undefined): Promise<boolean> {
   const sends = (await readTestSendsForRun(runId)).filter((r) => {
     const delivered: unknown = r.resultJson?.deliveredDraftIds;
-    return r.status === "sent" || r.status === "sending" || (Array.isArray(delivered) && delivered.length > 0);
+    const preClaimRefusal = r.status === "failed" && Array.isArray(r.selectedDraftIds) && r.selectedDraftIds.length === 0 &&
+      !(Array.isArray(delivered) && delivered.length > 0);
+    return !preClaimRefusal;
   });
   if (sends.length === 0) return false;
   if (typeof decisionId !== "string" || decisionId.length === 0) return true;
