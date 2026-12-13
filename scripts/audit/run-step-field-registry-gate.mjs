@@ -440,12 +440,26 @@ function workspacePackages(repoRoot) {
  * plain string (the root) or whose subpath entry is a plain string (no
  * condition object, no pattern, no `main`). Whether that file declares the imported name is the caller's test.
  */
-export function resolveSpecifier(fromRel, spec, { packages, fileSet }) {
+export function resolveSpecifier(fromRel, spec, ctx) {
+  const direct = resolveBareSpecifier(fromRel, spec, ctx);
+  if (direct || spec.startsWith("#")) return direct;
+  // A query or a hash (`./card?v=1`, `./card#x`) is not part of the file's name for a bundler.
+  const cut = spec.search(/[?#]/);
+  return cut > 0 ? resolveBareSpecifier(fromRel, spec.slice(0, cut), ctx) : null;
+}
+
+/** A path made canonical: no `.` or `..` segment, no trailing separator; null when it leaves the repository root. */
+function canonicalPath(path) {
+  const clean = posix.normalize(path).replace(/\/+$/, "") || ".";
+  return clean === ".." || clean.startsWith("../") ? null : clean;
+}
+
+function resolveBareSpecifier(fromRel, spec, { packages, fileSet }) {
   let base;
   if (spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
-    base = posix.normalize(posix.join(posix.dirname(fromRel), spec));
+    base = canonicalPath(posix.join(posix.dirname(fromRel), spec));
   } else if (spec.startsWith("@/")) {
-    base = `src/${spec.slice(2)}`;
+    base = canonicalPath(`src/${spec.slice(2)}`);
   } else {
     const m = /^(@[^/]+\/[^/]+|[^@./][^/]*)(\/.+)?$/.exec(spec);
     const pkg = m && packages.get(m[1]);
@@ -457,10 +471,11 @@ export function resolveSpecifier(fromRel, spec, { packages, fileSet }) {
           ? pkg.exports[sub]
           : null;
     if (typeof target !== "string") return null;
-    base = posix.normalize(posix.join(pkg.dir, target));
+    base = canonicalPath(posix.join(pkg.dir, target));
   }
+  if (base === null) return null;
   const stem = base.replace(/\.[mc]?jsx?$/, "");
-  for (const c of [base, ...SOURCE_EXTS.map((e) => `${stem}${e}`), ...SOURCE_EXTS.map((e) => `${base}/index${e}`)]) {
+  for (const c of [base, ...SOURCE_EXTS.map((e) => `${stem}${e}`), ...SOURCE_EXTS.map((e) => posix.join(base, `index${e}`))]) {
     if (fileSet.has(c)) return c;
   }
   return null;
@@ -501,10 +516,15 @@ function isIntrinsicTag(id) {
   return (ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p)) && p.tagName === id && /^[a-z]/.test(id.text);
 }
 
-/** Is `id` an identifier in a reference position (not a property name, a key or an attribute name)? */
+/** Is `id` an identifier in a reference position (not a label, a property name, a key or an attribute name)? */
 function isReference(id) {
   const p = id.parent;
   if (!p || isIntrinsicTag(id)) return false;
+  // A label (`retry:`, `break retry`, `continue retry`) is a name of its own, not a value.
+  if ((ts.isLabeledStatement(p) || ts.isBreakStatement(p) || ts.isContinueStatement(p)) && p.label === id) return false;
+  // `new.target` and `import.meta` name no declaration.
+  if (ts.isMetaProperty(p) && p.name === id) return false;
+  if (ts.isJsxNamespacedName?.(p) && (p.name === id || p.namespace === id)) return false;
   if ((ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) && p.name === id) return false;
   if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)) && p.name === id) return false;
   if (ts.isJsxAttribute(p) && p.name === id) return false;

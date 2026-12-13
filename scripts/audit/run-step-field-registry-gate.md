@@ -64,7 +64,12 @@ and no alias is read; every other form is listed under "Not read by the rule `mo
   not `{ type C }`, not renamed), and mounts the name as a JSX element (`<C …>`). The module
   is a relative path, `@/` (the `src/` folder), or a subpath of a workspace package under
   `packages/` whose `exports` entry for that subpath is a plain path. The path must name the
-  declaring file itself.
+  declaring file itself. A path is read as the bundler reads it: a directory import (`"./"`,
+  `"."`, `".."`, `"./card/"`) names the `index` file of that directory, a `.js`, `.jsx`,
+  `.mjs` or `.cjs` ending names the `.ts`, `.tsx`, `.mts` or `.cts` file, a query or a hash
+  is dropped, and a path that leaves the repository root names no file. A label
+  (`retry:`, `break retry`) and the name after a dot, a key, an attribute name or `new.target`
+  are not uses of a declaration.
 - **Scope.** A local declaration of the name around the mount (a variable, a parameter, a
   destructured binding, a function, a class, the name of a function or class expression, a
   loop variable, a catch binding) is not the import: `const C = Plain; return <C />` is no

@@ -568,6 +568,12 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a direct mount through a package whose exports is a plain string is read
 // red-first-expect: a direct mount through a .jsx specifier of a .tsx file is read
 // red-first-expect: a direct mount of a const function expression component is read
+// red-first-expect: a direct mount through a directory import is read
+// red-first-expect: a specifier with a query or a hash names its file
+// red-first-expect: a specifier that walks out of the repository root names no file
+// red-first-expect: a .js, .mjs, .cjs and .jsx specifier names its .ts, .mts, .cts and .tsx file
+// red-first-expect: a name after a dot, a key, an attribute name and a declaration is no use of a resolving helper
+// red-first-expect: new.target, import.meta and a namespaced attribute are no use of a resolving helper
 // red-first-pin: the first rule's items of the made-up declaring file are unchanged
 // red-first-pin: a mount through a named re-export of a package entry gives no item (next stage)
 // red-first-pin: a mount through a star re-export gives no item (next stage)
@@ -589,6 +595,7 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a mount of a wrapper expression gives no item (next stage)
 // red-first-pin: a mount of a name exported by an export list gives no item (next stage)
 // red-first-pin: a screen that mounts a mounting screen gives no item (one step)
+// red-first-pin: a mount of a component that uses the name of a resolving helper only as a loop label gives no item
 const KIT = "packages/pretend-kit";
 const KIT_SRC = `${KIT}/src`;
 const DECLARING = `${KIT_SRC}/pretend-wrapper.tsx`;
@@ -779,6 +786,104 @@ describe("the rule mounts: a direct mount of a component that resolves", () => {
     const root = makeRoot({ ...KIT_FILES, [expr]: declaring, [CASE]: text });
     const mounts = m.scanRunStepRegistry(root).mounts ?? {};
     expect(mounts[CASE]?.items ?? [], "a direct mount of a const function expression component is read").toEqual(["ExprPage:PretendExpr#1"]);
+  });
+
+  it("a directory import with a trailing slash, a dot or a parent path names the index file of the directory", async () => {
+    const m = await gate();
+    const dir = `${KIT_SRC}/pretend-dir`;
+    const importer = (from) => `import { PretendDirCard } from "${from}";\nexport function DirPage({ f }) {\n  return <PretendDirCard field={f} />;\n}\n`;
+    const importers = {
+      [CASE]: importer("./pretend-dir/"),
+      [`${dir}/inner-dot.tsx`]: importer("."),
+      [`${dir}/inner-slash.tsx`]: importer("./"),
+      [`${dir}/deep/leaf-parent.tsx`]: importer(".."),
+      [`${dir}/deep/leaf-parent-slash.tsx`]: importer("../"),
+    };
+    const root = makeRoot({ ...KIT_FILES, [`${dir}/index.tsx`]: DECLARING_TEXT.replace("PretendWrapper", "PretendDirCard"), ...importers });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    for (const rel of Object.keys(importers)) {
+      expect(mounts[rel]?.items ?? [], `a direct mount through a directory import is read (${rel})`).toEqual(["DirPage:PretendDirCard#1"]);
+    }
+  });
+
+  it("a query or a hash after a path is not part of the file's name", async () => {
+    const m = await gate();
+    const wrapper = `${KIT_SRC}/pretend-wrapper.tsx`;
+    const ctx = { packages: new Map(), fileSet: new Set([wrapper]) };
+    const resolve = m.resolveSpecifier ?? (() => "unread");
+    for (const spec of ["./pretend-wrapper?v=1", "./pretend-wrapper#part", "./pretend-wrapper.tsx?v=1#part", "./pretend-wrapper.js?raw"]) {
+      expect(resolve(CASE, spec, ctx), `a specifier with a query or a hash names its file (${spec})`).toBe(wrapper);
+    }
+    expect(resolve(CASE, "#pretend/internal", ctx), "an imports-map specifier names no read file").toBeNull();
+  });
+
+  it("a specifier that walks out of the repository root names no file and does not throw", async () => {
+    const m = await gate();
+    const ctx = { packages: new Map(), fileSet: new Set(["x.tsx", "index.tsx", `${KIT_SRC}/pretend-wrapper.tsx`]) };
+    const resolve = m.resolveSpecifier ?? (() => "unread");
+    expect(resolve("src/a.tsx", "../../x", ctx), "a specifier that walks out of the repository root names no file").toBeNull();
+    expect(resolve("a.tsx", "..", ctx), "a specifier that walks out of the repository root names no file (..)").toBeNull();
+    expect(resolve("a.tsx", "../", ctx), "a specifier that walks out of the repository root names no file (../)").toBeNull();
+    expect(resolve("src/a.tsx", "@/../../x", ctx), "a specifier that walks out of the repository root names no file (@/)").toBeNull();
+    expect(resolve("src/a.tsx", "../x", ctx), "a specifier that stays inside the root is read").toBe("x.tsx");
+    expect(resolve("src/a.tsx", "@/../x", ctx), "a specifier that stays inside the root is read (@/)").toBe("x.tsx");
+    expect(resolve("a.tsx", "./", ctx), "a directory import at the root names its index file").toBe("index.tsx");
+    expect(resolve("src/a.tsx", "..", ctx), "a parent directory import names its index file").toBe("index.tsx");
+  });
+
+  it("a .js, .mjs, .cjs or .jsx specifier names the .ts, .mts, .cts or .tsx file", async () => {
+    const m = await gate();
+    const files = ["a.ts", "b.mts", "c.cts", "d.tsx"].map((f) => `${KIT_SRC}/${f}`);
+    const ctx = { packages: new Map(), fileSet: new Set(files) };
+    const resolve = m.resolveSpecifier ?? (() => "unread");
+    const got = ["./a.js", "./b.mjs", "./c.cjs", "./d.jsx"].map((spec) => resolve(CASE, spec, ctx));
+    expect(got, "a .js, .mjs, .cjs and .jsx specifier names its .ts, .mts, .cts and .tsx file").toEqual(files);
+  });
+
+  it("a mount of a component that uses the name of a resolving helper only as a loop label gives no item", async () => {
+    const m = await gate();
+    const card = `${KIT_SRC}/pretend-label-card.tsx`;
+    const declaring =
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\nfunction retry(field) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {});\n}\n` +
+      `export function PretendLoopCard({ items }) {\n  retry: for (const i of items) {\n    if (i.skip) continue retry;\n    if (i.stop) break retry;\n  }\n  return <span>{items.length}</span>;\n}\n` +
+      `export function PretendRetryCard({ field }) {\n  return <span>{String(retry(field))}</span>;\n}\n`;
+    const text = `import { PretendLoopCard, PretendRetryCard } from "./pretend-label-card";\nexport function Case({ f }) {\n  return <><PretendLoopCard items={f} /><PretendRetryCard field={f} /></>;\n}\n`;
+    const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, [card]: declaring, [CASE]: text })).mounts;
+    // The control: a component that calls the helper by its name is still a mount.
+    expect(mounts?.[CASE]?.items ?? []).toEqual(mounts ? ["Case:PretendRetryCard#1"] : []);
+  });
+
+  it("a name after a dot, a key, an attribute name or a declaration is no use of a resolving helper", async () => {
+    const m = await gate();
+    const text =
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\nfunction pickName(field) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {});\n}\n` +
+      `export function PlainMember({ a }) {\n  return <span>{a.pickName}{a?.pickName}</span>;\n}\n` +
+      `export function PlainKeys() {\n  const o = { pickName: 1 };\n  const p = { pickName() { return 1; } };\n  const q = { get pickName() { return 1; } };\n  return <span>{[o, p, q].length}</span>;\n}\n` +
+      `export function PlainAttribute() {\n  return <input pickName="x" />;\n}\n` +
+      `export function PlainClasses() {\n  const K = class { pickName = 1; };\n  const L = class { pickName() { return 1; } };\n  return <span>{String(K)}{String(L)}</span>;\n}\n` +
+      `export function PlainEnum() {\n  enum Mode { pickName = 1 }\n  return <span>{Mode.pickName}</span>;\n}\n` +
+      `export function PlainBindings(props) {\n  const { pickName: renamed } = props;\n  const { other: pickName } = props;\n  return <span>{String(renamed)}{String(pickName)}</span>;\n}\n` +
+      `export function PlainShadows() {\n  function inner(pickName) {\n    return pickName;\n  }\n  const outer = (pickName) => pickName;\n  return <span>{inner(1)}{outer(2)}</span>;\n}\n` +
+      `export function UsesCall({ f }) {\n  return <span>{String(pickName(f))}</span>;\n}\n` +
+      `export function UsesShorthand({ f }) {\n  const o = { pickName };\n  return <span>{String(o)}{String(f)}</span>;\n}\n`;
+    const derived = m.derivedComponents ?? (() => null);
+    expect(derived("names.tsx", text), "a name after a dot, a key, an attribute name and a declaration is no use of a resolving helper").toEqual([
+      "UsesCall",
+      "UsesShorthand",
+    ]);
+  });
+
+  it("new.target, import.meta and a namespaced attribute are no use of a resolving helper", async () => {
+    const m = await gate();
+    const helper = (name) => `function ${name}() {\n  return fieldRendererRegistry.resolve("${name}", {}, {});\n}\n`;
+    const text =
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\n${["target", "meta", "href", "xlink"].map(helper).join("")}` +
+      `export function PlainNew() {\n  return <span>{String(new.target)}</span>;\n}\n` +
+      `export function PlainMeta() {\n  return <span>{String(import.meta.url)}</span>;\n}\n` +
+      `export function PlainNamespaced() {\n  return <svg><use xlink:href="#a" /></svg>;\n}\n` +
+      `export function UsesMeta() {\n  return <span>{String(meta())}</span>;\n}\n`;
+    const derived = m.derivedComponents ?? (() => null);
+    expect(derived("meta.tsx", text), "new.target, import.meta and a namespaced attribute are no use of a resolving helper").toEqual(["UsesMeta"]);
   });
 
   it("the derived components of a file are its exported declarations whose own code resolves, directly or through the same file", async () => {
