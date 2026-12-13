@@ -333,15 +333,49 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      exports). A store directory without `package.json` is left to the
      skill-packaging verdict. It is a run-time refusal, not a CI job. It does
      not run the agent role rule or the UI imports rule yet.
-   - The same six decisions also run in core's CI over the pinned extensions,
-     as unit tests in the job "Perpetual core invariants (loops, ratchets, unit
-     tiers)": `scripts/audit/extension-artifact-display-gate.mjs`,
-     `scripts/audit/extension-artifact-claim-gate.mjs`,
-     `scripts/audit/extension-dashboard-contribution-gate.mjs`,
-     `scripts/audit/extension-setup-surface-gate.mjs`,
-     `scripts/audit/extension-setup-page-files-gate.mjs` and
-     `scripts/audit/extension-setup-page-exports-gate.mjs`. Each keeps its list
-     in the file of the same name with the ending `.baseline.json`.
+   - The six kind role rules have one copy: `checkKindRoles`. Core's CI runs
+     them over the pinned extensions in the enforcing workflow
+     `.github/workflows/extension-conformance-gate.yml`, which a change to
+     either lock file or to the root `package.json` starts. Their core-only
+     copies and lists are removed (cinatra#3828). The setup page files rule
+     reads every regular file of the package tree, published or not, and a
+     folder at one of the three page paths (`src/setup-page.tsx`,
+     `src/settings-page.tsx`, `src/skills-settings-page.tsx`) that holds an
+     entry; the setup page exports rule reads the three subpath keys
+     `./setup-page`, `./settings-page` and `./skills-settings-page` (the
+     first two are the SDK's export contract, the third is the one the
+     manifest generator loads that the contract does not list; a test
+     compares the rule's list with the subpaths `emitConnectorSetupPages`
+     loads). A page key whose value resolves to no target is not a finding,
+     for all three keys alike, because nothing is exported. "Resolves to no
+     target" is read exactly as the pinned resolver `resolveExportsSubpath`
+     (`packages/sdk-extensions/src/runtime-loader.ts`) reads a value
+     (`exportValueResolvesToNoTarget` in `conformance-rules.mjs`; a test runs
+     both over one table of value shapes): a string is a target when it
+     starts with `./`; a plain object is a target when the first of its
+     `import`, `default` and `require` that is neither `null` nor undefined
+     is such a string; `null`, an array (empty or not), an empty object, a
+     nested conditions object and any other value resolve to no target. It
+     reads `exports` that is `null`, a string or an array as the
+     package root only (no subpath key), and reports a number or a boolean, a
+     pattern that could match one of the three keys, and a folder mapping
+     that could match one, as a form not read yet. Only a connector package
+     passes either rule.
+     Stated limits: a link at a page path is not read (whether the product
+     takes it depends on its target); a page made at build time (a file the
+     package's build writes, not in the pinned tree) is not read; an empty
+     folder at a page path is not read: git tracks no empty folder, so it can
+     be in a scan only as a submodule entry of the pinned commit that is not
+     checked out (the clone does not update submodules), and the generator
+     loads a page for a connector only (`generate-extension-manifest.mjs`,
+     `emitConnectorSetupPages`), so such a folder in another kind makes no
+     page the product loads (it sets the `hasSetupPage` field of the
+     generated record, which no product code reads). The rule follows the
+     pinned resolver, not full Node `exports` resolution: a page export given
+     as an array or as nested conditions, which Node resolves, resolves to no
+     target in the pinned resolver and so is not a finding.
+     Next stage (not read yet): a pattern key whose value is `null` (for
+     example `"./skills-*": null`) is still reported as a form not read yet.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
@@ -377,7 +411,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
-| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items | `file -> <scope>#<n>` resolution calls | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851 (see `run-step-field-registry-gate.md`) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), every name declared once in its file (the other forms are the next stage), the components derived from the code | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 5 in 4 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -1590,7 +1624,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
-| `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
 
 The rules the helper holds for every gate:
 

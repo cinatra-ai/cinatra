@@ -1938,7 +1938,8 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context
 import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues, readCurrentRunStepToolPolicy,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE, type PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capability-plan";
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration }
+  from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
 export class ArtifactActionCheckRefusal extends Error {
@@ -2379,4 +2380,21 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+/**
+ * cinatra#5196: the deterministic passthrough road's outward call under a released decision uses that decision up
+ * once, as the model road's boundary does (`enforceMcpBoundary` step 3): the same checks of the request frame
+ * (`checkOutwardRunAction`, with the host built-in owner the passthrough's direct handlers are) and the same
+ * consumption (`consumeOutwardRunAction`). It runs inside the run's frame, after the arguments were prepared: before
+ * the tool runs, or, for a handler that uses its release itself, from that handler right before it sends (the frame's
+ * `spendPublishRelease`, cinatra#5196). A refusal, and any failure, throws one of the refusal classes with a fixed
+ * code; the decision is then not used (the consumption writes nothing when it refuses). A handler that fails after a
+ * consumption leaves the decision used, as on the model road.
+ */
+export async function consumePassthroughOutwardCall(toolName: string, args: unknown): Promise<RunActionDecisionConsumption> {
+  const checked = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
+    owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+    subject: null, args });
+  return consumeOutwardRunAction(checked);
 }

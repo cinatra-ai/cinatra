@@ -1,6 +1,6 @@
 // cinatra#3828, first step: the six kind role rules in the SHARED conformance
 // check (the one every extension repository runs through the reusable
-// workflow). Each rule reads ONE package: its manifest and its published files.
+// workflow). Each rule reads ONE package: its manifest and its files.
 // Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
@@ -140,17 +140,21 @@ describe("rule: only a connector ships setup page files", () => {
   it("a connector that ships them passes", () => {
     expect(setupPageFileFindings(pkgOf("connector"), ["src/setup-page.tsx", "src/settings-page.tsx"])).toEqual([]);
   });
-  it("a page file outside the published files is not read", () => {
-    const hits = roleFindings(pkgOf("agent", {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
-    expect(hits).toEqual([]);
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s with a page file it does not publish fails: every file of the tree is read", (kind) => {
+    const hits = roleFindings(pkgOf(kind, {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
+    // red-first-expect: expected +0 to be 1
+    expect(hits.length).toBe(1);
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
   it("a glob `files` entry that publishes the page fails (the published set is npm's own list)", () => {
     const hits = roleFindings(pkgOf("agent", {}, { files: ["src/**/*.tsx"] }), { "src/setup-page.tsx": page });
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
-  it("a negated glob that excludes the page passes", () => {
+  it("a negated glob that leaves the page out of the published files still fails", () => {
     const hits = roleFindings(pkgOf("agent", {}, { files: ["src", "!src/*-page.tsx"] }), { "src/setup-page.tsx": page });
-    expect(hits).toEqual([]);
+    // red-first-expect: expected +0 to be 1
+    expect(hits.length).toBe(1);
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
   it("a symlink at the exact path is not read by this stage", () => {
     const dir = writeFixture({ "package.json": JSON.stringify(pkgOf("agent")), "src/real.tsx": page });
@@ -170,17 +174,47 @@ describe("rule: only a connector has setup page exports", () => {
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
     expect(hits[0].detail).toContain('exports["./setup-page"]');
   });
-  it("both subpaths count, whatever their value", () => {
-    const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": null, "./setup-page": { import: "./x.js" } } }));
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s that exports ./skills-settings-page fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, {}, { exports: { ".": "./src/index.ts", "./skills-settings-page": "./src/index.ts" } }));
+    // red-first-expect: expected +0 to be 1
+    expect(hits.length).toBe(1);
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
+    expect(hits[0].detail).toContain('exports["./skills-settings-page"]');
+  });
+  // red-first-pin: a connector that exports the three page subpaths passes every role rule
+  it("a connector that exports the three page subpaths passes every role rule", () => {
+    const exportsField = { ".": "./src/index.ts", "./setup-page": "./src/index.ts", "./settings-page": "./src/index.ts", "./skills-settings-page": "./src/index.ts" };
+    expect(roleFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
+  });
+  it("both subpaths count, whatever their value that resolves to a target", () => {
+    const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": { default: "./y.js" }, "./setup-page": { import: "./x.js" } } }));
     expect(f.map((x) => x.detail.match(/exports\["[^"]+"\]/)[0])).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
   });
-  it.each([
-    ["an array", ["./a.js"]],
-    ["null", null],
-    ["a string", "./src/index.ts"],
-  ])("exports as %s declares no subpath key and passes for a non-connector", (_l, exportsValue) => {
-    expect(roleFindings(pkgOf("agent", {}, { exports: exportsValue }))).toEqual([]);
-    expect(setupPageExportFindings(pkgOf("skill", {}, { exports: exportsValue }))).toEqual([]);
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s that sets each page subpath to null blocks it: no finding", (kind) => {
+    const exportsField = { ".": "./src/index.ts", "./setup-page": null, "./settings-page": null, "./skills-settings-page": null };
+    // red-first-expect: expected [ [ …(2) ], [ …(2) ] ] to deeply equal []
+    expect(roleFindings(pkgOf(kind, {}, { exports: exportsField })).map((f) => [f.rule, f.file])).toEqual([]);
+  });
+  it("exports as a string declares no subpath key and passes for a non-connector", () => {
+    expect(roleFindings(pkgOf("agent", {}, { exports: "./src/index.ts" }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("skill", {}, { exports: "./src/index.ts" }))).toEqual([]);
+  });
+  // red-first-pin: a non-connector whose exports is null or an array declares no subpath key and passes
+  it("a non-connector whose exports is null or an array declares no subpath key and passes", () => {
+    // An array is the "." subpath alone (its members are fallback targets, an object inside it is a target, never a subpath map).
+    for (const kind of KINDS.filter((k) => k !== "connector")) {
+      for (const exportsValue of [null, ["./a.js"], [{ "./setup-page": "./a.js" }]]) {
+        expect(roleFindings(pkgOf(kind, {}, { exports: exportsValue })), `${kind} ${JSON.stringify(exportsValue)}`).toEqual([]);
+      }
+    }
+  });
+  // red-first-pin: a skill with an exports array, a matching server entry and no page files passes every role rule
+  it("a skill with an exports array, a matching server entry and no page files passes every role rule", () => {
+    for (const kind of ["skill", "workflow", "artifact"]) {
+      const pkg = pkgOf(kind, { serverEntry: "./src/index.js" }, { exports: ["./src/index.js"] });
+      expect(roleFindings(pkg, { "src/index.js": "export {};\n" }), kind).toEqual([]);
+    }
   });
   it("a connector passes; absent, a string, an empty object or conditions only declare nothing", () => {
     expect(setupPageExportFindings(pkgOf("connector", {}, { exports: { "./setup-page": "./a.js" } }))).toEqual([]);

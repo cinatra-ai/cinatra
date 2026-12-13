@@ -506,16 +506,13 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 // ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
-// parsed package.json and, for the page files, the list of its published
-// files (relative paths inside the package's `files` scope). The decisions are
-// those of the core-only checks over the pinned packs
-// (scripts/audit/extension-artifact-display-gate.mjs,
-// extension-artifact-claim-gate.mjs, extension-dashboard-contribution-gate.mjs,
-// extension-setup-surface-gate.mjs, extension-setup-page-files-gate.mjs,
-// extension-setup-page-exports-gate.mjs), so an extension's own repository
-// meets them too. Where a core check stops with "form not read yet", the
-// shared check reports a finding of the same rule: never a pass. No rule names
-// an extension; the kind is the manifest's `cinatra.kind`, spelled exactly.
+// parsed package.json and, for the page files, the list of its files (relative
+// paths: every regular file of the package's tree, published or not). An
+// extension's own repository meets them, and core's run over the pinned packs
+// is this same check. All six rules live only here: core keeps no second copy
+// (cinatra#3828). A form not read yet is a finding of its rule here: never a
+// pass. No rule names an extension; the kind is the manifest's `cinatra.kind`,
+// spelled exactly.
 // ---------------------------------------------------------------------------
 
 export const ROLE_RULES = Object.freeze({
@@ -534,7 +531,19 @@ export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"
 /** The exact page file paths the manifest generator looks for (`entryFlags` in generate-extension-manifest.mjs). */
 export const SETUP_PAGE_FILES = Object.freeze(["src/setup-page.tsx", "src/settings-page.tsx", "src/skills-settings-page.tsx"]);
 /** The connector subpaths of EXTENSION_PACKAGE_EXPORT_CONTRACTS (packages/sdk-extensions/src/register.ts). */
-export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+export const CONTRACT_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+/**
+ * The connector subpaths the manifest generator loads that the contract does not
+ * list (`emitConnectorSetupPages` in generate-extension-manifest.mjs, cinatra#3828).
+ */
+export const GENERATOR_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./skills-settings-page"]);
+/** Every subpath only a connector exports: the setup page exports rule reads exactly these keys. */
+export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze([...CONTRACT_CONNECTOR_EXPORT_SUBPATHS, ...GENERATOR_CONNECTOR_EXPORT_SUBPATHS]);
+/** The contract's other subpaths, each with the reason the setup page exports rule does not read it. */
+export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
+  "./register": "the one universal contract: every kind exposes it",
+  "./mcp-module": "for every MCP-capability kind, not for connectors only",
+});
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
@@ -592,13 +601,17 @@ export function setupSurfaceFindings(pkg) {
 }
 
 /**
- * Only a connector ships setup page files: a published file at one of the
- * exact SETUP_PAGE_FILES paths, or a published file under a directory of that
- * name. `publishedFiles` lists the package's published regular files.
+ * Only a connector ships setup page files: a file at one of the exact
+ * SETUP_PAGE_FILES paths, or an entry under a directory of that name (the
+ * generator tests presence with `existsSync`, which is true for both).
+ * `files` lists the package's regular files, published or not (the generator
+ * reads the package folder, not its packlist), and `<path>/` for a directory
+ * at one of the exact paths that holds an entry. A link at an exact path is
+ * not in it: whether the product takes one depends on its target.
  */
-export function setupPageFileFindings(pkg, publishedFiles) {
+export function setupPageFileFindings(pkg, files) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
-  return SETUP_PAGE_FILES.filter((path) => publishedFiles.some((rel) => rel === path || rel.startsWith(`${path}/`))).map((path) =>
+  return SETUP_PAGE_FILES.filter((path) => files.some((rel) => rel === path || rel.startsWith(`${path}/`))).map((path) =>
     finding(ROLE_RULES.setupPageFiles, path, `a package of kind ${kindLabel(pkg)} ships the setup page file "${path}"; only a connector package ships setup or settings pages.`),
   );
 }
@@ -610,12 +623,34 @@ function exportsPatternMatch(key) {
   return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS. */
+const RESOLVER_CONDITIONS = Object.freeze(["import", "default", "require"]);
+
+/**
+ * Whether an `exports` subpath value resolves to no target, read exactly as the
+ * pinned resolver `resolveExportsSubpath` (packages/sdk-extensions/src/runtime-loader.ts)
+ * reads one (a drift test runs both over one table of value shapes): a string is a
+ * target when it starts with "./"; a plain object is a target when its first of
+ * `import`, `default`, `require` that is neither null nor undefined is such a string
+ * (one level: a nested object is no target); null, an array (empty or not), an
+ * empty object and any other value resolve to no target.
+ */
+export function exportValueResolvesToNoTarget(value) {
+  const isTarget = (t) => typeof t === "string" && t.startsWith("./");
+  if (typeof value === "string") return !isTarget(value);
+  if (!isPlainObject(value)) return true;
+  // The first condition whose value is neither null nor undefined decides (`a ?? b ?? c`).
+  const first = RESOLVER_CONDITIONS.map((c) => value[c]).find((v) => v !== undefined && v !== null);
+  return !isTarget(first);
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value resolves to a target (null and the other values that resolve to none export nothing). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
-  // A string, an array or null is no subpath map: it declares neither key (the
-  // product's runtime loader reads such a value as "no subpath map").
+  // Absent, null, a string or an array: the package root only, no subpath key
+  // (Node reads an array as fallback targets of "."; an object inside it is a
+  // target, never a subpath map; the gate's `readExportsField` classifies it as
+  // the "." sugar). A number or a boolean is a form not read yet below: never a pass.
   if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
   // cinatra#5424: the item of a finding is the export subpath it names (`exports["./setup-page"]`),
   // or `exports` for a form not read yet (that form is the package's only finding of this rule).
@@ -630,6 +665,8 @@ export function setupPageExportFindings(pkg) {
   const items = [];
   for (const key of keys) {
     if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
+      // A value that resolves to no target exports nothing (null blocks the subpath).
+      if (exportValueResolvesToNoTarget(value[key])) continue;
       items.push(`exports[${JSON.stringify(key)}]`);
       continue;
     }
@@ -650,14 +687,14 @@ export function setupPageExportFindings(pkg) {
   );
 }
 
-/** All six kind role rules over one package: its manifest and its published files. */
-export function checkKindRoles(pkg, publishedFiles) {
+/** All six kind role rules over one package: its manifest and its files (see setupPageFileFindings). */
+export function checkKindRoles(pkg, files) {
   return [
     ...artifactDisplayFindings(pkg),
     ...artifactClaimFindings(pkg),
     ...dashboardContributionFindings(pkg),
     ...setupSurfaceFindings(pkg),
-    ...setupPageFileFindings(pkg, publishedFiles),
+    ...setupPageFileFindings(pkg, files),
     ...setupPageExportFindings(pkg),
   ];
 }
