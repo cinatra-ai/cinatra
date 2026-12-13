@@ -88,6 +88,21 @@ object literal or no such part, or names no component, a part member without a
 fixed name, and a table member without a fixed name (a spread or a computed
 key), fail closed.
 
+A declared name counts as a catalogue component only when the surface renderer
+also draws it: it is a member name of the renderer's one map from a component
+name to its drawing, `A2UI_SURFACE_DRAWERS`
+(`packages/agents/src/a2ui-surface-renderer.tsx`). A name in the `default` or
+`custom` part that this map does not draw fails, and a key of a drawing table
+with that name stays an item. A renderer module that is absent or declares no
+such object literal, and a member of the map without a fixed name, fail
+closed. A drawing the catalogue does not declare is not read here (the reader
+refuses such a component).
+
+So a kind of the kind table is kept as a catalogue component only by moving it
+into the catalogue: declared in the `custom` part, drawn through the map, and
+its kind table entry removed (then its recorded entry is gone and is removed
+from the list). Adding a kind's name to `custom` without a drawing fails.
+
 The validator's kind list (`KNOWN_FIELD_RENDERER_KINDS` in
 `scripts/extensions/agent-binding-kinds.mjs`) is not read a second time: a test
 pins it set-equal to the kind table
@@ -192,7 +207,10 @@ It has no workflow step of its own.
   tells that from the many generic message checks in core without a list of
   names, so it is left to review.
 - Presentation hint types (`translateHintToA2UiMessages`) are not read.
-- An entry in the catalogue's `custom` part is not checked by this stage: that
-  its value is a strict property schema, that its name is not also a kind,
-  translator or binding key, and that the reader reads it are for a later stage.
+- An entry in the catalogue's `custom` part is checked only for a drawing in
+  the renderer's map. Next stage: that its value is a strict property schema,
+  that its name is not also a kind, translator or binding key (today a key of a
+  drawing table that is declared and drawn is not an item), and that the reader
+  reads it. A drawing kept outside `A2UI_SURFACE_DRAWERS` is not read: a custom
+  component drawn elsewhere fails as undrawn.
 - Deliberate disguise.
