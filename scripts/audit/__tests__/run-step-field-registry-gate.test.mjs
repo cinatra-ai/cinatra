@@ -548,7 +548,7 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 
 // The third stage: the rule `mounts`, one exact form. A file imports a component
 // plainly (`import { C } from "<module>"`, the module `./…`, `../…` or `@/…`
-// naming exactly one `.ts`/`.tsx` file), declares the name nowhere else, and
+// naming a file of one of the eight kinds the scan reads), declares the name nowhere else, and
 // mounts it as a JSX element; the component is a top-level exported function,
 // class or const function whose code resolves through the plain registry import,
 // directly or through a same-file top-level helper, every name declared once in
@@ -568,6 +568,11 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a base list from before the rule seeds the mounts
 // red-first-expect: a mount in a design fixture is read like any other file
 // red-first-expect: a bare import with two candidate files is read as the first in the fixed order
+// red-first-expect: an explicit import of a file whose base name has a dot is read
+// red-first-pin: an explicit .js import never resolves to a double-extension file and gives no item
+// red-first-pin: an explicit .js import with only a .ts file beside it is not read and gives no item
+// red-first-pin: an import with a dotted last segment and an extension outside the list gives no item
+// red-first-pin: a bare import of a file whose base name has a dot gives no item
 // red-first-expect: an import of a file of every kind the scan reads is read, explicit or bare
 // red-first-expect: a list without mounts fails closed
 // red-first-pin: the first rule's items of the made-up declaring files are unchanged
@@ -831,6 +836,30 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
       [`${KIT_SRC}/pretend-query.tsx`]: mounting("PretendWrapper", "./pretend-wrapper?v=1"),
       [`${KIT_SRC}/pretend-hash.tsx`]: mounting("PretendWrapper", "./pretend-wrapper#part"),
     }));
+
+  it("an explicit .js import never resolves to a double-extension file and gives no item", () =>
+    expectNoMount({ [CASE]: mounting("PretendDouble", "./pretend-double.js") }, { [`${KIT_SRC}/pretend-double.js.ts`]: plainCard("PretendDouble") }));
+
+  it("an explicit .js import with only a .ts file beside it is not read and gives no item", () =>
+    expectNoMount({ [CASE]: mounting("PretendSibling", "./pretend-sibling.js") }, { [`${KIT_SRC}/pretend-sibling.ts`]: plainCard("PretendSibling") }));
+
+  it("an import with a dotted last segment and an extension outside the list gives no item", () =>
+    expectNoMount(
+      {
+        [`${KIT_SRC}/pretend-css-mount.tsx`]: mounting("PretendStyle", "./pretend-style.css"),
+        [`${KIT_SRC}/pretend-decl-mount.tsx`]: mounting("PretendDecl", "./pretend-decl.d"),
+      },
+      { [`${KIT_SRC}/pretend-style.css.ts`]: plainCard("PretendStyle"), [`${KIT_SRC}/pretend-decl.d.tsx`]: plainCard("PretendDecl") },
+    ));
+
+  it("a bare import of a file whose base name has a dot gives no item", () =>
+    expectNoMount({ [CASE]: mounting("PretendDotted", "./pretend-dotted.view") }, { [`${KIT_SRC}/pretend-dotted.view.tsx`]: plainCard("PretendDotted") }));
+
+  it("an explicit import of a file whose base name has a dot is an item", async () => {
+    const m = await gate();
+    const files = { [`${KIT_SRC}/pretend-dotted.view.tsx`]: plainCard("PretendDotted"), [CASE]: mounting("PretendDotted", "./pretend-dotted.view.tsx") };
+    expect(mountsAt(m, files), "an explicit import of a file whose base name has a dot is read").toEqual(["Case:PretendDotted#1"]);
+  });
 
   it("a bare import with two candidate files resolves to the first in the fixed order", async () => {
     const m = await gate();

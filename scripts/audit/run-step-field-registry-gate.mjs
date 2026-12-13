@@ -70,14 +70,16 @@
 //     any kind, anywhere; type-level names do not count). A file that declares
 //     one of them a second time (shadowing, an overload) is not read for it.
 //   - The module: a specifier `./…`, `../…` or `@/…` (the `src/` folder) that
-//     names a FILE: after joining and normalizing, the first existing of
-//     `<path>` (when it ends in one of the file kinds the scan reads) and
-//     `<path>` plus one of them, in this order. The file kinds are ONE list
-//     (FILE_EXTENSIONS): `.ts .tsx .mts .cts .js .jsx .mjs .cjs`; the order is
-//     the check's own fixed one. A trailing `/`, a last segment `.` or `..`,
-//     an `index` file, an extension outside the list, a query or a hash:
-//     unresolved. An explicit `./card.js` names the
-//     file `card.js` only; it is not read as `card.ts`.
+//     names a FILE, in two disjoint cases (after joining and normalizing). The
+//     file kinds are ONE list (FILE_EXTENSIONS): `.ts .tsx .mts .cts .js .jsx
+//     .mjs .cjs`; the order is the check's own fixed one. (1) The last segment
+//     ends in one of them: the only candidate is exactly that path; if it is no
+//     file the specifier is not resolved (`./card.js` is `card.js`, never
+//     `card.ts`, never `card.js.ts`). (2) The last segment has no dot (bare):
+//     the first existing `<path><ext>` in the order of the list. A last segment
+//     with a dot and another extension (`.css`, `.json`, `.d`), a trailing `/`,
+//     a last segment `.` or `..`, an `index` file, a query or a hash:
+//     unresolved.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
 //     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
@@ -88,7 +90,9 @@
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage for the rule `mounts`: package specifiers and every `exports`
-//     form, folder and index imports, extensions outside the list,
+//     form, folder and index imports, an explicit `./card.js` for a file
+//     `card.ts`, a dotted last segment with another extension or a base name
+//     with a dot reached without its extension,
 //     files that redeclare the name, every re-export, a namespace, default or
 //     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
 //     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
@@ -422,10 +426,17 @@ const UNREAD_SPEC_RE = /[?#]|\/$|(?:^|\/)\.\.?$/;
 /**
  * The repo-relative FILE a specifier of `fromRel` names, or null: `./…`,
  * `../…` or `@/…` (the `src/` folder), joined and normalized, when exactly one
- * of `<path>` (if it ends in one of FILE_EXTENSIONS) and `<path>` plus one of
- * FILE_EXTENSIONS is a file: the FIRST existing one in that order (the check's
- * own fixed order, not a bundler's).
- * Package specifiers, folders and `index` files are null.
+ * of the cases below names a file. Two disjoint cases and nothing else:
+ *   1. The last segment ends in one of FILE_EXTENSIONS: the ONLY candidate is
+ *      exactly that path. If it is no file, the specifier is not resolved; an
+ *      extension is never appended to it (`./card.js` is `card.js`, never
+ *      `card.ts` or `card.js.ts`).
+ *   2. The last segment has no dot (bare): `<path><ext>` for each of
+ *      FILE_EXTENSIONS in their order; the FIRST existing one (the check's own
+ *      fixed order, not a bundler's).
+ * A last segment with a dot whose extension is not one of FILE_EXTENSIONS
+ * (`./card.css`, `./data.json`, `./card.d`) is not resolved. Package
+ * specifiers, folders and `index` files are null.
  */
 export function resolveSpecifier(fromRel, spec, repoRoot) {
   let joined;
@@ -435,8 +446,13 @@ export function resolveSpecifier(fromRel, spec, repoRoot) {
   if (UNREAD_SPEC_RE.test(spec)) return null;
   const path = posix.normalize(joined);
   if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
-  const candidates = [...(FILE_EXTENSIONS.some((e) => path.endsWith(e)) ? [path] : []), ...FILE_EXTENSIONS.map((e) => `${path}${e}`)];
-  return candidates.find((c) => isFile(join(repoRoot, c))) ?? null;
+  const last = posix.basename(path);
+  // Case 1: an explicit extension of the list names exactly that file.
+  if (FILE_EXTENSIONS.includes(posix.extname(last))) return isFile(join(repoRoot, path)) ? path : null;
+  // A dot in the last segment with any other extension (`.css`, `.json`, `.d`): not resolved.
+  if (last.includes(".")) return null;
+  // Case 2: bare. The first existing `<path><ext>` in the order of the list.
+  return FILE_EXTENSIONS.map((e) => `${path}${e}`).find((c) => isFile(join(repoRoot, c))) ?? null;
 }
 
 function isFile(abs) {
