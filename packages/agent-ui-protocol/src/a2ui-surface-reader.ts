@@ -41,7 +41,7 @@ export const A2UI_SURFACE_BOUNDS = Object.freeze({
   dataValues: 5000,
   /** Characters of a drawn text, of a data model string, of a label, of a text field's value and of a check's message. */
   textLength: 2000,
-  /** Characters of an id, an option value, a pick, an action name, a context key and a check's pattern. */
+  /** Characters of an id, an option value, a pick, an action name or a context key. */
   idLength: 128,
   /** Characters of a binding path. */
   pathLength: 256,
@@ -143,27 +143,24 @@ export type A2UiTextFieldVariant = (typeof TEXT_FIELD_VARIANTS)[number];
 /**
  * A check of an input, as the catalog's validation functions declare it
  * (Checkable `checks`, each `{ condition: { call, args }, message }`), read
- * only where its `value` argument is the input's own value binding. `regex`
- * is also the TextField's `validationRegexp`, with the catalog's own message.
- * An empty value is judged by `required` only; the other checks judge a value
- * that is given.
+ * only where its `value` argument is the input's own value binding. An empty
+ * value is judged by `required` only; the other checks judge a value that is
+ * given. Every check is linear in the value by construction: a publisher's
+ * pattern (the `regex` check, the TextField's `validationRegexp`) is not read
+ * in this stage, so the surface that carries one cannot be shown.
  */
 export type A2UiFieldCheck =
   | { call: "required"; message: string }
-  | { call: "regex"; pattern: string; message: string }
   | { call: "length"; min: number | null; max: number | null; message: string }
   | { call: "numeric"; min: number | null; max: number | null; message: string }
   | { call: "email"; message: string };
 type CheckName = A2UiFieldCheck["call"];
 const CHECK_ARGS: { readonly [K in CheckName]: readonly string[] } = {
   required: ["value"],
-  regex: ["value", "pattern"],
   length: ["value", "min", "max"],
   numeric: ["value", "min", "max"],
   email: ["value"],
 };
-/** The catalog's message for a TextField's `validationRegexp`, which carries none of its own. */
-const PATTERN_MESSAGE = "Value does not match required pattern.";
 
 // A component as checked off its message: its shape only; bindings resolve in build().
 type Dyn = { literal: string } | { path: string };
@@ -239,43 +236,6 @@ function valueBinding(v: unknown, what: string): string {
   return path;
 }
 
-/**
- * A pattern an input may be checked against: at most `idLength` characters, a
- * valid expression in the unicode mode, without a back reference and without a
- * repeated group that itself repeats or alternates (the forms that can take
- * exponential time on a long value).
- */
-function pattern(v: unknown, what: string): string {
-  const p = str(v, what, A2UI_SURFACE_BOUNDS.idLength);
-  try {
-    new RegExp(p, "u");
-  } catch {
-    refuse(`${what} is not a valid pattern`);
-  }
-  const groups: boolean[] = []; // per open group: whether it holds a repeat or an alternation
-  let inClass = false;
-  let risky = false;
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i];
-    if (ch === "\\") {
-      if (!inClass && /[1-9k]/.test(p[i + 1] ?? "")) refuse(`${what} has a back reference`);
-      i++;
-    } else if (inClass) inClass = ch !== "]";
-    else if (ch === "[") inClass = true;
-    else if (ch === "(") groups.push(false);
-    else if (ch === "|" || ch === "*" || ch === "+" || ch === "?" || ch === "{") {
-      if (groups.length > 0 && !(ch === "?" && p[i - 1] === "(")) groups[groups.length - 1] = true;
-    } else if (ch === ")") {
-      const inner = groups.pop() === true;
-      const repeated = /[*+?{]/.test(p[i + 1] ?? "");
-      if (inner && repeated) risky = true;
-      if ((inner || repeated) && groups.length > 0) groups[groups.length - 1] = true;
-    }
-  }
-  if (risky) refuse(`${what} repeats a group that repeats or alternates`);
-  return p;
-}
-
 /** A bound of a length or numeric check: absent is none; a present one is a finite number (a whole one at least 0 for a length). */
 function checkBound(v: unknown, whole: boolean, what: string): number | null {
   if (v === undefined) return null;
@@ -300,7 +260,6 @@ function checks(v: unknown, valuePath: string, allowed: readonly CheckName[], wh
     if (!isObj(args)) refuse(`${where} has no arguments`);
     onlyKeys(args, CHECK_ARGS[call], where);
     if (binding(args.value, `the value of ${where}`) !== valuePath) refuse(`${where} does not read the value of its input`);
-    if (call === "regex") return { call, pattern: pattern(args.pattern, `the pattern of ${where}`), message };
     if (call === "length" || call === "numeric") {
       const min = checkBound(args.min, call === "length", `the minimum of ${where}`);
       const max = checkBound(args.max, call === "length", `the maximum of ${where}`);
@@ -312,12 +271,13 @@ function checks(v: unknown, valuePath: string, allowed: readonly CheckName[], wh
 }
 
 const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>> = (c, cid, what) => {
-  onlyKeys(c, ["id", "component", "label", "value", "variant", "validationRegexp", "checks"], what);
+  // No `validationRegexp` and no `regex` check: a publisher's pattern is not
+  // evaluated in this stage (see A2UiFieldCheck), so either one is refused.
+  onlyKeys(c, ["id", "component", "label", "value", "variant", "checks"], what);
   if (c.variant === "obscured") refuse(`${what} asks for a secret, which is never asked through a surface`);
   const valuePath = valueBinding(c.value, what);
-  const own = checks(c.checks, valuePath, ["required", "regex", "length", "numeric", "email"], what);
-  const regexp = c.validationRegexp === undefined ? [] : [{ call: "regex" as const, pattern: pattern(c.validationRegexp, `the pattern of ${what}`), message: PATTERN_MESSAGE }];
-  return { component: "TextField", id: cid, label: dyn(c.label, `the label of ${what}`), variant: variant(TEXT_FIELD_VARIANTS, c.variant, "shortText", what), valuePath, checks: [...regexp, ...own] };
+  const own = checks(c.checks, valuePath, ["required", "length", "numeric", "email"], what);
+  return { component: "TextField", id: cid, label: dyn(c.label, `the label of ${what}`), variant: variant(TEXT_FIELD_VARIANTS, c.variant, "shortText", what), valuePath, checks: own };
 };
 
 // A checkbox always holds an answer (checked or not), so this stage reads no check on it.
@@ -482,8 +442,8 @@ function text(d: Dyn, data: A2UiJsonObject, what: string): string {
   return "literal" in d ? d.literal : str(resolve(data, d.path), what, A2UI_SURFACE_BOUNDS.textLength);
 }
 
-/** A number written out, as a number text field holds it. */
-const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+/** A number written out, as a number text field holds it. Each digit has one place it can match, so a long value is read in linear time. */
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 /** The basic catalog's own `email` check: a generic address syntax. */
 const EMAIL = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -510,7 +470,6 @@ function brokenCheck(f: A2UiFieldNode, v: string | boolean): string | null {
     if (c.call === "required") {
       if (v === "") return c.message;
     } else if (v !== "") {
-      if (c.call === "regex" && !new RegExp(c.pattern, "u").test(v)) return c.message;
       if (c.call === "email" && !EMAIL.test(v)) return c.message;
       if (c.call === "length" && ((c.min !== null && v.length < c.min) || (c.max !== null && v.length > c.max))) return c.message;
       if (c.call === "numeric" && (!NUMBER.test(v) || (c.min !== null && Number(v) < c.min) || (c.max !== null && Number(v) > c.max))) return c.message;
@@ -697,7 +656,9 @@ export function resolveA2UiAction(
     if (button?.component !== "Button") refuse("the model has no such button");
     const inputs = nodes.filter((n): n is A2UiFieldNode => n.component === "TextField" || n.component === "CheckBox");
     const typed = new Map<string, string | boolean>();
-    for (const v of list(values, "the values")) {
+    // One value per input at most, and a surface holds at most `components`
+    // inputs: the same bound, so a surface that can be shown can always answer.
+    for (const v of list(values, "the values", A2UI_SURFACE_BOUNDS.components)) {
       if (!isObj(v)) refuse("a value is not an object");
       const path = str(v.path, "a value path", A2UI_SURFACE_BOUNDS.pathLength);
       const input = inputs.find((f) => f.valuePath === path);

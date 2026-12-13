@@ -71,15 +71,13 @@ describe("a well-formed surface of the two inputs", () => {
     expect(agree).toEqual({ component: "CheckBox", id: "agree", label: "Keep the plinth", valuePath: "/form/agree", value: true });
   });
 
-  it("reads each of the catalog's validation checks and a TextField's validationRegexp", async () => {
+  it("reads each validation check of the catalog that needs no publisher pattern", async () => {
     const out = await read(
       surface((c) => {
         const f = byId(c, "name");
-        f.validationRegexp = "^[a-z]+$";
         f.checks = [
           req("/form/name"),
-          { condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: "^z" }, returnType: "boolean" }, message: "Start with z." },
-          { condition: { call: "length", args: { value: { path: "/form/name" }, min: 2, max: 8 } }, message: "Two to eight." },
+          { condition: { call: "length", args: { value: { path: "/form/name" }, min: 2, max: 8 }, returnType: "boolean" }, message: "Two to eight." },
           { condition: { call: "email", args: { value: { path: "/form/name" } } }, message: "An address." },
         ];
         byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, min: 1 } }, message: "At least one." }];
@@ -90,9 +88,7 @@ describe("a well-formed surface of the two inputs", () => {
     const name = root.component === "Column" ? root.children[0] : null;
     expect(name).toMatchObject({
       checks: [
-        { call: "regex", pattern: "^[a-z]+$", message: "Value does not match required pattern." },
         { call: "required", message: "Fill this in." },
-        { call: "regex", pattern: "^z", message: "Start with z." },
         { call: "length", min: 2, max: 8, message: "Two to eight." },
         { call: "email", message: "An address." },
       ],
@@ -126,11 +122,10 @@ const malformed: [string, (c: Any[], d: Any) => void][] = [
   ["a length check without a range", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" } } }, message: "x" }])],
   ["a length check with an empty range", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" }, min: 5, max: 2 } }, message: "x" }])],
   ["a length check with a bound that is no whole number", (c) => (byId(c, "name").checks = [{ condition: { call: "length", args: { value: { path: "/form/name" }, min: 1.5 } }, message: "x" }])],
-  ["a pattern that is not valid", (c) => (byId(c, "name").validationRegexp = "([a-z")],
-  ["a pattern over its bound", (c) => (byId(c, "name").validationRegexp = "a".repeat(B.idLength + 1))],
-  ["a pattern that repeats a repeating group", (c) => (byId(c, "name").validationRegexp = "^(a+)+$")],
-  ["a pattern that repeats an alternation", (c) => (byId(c, "name").validationRegexp = "^(a|aa)*$")],
-  ["a pattern with a back reference", (c) => (byId(c, "name").validationRegexp = "^(a)\\1$")],
+  // A publisher's pattern is not evaluated in this stage, in any of its forms.
+  ["a text field with a pattern property", (c) => (byId(c, "name").pattern = "^[a-z]+$")],
+  ["a text field with a validationRegexp", (c) => (byId(c, "name").validationRegexp = "^[a-z]+$")],
+  ["a regex check", (c) => (byId(c, "name").checks = [{ condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: "^z" } }, message: "x" }])],
   // CheckBox
   ["a checkbox with a property it does not have", (c) => (byId(c, "agree").variant = "switch")],
   ["a checkbox with a check (this stage reads none on it)", (c) => (byId(c, "agree").checks = [req("/form/agree")])],
@@ -157,6 +152,15 @@ describe("each malformed input yields cannot be shown and no exception", () => {
   it("the obscured variant and an unknown property are refused with their own reasons", async () => {
     expect(await read(surface((c) => (byId(c, "name").variant = "obscured")))).toEqual({ ok: false, reason: "component name asks for a secret, which is never asked through a surface" });
     expect(await read(surface((c) => (byId(c, "name").extra = 1)))).toEqual({ ok: false, reason: "component name has a property this stage does not read" });
+  });
+
+  it("a surface whose text field carries a publisher pattern is refused, also a group-free one that backtracks exponentially", async () => {
+    const slow = `^${"a?".repeat(30)}${"a".repeat(30)}$`;
+    const property = { ok: false, reason: "component name has a property this stage does not read" };
+    expect(await read(surface((c) => (byId(c, "name").pattern = slow)))).toEqual(property);
+    expect(await read(surface((c) => (byId(c, "name").validationRegexp = slow)))).toEqual(property);
+    const check = { condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: slow } }, message: "x" };
+    expect(await read(surface((c) => (byId(c, "name").checks = [check])))).toEqual({ ok: false, reason: "check 0 of component name is a check this stage does not read" });
   });
 });
 
@@ -195,7 +199,6 @@ describe("the action answers the surface's inputs", () => {
     ["a value of another kind", [{ path: "/form/name", value: "Z" }, { path: "/form/agree", value: "yes" }]],
     ["a value over its bound", [{ path: "/form/name", value: "x".repeat(B.textLength + 1) }]],
     ["a number field given no number", [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "1x" }]],
-    ["a value that breaks a pattern", [{ path: "/form/name", value: "Z1" }], (c) => (byId(c, "name").validationRegexp = "^[A-Z]+$")],
     [
       "a value that breaks the email check",
       [{ path: "/form/name", value: "zorbel" }],
@@ -230,5 +233,34 @@ describe("the action answers the surface's inputs", () => {
     const good = [{ path: "/form/name", value: "Z" }];
     expect(resolveA2UiAction!(m, "go", [], good).ok).toBe(true);
     expect(resolveA2UiAction!(m, "go", [], [...good, { path: "/form/note", value: "ab" }]).ok).toBe(false);
+  });
+
+  it("a surface at the component limit, all but five of its components text fields, submits a value for every field", async () => {
+    const { A2UI_SURFACE_BOUNDS: bounds, resolveA2UiAction } = await load();
+    expect(bounds).toBeDefined();
+    const count = bounds!.components - 5; // root, two columns, the button and its label
+    expect(count).toBeGreaterThan(bounds!.items);
+    const ids = Array.from({ length: count }, (_, i) => `f${i}`);
+    const components: Any[] = [
+      { id: "root", component: "Column", children: ["col-a", "col-b", "go"] },
+      { id: "col-a", component: "Column", children: ids.slice(0, bounds!.items) },
+      { id: "col-b", component: "Column", children: ids.slice(bounds!.items) },
+      ...ids.map((id) => ({ id, component: "TextField", label: `Field ${id}`, value: { path: `/form/${id}` } })),
+      { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { first: { path: "/form/f0" } } } } },
+      { id: "go-label", component: "Text", text: "Send" },
+    ];
+    expect(components).toHaveLength(bounds!.components);
+    const frames = [
+      frame("createSurface", { catalogId: A2UI_DEFAULT_CATALOG_ID }),
+      frame("updateComponents", { components }),
+      frame("updateDataModel", { path: "/", value: { form: Object.fromEntries(ids.map((id) => [id, ""])) } }),
+    ];
+    const out = await read(frames);
+    if (!out.ok) expect.fail(out.reason);
+    const values = ids.map((id) => ({ path: `/form/${id}`, value: `v-${id}` }));
+    const action = resolveA2UiAction!(out.model, "go", [], values);
+    if (!action.ok) expect.fail(action.reason);
+    expect(action.fields).toEqual(values);
+    expect(action.context).toEqual([{ key: "first", value: "v-f0" }]);
   });
 });

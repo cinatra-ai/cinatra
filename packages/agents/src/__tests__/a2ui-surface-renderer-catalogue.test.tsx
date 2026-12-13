@@ -6,7 +6,7 @@
 // drift apart, and the map cannot be changed at run time.
 //
 // red-first-expect: the renderer draws the catalogue's components
-// red-first-pin: a surface with a component that is not in the catalogue is no choice surface
+// red-first-pin: a surface with a component other than a choice surface's is no choice surface
 import { describe, expect, it } from "vitest";
 import { A2UI_SURFACE_CATALOGUE } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -43,7 +43,7 @@ describe("the renderer and the catalogue", () => {
     expect(map.Column).toBe(column);
   });
 
-  it("a surface with a component that is not in the catalogue is no choice surface", async () => {
+  it("a surface with a component other than a choice surface's is no choice surface", async () => {
     const { isA2UiChoiceSurface } = await load();
     const frames = (component: string) => [
       { kind: "createSurface", surfaceId: "s", message: { version: "v0.9", createSurface: { surfaceId: "s", catalogId: "cinatra-default" } } },
