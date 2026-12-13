@@ -212,7 +212,8 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
           <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
             <CircleAlert aria-hidden="true" />
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
-              <span className="min-w-0 flex-1">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
+              {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
+              <span className="min-w-0 grow basis-56">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
               {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
             </AlertDescription>
           </Alert>

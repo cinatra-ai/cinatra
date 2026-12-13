@@ -162,6 +162,18 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     expect(screen.getByRole("button", { name: "Again" }).querySelector("svg")).toBeNull();
   });
 
+  // red-first-expect: expected [ 'min-w-0', 'flex-1' ] to include 'basis-56'
+  it("the failed read's alert wraps: the message keeps a 14rem line, so a narrow alert puts Try again under it", async () => {
+    await draw(framesOf({ ...base, read: "failed" }));
+    const content = screen.getByRole("alert").querySelector("[data-slot=alert-description]");
+    expect(classesOf(content)).toContain("flex-wrap");
+    const message = screen.getByText("The zorbels could not be read.").parentElement;
+    expect(classesOf(message)).toContain("basis-56");
+    expect(classesOf(message)).not.toContain("flex-1");
+    expect(message?.parentElement).toBe(content);
+    expect(screen.getByRole("button", { name: "Again" }).parentElement).toBe(content);
+  });
+
   it("a surface that is no choice surface takes none of it: no pill, no arrow, its text as it was", async () => {
     const create = translateChoiceGateToA2Ui(base)[0]!;
     const frame = (kind: string, body: Record<string, unknown>) => ({ kind, surfaceId: SURFACE, message: { version: create.version, [kind]: { surfaceId: SURFACE, ...body } } });
