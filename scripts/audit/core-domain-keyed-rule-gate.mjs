@@ -21,9 +21,9 @@
 //   (b) kinds: every key of a top-level object-literal table whose declared type names
 //       one of core's drawing contract types (`FieldRendererProps`,
 //       `FieldRendererCondition`, `MidRunTranslator`) and that is not a component of the
-//       renderer's own catalogue. The catalogue is read from the surface reader
-//       (`packages/agent-ui-protocol/src/a2ui-surface-reader.ts`): the string labels of
-//       its `switch` on `<x>.component`.
+//       renderer's own catalogue. The catalogue is read from its declaration in the
+//       surface reader (`packages/agent-ui-protocol/src/a2ui-surface-reader.ts`): the
+//       member names of the `default` and `custom` parts of `A2UI_SURFACE_CATALOGUE`.
 //   (c) property-keyed: every lookup of a JSON schema's PROPERTY NAME in a literal: the
 //       key of `Object.entries` / `Object.keys` / `for...in` over `<x>.properties` (also
 //       through a same-file const, or a parameter that a same-file call passes it to),
@@ -67,8 +67,10 @@ const TAG = "[core-domain-keyed-rule]";
 export const RECORDED_REL = "scripts/audit/core-domain-keyed-rule-gate.recorded.json";
 export const GATE_REL = "scripts/audit/core-domain-keyed-rule-gate.mjs";
 export const BASE_VAR = "CORE_DOMAIN_KEYED_RULE_BASE";
-/** The surface reader whose accepted component set is the renderer's own catalogue. */
+/** The module that declares the catalogue (the surface reader): the components the reader accepts and the renderer draws. */
 export const CATALOGUE_REL = "packages/agent-ui-protocol/src/a2ui-surface-reader.ts";
+/** The catalogue's declaration in that module (its `default` and `custom` parts). */
+export const CATALOGUE_NAME = "A2UI_SURFACE_CATALOGUE";
 export const ISSUE_RE = /^cinatra#\d+$/;
 
 /** Core's own contract types for drawing a field or a surface (reading b). */
@@ -685,22 +687,36 @@ function collectConditions(rel, sf, resolver, out) {
 // ---------------------------------------------------------------------------
 // (b) KINDS
 
-/** The renderer's own catalogue: the string labels of the surface reader's `switch` on `<x>.component`. */
+/**
+ * The renderer's own catalogue: the member names of the `default` and `custom`
+ * parts of the top-level `A2UI_SURFACE_CATALOGUE` object literal declared in the
+ * surface reader (the reader and the renderer both take their components from
+ * it). Fails closed when the module, the declaration or a part is absent, a part
+ * is not an object literal, or a part has a member without a fixed name.
+ */
 export function readCatalogue(repoRoot, read = makeReader(repoRoot)) {
   const r = read(CATALOGUE_REL);
   if (!r) return { ok: false, reason: `${CATALOGUE_REL} is absent` };
+  let decl = null;
+  for (const st of r.sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === CATALOGUE_NAME) decl = d;
+  }
+  const obj = decl ? unwrapValue(decl.initializer) : null;
+  if (!obj || !ts.isObjectLiteralExpression(obj)) return { ok: false, reason: `${CATALOGUE_REL} declares no ${CATALOGUE_NAME} object literal` };
   const names = new Set();
-  const visit = (n) => {
-    if (ts.isSwitchStatement(n)) {
-      const e = unwrap(n.expression);
-      if (ts.isPropertyAccessExpression(e) && e.name.text === "component") {
-        for (const c of n.caseBlock.clauses) if (ts.isCaseClause(c) && isStr(unwrap(c.expression))) names.add(unwrap(c.expression).text);
-      }
+  for (const part of ["default", "custom"]) {
+    const prop = obj.properties.find((p) => ts.isPropertyAssignment(p) && memberName(p) === part);
+    const value = prop ? unwrapValue(prop.initializer) : null;
+    if (!value || !ts.isObjectLiteralExpression(value)) return { ok: false, reason: `${CATALOGUE_NAME} has no \`${part}\` object literal` };
+    for (const m of value.properties) {
+      const k = memberName(m);
+      if (k === undefined) continue;
+      if (k === null) return { ok: false, reason: `a member of ${CATALOGUE_NAME}.${part} has no fixed name` };
+      names.add(k);
     }
-    ts.forEachChild(n, visit);
-  };
-  visit(r.sf);
-  if (!names.size) return { ok: false, reason: `${CATALOGUE_REL} holds no switch on <x>.component with string labels` };
+  }
+  if (!names.size) return { ok: false, reason: `${CATALOGUE_NAME} names no component` };
   return { ok: true, names: [...names].sort() };
 }
 

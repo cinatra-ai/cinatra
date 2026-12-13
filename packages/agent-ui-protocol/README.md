@@ -59,6 +59,7 @@ entry so it does not grow the graph of routes that import that entry):
 Surface reader, exported from the dedicated `@cinatra-ai/agent-ui-protocol/surface-reader` subpath (imported only by the A2UI surface renderer, `@cinatra-ai/agents/a2ui-surface-renderer`):
 
 - `readA2UiSurface`, `resolveA2UiAction`, `A2UI_SURFACE_BOUNDS` — check the unchecked frames of one surface into a model (or "cannot be shown" with a reason) and resolve a button's action against it. The reader takes parsed values: it bounds what it copies and keeps and how deep it recurses, and lists each object's own keys once. The size of a parsed value is bounded where the event is parsed, not here.
+- `A2UI_SURFACE_CATALOGUE`, `A2UI_SURFACE_CATALOGUE_COMPONENTS`, `defaultComponentCheck` (types `A2UiCustomComponent`, `A2UiDefaultComponentName`, `A2UiCatalogueComponentName`) — the component catalogue, declared once and frozen: its id, its `default` part (each default component with its property check; the components the reader accepts and the renderer draws) and its `custom` part (empty; a name with a strict property schema, not read by the reader yet).
 
 ## Usage
 

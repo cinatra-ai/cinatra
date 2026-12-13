@@ -114,7 +114,7 @@
       "primitiveName": "agent_run_hitl_prompts_exclude",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 124
+      "line": 125
     },
     {
       "primitiveName": "agent_run_hitl_prompts_list",
@@ -126,7 +126,7 @@
       "primitiveName": "agent_run_hitl_prompts_list",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 123
+      "line": 124
     },
     {
       "primitiveName": "agent_run_list",
@@ -354,19 +354,19 @@
       "primitiveName": "artifact_image_generate",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 113
+      "line": 114
     },
     {
       "primitiveName": "artifact_materialize",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 107
+      "line": 108
     },
     {
       "primitiveName": "artifact_page_capture",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 118
+      "line": 119
     },
     {
       "primitiveName": "artifact_promote_request",
@@ -492,7 +492,7 @@
       "primitiveName": "campaign_test_send_plan",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 134
+      "line": 135
     },
     {
       "primitiveName": "change_set_eligibility_get",
@@ -564,7 +564,7 @@
       "primitiveName": "dashboards_create",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 163
+      "line": 164
     },
     {
       "primitiveName": "dashboards_cube_chart",
@@ -624,7 +624,7 @@
       "primitiveName": "email_outreach_initial_drafts_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 140
+      "line": 141
     },
     {
       "primitiveName": "email_outreach_recipients_update",
@@ -636,7 +636,7 @@
       "primitiveName": "email_outreach_recipients_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 145
+      "line": 146
     },
     {
       "primitiveName": "email_send",
@@ -666,7 +666,7 @@
       "primitiveName": "email_test_delivery_parse_action",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 130
+      "line": 131
     },
     {
       "primitiveName": "email_test_delivery_run_send",
@@ -678,7 +678,7 @@
       "primitiveName": "email_test_delivery_run_send",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 129
+      "line": 130
     },
     {
       "primitiveName": "extension_data",
@@ -864,7 +864,7 @@
       "primitiveName": "objects_classify",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 98
+      "line": 99
     },
     {
       "primitiveName": "objects_delete",
@@ -900,7 +900,7 @@
       "primitiveName": "objects_save",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 97
+      "line": 98
     },
     {
       "primitiveName": "objects_save_many",
@@ -924,7 +924,7 @@
       "primitiveName": "objects_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 99
+      "line": 100
     },
     {
       "primitiveName": "permissions_invitations_cancel",
@@ -1302,7 +1302,7 @@
       "primitiveName": "trigger_config_set",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 96
+      "line": 97
     },
     {
       "primitiveName": "verification_record_render",
