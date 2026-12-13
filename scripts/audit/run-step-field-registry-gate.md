@@ -78,18 +78,17 @@ left out is listed under "Not read by the rule `mounts`" below.
      candidate is exactly that path. If it is no file, the specifier is not resolved: no
      item, no failure. An extension is never appended to it and it is never read as another
      kind: `"./card.js"` is the file `card.js`, not `card.ts` and not `card.js.ts`.
-  2. **A bare specifier** (the last segment has no dot): the candidates are `<path><ext>`
-     for each extension of the list, in the order of the list; the first existing file. A
-     bare `"./card"` with `card.ts` and `card.js` present names `card.ts`. This is the
+  2. **Every other specifier**, dotted or not (`"./card"`, `"./card.view"`,
+     `"./card.css"`): the candidates are `<path><ext>` for each extension of the list, in the
+     order of the list; the first existing file. A bare `"./card"` with `card.ts` and
+     `card.js` present names `card.ts`; `"./card.view"` names `card.view.tsx`; `"./card.css"`
+     names `card.css.ts` only when such a file exists, otherwise nothing. This is the
      check's own fixed order; it is not claimed to equal a bundler's resolution (neither
      `tsconfig.json` nor the Next config sets one).
 
-  A last segment with a dot whose extension is not in the list (`"./card.css"`,
-  `"./data.json"`, `"./card.d"`) is not resolved at all. Also unresolved: a trailing `/`
-  (`"./card/"`), the specifier `.` or `..`, an import that needs an `index` file, a query
-  or a hash, a path that leaves the repository root (or, for `@/`, the `src/` folder), and
-  every package specifier. A file whose base name has a dot (`card.view.tsx`) is therefore
-  reached only by an explicit extension.
+  Also unresolved: a trailing `/` (`"./card/"`), the specifier `.` or `..`, an import that
+  needs an `index` file, a query or a hash, a path that leaves the repository root (or, for
+  `@/`, the `src/` folder), and every package specifier.
 - **The item.** A file other than the component's own file imports the component plainly
   (`import { C } from "<module>"`; not `import type`, not `{ type C }`, not renamed), the
   module names the declaring file, `C` falls under the file-wide rule in the mounting file
@@ -208,9 +207,8 @@ no item today:
 - **Specifiers that do not name a file:** a folder or `index` import (`"./card"`
   with only `card/index.tsx`, `"./card/"`, `"."`, `".."`), an explicit `"./card.js"` for a
   file `card.ts` (the product writes some imports this way, for example
-  `packages/design/src/index.ts`; here it names no file), a dotted last segment with another
-  extension (`"./card.css"`, `"./card.d"`), a file whose base name has a dot reached
-  without its extension (`"./card.view"`), a query or a hash, a path alias other than `@/`.
+  `packages/design/src/index.ts`; here it names no file), a query or a hash, a path alias
+  other than `@/`.
 - **Files that declare the name a second time** (the file-wide rule): in the mounting file
   (a parameter, a local variable, a body `var`, a catch binding with the component's name),
   and in the declaring file (a second declaration of the component, of a helper or of

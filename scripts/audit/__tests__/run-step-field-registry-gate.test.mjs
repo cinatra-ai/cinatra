@@ -571,8 +571,8 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: an explicit import of a file whose base name has a dot is read
 // red-first-pin: an explicit .js import never resolves to a double-extension file and gives no item
 // red-first-pin: an explicit .js import with only a .ts file beside it is not read and gives no item
-// red-first-pin: an import with a dotted last segment and an extension outside the list gives no item
-// red-first-pin: a bare import of a file whose base name has a dot gives no item
+// red-first-pin: an import with a dotted name and no file of that name plus an extension gives no item
+// red-first-expect: a bare import with a dotted name is read like any bare import
 // red-first-expect: an import of a file of every kind the scan reads is read, explicit or bare
 // red-first-expect: a list without mounts fails closed
 // red-first-pin: the first rule's items of the made-up declaring files are unchanged
@@ -843,17 +843,23 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
   it("an explicit .js import with only a .ts file beside it is not read and gives no item", () =>
     expectNoMount({ [CASE]: mounting("PretendSibling", "./pretend-sibling.js") }, { [`${KIT_SRC}/pretend-sibling.ts`]: plainCard("PretendSibling") }));
 
-  it("an import with a dotted last segment and an extension outside the list gives no item", () =>
-    expectNoMount(
-      {
-        [`${KIT_SRC}/pretend-css-mount.tsx`]: mounting("PretendStyle", "./pretend-style.css"),
-        [`${KIT_SRC}/pretend-decl-mount.tsx`]: mounting("PretendDecl", "./pretend-decl.d"),
-      },
-      { [`${KIT_SRC}/pretend-style.css.ts`]: plainCard("PretendStyle"), [`${KIT_SRC}/pretend-decl.d.tsx`]: plainCard("PretendDecl") },
-    ));
+  it("an import with a dotted name and no file of that name plus an extension gives no item", () =>
+    expectNoMount({ [CASE]: mounting("PretendStyle", "./pretend-style.css") }, { [`${KIT_SRC}/pretend-style.tsx`]: plainCard("PretendStyle") }));
 
-  it("a bare import of a file whose base name has a dot gives no item", () =>
-    expectNoMount({ [CASE]: mounting("PretendDotted", "./pretend-dotted.view") }, { [`${KIT_SRC}/pretend-dotted.view.tsx`]: plainCard("PretendDotted") }));
+  it("a bare import with a dotted name resolves like any bare import", async () => {
+    const m = await gate();
+    const files = {
+      [`${KIT_SRC}/pretend-dotted.view.tsx`]: plainCard("PretendDotted"),
+      [`${KIT_SRC}/pretend-dotted-css.css.ts`]: plainCard("PretendCss"),
+      [`${KIT_SRC}/pretend-dotted-view-mount.tsx`]: mounting("PretendDotted", "./pretend-dotted.view"),
+      [`${KIT_SRC}/pretend-dotted-css-mount.tsx`]: mounting("PretendCss", "./pretend-dotted-css.css"),
+    };
+    const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, ...files })).mounts ?? {};
+    expect(
+      { view: mounts[`${KIT_SRC}/pretend-dotted-view-mount.tsx`]?.items ?? [], css: mounts[`${KIT_SRC}/pretend-dotted-css-mount.tsx`]?.items ?? [] },
+      "a bare import with a dotted name is read like any bare import",
+    ).toEqual({ view: ["Case:PretendDotted#1"], css: ["Case:PretendCss#1"] });
+  });
 
   it("an explicit import of a file whose base name has a dot is an item", async () => {
     const m = await gate();

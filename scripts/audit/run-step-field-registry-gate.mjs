@@ -75,11 +75,10 @@
 //     .mjs .cjs`; the order is the check's own fixed one. (1) The last segment
 //     ends in one of them: the only candidate is exactly that path; if it is no
 //     file the specifier is not resolved (`./card.js` is `card.js`, never
-//     `card.ts`, never `card.js.ts`). (2) The last segment has no dot (bare):
-//     the first existing `<path><ext>` in the order of the list. A last segment
-//     with a dot and another extension (`.css`, `.json`, `.d`), a trailing `/`,
-//     a last segment `.` or `..`, an `index` file, a query or a hash:
-//     unresolved.
+//     `card.ts`, never `card.js.ts`). (2) Every other specifier, dotted or not
+//     (`./card`, `./card.view`, `./card.css`): the first existing `<path><ext>`
+//     in the order of the list. A trailing `/`, a last segment `.` or `..`, an
+//     `index` file, a query or a hash: unresolved.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
 //     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
@@ -91,8 +90,7 @@
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage for the rule `mounts`: package specifiers and every `exports`
 //     form, folder and index imports, an explicit `./card.js` for a file
-//     `card.ts`, a dotted last segment with another extension or a base name
-//     with a dot reached without its extension,
+//     `card.ts`,
 //     files that redeclare the name, every re-export, a namespace, default or
 //     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
 //     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
@@ -431,12 +429,10 @@ const UNREAD_SPEC_RE = /[?#]|\/$|(?:^|\/)\.\.?$/;
  *      exactly that path. If it is no file, the specifier is not resolved; an
  *      extension is never appended to it (`./card.js` is `card.js`, never
  *      `card.ts` or `card.js.ts`).
- *   2. The last segment has no dot (bare): `<path><ext>` for each of
- *      FILE_EXTENSIONS in their order; the FIRST existing one (the check's own
- *      fixed order, not a bundler's).
- * A last segment with a dot whose extension is not one of FILE_EXTENSIONS
- * (`./card.css`, `./data.json`, `./card.d`) is not resolved. Package
- * specifiers, folders and `index` files are null.
+ *   2. Every other specifier, dotted or not (`./card`, `./card.view`,
+ *      `./card.css`): `<path><ext>` for each of FILE_EXTENSIONS in their order;
+ *      the FIRST existing one (the check's own fixed order, not a bundler's).
+ * Package specifiers, folders and `index` files are null.
  */
 export function resolveSpecifier(fromRel, spec, repoRoot) {
   let joined;
@@ -446,12 +442,9 @@ export function resolveSpecifier(fromRel, spec, repoRoot) {
   if (UNREAD_SPEC_RE.test(spec)) return null;
   const path = posix.normalize(joined);
   if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
-  const last = posix.basename(path);
   // Case 1: an explicit extension of the list names exactly that file.
-  if (FILE_EXTENSIONS.includes(posix.extname(last))) return isFile(join(repoRoot, path)) ? path : null;
-  // A dot in the last segment with any other extension (`.css`, `.json`, `.d`): not resolved.
-  if (last.includes(".")) return null;
-  // Case 2: bare. The first existing `<path><ext>` in the order of the list.
+  if (FILE_EXTENSIONS.includes(posix.extname(path))) return isFile(join(repoRoot, path)) ? path : null;
+  // Case 2: every other specifier. The first existing `<path><ext>` in the order of the list.
   return FILE_EXTENSIONS.map((e) => `${path}${e}`).find((c) => isFile(join(repoRoot, c))) ?? null;
 }
 
