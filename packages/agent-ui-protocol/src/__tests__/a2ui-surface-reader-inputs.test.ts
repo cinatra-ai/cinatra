@@ -126,6 +126,10 @@ const malformed: [string, (c: Any[], d: Any) => void][] = [
   ["a text field with a pattern property", (c) => (byId(c, "name").pattern = "^[a-z]+$")],
   ["a text field with a validationRegexp", (c) => (byId(c, "name").validationRegexp = "^[a-z]+$")],
   ["a regex check", (c) => (byId(c, "name").checks = [{ condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: "^z" } }, message: "x" }])],
+  ["a short text value holding a line break", (_c, d) => (d.form.name = "A\nB")],
+  ["a short text value holding a tab", (_c, d) => (d.form.name = "A\tB")],
+  ["a long text value holding a carriage return", (_c, d) => (d.form.note = "A\rB")],
+  ["a number value holding a line break", (_c, d) => (d.form.count = "1\n")],
   // CheckBox
   ["a checkbox with a property it does not have", (c) => (byId(c, "agree").variant = "switch")],
   ["a checkbox with a check (this stage reads none on it)", (c) => (byId(c, "agree").checks = [req("/form/agree")])],
@@ -161,6 +165,26 @@ describe("each malformed input yields cannot be shown and no exception", () => {
     expect(await read(surface((c) => (byId(c, "name").validationRegexp = slow)))).toEqual(property);
     const check = { condition: { call: "regex", args: { value: { path: "/form/name" }, pattern: slow } }, message: "x" };
     expect(await read(surface((c) => (byId(c, "name").checks = [check])))).toEqual({ ok: false, reason: "check 0 of component name is a check this stage does not read" });
+  });
+
+  it("a button whose child is an input, or a container holding one, is refused: a button holds text only", async () => {
+    const reason = { ok: false, reason: "the child of component go is not a Text" };
+    // The input (or the container holding it) moves from the root's children into the button, in the label's place.
+    const asChild = (moved: string, child: string, extra: Any[] = []) =>
+      surface((c) => {
+        byId(c, "root").children = byId(c, "root").children.filter((x: string) => x !== moved);
+        byId(c, "go").child = child;
+        c.splice(c.findIndex((x) => x.id === "go-label"), 1, ...extra);
+      });
+    expect(await read(asChild("name", "name"))).toEqual(reason);
+    expect(await read(asChild("agree", "agree"))).toEqual(reason);
+    expect(await read(asChild("note", "box", [{ id: "box", component: "Column", children: ["note"] }]))).toEqual(reason);
+  });
+
+  it("what a field shows is what it submits: a line break is refused on one line and kept in a long text", async () => {
+    expect(await read(surface((_c, d) => (d.form.name = "A\nB")))).toEqual({ ok: false, reason: "the value of component name holds a character its field does not show" });
+    const out = await read(surface((_c, d) => ((d.form.note = "Line one\nLine two\tend"), (d.form.count = "+1"))));
+    if (!out.ok) expect.fail(out.reason);
   });
 });
 
@@ -199,6 +223,7 @@ describe("the action answers the surface's inputs", () => {
     ["a value of another kind", [{ path: "/form/name", value: "Z" }, { path: "/form/agree", value: "yes" }]],
     ["a value over its bound", [{ path: "/form/name", value: "x".repeat(B.textLength + 1) }]],
     ["a number field given no number", [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "1x" }]],
+    ["a short text given a line break", [{ path: "/form/name", value: "A\nB" }]],
     [
       "a value that breaks the email check",
       [{ path: "/form/name", value: "zorbel" }],

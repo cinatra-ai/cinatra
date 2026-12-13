@@ -448,10 +448,26 @@ const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const EMAIL = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
 /**
+ * Characters a control would show differently from the value it submits: a
+ * one-line input drops a line break, and a text area turns a carriage return
+ * into a line break; other control characters are not shown at all. A long
+ * text keeps its line breaks and tabs.
+ */
+function holdsUnshown(s: string, longText: boolean): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (longText && (code === 9 || code === 10)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
  * A value of an input, as the data model holds it or a person gives it: a
  * boolean for a CheckBox, a string for a TextField (empty or a number written
- * out for its number variant), each within its bound; anything else is
- * refused.
+ * out for its number variant, without a character its control would not show
+ * as it is), each within its bound; anything else is refused. So what a
+ * control shows is what is submitted.
  */
 function fieldValue(f: { component: A2UiFieldNode["component"]; variant?: A2UiTextFieldVariant }, v: unknown, what: string): string | boolean {
   if (f.component === "CheckBox") {
@@ -459,6 +475,7 @@ function fieldValue(f: { component: A2UiFieldNode["component"]; variant?: A2UiTe
     return v;
   }
   const s = str(v, what, A2UI_SURFACE_BOUNDS.textLength);
+  if (holdsUnshown(s, f.variant === "longText")) refuse(`${what} holds a character its field does not show`);
   if (f.variant === "number" && s !== "" && !NUMBER.test(s)) refuse(`${what} is not a number`);
   return s;
 }
@@ -528,6 +545,9 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject): A2UiSurf
     } else if (c.component === "Text") {
       out = { component: "Text", id: cid, text: text(c.text, data, `the text of ${what}`), variant: c.variant };
     } else if (c.component === "Button") {
+      // A button is drawn as one interactive element: its child is its label
+      // only, never an input, a picker or a container that could hold one.
+      if (components.get(c.child)?.component !== "Text") refuse(`the child of ${what} is not a Text`);
       contextPaths.push(...c.context.map((e) => e.path));
       out = { component: "Button", id: cid, variant: c.variant, child: node(c.child, depth + 1, null), action: { name: c.name, context: c.context } };
     } else if (c.component === "TextField" || c.component === "CheckBox") {

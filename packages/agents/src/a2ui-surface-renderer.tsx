@@ -398,7 +398,8 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         {node.variant === "longText" ? (
           <Textarea {...shared} rows={3} onChange={(e) => setValue(node, e.target.value)} />
         ) : (
-          <Input {...shared} type={node.variant === "number" ? "number" : "text"} inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
+          // A number is a plain text input with a numeric keyboard: it shows any value the reader's number check accepts (a number input would show "+1" blank).
+          <Input {...shared} type="text" inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
         )}
       </FieldFrame>
     );
@@ -416,11 +417,14 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
-  // The person's picks per picker id; until a first pick, the model's selection.
-  // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
-  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
-  // The person's values per input id (a changed input shows its error); until a first change, the model's value.
-  const [typed, setTyped] = useState<ReadonlyMap<string, string | boolean>>(() => new Map());
+  // The person's picks per picker id, with the binding they were made for; until
+  // a first pick, the model's selection. A Map, so that an id such as
+  // `constructor` or `__proto__` reads nothing inherited.
+  const [picks, setPicks] = useState<ReadonlyMap<string, { path: string | null; picks: string[] }>>(() => new Map());
+  // The person's values per input id, with the binding they were typed for (a
+  // changed input shows its error); until a first change, the model's value. A
+  // later update that binds the same id elsewhere drops the kept value.
+  const [typed, setTyped] = useState<ReadonlyMap<string, { path: string; value: string | boolean }>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
@@ -429,12 +433,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const model = read.model;
   const pickers = pickersOf(model.root);
   // Picks no longer among the options (the rows changed) are dropped.
-  const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
-  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
+  const keptPicks = (p: Picker) => {
+    const kept = picks.get(p.id);
+    return kept !== undefined && kept.path === p.valuePath ? kept.picks : undefined;
+  };
+  const selectionOf = (p: Picker) => (keptPicks(p) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
+  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, { path: p.valuePath, picks: next }));
   const fields = fieldsOf(model.root);
-  const valueOf = (f: A2UiFieldNode): unknown => (typed.has(f.id) ? typed.get(f.id) : f.value);
-  const setValue = (f: A2UiFieldNode, next: string | boolean) => setTyped((prev) => new Map(prev).set(f.id, next));
-  const shownError = (f: A2UiFieldNode) => (typed.has(f.id) ? a2uiFieldProblem(f, typed.get(f.id)) : null);
+  const kept = (f: A2UiFieldNode) => {
+    const entry = typed.get(f.id);
+    return entry !== undefined && entry.path === f.valuePath ? entry : undefined;
+  };
+  const valueOf = (f: A2UiFieldNode): unknown => kept(f)?.value ?? f.value;
+  const setValue = (f: A2UiFieldNode, next: string | boolean) => setTyped((prev) => new Map(prev).set(f.id, { path: f.valuePath, value: next }));
+  const shownError = (f: A2UiFieldNode) => {
+    const entry = kept(f);
+    return entry === undefined ? null : a2uiFieldProblem(f, entry.value);
+  };
 
   const failedRead = model.data.read === "failed";
   // The reading of a choice surface (the translator's `read` "ok" or "failed"):

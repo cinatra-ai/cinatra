@@ -63,8 +63,10 @@ describe("each input is drawn with the product's primitives, named by its label"
     const note = screen.getByRole("textbox", { name: "Plinth note" });
     expect(note.tagName).toBe("TEXTAREA");
     expect(note.getAttribute("data-slot")).toBe("textarea");
-    const count = screen.getByRole("spinbutton", { name: "Zorbel count" }) as HTMLInputElement;
-    expect(count.type).toBe("number");
+    // A plain text input with a numeric keyboard: it shows every value the reader accepts.
+    const count = screen.getByRole("textbox", { name: "Zorbel count" }) as HTMLInputElement;
+    expect(count.type).toBe("text");
+    expect(count.inputMode).toBe("decimal");
   });
 
   it("a checkbox", async () => {
@@ -104,7 +106,7 @@ describe("error text and the held submit", () => {
     const { onAction } = await draw(framesOf());
     fireEvent.change(screen.getByRole("textbox", { name: "Zorbel name" }), { target: { value: "Zorbel" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Plinth note" }), { target: { value: "Line one\nLine two" } });
-    fireEvent.change(screen.getByRole("spinbutton", { name: "Zorbel count" }), { target: { value: "7" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Zorbel count" }), { target: { value: "7" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Keep the plinth" }));
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAction).toHaveBeenCalledTimes(1);
@@ -116,13 +118,44 @@ describe("error text and the held submit", () => {
   });
 });
 
+describe("what a field shows is what it submits", () => {
+  it("a number value written with a sign is shown as it is and submitted as it is", async () => {
+    const { onAction } = await draw(framesOf({ form: { name: "Zorbel", note: "", count: "+1", keep: false } }));
+    expect((screen.getByRole("textbox", { name: "Zorbel count" }) as HTMLInputElement).value).toBe("+1");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "Zorbel", "/form/note": "", "/form/count": "+1", "/form/keep": false } });
+  });
+
+  it("a short text value holding a line break is not drawn, so it can never be submitted unseen", async () => {
+    const { A2UiSurfaceRenderer } = await load();
+    expect(typeof A2UiSurfaceRenderer).toBe("function");
+    const view = render(createElement(A2UiSurfaceRenderer!, { frames: framesOf({ form: { name: "A\nB", note: "", count: "", keep: false } }), onAction: vi.fn(), disabled: false }));
+    expect(view.container.textContent).toBe("This view could not be rendered");
+  });
+
+  it("a value typed for one binding is dropped when an update binds the same input elsewhere", async () => {
+    const { A2UiSurfaceRenderer } = await load();
+    expect(typeof A2UiSurfaceRenderer).toBe("function");
+    const onAction = vi.fn();
+    const props = (frames: unknown) => ({ frames, onAction, disabled: false });
+    const view = render(createElement(A2UiSurfaceRenderer!, props(framesOf())));
+    fireEvent.change(screen.getByRole("textbox", { name: "Zorbel name" }), { target: { value: "Typed for first" } });
+    const moved = components();
+    moved[1] = { ...moved[1], value: { path: "/form/second" }, checks: [req("/form/second", "Name the zorbel.")] };
+    view.rerender(createElement(A2UiSurfaceRenderer!, props(framesOf({ form: { name: "", second: "Kept", note: "", count: "", keep: false } }, moved))));
+    expect((screen.getByRole("textbox", { name: "Zorbel name" }) as HTMLInputElement).value).toBe("Kept");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/second": "Kept", "/form/note": "", "/form/count": "", "/form/keep": false } });
+  });
+});
+
 describe("disabled while the step is submitted", () => {
   it("disables every input and the submit, and a click reports nothing", async () => {
     const { onAction } = await draw(framesOf({ form: { name: "Zorbel", note: "", count: "", keep: true } }), true);
     for (const el of [
       screen.getByRole("textbox", { name: "Zorbel name" }),
       screen.getByRole("textbox", { name: "Plinth note" }),
-      screen.getByRole("spinbutton", { name: "Zorbel count" }),
+      screen.getByRole("textbox", { name: "Zorbel count" }),
       screen.getByRole("checkbox", { name: "Keep the plinth" }),
     ]) {
       expect(el.hasAttribute("disabled"), el.id).toBe(true);

@@ -10,6 +10,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { installedUpstreamFolder } from "./upstream-spec-support";
+// Through the package entry (its `main`), not the private source: the typecheck
+// fails here when one of these names is not exported from it.
+import type { A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent, TextFieldComponent } from "../index";
 
 type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
 
@@ -66,4 +69,21 @@ describe("the input types against the installed spec 0.9 schema", () => {
       if (props.variant?.enum) expect(body).toContain(`variant?: ${props.variant.enum.map((v) => JSON.stringify(v)).join(" | ")};`);
     });
   }
+});
+
+describe("the input types through the package entry", () => {
+  it("the package entry exports the input types and their check and dynamic types", () => {
+    const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { main: string };
+    const entry = readFileSync(fileURLToPath(new URL(`../../${pkg.main}`, import.meta.url)), "utf8");
+    const fromMessages = [...entry.matchAll(/export type \{([^}]*)\} from "\.\/a2ui-messages";/g)].flatMap((m) => m[1]!.split(",").map((s) => s.trim()).filter(Boolean));
+    for (const name of ["TextFieldComponent", "CheckBoxComponent", "A2UiCheckRule", "A2UiCheckCall", "A2UiDynamicBoolean"]) {
+      expect(fromMessages, "the package entry exports the input types").toContain(name);
+    }
+    const check: A2UiCheckCall = { call: "required", args: { value: { path: "/a" } } };
+    const rule: A2UiCheckRule = { condition: check, message: "Fill this in." };
+    const agree: A2UiDynamicBoolean = { path: "/b" };
+    const field: TextFieldComponent = { id: "a", component: "TextField", label: "A", value: { path: "/a" }, checks: [rule] };
+    const box: CheckBoxComponent = { id: "b", component: "CheckBox", label: "B", value: agree };
+    expect([field.component, box.component]).toEqual(["TextField", "CheckBox"]);
+  });
 });

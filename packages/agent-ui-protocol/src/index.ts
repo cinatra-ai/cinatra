@@ -49,6 +49,11 @@ export type {
   A2UiDynamicString,
   ChoicePickerOption,
   ChoicePickerComponent,
+  A2UiDynamicBoolean,
+  A2UiCheckCall,
+  A2UiCheckRule,
+  TextFieldComponent,
+  CheckBoxComponent,
 } from "./a2ui-messages";
 
 export {
