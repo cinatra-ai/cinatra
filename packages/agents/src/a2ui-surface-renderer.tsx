@@ -3,7 +3,8 @@
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
 // Column, Text, ChoicePicker, Button, TextField, CheckBox, and each custom
-// component the catalogue declares, by `A2UI_SURFACE_CUSTOM_DRAWERS`),
+// component the catalogue declares, by `A2UI_SURFACE_CUSTOM_DRAWERS`: today
+// LinkSuggestionText),
 // with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
@@ -44,6 +45,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -527,16 +529,122 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   ),
 });
 
+/** A link a person may pick in a `LinkSuggestionTextView`: its title and its address. */
+type LinkSuggestion = { title: string; url: string };
+
+/**
+ * The look of a text with link suggestions (cinatra#5649), drawn only from
+ * what it is given: its label (with the required mark), an optional
+ * description, then a pick of one of the links by its title, or a text box
+ * when no link is given. Picking a link answers `linkPrefix` followed by its
+ * address; the picked link is the one whose address the value holds.
+ *
+ * It is the look of the older call-to-action field renderer
+ * (`cta-renderer.tsx`), which a test holds equal. The older renderer does not
+ * import it: three API routes reach that renderer through the package entry
+ * but not this module, so sharing it would add this module to their graphs,
+ * which are at their ceilings. The older renderer is deleted once no pinned
+ * flow asks for its kind.
+ */
+function LinkSuggestionTextView({
+  controlId,
+  label,
+  required,
+  description,
+  placeholder,
+  pickPlaceholder,
+  links,
+  linkPrefix,
+  value,
+  onChange,
+  disabled,
+}: {
+  controlId: string;
+  label: string;
+  required: boolean;
+  description?: string;
+  placeholder?: string;
+  pickPlaceholder: string;
+  links: readonly LinkSuggestion[];
+  linkPrefix: string;
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+}) {
+  const pickedUrl = links.find((l) => value.includes(l.url))?.url ?? "";
+  const pick = (url: string) => {
+    const link = links.find((l) => l.url === url);
+    onChange(link ? `${linkPrefix}${link.url}` : "");
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={controlId} className="text-foreground">
+        {label}
+        {required && <span className="ml-1 text-destructive">*</span>}
+      </Label>
+      {description && <p className="text-xs text-muted-foreground">{description}</p>}
+
+      {links.length > 0 ? (
+        <Select value={pickedUrl} onValueChange={pick} disabled={disabled}>
+          <SelectTrigger id={controlId} className="border-line">
+            <SelectValue placeholder={pickPlaceholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {links.map((l) => (
+              <SelectItem key={l.url} value={l.url}>
+                {l.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        <Textarea id={controlId} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} placeholder={placeholder} rows={3} className="border-line" />
+      )}
+    </div>
+  );
+}
+
+/** The pick's placeholder when the step gives none. */
+export const LINK_SUGGESTION_PICK_PLACEHOLDER = "Select a link";
+
+/**
+ * The drawing of the catalogue's `LinkSuggestionText`: its properties as the
+ * schema accepted them, its value and its change. It draws nothing (so the
+ * surface holds no input) for properties the schema does not accept.
+ */
+function LinkSuggestionTextDrawing({ props, value, onValueChange, disabled, elementId }: A2UiCustomDrawingProps) {
+  const read = A2UI_SURFACE_CATALOGUE.custom.LinkSuggestionText.properties.safeParse(props);
+  if (!read.success) return null;
+  const p = read.data;
+  return (
+    <LinkSuggestionTextView
+      controlId={elementId}
+      label={p.label}
+      required={p.required === true}
+      description={p.description}
+      placeholder={p.placeholder}
+      pickPlaceholder={p.pickPlaceholder ?? LINK_SUGGESTION_PICK_PLACEHOLDER}
+      links={p.links}
+      linkPrefix={p.linkPrefix ?? ""}
+      value={typeof value === "string" ? value : ""}
+      onChange={onValueChange}
+      disabled={disabled}
+    />
+  );
+}
+
 /**
  * The drawing of each custom component of the surface catalogue, by its name.
  * Its names are the catalogue's custom part: the type refuses a declared name
  * without a drawing, and a test holds the two equal (`a2uiCustomDrawingGaps`).
- * The product declares no custom component yet, so it is empty. Frozen: a
- * drawing is added HERE, beside its declaration in the catalogue, and nowhere
- * at run time.
+ * Frozen: a drawing is added HERE, beside its declaration in the catalogue,
+ * and nowhere at run time. A drawing draws only from the properties it is
+ * given: it fetches nothing, reads no host context and calls no server action.
  */
 type CustomDrawers = { readonly [K in keyof typeof A2UI_SURFACE_CATALOGUE.custom]: A2UiCustomDrawing };
-export const A2UI_SURFACE_CUSTOM_DRAWERS: CustomDrawers = Object.freeze<CustomDrawers>({});
+export const A2UI_SURFACE_CUSTOM_DRAWERS: CustomDrawers = Object.freeze<CustomDrawers>({
+  LinkSuggestionText: LinkSuggestionTextDrawing,
+});
 
 /**
  * Where a catalogue's custom part and a map of custom drawings differ: the
