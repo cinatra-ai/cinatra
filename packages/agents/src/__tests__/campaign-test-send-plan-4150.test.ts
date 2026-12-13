@@ -72,6 +72,7 @@ const ledgerMock = vi.hoisted(() => ({
   readSentCountForRun: vi.fn(async () => 0),
   readMaxSeqForRun: vi.fn(async () => 0),
   readUnacknowledgedDeliveredDraftIds: vi.fn(async (): Promise<string[]> => []),
+  readTestSendsForRun: vi.fn(async (): Promise<unknown[]> => []),
 }));
 vi.mock("../agent-run-test-sends", () => ledgerMock);
 
@@ -649,6 +650,101 @@ describe("a pinned send under a claim uses its release at the moment it sends", 
     const results = await Promise.all([releasedSend(PLAN_JSON, "task-1"), releasedSend(PLAN_JSON, "task-2")]);
     expect(results.filter((r) => r.ok === true)).toHaveLength(1);
     expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+// cinatra#5196: a run in flight across the upgrade that added the use of a release can hold a send under its release
+// with no recorded use. The ledger's send claimed at or after the release was given counts as that release's use.
+// red-first-expect: expected false to be true
+describe("a release that already sent before its use was recorded is not used again", () => {
+  const CARD = [
+    { label: "From", input: "sender" },
+    { label: "To", input: "recipient" },
+    { kind: "list", label: "Drafts", input: "drafts", columns: [{ label: "Subject", field: "subject" }, { label: "Preview", field: "preview" }] },
+  ];
+  const SHOWN = {
+    planJson: PLAN_JSON, sender: "Sales <sales@example.com>", recipient: "tester@example.com",
+    drafts: [
+      { subject: "Hello", preview: "Hi there.", draftId: "d1", revision: REV1 },
+      { subject: "Follow", preview: "Second.", draftId: "d2", revision: REV2 },
+    ],
+  };
+  const GIVEN_AT = new Date("2026-12-01T10:00:00.000Z");
+  const RELEASED = { id: "dec-1", runId: RUN_ID, nodeId: "test_send_flow", status: "released", declaredRows: CARD,
+    surfacedValues: SHOWN, decidedAt: GIVEN_AT };
+  const ALREADY_USED = "action_person_decision_already_consumed";
+  /** The route's use of the release: refused for a release already used, else once (the consumption's rule). */
+  let use: ReturnType<typeof vi.fn>;
+
+  async function releasedSend(submissionId: string): Promise<Record<string, unknown>> {
+    const fn = await handler("email_test_delivery_run_send");
+    return (await mcpRequestContextStorage.run(
+      { verifiedRunScopeId: RUN_ID, verifiedSubmissionId: submissionId, userId: OWNER_ID, orgId: ORG_ID,
+        verifiedStepId: "perform_test_send", publishCallClaim: { runId: RUN_ID, decisionId: "dec-1" },
+        spendPublishRelease: use as unknown as () => Promise<void> },
+      () => fn({ primitiveName: "email_test_delivery_run_send", input: { pinnedPlanJson: PLAN_JSON }, actor: OWNER_ACTOR, mode: "deterministic" }),
+    )) as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    decisionMock.readDecisionOfRun.mockResolvedValue(RELEASED);
+    ledgerMock.readTestSendsForRun.mockResolvedValue([]);
+    let usedOnce = false;
+    use = vi.fn(async (options?: { alreadyUsed?: true }) => {
+      if (options?.alreadyUsed === true || usedOnce) throw Object.assign(new Error(ALREADY_USED), { code: ALREADY_USED });
+      usedOnce = true;
+    });
+  });
+
+  it("refuses a run whose ledger holds a send made after the release and no use of it: nothing claimed or sent", async () => {
+    ledgerMock.readTestSendsForRun.mockResolvedValue([
+      row({ submissionId: "task-before-upgrade", status: "sent", claimedAt: new Date(GIVEN_AT.getTime() + 60_000) }),
+    ]);
+    const result = await releasedSend("task-after-upgrade");
+    expect(use.mock.calls.length === 1 && (use.mock.calls[0]![0] as { alreadyUsed?: boolean } | undefined)?.alreadyUsed === true).toBe(true);
+    expect(result).toHaveProperty("error");
+    expect(ledgerMock.claimTestSend).not.toHaveBeenCalled();
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
+  it("counts a send claimed at the very moment of the release, and a partly delivered one, as that release's use", async () => {
+    ledgerMock.readTestSendsForRun.mockResolvedValue([row({ status: "sent", claimedAt: new Date(GIVEN_AT.getTime()) })]);
+    expect(await releasedSend("task-a")).toHaveProperty("error");
+    ledgerMock.readTestSendsForRun.mockResolvedValue([
+      row({ status: "failed", resultJson: { ok: false, deliveredDraftIds: ["d1"] }, claimedAt: new Date(GIVEN_AT.getTime() + 1) }),
+    ]);
+    expect(await releasedSend("task-b")).toHaveProperty("error");
+    expect(use.mock.calls.every((c) => (c[0] as { alreadyUsed?: boolean } | undefined)?.alreadyUsed === true)).toBe(true);
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
+  it("refuses when sends exist and the release carries no readable time (fail closed)", async () => {
+    decisionMock.readDecisionOfRun.mockResolvedValue({ ...RELEASED, decidedAt: null });
+    ledgerMock.readTestSendsForRun.mockResolvedValue([row({ status: "sent", claimedAt: new Date(GIVEN_AT.getTime() - 3_600_000) })]);
+    expect(await releasedSend("task-a")).toHaveProperty("error");
+    expect(fakePort.performPinnedSend).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a fresh release on a run with only older sends sends once, and a second call is refused
+  it("a fresh release on a run with only older sends sends once, and a second call is refused", async () => {
+    const older = [
+      row({ id: "arts_old_1", submissionId: "task-old-1", status: "sent", claimedAt: new Date(GIVEN_AT.getTime() - 3_600_000) }),
+      row({ id: "arts_old_2", submissionId: "task-old-2", status: "failed", resultJson: { ok: false, deliveredDraftIds: ["d9"] },
+        claimedAt: new Date(GIVEN_AT.getTime() - 1) }),
+      row({ id: "arts_old_3", submissionId: "task-old-3", status: "failed", resultJson: { ok: false, reason: "invalid_recipient" },
+        claimedAt: new Date(GIVEN_AT.getTime() + 60_000) }),
+    ];
+    ledgerMock.readTestSendsForRun.mockResolvedValue(older);
+    expect(await releasedSend("task-new-1")).toMatchObject({ ok: true });
+    expect(use).toHaveBeenCalledTimes(1);
+    expect(use.mock.calls[0]).toEqual([]);
+    expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+    ledgerMock.readTestSendsForRun.mockResolvedValue([
+      row({ id: "arts_new_1", submissionId: "task-new-1", status: "sent", claimedAt: new Date(GIVEN_AT.getTime() + 120_000) }), ...older,
+    ]);
+    expect(await releasedSend("task-new-2")).toHaveProperty("error");
+    expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
+    expect(ledgerMock.claimTestSend).toHaveBeenCalledTimes(1);
   });
 });
 

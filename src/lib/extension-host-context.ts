@@ -2392,9 +2392,13 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
  * code; the decision is then not used (the consumption writes nothing when it refuses). A handler that fails after a
  * consumption leaves the decision used, as on the model road.
  */
-export async function consumePassthroughOutwardCall(toolName: string, args: unknown): Promise<RunActionDecisionConsumption> {
+export async function consumePassthroughOutwardCall(toolName: string, args: unknown,
+  options?: { alreadyUsed?: true }): Promise<RunActionDecisionConsumption> {
   const checked = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
     owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
     subject: null, args });
+  // cinatra#5196: the handler's own record shows a send under this release made before its use was recorded (a run in
+  // flight across the upgrade that added the use): refused as a second use is, and nothing is used.
+  if (options?.alreadyUsed === true) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
   return consumeOutwardRunAction(checked);
 }

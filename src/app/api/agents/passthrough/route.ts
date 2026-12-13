@@ -671,15 +671,15 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // answered as the route's own, whatever the handler made of it.
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
-    let spendPublishRelease: (() => Promise<void>) | undefined;
+    let spendPublishRelease: ((options?: { alreadyUsed?: true }) => Promise<void>) | undefined;
     if (publishCallClaim) {
       const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
       if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
         if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
-          spendPublishRelease = async () => {
+          spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
             try {
-              await consumePassthroughOutwardCall(tool, input);
+              await consumePassthroughOutwardCall(tool, input, options);
             } catch (error) {
               releaseRefusal ??= { error };
               throw error;

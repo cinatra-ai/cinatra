@@ -334,9 +334,11 @@ export type McpRequestContext = {
    * only by the passthrough route, for a call of a sending tool whose handler uses its release itself
    * (`usesPublishReleaseItself`); the route uses up the release of every other sending call before its tool runs. The
    * handler calls it at the last moment before it sends, after every check of its own; it throws the consumption's
-   * refusal, and the handler then sends nothing. Never from request input.
+   * refusal, and the handler then sends nothing. Never from request input. `alreadyUsed`: the handler's own record
+   * shows a send under this release made before its use was recorded; the use is then refused as a second use is,
+   * and nothing is used.
    */
-  spendPublishRelease?: () => Promise<void>;
+  spendPublishRelease?: (options?: { alreadyUsed?: true }) => Promise<void>;
   /**
    * The agent-run OBO scope-ceiling chain for this frame, forwarded from the
    * delegated `agent_run` actor (the signed token claim). Present only for

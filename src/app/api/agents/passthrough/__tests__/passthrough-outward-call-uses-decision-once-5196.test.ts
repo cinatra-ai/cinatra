@@ -56,6 +56,8 @@ const h = vi.hoisted(() => {
     /** Whether the registry's send handler carries the mark. */
     markSend: true,
     observed: [] as string[],
+    /** The fake send's record shows a send under the release made before its use was recorded (cinatra#5196). */
+    sentBeforeUse: false,
   };
 });
 
@@ -126,7 +128,9 @@ vi.mock("@/lib/primitive-handlers", async () => {
       return { ok: false, reason };
     }
     try {
-      if (store?.spendPublishRelease) await store.spendPublishRelease();
+      if (store?.spendPublishRelease) {
+        await (h.sentBeforeUse ? store.spendPublishRelease({ alreadyUsed: true }) : store.spendPublishRelease());
+      }
     } catch (err) {
       return { error: `Test delivery send failed: ${(err as Error).message}` };
     }
@@ -226,6 +230,7 @@ beforeEach(() => {
   h.failNextSend = false;
   h.markSend = true;
   h.observed.length = 0;
+  h.sentBeforeUse = false;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.readAgentRunByContextId.mockReset().mockImplementation(async (ctx: string) => (ctx === CTX ? RUN : null));
   h.resolveLatestWayflowGateTaskId.mockReset().mockResolvedValue(null);
@@ -365,8 +370,21 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  // red-first-pin: every tool on the passthrough allow list that the outward tool list names is the test send
-  it("every tool on the passthrough allow list that the outward tool list names is the test send", async () => {
+  // cinatra#5196: a release whose send the handler's own record shows from before its use was recorded (a run in
+  // flight across the upgrade that added the use) is refused as a second use is; nothing is used or sent.
+  // red-first-expect: expected 200 to be 403
+  it("refuses the use of a release that already sent before its use was recorded, using and sending nothing", async () => {
+    h.sentBeforeUse = true;
+    const res = await call(SEND, "gate-task-after-upgrade");
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(REFUSED("action_person_decision_already_consumed"));
+    expect(h.consumed).toHaveLength(0);
+    expect(h.used.size).toBe(0);
+    expect(h.sends).toHaveLength(0);
+  });
+
+  // red-first-pin: every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send
+  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
     const { error } = (await res.json()) as { error: string };

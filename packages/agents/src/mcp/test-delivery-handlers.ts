@@ -32,6 +32,7 @@ import {
   readTestSendBySubmission,
   readSentCountForRun,
   readUnacknowledgedDeliveredDraftIds,
+  readTestSendsForRun,
   type TestSendRecord,
 } from "../agent-run-test-sends";
 import {
@@ -564,7 +565,7 @@ export async function handleEmailTestDeliveryRunSend(
     }
 
     // cinatra#5196: the call's release is used up here, after every check, before the ledger claim and the send.
-    await spendPublishReleaseOfCall();
+    await spendPublishReleaseOfCall(runId);
     // ---- Claim: the atomic exactly-once fence on (run, submission). Pins EXACTLY
     // the not-yet-delivered ids as the durable expected batch. ----
     const claim = await claimTestSend({
@@ -763,9 +764,36 @@ async function approvedCardOfCall(runId: string, plan: TestDeliveryPinnedPlan, p
  * check, right before the ledger claim; a refusal throws, so nothing is claimed or sent. The order is consumption, then
  * claim, then send: a stop between them leaves the release used and nothing sent, never a send without a used release.
  */
-async function spendPublishReleaseOfCall(): Promise<void> {
-  const spend = mcpRequestContextStorage.getStore()?.spendPublishRelease;
-  if (spend !== undefined) await spend();
+async function spendPublishReleaseOfCall(runId: string): Promise<void> {
+  const store = mcpRequestContextStorage.getStore();
+  const spend = store?.spendPublishRelease;
+  if (spend === undefined) return;
+  // cinatra#5196: a release that already sent before its use was recorded (a run in flight across the upgrade that
+  // added the use) is used: the use is refused as a second use is, and nothing is claimed or sent.
+  if (await releaseSentBeforeItsUse(runId, store?.publishCallClaim?.decisionId)) await spend({ alreadyUsed: true });
+  else await spend();
+}
+
+/**
+ * cinatra#5196: true when the run's test-send ledger holds a send (`sent`, `sending`, or a `failed` row that delivered
+ * a draft) claimed at or after the moment the call's release was given (its `decidedAt`, the database clock, as is the
+ * row's `claimedAt`). Reached only before the use of the release, so such a send was not made under a recorded use:
+ * it was made under this release before the use existed. A send claimed before the release belongs to an earlier
+ * release and never counts, so a first send under a fresh release on a run with older sends goes through. With such
+ * sends present, a release without a readable time, or a row without one, counts as sent (fail closed); with none, the
+ * release has nothing to compare and is not touched here (its use checks it).
+ */
+async function releaseSentBeforeItsUse(runId: string, decisionId: string | undefined): Promise<boolean> {
+  const sends = (await readTestSendsForRun(runId)).filter((r) => {
+    const delivered: unknown = r.resultJson?.deliveredDraftIds;
+    return r.status === "sent" || r.status === "sending" || (Array.isArray(delivered) && delivered.length > 0);
+  });
+  if (sends.length === 0) return false;
+  if (typeof decisionId !== "string" || decisionId.length === 0) return true;
+  const decision = await readDecisionOfRun(runId, decisionId);
+  const givenAt = decision?.decidedAt instanceof Date ? decision.decidedAt.getTime() : Number.NaN;
+  if (!Number.isFinite(givenAt)) return true;
+  return sends.some((r) => !(r.claimedAt instanceof Date) || !(r.claimedAt.getTime() < givenAt));
 }
 
 type PreClaimFail = (result: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -817,7 +845,7 @@ async function performPinnedTestSend(args: {
   const selectedDraftIds = plan.drafts.map((d) => d.id);
   // cinatra#5196: the call's release is used up here, after the replay of a finished submission and every check above
   // (card, limit, plan), before the ledger claim and the send. A refusal throws: nothing is claimed or sent.
-  await spendPublishReleaseOfCall();
+  await spendPublishReleaseOfCall(runId);
   const claim = await claimTestSend({
     runId,
     submissionId,
