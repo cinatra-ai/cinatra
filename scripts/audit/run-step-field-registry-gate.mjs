@@ -16,7 +16,9 @@
 //     `packages/*/src/**`. Not read: test files (`*.test.*`, `*.spec.*`),
 //     `__tests__`, `__fixtures__`, `__mocks__`, `__stubs__`, `test(s)`,
 //     `mock(s)` and `fixture(s)` folders, declarations (`.d.ts`), and
-//     `node_modules`, `.next`, `dist`. A file whose text does not contain the
+//     `node_modules`, `.next`, `dist`, and every file outside the two roots. In
+//     a checkout the file list is git's view (tracked files and untracked
+//     files that are not ignored). A file whose text does not contain the
 //     registry's export name is not parsed (every form read below spells it).
 //   - Parse: the TypeScript parser; nothing is matched as text.
 //   - The registry: the export `fieldRendererRegistry` of the registry module,
@@ -50,13 +52,18 @@
 // and is not read.
 //
 // STATED LIMITS (not read here; see the documentation):
-//   - A registry call reached through a wrapper in another file: the call is
-//     recorded where it is written (for example inside `SchemaFieldRenderer`
-//     or `GroupedSetupFormRenderer`), and a screen that mounts such a wrapper
-//     gets no item of its own. Next stage: record the mounts of a component
-//     whose own code resolves through the registry.
+//   - A registry call reached through a wrapper or a helper in another file:
+//     the call is recorded where it is written (for example inside
+//     `SchemaFieldRenderer` or `GroupedSetupFormRenderer`), and a screen that
+//     mounts such a wrapper or calls such a helper gets no item of its own.
+//     Next stage: record the mounts of a component whose own code resolves
+//     through the registry.
 //   - Drawing a step without the registry and without the surface renderer
 //     (mounting the schema-only floor renderer directly): next stage.
+//   - Forms that are not read: `.bind`/`.call`/`.apply` on the resolve method,
+//     an alias by a later assignment (`r = fieldRendererRegistry`), a default
+//     parameter or a class field that holds the registry, a re-export of the
+//     registry under another name.
 //   - A deliberate disguise (`list().find(e => e.condition(…))`, a destructured
 //     `resolve`, a registry handed in as a parameter) is not caught.
 //
@@ -64,11 +71,27 @@
 // malformed.
 //
 // THE LIST (run-step-field-registry-gate.baseline.json) holds per file
-// `{ issue, count, items }`. The head's items must be held by it; a recorded
-// item that is gone is stale and fails until `--write-baseline` shrinks the
-// list; `--write-baseline` never adds an item. RUN_STEP_FIELD_REGISTRY_BASE=<ref>
-// (or the pull request's base branch) refuses a list that holds an item the
-// base does not hold, with the shared floor base guard
+// `{ issue, count, items }`. What is bounded is the COUNT of items per file;
+// the names inside a file may change.
+//   - Within a file: when the file's count does not grow, a changed name (a
+//     renamed function, a renamed variable a callback is assigned to, a call
+//     moved to another scope of the file) is a RE-KEY: the item keeps its
+//     place, and `--write-baseline` rewrites its name. A file whose count
+//     grows fails with the names the list does not hold.
+//   - A moved or renamed file: the file carries its items when git reads it
+//     as a rename of a whole file the list holds (`git diff -M`, git's default
+//     similarity, status R; the old path is gone), and its count does not grow
+//     against the old path's count. Any other file the list does not hold is
+//     new: each of its items fails, also when a call moves there from a
+//     recorded file.
+//   - Renames for the check of the tree and for `--write-baseline` are read
+//     from the last commit that changed the list to the working tree; for the
+//     base comparison, from the base to the working tree.
+// A recorded item that is gone fails until `--write-baseline` shrinks the
+// list; a re-key fails until `--write-baseline` rewrites it; `--write-baseline`
+// never adds an item and never raises a count. RUN_STEP_FIELD_REGISTRY_BASE=<ref>
+// (or the pull request's base branch) refuses a list whose count grows against
+// the base, per file or per renamed pair, with the shared floor base guard
 // (lib/floor-base-guard.mjs); a base that holds neither the list nor this
 // script is the introducing change.
 //
@@ -380,28 +403,144 @@ export function parseList(text) {
 }
 
 const keysOf = (...maps) => [...new Set(maps.flatMap((m) => Object.keys(m ?? {})))].sort();
-const itemsOf = (map, k) => (map && Object.prototype.hasOwnProperty.call(map, k) ? map[k].items : []);
+const holds = (map, k) => Boolean(map) && Object.prototype.hasOwnProperty.call(map, k);
+const itemsOf = (map, k) => (holds(map, k) ? map[k].items : []);
 const missing = (a, b) => {
   const held = new Set(b);
   return a.filter((i) => !held.has(i)).sort();
 };
 
-/** The live items against the list: `fresh` (not held) and `stale` (gone), as `<file>: <item>` lines. */
-export function diffWithList(found, list) {
-  const fresh = [];
-  const stale = [];
-  for (const k of keysOf(found, list)) {
-    for (const i of missing(itemsOf(found, k), itemsOf(list, k))) fresh.push(`${k}: ${i}`);
-    for (const i of missing(itemsOf(list, k), itemsOf(found, k))) stale.push(`${k}: ${i}`);
+const SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/**
+ * The whole-file renames git reads from `fromRef` to the working tree, under
+ * the two source roots: Map old path -> new path (`git diff -M`, git's default
+ * similarity, status R only; no copy detection). An empty map when there is no
+ * checkout, no reference, or git cannot tell: a moved file then reads as a new
+ * file, the stricter reading.
+ */
+export function renamedFiles(repoRoot, fromRef) {
+  const renames = new Map();
+  if (!fromRef || !existsSync(join(repoRoot, ".git"))) return renames;
+  let out;
+  try {
+    out = execFileSync(
+      "git",
+      ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", fromRef, "--", "src/", "packages/"],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 },
+    );
+  } catch {
+    return renames;
   }
-  return { fresh, stale };
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length && parts[i]; ) {
+    if (/^R\d*$/.test(parts[i]) && parts[i + 1] && parts[i + 2]) {
+      renames.set(parts[i + 1], parts[i + 2]);
+      i += 3;
+    } else i += 2;
+  }
+  return renames;
 }
 
-/** The items of a head list a base list does not hold. */
-export function listGrowth(base, head) {
-  const lines = [];
-  for (const k of keysOf(head)) for (const i of missing(itemsOf(head, k), itemsOf(base, k))) lines.push(`${k}: ${i} (the base does not hold it)`);
-  return lines;
+/** The last commit that changed the list, or null (no checkout, a list git does not know). */
+export function lastListCommit(repoRoot) {
+  if (!existsSync(join(repoRoot, ".git"))) return null;
+  try {
+    const sha = execFileSync("git", ["log", "-1", "--format=%H", "--", LIST_REL], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return SHA_RE.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Per file of `now`, the file of `before` whose items it carries: the same
+ * path, or the old path of a whole-file rename (`renames`, old -> new) when
+ * `before` holds the old path and `now` does not. null: a file `before` does
+ * not hold, whose every item is new. Each file of `before` is the origin of at
+ * most one file of `now`.
+ */
+export function originsOf(before, now, renames = new Map()) {
+  const origin = new Map();
+  for (const k of keysOf(now)) {
+    if (holds(before, k)) {
+      origin.set(k, k);
+      continue;
+    }
+    let from = null;
+    for (const [o, n] of renames) if (n === k && holds(before, o) && !holds(now, o)) from = o;
+    origin.set(k, from);
+  }
+  return origin;
+}
+
+/**
+ * Compare two item maps (`{ <file>: { items } }`), `before` the list or the
+ * base, `now` the tree or the head list. The count per file (or per renamed
+ * pair) is what is bounded:
+ *   - `grown`: per file whose count grows, or that has no origin, the items
+ *     `before` does not hold for it: `{ file, item, from, was, now }`;
+ *   - `rekeyed`: per file whose count does not grow, each name `before` does
+ *     not hold, paired with a gone name, and each item that moved with its
+ *     file, as `<file>: <item> (was <old file>: <old item>)` lines;
+ *   - `gone`: the remaining names `before` holds and `now` does not, as
+ *     `<file>: <item>` lines.
+ */
+export function compareItems(before, now, renames = new Map()) {
+  const origin = originsOf(before, now, renames);
+  const grown = [];
+  const rekeyed = [];
+  const gone = [];
+  const carried = new Set();
+  for (const k of keysOf(now)) {
+    const o = origin.get(k);
+    const nowItems = itemsOf(now, k);
+    if (o === null) {
+      for (const i of [...nowItems].sort()) grown.push({ file: k, item: i, from: null, was: 0, now: nowItems.length });
+      continue;
+    }
+    carried.add(o);
+    const was = itemsOf(before, o);
+    const added = missing(nowItems, was);
+    const dropped = missing(was, nowItems);
+    if (nowItems.length > was.length) {
+      for (const i of added) grown.push({ file: k, item: i, from: o, was: was.length, now: nowItems.length });
+      for (const i of dropped) gone.push(`${o}: ${i}`);
+      continue;
+    }
+    added.forEach((i, n) => rekeyed.push(`${k}: ${i} (was ${o}: ${dropped[n]})`));
+    for (const i of dropped.slice(added.length)) gone.push(`${o}: ${i}`);
+    if (k !== o) for (const i of [...nowItems].sort()) if (!added.includes(i)) rekeyed.push(`${k}: ${i} (was ${o}: ${i})`);
+  }
+  for (const o of keysOf(before)) if (!carried.has(o)) for (const i of itemsOf(before, o)) gone.push(`${o}: ${i}`);
+  return { grown, rekeyed: rekeyed.sort(), gone: gone.sort(), origin };
+}
+
+/**
+ * The live items against the list, with the renames since the list's last
+ * commit: `fresh` (a new item: not held, in a file whose count grows or that
+ * the list does not hold), `rekeyed` (a renamed scope or a moved file whose
+ * count does not grow) and `stale` (gone), as `<file>: <item>` lines.
+ */
+export function diffWithList(found, list, renames = new Map()) {
+  const { grown, rekeyed, gone } = compareItems(list, found, renames);
+  return { fresh: grown.map((g) => `${g.file}: ${g.item}`), rekeyed, stale: gone };
+}
+
+/**
+ * The growth of a head list against a base list: per file (or per renamed
+ * pair, `renames` old -> new from the base to the head), a count that grows.
+ */
+export function listGrowth(base, head, renames = new Map()) {
+  return compareItems(base, head, renames).grown.map((g) =>
+    g.from === null
+      ? `${g.file}: ${g.item} (the base does not hold it)`
+      : `${g.file}: ${g.item} (the file's count grows from ${g.was}${g.from === g.file ? "" : ` in ${g.from}`} to ${g.now})`,
+  );
 }
 
 /** The list file's text. An entry keeps the issue the list names for it. */
@@ -414,9 +553,23 @@ export function listDocument(items, previous = {}) {
   return `${JSON.stringify({ note: NOTE, items: sorted }, null, 2)}\n`;
 }
 
-/** The committed list against the base (lib/floor-base-guard.mjs). */
+/**
+ * The committed list against the base (lib/floor-base-guard.mjs). The base's
+ * copy is read with the renames git reads from that base (or from the merge
+ * base the guard settles on) to the working tree; growth is a count that grows
+ * per file or per renamed pair, or a file with no origin at the base.
+ */
 export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList }) {
-  const result = compareFloorWithBase({ gate: GATE, envVar: LIST_BASE_VAR, floorPath: LIST_REL, headFloor: headList, parse: (text) => parseList(text), grown: listGrowth, repoRoot, env });
+  const result = compareFloorWithBase({
+    gate: GATE,
+    envVar: LIST_BASE_VAR,
+    floorPath: LIST_REL,
+    headFloor: headList,
+    parse: (text, at) => ({ list: parseList(text), renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref) }),
+    grown: (base, head) => listGrowth(base.list, head, base.renames),
+    repoRoot,
+    env,
+  });
   if (result.status !== "unreadable" || !result.ref) return result;
   const listAtBase = readFileAtBase(repoRoot, result.ref, LIST_REL);
   const gateAtBase = readFileAtBase(repoRoot, result.ref, GATE_REL);
@@ -430,13 +583,13 @@ export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, 
   };
 }
 
-/** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, stale, guard }`. */
+/** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, rekeyed, stale, guard }`. */
 export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const list = parseList(readFileSync(join(repoRoot, LIST_REL), "utf8"));
   const { items } = scanRunStepRegistry(repoRoot);
-  const { fresh, stale } = diffWithList(items, list);
+  const { fresh, rekeyed, stale } = diffWithList(items, list, renamedFiles(repoRoot, lastListCommit(repoRoot)));
   const guard = checkListAgainstBase({ repoRoot, env, headList: list });
-  return { fresh, stale, guard };
+  return { fresh, rekeyed, stale, guard };
 }
 
 function argValue(argv, flag) {
@@ -472,14 +625,18 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     }
     return 0;
   }
-  const { fresh, stale } = diffWithList(scan.items, list);
+  const renames = renamedFiles(repoRoot, lastListCommit(repoRoot));
+  const { fresh, rekeyed, stale } = diffWithList(scan.items, list, renames);
   if (argv.includes("--write-baseline")) {
     if (fresh.length) {
-      out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks:`);
+      out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks (a file's count may not grow, and a file the list does not hold may not join it):`);
       for (const f of fresh) out.error(`  + ${f}`);
       return 1;
     }
-    writeFileSync(listPath, listDocument(scan.items, list));
+    // A moved file keeps the issue its old path names.
+    const previous = { ...list };
+    for (const [k, o] of compareItems(list, scan.items, renames).origin) if (o !== null && !holds(previous, k)) previous[k] = list[o];
+    writeFileSync(listPath, listDocument(scan.items, previous));
     out.log(`[${GATE}] wrote ${relative(repoRoot, listPath)}: ${summary}.`);
     return 0;
   }
@@ -488,6 +645,11 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     failed = true;
     out.error(`[${GATE}] FAIL — registry resolutions the list does not hold (a screen draws an input the agent asks for through the field renderer registry):`);
     for (const f of fresh) out.error(`  + ${f}`);
+  }
+  if (rekeyed.length) {
+    failed = true;
+    out.error(`[${GATE}] FAIL — recorded items whose scope or file was renamed, with no count that grows (rewrite the list: --write-baseline):`);
+    for (const r of rekeyed) out.error(`  ~ ${r}`);
   }
   if (stale.length) {
     failed = true;

@@ -27,11 +27,6 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       "Update a blog post: EITHER raw { title, excerpt, content } (re-materialized) OR artifact refs { postArtifactId, postRepresentationRevisionId, imageArtifactId?, imageRepresentationRevisionId? } to swap (refs-only, no re-materialization). The two shapes are mutually exclusive.",
     inputSchema: schemas.blogPostUpdateToolSchema,
   },
-  "blog_wordpress_content_convert": {
-    description:
-      "Convert blog post content for a specific WordPress instance. If a site-specific converter is registered for the given wordpressInstanceId it is applied and the result is returned; otherwise the original content is returned unchanged. The response includes a `converted` flag and a `contentIsHtml` flag indicating whether the returned content is already HTML.",
-    inputSchema: schemas.convertWordPressContentSchema,
-  },
 };
 
 export function registerBlogContentPrimitives(server: McpRuntimeToolServer) {

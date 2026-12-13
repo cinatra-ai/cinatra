@@ -288,7 +288,7 @@
       "primitiveName": "appointment_schedules_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 111
+      "line": 121
     },
     {
       "primitiveName": "approvals_decide",
@@ -483,12 +483,6 @@
       "line": 24
     },
     {
-      "primitiveName": "blog_wordpress_content_convert",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 30
-    },
-    {
       "primitiveName": "campaign_test_send_plan",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
@@ -540,7 +534,7 @@
       "primitiveName": "connector_inventory_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 89
+      "line": 99
     },
     {
       "primitiveName": "context_list_eligible_assertions",
@@ -655,6 +649,12 @@
       "file": "extensions/cinatra-ai/email-connector/src/register.ts",
       "road": "register_ctx",
       "line": 120
+    },
+    {
+      "primitiveName": "email_sender_identities_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp",
+      "line": 134
     },
     {
       "primitiveName": "email_test_delivery_parse_action",

@@ -75,6 +75,20 @@
 //                                   without a session and return it to a signed-in admin (cinatra#5312)
 //   agent.declared-skill            the made-up agent declares the made-up skill; the run's resolver
 //                                   (`resolveDeclaredSkillEdgeForExtensionDir`) gives its bundle (cinatra#5312)
+//   A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1). A flow step of an
+//   agent that declares the made-up artifact package as a dependency calls the host tool
+//   `artifact_content_read` through the real dispatch (`dispatchExtensionScopedTool`):
+//   agent.reads-a-named-revision    the text of exactly the named revision comes back, not the latest text,
+//                                   while a newer revision exists; a read that names none gets the latest
+//   agent.reads-named-revisions-in-a-batch   the batch form answers each named revision's text, in order
+//   agent.named-revision-refusals   the real answers for: an artifact of another organisation, a revision of
+//                                   another organisation, a revision that is another artifact's, a
+//                                   representation that is not text (single read and batch), and an agent
+//                                   that declares no artifact dependency
+//   THE LIMIT OF THESE THREE POINTS: the read does NOT itself check that a person APPROVED the revision it
+//   reads. It reads the revision it is told to read, when the run's organisation holds it and it is text.
+//   The flow carries the pinned pair `{ artifactId, representationRevisionId }` of what it put to review
+//   from its review step. These points prove the read; they do not prove the approval (see NEXT STAGE).
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -112,6 +126,14 @@
 //       the page's mapping (instance-screens.tsx) and the stepper's drawing;
 //     * a schema-only step's form: a sound proof asserts the drawn title, help
 //       text and property labels only, not the whole drawn text.
+//   - which revision a person approved, as a flow learns it (cinatra#5571): the decision core's resume
+//     answer (src/lib/artifacts/artifact-review-rejection.ts) carries `review.decision` and the
+//     `review.targets` pairs, but it reaches the flow as one JSON text, and a flow has no parse. No
+//     generic step gives a flow the decision or the approved pair out of it, so a flow that reads its
+//     pinned pair after a rejected gate reads the rejected revision just the same. A gate's pins are fixed
+//     when it opens, so an edit made during review adds a revision the gate does not pin and the flow
+//     never learns of. (Read from the code; not run here, it needs the database.) The next stage is a
+//     generic step that answers the decision and the approved pair of a review step of the run.
 //
 // THE ONE EXPECTED-FAILURE LIST. A point that does not work for a made-up
 // package stands in `EXPECTED_FAILURES` with the issue that opens it, and in
@@ -168,6 +190,15 @@
 //     and its access checks run for real over it. The root suite stubs the bare
 //     `@cinatra-ai/skills` barrel; the lookup's one import from it,
 //     `deriveSkillRegistration`, is the real function.
+//   - the artifact rows (cinatra#5571): the objects row read (`getArtifact`), the representation
+//     lookup (`resolveArtifactVersionForServe`, a SQL read keyed by revision, artifact and organisation)
+//     and the claim registry read (`readArtifactTypeClaimsForOrg`, the owner of the made-up type), held in
+//     memory and answering only for the made-up artifacts and claim of the three read points; every
+//     other id goes to the real function. The stand-ins mirror the SQL keys, so the organisation and
+//     revision refusals those points show are the product's own code reading a store with the SQL's
+//     rule, not a proof of the SQL itself (that needs the database). The bytes are real files under a temporary artifact data root, read by the
+//     real blob store; the run's template row and the registry manifest read
+//     (`resolveRunExtensionContext`) answer for the made-up reader agent's template only.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
 // capability registry through the registry's own function before the made-up
 // connector arrives (as a provider already in force would be), so the made-up
@@ -761,6 +792,79 @@ vi.mock("@cinatra-ai/skills", async (importOriginal) => {
     "../../../packages/skills/src/extension-skill-resolver",
   );
   return { ...(await importOriginal<Record<string, unknown>>()), deriveSkillRegistration: real.deriveSkillRegistration };
+});
+
+// Database edge: the artifact rows a made-up agent reads (cinatra#5571). The maps
+// stay empty until a read point seeds them, and each stand-in below answers only
+// for what they hold (an id they do not hold goes to the real function), so no
+// other point sees them.
+const { artifactStore } = vi.hoisted(() => ({
+  artifactStore: {
+    // objects rows, by artifact id.
+    artifacts: new Map<string, { orgId: string; objectType: string; latestRevisionId: string | null }>(),
+    // representation rows, by revision id.
+    revisions: new Map<string, { orgId: string; artifactId: string; mime: string; storageKey: string; sizeBytes: number }>(),
+    // The claim registry rows of the made-up artifact type (empty: the real read).
+    claims: [] as Array<Record<string, unknown>>,
+    // The run's template row and the registry's manifest of the made-up reader agent (null: the real read).
+    context: null as null | {
+      templateId: string;
+      value: { packageName: string; packageVersion: string; cinatra: Record<string, unknown> };
+    },
+  },
+}));
+// The objects row read: the row of the run's organisation, else nothing (as the SQL answers).
+vi.mock("@/lib/artifacts/artifact-service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/artifacts/artifact-service")>();
+  return {
+    ...actual,
+    getArtifact: (input: Parameters<typeof actual.getArtifact>[0]) => {
+      const row = artifactStore.artifacts.get(input.artifactId);
+      if (!row) return actual.getArtifact(input);
+      if (row.orgId !== input.orgId) return null;
+      return {
+        artifactId: input.artifactId,
+        objectType: row.objectType,
+        organizationId: row.orgId,
+        latestRepresentationRevisionId: row.latestRevisionId,
+      } as unknown as ReturnType<typeof actual.getArtifact>;
+    },
+  };
+});
+// The representation lookup: the SQL's key is the revision, its artifact and the organisation, all three.
+vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/artifacts/artifact-read")>();
+  return {
+    ...actual,
+    resolveArtifactVersionForServe: (input: Parameters<typeof actual.resolveArtifactVersionForServe>[0]) => {
+      if (!artifactStore.artifacts.has(input.artifactId)) return actual.resolveArtifactVersionForServe(input);
+      const rep = artifactStore.revisions.get(input.representationRevisionId);
+      if (!rep || rep.artifactId !== input.artifactId || rep.orgId !== input.orgId) return null;
+      return { storageKey: rep.storageKey, mime: rep.mime, sizeBytes: rep.sizeBytes, originKind: "upload" };
+    },
+  };
+});
+// The claim registry read: who owns the made-up type (the admission's one source of owners).
+vi.mock("@/lib/objects/artifact-claim-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/objects/artifact-claim-store")>();
+  return {
+    ...actual,
+    readArtifactTypeClaimsForOrg: (orgId: string) =>
+      artifactStore.claims.length > 0
+        ? (artifactStore.claims as unknown as ReturnType<typeof actual.readArtifactTypeClaimsForOrg>)
+        : actual.readArtifactTypeClaimsForOrg(orgId),
+  };
+});
+// The run's template row and the registry manifest: the made-up reader agent's template only.
+vi.mock("@/lib/extension-run-package", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-run-package")>();
+  return {
+    ...actual,
+    resolveRunExtensionContext: async (...args: Parameters<typeof actual.resolveRunExtensionContext>) =>
+      artifactStore.context !== null && args[0].templateId === artifactStore.context.templateId
+        ? artifactStore.context.value
+        : actual.resolveRunExtensionContext(...args),
+  };
 });
 
 // --- product modules (imported after the edge stubs) -----------------------
@@ -1621,6 +1725,148 @@ async function projectedAgentDir(): Promise<string> {
   throw new Error(`the run mount ${root} holds no projection of ${AGENT}`);
 }
 
+// ---------------------------------------------------------------------------
+// A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1).
+//
+// The made-up reader agent declares the made-up artifact package as a dependency,
+// as an agent declares one in its manifest (`cinatra.dependencies`, kind
+// `artifact`). A flow step of it calls the host tool `artifact_content_read`:
+// the real dispatch (`dispatchExtensionScopedTool`) resolves the caller from the
+// run, derives the admission from that declaration and the claim registry, and
+// runs the real read (`extensionArtifactContentRead`, and the batch form
+// `extensionArtifactContentsRead`) with the real blob store over real files.
+//
+// THE LIMIT, STATED: the read does not itself check that a person APPROVED the
+// revision it reads. It reads the revision it is told to read, when the run's
+// organisation holds it and it is text. The flow carries the pinned pair
+// `{ artifactId, representationRevisionId }` of what it put to review from its
+// review step. These points prove the read, not the approval.
+// ---------------------------------------------------------------------------
+const READER = `${SCOPE}/${SLUG}-reader-agent`;
+const READ_TEMPLATE = `${SLUG}-reader-template`;
+const OTHER_ORG = "org-made-up-other";
+const READ_RUN = {
+  id: `${SLUG}-reader-run`,
+  orgId: MEMBER_ORG,
+  runBy: "user-made-up",
+  templateId: READ_TEMPLATE,
+  packageVersion: VERSION,
+};
+// Three made-up artifacts: A has two text revisions (the newer is the latest), B has a
+// text revision and one that is not text, X belongs to another organisation.
+const NOTE_A = `${SLUG}-note-a`;
+const NOTE_B = `${SLUG}-note-b`;
+const NOTE_X = `${SLUG}-note-x`;
+const REV_A1 = `${SLUG}-rev-a1`;
+const REV_A2 = `${SLUG}-rev-a2`;
+const REV_B1 = `${SLUG}-rev-b1`;
+const REV_B2 = `${SLUG}-rev-b2`;
+const REV_X1 = `${SLUG}-rev-x1`;
+const TEXT_A1 = "the first text of note a";
+const TEXT_A2 = "the second text of note a";
+const TEXT_B1 = "the text of note b";
+const TEXT_X1 = "the text of note x";
+const NOT_TEXT_MIME = "application/octet-stream";
+
+// The claim registry row that makes the made-up artifact package the owner of the made-up type.
+const ARTIFACT_TYPE_CLAIM = {
+  id: `${SLUG}-claim`,
+  scope: "platform",
+  objectTypeId: ARTIFACT_TYPE,
+  claimKind: "dedicated",
+  status: "active",
+  extensionPackage: ARTIFACT,
+  extensionVersion: VERSION,
+  generation: 1,
+  installId: null,
+  createdAt: null,
+  updatedAt: null,
+};
+
+// The reader agent's manifest block as the registry gives it: with or without the artifact dependency.
+function readerCinatra(declaresArtifact: boolean): Record<string, unknown> {
+  return {
+    kind: "agent",
+    packageType: "agent",
+    dependencies: declaresArtifact
+      ? [
+          {
+            packageName: ARTIFACT,
+            kind: "artifact",
+            edgeType: "runtime",
+            requirement: "required",
+            versionConstraint: { kind: "exact", version: VERSION },
+          },
+        ]
+      : [],
+  };
+}
+
+// The artifact rows and their bytes: real files under a temporary artifact data root (the real blob
+// store reads them, with its own organisation check on the key), the rows in the in-memory stand-ins.
+let artifactRootSeeded = false;
+async function seedArtifactStore(): Promise<void> {
+  if (artifactRootSeeded) return;
+  artifactRootSeeded = true;
+  const root = path.join(workDir, "artifacts");
+  setEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+  const revisions = [
+    { id: REV_A1, artifactId: NOTE_A, orgId: MEMBER_ORG, mime: "text/markdown", bytes: Buffer.from(TEXT_A1, "utf8") },
+    { id: REV_A2, artifactId: NOTE_A, orgId: MEMBER_ORG, mime: "text/markdown", bytes: Buffer.from(TEXT_A2, "utf8") },
+    { id: REV_B1, artifactId: NOTE_B, orgId: MEMBER_ORG, mime: "text/plain", bytes: Buffer.from(TEXT_B1, "utf8") },
+    { id: REV_B2, artifactId: NOTE_B, orgId: MEMBER_ORG, mime: NOT_TEXT_MIME, bytes: Buffer.from([0, 1, 2, 253, 254, 255]) },
+    { id: REV_X1, artifactId: NOTE_X, orgId: OTHER_ORG, mime: "text/markdown", bytes: Buffer.from(TEXT_X1, "utf8") },
+  ];
+  for (const r of revisions) {
+    const storageKey = `orgs/${r.orgId}/${r.id}`;
+    await mkdir(path.dirname(path.join(root, storageKey)), { recursive: true });
+    await writeFile(path.join(root, storageKey), r.bytes);
+    artifactStore.revisions.set(r.id, {
+      orgId: r.orgId,
+      artifactId: r.artifactId,
+      mime: r.mime,
+      storageKey,
+      sizeBytes: r.bytes.length,
+    });
+  }
+  artifactStore.artifacts.set(NOTE_A, { orgId: MEMBER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_A2 });
+  artifactStore.artifacts.set(NOTE_B, { orgId: MEMBER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_B1 });
+  artifactStore.artifacts.set(NOTE_X, { orgId: OTHER_ORG, objectType: ARTIFACT_TYPE, latestRevisionId: REV_X1 });
+}
+
+type ScopedOutcome = Awaited<ReturnType<typeof import("@/lib/extension-scoped-tools").dispatchExtensionScopedTool>>;
+
+// One flow step of the made-up reader agent: the host tool `artifact_content_read`, through the real
+// dispatch, as the run of the member organisation. The stand-ins answer for the length of the call only.
+async function readAsMadeUpAgent(input: Record<string, unknown>, declaresArtifact = true): Promise<ScopedOutcome> {
+  await seedArtifactStore();
+  artifactStore.context = {
+    templateId: READ_TEMPLATE,
+    value: { packageName: READER, packageVersion: VERSION, cinatra: readerCinatra(declaresArtifact) },
+  };
+  artifactStore.claims = [ARTIFACT_TYPE_CLAIM];
+  try {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    return await dispatchExtensionScopedTool({ tool: "artifact_content_read", input, run: READ_RUN });
+  } finally {
+    artifactStore.context = null;
+    artifactStore.claims = [];
+  }
+}
+
+// The answer the step got, as one line (an assertion that fails shows it in full).
+function answerLine(o: ScopedOutcome): string {
+  return o.ok ? `answered ${JSON.stringify(o.result)}` : `refused ${o.status}: ${o.error}`;
+}
+function answered(o: ScopedOutcome): Record<string, unknown> {
+  if (!o.ok) throw new Error(`the read was ${answerLine(o)}`);
+  return o.result as Record<string, unknown>;
+}
+function refused(o: ScopedOutcome): { status: number; error: string } {
+  if (o.ok) throw new Error(`the read was ${answerLine(o)}`);
+  return { status: o.status, error: o.error };
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // --- The kind-ending rules of the other roads (cinatra#5362) ---------------
   // (k1) The upload road runs the kind's own validator over the supplied
@@ -2374,6 +2620,117 @@ const POINTS: Record<string, () => Promise<void>> = {
   "artifact.role": async () => {
     const claimant = resolveExtensionRole(ROLE as Parameters<typeof resolveExtensionRole>[0]);
     expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
+  },
+
+  // ---- A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1) ----
+  // The limit of all three points: the read does not check that a person approved the
+  // revision (see the header and the note above the helpers). It reads the revision it is told to.
+
+  // One revision, named. The artifact has two text revisions and the newer one is the latest;
+  // naming the older one gets the older text, naming none gets the latest, naming the newer
+  // gets the newer. The answer carries the revision it read.
+  // red-first-pin: agent.reads-a-named-revision — passes
+  "agent.reads-a-named-revision": async () => {
+    const named = await readAsMadeUpAgent({ artifactId: NOTE_A, representationRevisionId: REV_A1, objectType: ARTIFACT_TYPE });
+    expect(answered(named), "the older revision, named").toMatchObject({
+      artifactId: NOTE_A,
+      representationRevisionId: REV_A1,
+      mime: "text/markdown",
+      text: TEXT_A1,
+      truncated: false,
+      objectType: ARTIFACT_TYPE,
+    });
+    expect(answered(named).text, "not the latest text").not.toBe(TEXT_A2);
+    const latest = await readAsMadeUpAgent({ artifactId: NOTE_A, objectType: ARTIFACT_TYPE });
+    expect(answered(latest), "no revision named: the latest").toMatchObject({ representationRevisionId: REV_A2, text: TEXT_A2 });
+    const newer = await readAsMadeUpAgent({ artifactId: NOTE_A, representationRevisionId: REV_A2, objectType: ARTIFACT_TYPE });
+    expect(answered(newer), "the newer revision, named").toMatchObject({ representationRevisionId: REV_A2, text: TEXT_A2 });
+  },
+
+  // Several revisions, named, through the batch form: each entry answers the text of the
+  // revision it names, in the order given; an entry that names none gets the latest.
+  // red-first-pin: agent.reads-named-revisions-in-a-batch — passes
+  "agent.reads-named-revisions-in-a-batch": async () => {
+    const batch = await readAsMadeUpAgent({
+      objectType: ARTIFACT_TYPE,
+      references: [
+        { artifactId: NOTE_A, representationRevisionId: REV_A1 },
+        { artifactId: NOTE_B, representationRevisionId: REV_B1 },
+        { artifactId: NOTE_A, representationRevisionId: REV_A2 },
+        { artifactId: NOTE_A },
+      ],
+    });
+    expect(answered(batch).contents).toEqual([
+      { artifactId: NOTE_A, representationRevisionId: REV_A1, text: TEXT_A1, truncated: false },
+      { artifactId: NOTE_B, representationRevisionId: REV_B1, text: TEXT_B1, truncated: false },
+      { artifactId: NOTE_A, representationRevisionId: REV_A2, text: TEXT_A2, truncated: false },
+      { artifactId: NOTE_A, representationRevisionId: REV_A2, text: TEXT_A2, truncated: false },
+    ]);
+  },
+
+  // What the read really answers when it must not read (the product's own answers, read from
+  // src/lib/artifacts/extension-artifact-reads.ts and artifact-representation-text.ts):
+  //   an artifact of another organisation        not-found (404), as for a missing one
+  //   a revision of another organisation, or one that is another artifact's, or one nobody
+  //   holds, named for an artifact of the run's organisation
+  //                                              revision-not-resolvable (403)
+  //   a representation that is not text          not-text (403)
+  // The batch form answers each of those as an entry with a null text and the same reason code.
+  // An agent that does not declare the artifact package as a dependency is refused outright.
+  // red-first-pin: agent.named-revision-refusals — passes
+  "agent.named-revision-refusals": async () => {
+    const own = { objectType: ARTIFACT_TYPE };
+    const foreignArtifact = refused(await readAsMadeUpAgent({ artifactId: NOTE_X, representationRevisionId: REV_X1, ...own }));
+    expect(foreignArtifact.status, "an artifact of another organisation").toBe(404);
+    expect(foreignArtifact.error).toMatch(/is not an artifact this run's organisation can see/);
+    for (const [what, artifactId, revision] of [
+      ["a revision of another organisation", NOTE_A, REV_X1],
+      ["a revision that is another artifact's", NOTE_A, REV_B1],
+      ["a revision nobody holds", NOTE_A, `${SLUG}-rev-none`],
+    ] as const) {
+      const r = refused(await readAsMadeUpAgent({ artifactId, representationRevisionId: revision, ...own }));
+      expect(r.status, what).toBe(403);
+      expect(r.error, what).toMatch(/does not resolve/);
+    }
+    const notText = refused(await readAsMadeUpAgent({ artifactId: NOTE_B, representationRevisionId: REV_B2, ...own }));
+    expect(notText.status, "a representation that is not text").toBe(403);
+    expect(notText.error).toMatch(new RegExp(`${NOT_TEXT_MIME.replace("/", "\\/")} is not a text representation`));
+
+    // The batch form: one entry for each, none of them read, and the text revision beside them is.
+    const batch = await readAsMadeUpAgent({
+      objectType: ARTIFACT_TYPE,
+      references: [
+        { artifactId: NOTE_X, representationRevisionId: REV_X1 },
+        { artifactId: NOTE_A, representationRevisionId: REV_X1 },
+        { artifactId: NOTE_A, representationRevisionId: REV_B1 },
+        { artifactId: NOTE_B, representationRevisionId: REV_B2 },
+        { artifactId: NOTE_B, representationRevisionId: REV_B1 },
+      ],
+    });
+    const entry = (artifactId: string, representationRevisionId: string, reason: string) => ({
+      artifactId,
+      representationRevisionId,
+      text: null,
+      truncated: false,
+      reason,
+    });
+    expect(answered(batch).contents).toEqual([
+      entry(NOTE_X, REV_X1, "not-found"),
+      entry(NOTE_A, REV_X1, "revision-not-resolvable"),
+      entry(NOTE_A, REV_B1, "revision-not-resolvable"),
+      entry(NOTE_B, REV_B2, "not-text"),
+      { artifactId: NOTE_B, representationRevisionId: REV_B1, text: TEXT_B1, truncated: false },
+    ]);
+
+    // The admission is the agent's declaration, not its name: the same step of an agent that
+    // declares no artifact dependency is refused, single and batch.
+    const undeclared = refused(await readAsMadeUpAgent({ artifactId: NOTE_A, representationRevisionId: REV_A1, ...own }, false));
+    expect(undeclared.status, "an agent with no artifact dependency").toBe(403);
+    expect(undeclared.error).toMatch(/does not declare/);
+    const undeclaredBatch = refused(
+      await readAsMadeUpAgent({ objectType: ARTIFACT_TYPE, references: [{ artifactId: NOTE_A, representationRevisionId: REV_A1 }] }, false),
+    );
+    expect(undeclaredBatch.status, "an agent with no artifact dependency, batch").toBe(403);
   },
 };
 

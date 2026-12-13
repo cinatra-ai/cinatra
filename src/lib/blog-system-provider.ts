@@ -10,8 +10,9 @@ import "server-only";
 // Degraded mode: provider absent (connector not installed/active) →
 // `resolveBlogSystem()` returns null; callers degrade per feature
 // (draft build / image materialization throw a descriptive error surfaced by
-// their existing failure paths; the WP content-convert primitive falls back
-// to its passthrough result).
+// their existing failure paths). Core no longer calls the converter lookup
+// (cinatra#4862), so a converter an extension registers is not called; the
+// guard below still checks the lookup while the SDK type has it.
 
 import type { BlogSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";

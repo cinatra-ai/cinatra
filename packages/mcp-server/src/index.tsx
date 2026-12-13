@@ -65,7 +65,7 @@ import {
 import { grantDevAdminBypassThroughPort } from "./dev-admin-bypass";
 import { PageHeader } from "@/components/page-header";
 import { PasswordToggleA11y } from "@/components/password-toggle-a11y";
-import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, LLM_BLOCKED_TOOL_PATTERNS, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
+import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
 import { z } from "zod";
 
 const SELF_MCP_CLIENT_ID = "cinatra-app-mcp-client";
@@ -1768,7 +1768,6 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             clientSecret,
             clientName,
             scope: "mcp:connect",
-            blockedToolPatterns: LLM_BLOCKED_TOOL_PATTERNS,
           });
 
           return NextResponse.json({ clientId: client.client_id, clientSecret });

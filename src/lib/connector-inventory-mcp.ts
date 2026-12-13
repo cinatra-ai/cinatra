@@ -38,6 +38,12 @@ import "server-only";
 // it has the same place in the order: before every connector module. Its logic,
 // schema and description live in `src/lib/appointment-schedules.ts`. It is
 // served to an agent run's step that declares it and is not offered to chat.
+//
+// THE THIRD HOST READ HERE (cinatra#5649): `email_sender_identities_list`, the
+// invoking user's sending addresses from the host capability slot
+// `email-sender-identities`, in the same form and for the same reasons as the
+// second. Its logic, schema and description live in
+// `src/lib/email-sender-identities.ts`.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
@@ -46,6 +52,10 @@ import {
   APPOINTMENT_SCHEDULES_TOOL_DESCRIPTION,
   appointmentSchedulesListSchema,
 } from "@/lib/appointment-schedules";
+import {
+  EMAIL_SENDER_IDENTITIES_TOOL_DESCRIPTION,
+  emailSenderIdentitiesListSchema,
+} from "@/lib/email-sender-identities";
 
 /** The primitive's name. Registered as a STRING LITERAL below (the authz
  *  inventory builder scans `server.registerTool("<name>"` statically); this
@@ -118,6 +128,19 @@ function registerConnectorInventoryPrimitive(server: McpRuntimeToolServer) {
     (async () => {
       const { appointmentSchedulesToolResponse } = await import("@/lib/appointment-schedules");
       return appointmentSchedulesToolResponse();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any,
+  );
+  server.registerTool(
+    "email_sender_identities_list",
+    {
+      title: "email_sender_identities_list",
+      description: EMAIL_SENDER_IDENTITIES_TOOL_DESCRIPTION,
+      inputSchema: emailSenderIdentitiesListSchema,
+    },
+    (async () => {
+      const { emailSenderIdentitiesToolResponse } = await import("@/lib/email-sender-identities");
+      return emailSenderIdentitiesToolResponse();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }) as any,
   );

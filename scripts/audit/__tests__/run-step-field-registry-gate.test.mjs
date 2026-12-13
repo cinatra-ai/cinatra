@@ -24,7 +24,6 @@ async function gate() {
   try {
     return await import("../run-step-field-registry-gate.mjs");
   } catch (err) {
-    // red-first-expect: run step field registry gate module does not load
     expect.fail(`the run step field registry gate module does not load: ${err?.message ?? err}`);
   }
 }
@@ -102,6 +101,42 @@ export function PretendLifecycleScreen({ pause }) {
 `;
 
 const SCREEN = "packages/pretend/src/pretend-run-screen.tsx";
+const MOVED = "packages/pretend/src/pretend-step-screen.tsx";
+const OTHER = "packages/pretend/src/pretend-other-screen.tsx";
+
+/** The same screen with its function renamed. */
+const RENAMED_SCREEN = REGISTRY_SCREEN.replace("PretendRunScreen", "RenamedRunScreen");
+
+/** A screen with a second resolution in the same function. */
+const withSecondCall = (text) =>
+  text.replace("  const Renderer", `  const again = fieldRendererRegistry.resolve("other", gate.schema, { connectedApps: [] });\n  const Renderer`);
+
+/** A different made-up screen, far from the others in its text (git reads no rename between them). */
+const OTHER_SCREEN = `
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+const LABELS = {
+${Array.from({ length: 40 }, (_, i) => `  label${i}: "A made-up label number ${i} for the other pretend screen",`).join("\n")}
+};
+
+export function PretendOtherScreen({ field }) {
+  const picked = fieldRendererRegistry.resolve(field.name, field.schema, { labels: LABELS });
+  return picked ? <picked.renderer schema={field.schema} /> : <p>{LABELS.label0}</p>;
+}
+`;
+
+const PR = { ...PULL_REQUEST_RUN, FLOOR_BASE_FETCH: "0" };
+
+/** A git fixture: `files` and the list `items` committed as the base, published as origin/main. */
+function makeGitRoot(m, files, items) {
+  const root = makeRoot({ ...files, ".gitignore": "node_modules/\n" });
+  writeList(m, root, items);
+  git(root, "init", "-q");
+  const base = commitAll(root, "base");
+  git(root, "update-ref", "refs/remotes/origin/main", base);
+  return root;
+}
+const readList = (m, root) => m.parseList(readFileSync(join(root, m.LIST_REL), "utf8"));
 
 describe("the reading", () => {
   it("a made-up screen that draws a step through the registry has an item; one that mounts the surface renderer has none", async () => {
@@ -305,6 +340,215 @@ describe("the list against the base", () => {
   );
 });
 
+// The second stage: a rename keeps its recorded item. The count per file (or
+// per renamed pair) is bounded; the names inside a file may change.
+// red-first-expect: a rename inside the file reads as a re-key, not as a new item
+// red-first-expect: a whole-file move carries its items, not a new item
+// red-first-expect: a call that changes scope inside its file is a re-key
+// red-first-pin: the same rename plus one added call fails: the count of the file grows
+// red-first-pin: a second call added in another scope of a recorded file fails, also with a list edited by hand
+// red-first-pin: removing a recorded call shrinks the list and passes
+// red-first-pin: a moved file whose count grows fails, and a call moved into a file that had none is a new item
+// red-first-pin: a source file that cannot be read is a scanner error, never a pass
+describe("a rename keeps its recorded item", () => {
+  it(
+    "a renamed enclosing function with the count unchanged re-keys its item: the write mode rewrites it and the base comparison accepts it",
+    async () => {
+      const m = await gate();
+      const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+      writeFile(join(root, SCREEN), RENAMED_SCREEN);
+      const before = run(m, root);
+      expect(before.status, before.out).toBe(1);
+      expect(before.out, "a rename inside the file reads as a re-key, not as a new item").toContain(
+        `~ ${SCREEN}: RenamedRunScreen#1 (was ${SCREEN}: PretendRunScreen#1)`,
+      );
+      expect(before.out).not.toContain(`+ ${SCREEN}`);
+      const written = run(m, root, ["--write-baseline"]);
+      expect(written.status, written.out).toBe(0);
+      expect(readList(m, root)).toEqual({ [SCREEN]: entry("RenamedRunScreen#1") });
+      commitAll(root, "rename the function");
+      const pr = run(m, root, [], PR);
+      expect(pr.status, pr.out).toBe(0);
+      expect(pr.out).toMatch(/does not grow against the base "origin\/main"/);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it("a call that moves to another scope of its file (an extracted function) is a re-key; a third call grows the file", async () => {
+    const m = await gate();
+    const extracted = `
+import { fieldRendererRegistry } from "./field-renderer-registry";
+function pickEntry(gate) { return fieldRendererRegistry.resolve("__value__", gate.schema, {}); }
+export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.renderer /> : null; }
+`;
+    expect(m.itemsOfSource("p.tsx", extracted)).toEqual(["pickEntry#1"]);
+    const base = { [SCREEN]: entry("Panel#1", "PretendRunScreen#1") };
+    const head = { [SCREEN]: entry("PretendRunScreen#1", "pickEntry#1") };
+    expect(m.listGrowth(base, head), "a call that changes scope inside its file is a re-key").toEqual([]);
+    expect(m.diffWithList(head, base).fresh).toEqual([]);
+    const grown = { [SCREEN]: entry("PretendRunScreen#1", "pickEntry#1", "pickEntry#2") };
+    expect(m.listGrowth(base, grown)).toEqual([
+      `${SCREEN}: pickEntry#1 (the file's count grows from 2 to 3)`,
+      `${SCREEN}: pickEntry#2 (the file's count grows from 2 to 3)`,
+    ]);
+    expect(m.diffWithList(grown, base).fresh).toEqual([`${SCREEN}: pickEntry#1`, `${SCREEN}: pickEntry#2`]);
+  });
+
+  it(
+    "the same rename plus one added call fails: the count of the file grows",
+    async () => {
+      const m = await gate();
+      const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+      writeFile(join(root, SCREEN), withSecondCall(RENAMED_SCREEN));
+      const grew = run(m, root);
+      expect(grew.status, grew.out).toBe(1);
+      expect(grew.out).toContain(`+ ${SCREEN}: RenamedRunScreen#2`);
+      const refused = run(m, root, ["--write-baseline"]);
+      expect(refused.status, refused.out).toBe(1);
+      expect(refused.out).toMatch(/REFUSING --write-baseline/);
+      // A list edited by hand is refused by the base comparison.
+      writeList(m, root, { [SCREEN]: entry("RenamedRunScreen#1", "RenamedRunScreen#2") });
+      commitAll(root, "rename and add a call");
+      const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(pr.fresh).toEqual([]);
+      expect(pr.guard.ok, pr.guard.lines.join("\n")).toBe(false);
+      expect(pr.guard.growth.some((l) => l.startsWith(`${SCREEN}: RenamedRunScreen#2 (`))).toBe(true);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "a second call added in another scope of a recorded file fails, also with a list edited by hand",
+    async () => {
+      const m = await gate();
+      const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+      writeFile(
+        join(root, SCREEN),
+        `${REGISTRY_SCREEN}\nexport function OtherScope({ gate }) {\n  return fieldRendererRegistry.resolve("x", gate.schema, {});\n}\n`,
+      );
+      const grew = run(m, root);
+      expect(grew.status, grew.out).toBe(1);
+      expect(grew.out).toContain(`+ ${SCREEN}: OtherScope#1`);
+      expect(run(m, root, ["--write-baseline"]).status).toBe(1);
+      writeList(m, root, { [SCREEN]: entry("OtherScope#1", "PretendRunScreen#1") });
+      commitAll(root, "a second call");
+      const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(pr.fresh).toEqual([]);
+      expect(pr.guard.ok, pr.guard.lines.join("\n")).toBe(false);
+      expect(pr.guard.growth.some((l) => l.startsWith(`${SCREEN}: OtherScope#1 (`))).toBe(true);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "removing a recorded call shrinks the list and passes",
+    async () => {
+      const m = await gate();
+      const two = withSecondCall(REGISTRY_SCREEN);
+      const root = makeGitRoot(m, { [SCREEN]: two }, { [SCREEN]: entry("PretendRunScreen#1", "PretendRunScreen#2") });
+      writeFile(join(root, SCREEN), REGISTRY_SCREEN);
+      const gone = run(m, root);
+      expect(gone.status, gone.out).toBe(1);
+      expect(gone.out).toContain(`- ${SCREEN}: PretendRunScreen#2`);
+      const shrunk = run(m, root, ["--write-baseline"]);
+      expect(shrunk.status, shrunk.out).toBe(0);
+      expect(readList(m, root)).toEqual({ [SCREEN]: entry("PretendRunScreen#1") });
+      commitAll(root, "remove a call");
+      const pr = run(m, root, [], PR);
+      expect(pr.status, pr.out).toBe(0);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "a recorded file moved whole (git mv) with its count unchanged carries its items and its issue to the new path",
+    async () => {
+      const m = await gate();
+      const own = { issue: "cinatra#4242", count: 1, items: ["PretendRunScreen#1"] };
+      const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: own });
+      git(root, "mv", SCREEN, MOVED);
+      const before = run(m, root);
+      expect(before.status, before.out).toBe(1);
+      expect(before.out, "a whole-file move carries its items, not a new item").toContain(
+        `~ ${MOVED}: PretendRunScreen#1 (was ${SCREEN}: PretendRunScreen#1)`,
+      );
+      expect(before.out).not.toContain(`+ ${MOVED}`);
+      const written = run(m, root, ["--write-baseline"]);
+      expect(written.status, written.out).toBe(0);
+      expect(readList(m, root)).toEqual({ [MOVED]: own });
+      commitAll(root, "move the file");
+      const pr = run(m, root, [], PR);
+      expect(pr.status, pr.out).toBe(0);
+      // The same move with the function renamed in it is a move and a re-key.
+      const root2 = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: own });
+      git(root2, "mv", SCREEN, MOVED);
+      writeFile(join(root2, MOVED), RENAMED_SCREEN);
+      git(root2, "add", "-A");
+      expect(run(m, root2, ["--write-baseline"]).status).toBe(0);
+      expect(readList(m, root2)).toEqual({ [MOVED]: { ...own, items: ["RenamedRunScreen#1"] } });
+      commitAll(root2, "move and rename");
+      expect(run(m, root2, [], PR).status).toBe(0);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "a moved file whose count grows fails, and a call moved into a file that had none is a new item",
+    async () => {
+      const m = await gate();
+      // A whole-file move that adds a call: the pair's count grows.
+      const moved = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+      git(moved, "mv", SCREEN, MOVED);
+      writeFile(join(moved, MOVED), withSecondCall(REGISTRY_SCREEN));
+      git(moved, "add", "-A");
+      const grew = run(m, moved);
+      expect(grew.status, grew.out).toBe(1);
+      expect(grew.out).toContain(`+ ${MOVED}: PretendRunScreen#2`);
+      expect(run(m, moved, ["--write-baseline"]).status).toBe(1);
+      writeList(m, moved, { [MOVED]: entry("PretendRunScreen#1", "PretendRunScreen#2") });
+      commitAll(moved, "move and add a call");
+      const movedPr = m.checkRecord({ repoRoot: moved, env: { ...NO_BASE, ...PR } });
+      expect(movedPr.guard.ok, movedPr.guard.lines.join("\n")).toBe(false);
+      expect(movedPr.guard.growth.some((l) => l.startsWith(`${MOVED}: PretendRunScreen#2 (`))).toBe(true);
+
+      // A call taken out of a recorded file (kept, or deleted) into a file that had none.
+      for (const keepOld of [true, false]) {
+        const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+        if (keepOld) writeFile(join(root, SCREEN), SURFACE_SCREEN);
+        else rmSync(join(root, SCREEN));
+        writeFile(join(root, OTHER), OTHER_SCREEN);
+        git(root, "add", "-A");
+        const added = run(m, root);
+        expect(added.status, added.out).toBe(1);
+        expect(added.out).toContain(`+ ${OTHER}: PretendOtherScreen#1`);
+        expect(run(m, root, ["--write-baseline"]).status).toBe(1);
+        writeList(m, root, { [OTHER]: entry("PretendOtherScreen#1") });
+        commitAll(root, "a call in a new file");
+        const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+        expect(pr.guard.ok, pr.guard.lines.join("\n")).toBe(false);
+        expect(pr.guard.growth).toEqual([`${OTHER}: PretendOtherScreen#1 (the base does not hold it)`]);
+      }
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it(
+    "a source file that cannot be read is a scanner error, never a pass",
+    async () => {
+      const m = await gate();
+      const root = makeGitRoot(m, { [SCREEN]: REGISTRY_SCREEN }, { [SCREEN]: entry("PretendRunScreen#1") });
+      // git still lists the file; in its place is a folder, which no read can open.
+      rmSync(join(root, SCREEN));
+      mkdirSync(join(root, SCREEN));
+      const r = run(m, root);
+      expect(r.status, r.out).toBe(2);
+      expect(r.out).toMatch(/SCANNER ERROR — packages\/pretend\/src\/pretend-run-screen\.tsx cannot be read/);
+      expect(() => m.checkRecord({ repoRoot: root, env: NO_BASE })).toThrow(/cannot be read/);
+    },
+    FIXTURE_TIMEOUT,
+  );
+});
+
 // ---------------------------------------------------------------------------
 // TEST OF RECORD: the real tree against the committed list and, on a pull
 // request's run (GITHUB_BASE_REF, GITHUB_EVENT_NAME), the list against the base.
@@ -315,8 +559,9 @@ describe("test of record", () => {
     "no screen draws an input the agent asks for through the field registry beyond the committed list, and the list holds no stale item",
     async () => {
       const m = await gate();
-      const { fresh, stale, guard } = m.checkRecord({ repoRoot: REAL_ROOT, env: process.env });
+      const { fresh, rekeyed = [], stale, guard } = m.checkRecord({ repoRoot: REAL_ROOT, env: process.env });
       expect(fresh, "a new registry resolution; draw the step through the surface renderer").toEqual([]);
+      expect(rekeyed, "a renamed scope or a moved file; rewrite the list with --write-baseline").toEqual([]);
       expect(stale, "a recorded item is gone; shrink the list with --write-baseline").toEqual([]);
       expect(guard.ok, guard.lines.join("\n")).toBe(true);
       if (["pull_request", "pull_request_target"].includes(process.env.GITHUB_EVENT_NAME ?? "")) {

@@ -182,7 +182,7 @@
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
     "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
   ],
-  "ceiling": 58,
+  "ceiling": 54,
   "skippedInBothTrees": {
     "src/lib/__tests__/agent-templates-schema.test.ts": "needs a real SUPABASE_DB_URL; no root unit job has a database",
     "src/lib/__tests__/connector-instance-invoker-live-scale-smoke.test.ts": "needs WP_BASE_URL and WP_MCP_BASIC_AUTH (a live WordPress)",
@@ -194,14 +194,10 @@
     "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/extension-artifact-claim-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/extension-artifact-display-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/extension-dashboard-contribution-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-import-ban.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-rendering-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-setup-page-exports-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-setup-page-files-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/extension-setup-surface-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/required-extensions-cover-host-imports.test.mjs": "cinatra#4853",
     "scripts/design/__tests__/surface-readiness.test.mjs": "cinatra#4853",
     "scripts/extensions/__tests__/connector-known-findings-fleet.test.mjs": "cinatra#4853",

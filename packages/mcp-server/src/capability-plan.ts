@@ -243,7 +243,8 @@ const CORE_EXACT = {
   // (`appointment_schedule_list`, which has no line here, is not offered).
   // The host's capability read `appointment_schedules_list` (cinatra#5291) has
   // no line here either, on purpose: an agent run's step that declares it gets
-  // it, and the chat is not offered it.
+  // it, and the chat is not offered it. The same holds for the host's read
+  // `email_sender_identities_list` (cinatra#5649).
   //
   // `dispatch` is the honest class of the three on offer: the primitive hands
   // work to a path that runs under the invoking person's OWN Google

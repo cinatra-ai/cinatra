@@ -5846,6 +5846,106 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
   });
 });
 
+// cinatra#5481, stage 4: `vendor-short-name-includes-in-core` (a vendor short name as the argument of
+// `.includes` on any receiver, in a core file of any source kind). A made-up vendor only; a missing
+// function shows as a line of the compared list, so on a tree without the reading every case fails by
+// assertion.
+// red-first-expect: not a function
+describe("core/extension border — vendor-short-name-includes-in-core", () => {
+  const RULE = "vendor-short-name-includes-in-core";
+  const LOOKUP_RULE = "vendor-short-name-lookup-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor>; shortNames?: Map<string, string[]> }) => Finding[];
+  const g = gate as unknown as { scanVendorIncludesArguments?: Scan; scanVendorLookups: Scan };
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string, file = "src/lib/x.ts"): string[] => {
+    if (!g.scanVendorIncludesArguments) return ["not a function"];
+    return g.scanVendorIncludesArguments({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a pinned vendor's short name as the argument of .includes on a named list, a string or a call, in every source kind", () => {
+    // Plain JavaScript, so the same text parses in every kind; `as const` is read in the .ts case below.
+    const text = [
+      'export const a = (providers) => providers.includes("quill");',
+      "export const b = (handle) => handle.toLowerCase().includes(`quill`);",
+      'export const c = (o) => o.enabled?.includes("quill");',
+    ].join("\n");
+    const lines = [
+      `${RULE} 1 quill vs providers (includes argument)`,
+      `${RULE} 2 quill vs handle.toLowerCase() (includes argument)`,
+      `${RULE} 3 quill vs o.enabled (includes argument)`,
+    ];
+    for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+    expect(read('export const d = (h: string) => (h as string).includes(("quill" as const));\nexport const e = (h: string) => h.includes("quill") || h.includes("quill");')).toEqual([
+      `${RULE} 1 quill vs h (includes argument)`,
+      `${RULE} 2 quill vs h (includes argument) (occurrence 2)`,
+      `${RULE} 2 quill vs h (includes argument) (occurrence 3)`,
+    ]);
+  });
+
+  it("passes the neighbours: a tag receiver, a word that is no vendor name, comments and strings, other calls and positions", () => {
+    const text = [
+      'export const a = (source: { type: string }) => source.type.includes("quill");',
+      'export const b = (sourceKind: string) => sourceKind.includes("quill");',
+      'export const c = (handle: string) => handle.includes("notes") || handle.includes("quillish");',
+      '// providers.includes("quill") in a comment',
+      'export const d = \'providers.includes("quill") in a string\';',
+      'export const e = (granted: Set<string>) => granted.has("quill");',
+      'export const f = (list: string[]) => list.indexOf("quill") >= 0 || list.includes(name);',
+      'export type G = { quill: number }["quill"];',
+      'export const h = (find: (n: string) => unknown) => find("quill");',
+      'const name = "x";',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("leaves the short names inside an array literal to vendor-short-name-lookup-in-core, as before", () => {
+    const text = 'export const a = (stored: string) => ["quill", "local"].includes(stored);';
+    expect(read(text)).toEqual([]);
+    expect(g.scanVendorLookups({ file: "src/lib/x.ts", text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`)).toEqual([
+      `${LOOKUP_RULE} 1 quill vs stored (includes)`,
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs providers (includes argument)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing test recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings, each with its removing issue", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
 // read the root code files (next.config.*, vitest.config.* and the rest), the code files under
 // migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by

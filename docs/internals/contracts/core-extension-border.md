@@ -513,6 +513,26 @@ per-vendor data of core (a provider's output schema policy, a connector's secret
 `github` (1) and the host's own `nango` member (4). No position rule found so far separates them
 without a word list. Then the declared identity property of cinatra#5481.
 
+Stage 6 (cinatra#5481, stage 4, rule `vendor-short-name-includes-in-core`) reads a vendor short name
+(the same derived set) as the argument of `.includes`: in a product file of any source kind, a call
+`<receiver>.includes(<name>)` (also `?.includes`) whose first argument (after unwrap) is such a
+string or a template without a substitution, whatever the receiver is (a named list, a string, a
+call result). Not read: a receiver that is a tag operand (the install source kind, as in stage 4).
+It landed with the two places core held on main, each recorded with its removing issue: a core
+screen picks one LLM provider's brand icon by testing the assistant handle for its short name.
+
+Stated limits of stage 6: other calls with a short name as the argument (`.has`, `.indexOf`,
+`.startsWith`, a lookup function such as `surfaceFor("<name>")`), the type position
+(`T["<name>"]`), object keys and names outside the vendor set are not read. A string assembled at
+run time is not a literal; that takes a disguise. A tag-named identity value stays a stated limit as
+in stage 4.
+
+Next stage, measured on main when stage 6 landed: `.has` with a short name holds one place, the
+grant test of the host's own `nango` port, and the type position holds two, the same port's member
+type; neither decides on an extension. No `.indexOf` holds a short name. A short name as the
+argument of a lookup function (a provider surface or a saved connection by name) is the larger
+population. Then object keys, and the declared identity property of cinatra#5481.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
