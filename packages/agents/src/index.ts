@@ -366,10 +366,12 @@ export type {
   LockfileShape,
 } from "@cinatra-ai/registries";
 
-export { VersionHistoryPanel } from "./version-history-panel";
-export { VersionHistoryPage } from "./version-history-page";
-export { VersionDiffView } from "./version-diff-view";
-export { RollbackButton } from "./rollback-button";
+// `VersionHistoryPanel`, `VersionHistoryPage`, `VersionDiffView`,
+// `RollbackButton` and `PublishModal` are NOT re-exported here (cinatra#5649,
+// route-graph ratchet): they are client screens, and this re-export put them
+// on every route that imports anything from this bare barrel, API routes
+// included. No consumer imported them through the barrel. Import one from its
+// own module inside the package, or add a subpath to `package.json`.
 
 // FIVE names are NOT re-exported here (cinatra#2861, route-graph ratchet):
 // `RegistryPermissionsScreen`, `RegistryEntryDetailSections`,
@@ -383,7 +385,6 @@ export { RollbackButton } from "./rollback-button";
 // `configuration/marketplace/[scope]/[name]/page.tsx`); none of the five had a
 // consumer left importing it from the bare specifier, so the re-export was
 // pure graph weight with nothing depending on it.
-export { PublishModal } from "./publish-modal";
 export {
   ASSISTANT_A2A_PUBLICATION_ERROR,
   assertNotAssistantPublication,
@@ -486,8 +487,9 @@ export {
   type ResetAgentRunArgs,
   type ResetAgentRunResult,
 } from "./run-actions";
-export { StartNewRunButton } from "./run-completion-affordances";
-export type { StartNewRunButtonProps } from "./run-completion-affordances";
+// `StartNewRunButton` and its props type (a client screen) are NOT
+// re-exported here (cinatra#5649); no consumer imported them through this
+// barrel. Import them from `./run-completion-affordances` inside the package.
 export { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 export {
   sendAgentBuilderMessage,
@@ -523,13 +525,12 @@ export {
   type FieldRendererContext,
   type GmailSendAsAliasOption,
 } from "./field-renderer-registry";
-export { ensureDefaultFieldRenderersRegistered } from "./register-default-renderers";
-
-// Grouped setup form renderer.
-export {
-  GroupedSetupFormRenderer,
-  isGroupedSetupFormField,
-} from "./grouped-setup-form-renderer";
+// `ensureDefaultFieldRenderersRegistered` (./register-default-renderers) and
+// `GroupedSetupFormRenderer` / `isGroupedSetupFormField`
+// (./grouped-setup-form-renderer) are NOT re-exported here (cinatra#5649):
+// they load every client field renderer, and no consumer imported them
+// through this barrel. The client registration is called through
+// `@cinatra-ai/agents/client-entry`.
 
 // Agent-builder identity table — the single authority for every
 // `@cinatra-ai/agent-builder:<id>` x-renderer / skill / object-type id routed
@@ -566,16 +567,13 @@ export { buildSubAgentNodes } from "./orchestrator-readiness";
 export type { SubAgentNodeData, SubAgentDisplayStatus } from "./orchestrator-readiness";
 
 // ---------------------------------------------------------------------------
-// Orchestrator run panel, sub-agent node, and server actions
+// Orchestrator server actions
 // ---------------------------------------------------------------------------
-export { OrchestratorRunPanel } from "./orchestrator-run-panel";
-// ---------------------------------------------------------------------------
-// Orchestrator RSC screens (sole owner of OrchestratorRunScreen)
-// ---------------------------------------------------------------------------
-export { OrchestratorRunScreen } from "./orchestrator-screens";
-export type { OrchestratorRunPanelProps } from "./orchestrator-run-panel";
-export { SubAgentNode } from "./orchestrator-sub-agent-node";
-export type { SubAgentNodeProps } from "./orchestrator-sub-agent-node";
+// `OrchestratorRunPanel`, `OrchestratorRunScreen`, `SubAgentNode` and their
+// props types are NOT re-exported here (cinatra#5649): they are client
+// screens, and no consumer imported them through this barrel. Import one from
+// its own module inside the package (`./orchestrator-run-panel`,
+// `./orchestrator-screens`, `./orchestrator-sub-agent-node`).
 export {
   cancelOrchestratorAction,
   revalidateOrchestratorStatusAction,
