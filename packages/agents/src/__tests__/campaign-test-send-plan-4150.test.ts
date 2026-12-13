@@ -665,20 +665,30 @@ describe("a pinned send under a claim uses its release at the moment it sends", 
       claimSeen();
       return { kind: "claimed", row: ledger.row };
     });
-    // The route's use: the first call waits until its twin reaches its own use, then wins; the twin's use is refused as
-    // already made once the winner's claim is recorded, after asking the handler for the submission's record.
-    let twinArrived!: () => void;
-    const twin = new Promise<void>((resolve) => { twinArrived = resolve; });
+    // The route's use, driven step by step with explicit deferreds (no timing): the first call stops inside its use
+    // (it has passed the replay and not claimed); the twin starts only then, so it passes the replay too; the twin's
+    // arrival at its use lets the first call win and claim; the twin's use is then refused as already made, after it
+    // asked the handler for the submission's record. Nothing waits on a call that has settled: a call that ends early
+    // lets the other go on, so the case fails on its assertions, never on a timeout.
+    let firstAtUse!: () => void;
+    const firstReachedUse = new Promise<void>((resolve) => { firstAtUse = resolve; });
+    let letFirstWin!: () => void;
+    const firstMayWin = new Promise<void>((resolve) => { letFirstWin = resolve; });
     let calls = 0;
     use.mockImplementation(async (options?: { answeredFromRecord?: () => Promise<boolean> }) => {
       calls += 1;
-      if (calls === 1) { await twin; return; }
-      twinArrived();
+      if (calls === 1) { firstAtUse(); await firstMayWin; return; }
+      letFirstWin();
       await claimed;
       await options?.answeredFromRecord?.();
       throw Object.assign(new Error("action_person_decision_already_consumed"), { code: "action_person_decision_already_consumed" });
     });
-    const results = await Promise.all([releasedSend(PLAN_JSON, "task-same"), releasedSend(PLAN_JSON, "task-same")]);
+    const first = releasedSend(PLAN_JSON, "task-same");
+    await Promise.race([firstReachedUse, first]);
+    const twin = releasedSend(PLAN_JSON, "task-same");
+    void twin.then(() => letFirstWin(), () => letFirstWin());
+    void first.then(() => claimSeen(), () => claimSeen());
+    const results = await Promise.all([first, twin]);
     expect(use.mock.calls.length === 2 && typeof (use.mock.calls[1]![0] as { answeredFromRecord?: unknown } | undefined)?.answeredFromRecord === "function").toBe(true);
     expect(fakePort.performPinnedSend).toHaveBeenCalledTimes(1);
     expect(ledgerMock.claimTestSend).toHaveBeenCalledTimes(1);
