@@ -69,6 +69,7 @@ import {
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
+  SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
   checkAgentKindRoles,
@@ -162,6 +163,26 @@ function uiImportFiles(root) {
     }
   })(root, "");
   return out.sort();
+}
+
+/**
+ * The files the setup page files role rule reads (cinatra#3828): every regular
+ * file of the package tree (`treeFiles`, the `uiImportFiles` reading: core's
+ * reading of the pinned commit, so a page file the package does not publish
+ * counts too), each published regular file, and `<path>/` for each exact
+ * SETUP_PAGE_FILES path that is a folder holding an entry (a link inside it
+ * included). A link at an exact path is not read; a folder with no entry (a
+ * submodule that is not checked out) holds nothing.
+ */
+function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
+  const folders = SETUP_PAGE_FILES.filter((p) => {
+    try {
+      return lstatSync(join(packageDir, p)).isDirectory() && readdirSync(join(packageDir, p)).length > 0;
+    } catch {
+      return false;
+    }
+  }).map((p) => `${p}/`);
+  return [...new Set([...treeFiles, ...publishedRegular, ...folders])].sort();
 }
 
 // The published-package scope: package.json's own `files` allowlist (npm's
@@ -2600,6 +2621,15 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // Hygiene additionally covers the always-published root README/LICENSE
   // even when a narrow `files` allowlist would otherwise exclude them.
   const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
+  // by the UI imports rule, the sharing panels rule and the setup page files rule.
+  let regularFiles;
+  try {
+    regularFiles = uiImportFiles(packageDir);
+  } catch (err) {
+    if (err instanceof ScannerError) return { infra: true, message: err.message };
+    throw err;
+  }
 
   const findings = [
     ...checkImports(packageDir, pkg, rules, inScopeSource),
@@ -2609,18 +2639,25 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...checkHygiene(packageDir, hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
-    // published files: npm's own list (`resolvePacklist`, glob semantics), not
-    // the `isInScope` heuristic. If `npm pack` fails, `checkPacklist` reports
-    // that once and the role rules read the heuristic list instead.
-    // Symlinks are not read (as the core checks: whether the product takes
-    // one depends on its target).
-    ...checkKindRoles(pkg, (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
-      try {
-        return lstatSync(join(packageDir, rel)).isFile();
-      } catch {
-        return false;
-      }
-    })),
+    // files (`setupPageRuleFiles`): every regular file of the tree, as core
+    // reads every file of the pinned commit, and every published regular file
+    // (npm's own list, `resolvePacklist`; if `npm pack` fails, `checkPacklist`
+    // reports that once and the heuristic list is read instead). Symlinks are
+    // not read: whether the product takes one depends on its target.
+    ...checkKindRoles(
+      pkg,
+      setupPageRuleFiles(
+        packageDir,
+        regularFiles,
+        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+          try {
+            return lstatSync(join(packageDir, rel)).isFile();
+          } catch {
+            return false;
+          }
+        }),
+      ),
+    ),
     // cinatra#3828, second step: the agent role rule (an agent declares no
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
@@ -2634,7 +2671,6 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // sharing panels reads the same files, for the fixed specifiers
   // SHARING_PANELS_SPECIFIERS.
   try {
-    const regularFiles = uiImportFiles(packageDir);
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
     findings.push(...uiImportFindings(pkg, regularFiles, readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
