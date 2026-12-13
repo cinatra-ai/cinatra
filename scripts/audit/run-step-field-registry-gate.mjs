@@ -59,8 +59,12 @@
 //     `export class C` or `export const C = ` an arrow function or a function
 //     expression, whose code holds, in a position that runs (not a type
 //     position), a call `fieldRendererRegistry.resolve(…)` (or `?.resolve`) on
-//     the plain named import `{ fieldRendererRegistry }`, or a reference to a
-//     top-level function, class or such const of the same file that does.
+//     the plain named import `{ fieldRendererRegistry }`, or a USE of a
+//     top-level function, class or such const of the same file that does. A use
+//     is exactly two forms: a call by the plain name (`h(…)`, `h?.(…)`) and a
+//     JSX element with the plain name (`<H …>`). Every other reference
+//     (`h.name`, `h` as a value or a prop, `typeof h`, `new h()`, a tagged
+//     template, an array or object holding it) is no use in this stage.
 //     FILE-WIDE RULE: `C`, every such helper and `fieldRendererRegistry` are
 //     each declared exactly once in the whole file (a value declaration of
 //     any kind, anywhere; type-level names do not count). A file that declares
@@ -87,7 +91,8 @@
 //     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
 //     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
 //     overloaded declaration, a lazy or dynamic import, a value handed on,
-//     another form of reaching the registry inside the component.
+//     a same-file helper handed on as a value (a prop, an array or object
+//     entry, `h.bind`), another form of reaching the registry inside the component.
 //   - One step only: a component that mounts a resolving component of another
 //     file is not itself derived, so a screen that mounts IT gets no item (the
 //     item is at the first mount outside the resolving file). A call of a
@@ -475,27 +480,6 @@ function isIntrinsicTag(id) {
 }
 
 /**
- * Is `id` an identifier in a reference position (not a label, a property name,
- * a key or an attribute name)? A declaration of the name needs no test here:
- * the file-wide rule leaves a name declared twice out.
- */
-function isReference(id) {
-  const p = id.parent;
-  if (!p || isIntrinsicTag(id)) return false;
-  // A label (`retry:`, `break retry`, `continue retry`) is a name of its own, not a value.
-  if ((ts.isLabeledStatement(p) || ts.isBreakStatement(p) || ts.isContinueStatement(p)) && p.label === id) return false;
-  // `new.target` and `import.meta` name no declaration.
-  if (ts.isMetaProperty(p) && p.name === id) return false;
-  if (ts.isJsxNamespacedName?.(p) && (p.name === id || p.namespace === id)) return false;
-  if ((ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) && p.name === id) return false;
-  if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p)) && p.name === id) return false;
-  if (ts.isJsxAttribute(p) && p.name === id) return false;
-  if ((ts.isBindingElement(p) && p.propertyName === id) || ts.isImportSpecifier(p) || ts.isExportSpecifier(p)) return false;
-  if ((ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p) || ts.isEnumMember(p)) && p.name === id) return false;
-  return true;
-}
-
-/**
  * Is `node` a type position? Nothing in it runs: a type annotation, a type
  * argument, `typeof X` inside a type, the type of `as` and `satisfies`, a type
  * alias, an interface, a type parameter, an `implements` clause. The expression
@@ -580,8 +564,6 @@ export function derivedComponents(rel, text) {
   const resolving = new Set();
   const uses = new Map([...decls.keys()].map((k) => [k, new Set()]));
   const visit = (node) => {
-    // A type position runs nothing: `ComponentProps<typeof C>` neither mounts nor calls `C`.
-    if (isTypePosition(node)) return;
     const callee = ts.isCallExpression(node) ? node.expression : null;
     if (
       callee &&
@@ -592,9 +574,15 @@ export function derivedComponents(rel, text) {
     ) {
       const owner = ownerOf(node);
       if (owner) resolving.add(owner.name);
-    } else if (ts.isIdentifier(node) && decls.has(node.text) && isReference(node)) {
-      const owner = ownerOf(node);
-      if (owner && owner.name !== node.text) uses.get(owner.name).add(node.text);
+    } else {
+      // A same-file helper is used in two forms only: a call by its plain name (`h(…)`, `h?.(…)`)
+      // and a JSX element with its plain name (`<H …>`). Every other reference is no use.
+      const jsxTag = (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && !isIntrinsicTag(node.tagName) ? node.tagName : null;
+      const name = callee && ts.isIdentifier(callee) ? callee : jsxTag && ts.isIdentifier(jsxTag) ? jsxTag : null;
+      if (name && decls.has(name.text)) {
+        const owner = ownerOf(node);
+        if (owner && owner.name !== name.text) uses.get(owner.name).add(name.text);
+      }
     }
     ts.forEachChild(node, visit);
   };

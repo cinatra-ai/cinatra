@@ -606,6 +606,8 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a screen that mounts a mounting screen gives no item (one step)
 // red-first-pin: a mount of a plain component of a resolving file gives no item
 // red-first-pin: a specifier that leaves the repository root or the src folder names no file
+// red-first-expect: a same-file helper is used only by a call of its plain name or a JSX element with its plain name
+// red-first-expect: a component that only renders helper.name is not derived, so its mount gives no item
 const KIT = "packages/pretend-kit";
 const KIT_SRC = `${KIT}/src`;
 const DECLARING = `${KIT_SRC}/pretend-wrapper.tsx`;
@@ -905,6 +907,46 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
     // The control: the component that calls the helper by its name is derived.
     expect(derived("label.tsx", text) ?? ["PretendRetryCard"]).toEqual(["PretendRetryCard"]);
   });
+
+  it("a same-file helper is used only by a call of its plain name or a JSX element with its plain name", async () => {
+    const m = await gate();
+    const derived = m.derivedComponents ?? (() => null);
+    const head =
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\nfunction pretendPick(field) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {});\n}\n` +
+      `function PretendPickCard({ field }) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {}) ? <span /> : null;\n}\n`;
+    const read = (body) => derived("uses.tsx", `${head}export function PretendUser(field) {\n  ${body}\n}\n`);
+    // A call of the plain name, also an optional call, and a JSX element of the plain name (self-closing or with a closing tag) are uses.
+    const uses = {
+      call: "return pretendPick(field);",
+      optionalCall: "return pretendPick?.(field);",
+      tag: "return <PretendPickCard field={field} />;",
+      tagWithClosing: "return <PretendPickCard field={field}></PretendPickCard>;",
+    };
+    for (const [name, body] of Object.entries(uses)) expect(read(body) ?? ["PretendUser"], name).toEqual(["PretendUser"]);
+    // Every other reference is no use.
+    const references = {
+      propertyRead: "return <span>{pretendPick.name}</span>;",
+      propValue: "return <List render={pretendPick} />;",
+      componentAsProp: "return <List item={PretendPickCard} />;",
+      typeofValue: "return <span>{typeof pretendPick}</span>;",
+      array: "return [pretendPick].length;",
+      object: "return { pick: pretendPick };",
+      construct: "return new pretendPick(field);",
+      tagged: "return pretendPick`x`;",
+      bind: "return pretendPick.bind(null, field);",
+    };
+    for (const [name, body] of Object.entries(references)) expect(read(body) ?? [], name).toEqual([]);
+  });
+
+  it("a component that only renders helper.name is not derived, so its mount gives no item", () =>
+    expectNoMount(
+      { [CASE]: mounting("PretendNamed", "./pretend-named") },
+      {
+        [`${KIT_SRC}/pretend-named.tsx`]:
+          `import { fieldRendererRegistry } from "./field-renderer-registry";\nfunction pretendPick(field) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {});\n}\n` +
+          `export function PretendNamed() {\n  return <span>{pretendPick.name}</span>;\n}\n`,
+      },
+    ));
 
   it("a component whose resolving helper is declared a second time in the file is not derived", async () => {
     const m = await gate();

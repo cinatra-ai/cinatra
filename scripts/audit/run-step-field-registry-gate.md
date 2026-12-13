@@ -58,13 +58,17 @@ left out is listed under "Not read by the rule `mounts`" below.
   `export function C`, `export class C`, or `export const C = ` an arrow function or a
   function expression, whose code holds, in a position that runs, a call
   `fieldRendererRegistry.resolve(…)` (or `fieldRendererRegistry?.resolve(…)`) on the plain
-  import `import { fieldRendererRegistry } from "…"`, or a reference to a top-level function,
+  import `import { fieldRendererRegistry } from "…"`, or a use of a top-level function,
   class or such `const` of the same file that does. `C`, each such helper and
-  `fieldRendererRegistry` fall under the file-wide rule. A type position is no reference: a
-  type annotation, a type argument, `typeof C` inside a type, the type of `as` and
-  `satisfies`, a type alias, an interface, an `implements` clause. A label (`retry:`,
-  `break retry`), the name after a dot, a key, an attribute name and `new.target` are no
-  reference either.
+  `fieldRendererRegistry` fall under the file-wide rule. A use of a helper is exactly two
+  forms: a call whose callee is the plain helper name (`helper(…)`, `helper?.(…)`), and a
+  JSX element whose tag is the plain helper name (`<Helper …>`, a helper that is a component
+  is used by mounting it). Every other reference is no use and passes nothing on:
+  `helper.name`, `helper` passed as a value or a prop, `typeof helper`, an array or object
+  holding it, `new helper()`, a tagged template, a label, a type position. The registry
+  itself counts only as the exact call `fieldRendererRegistry.resolve(…)` (or
+  `?.resolve(…)`), one of the call forms the rule `items` reads; its other forms are listed
+  below.
 - **The module.** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
   after joining and normalizing, exactly one of `<path>` (when it already ends in `.ts` or
   `.tsx`), `<path>.tsx` and `<path>.ts` exists. Anything else is unresolved: two candidates
@@ -205,7 +209,8 @@ no item today:
   the extension field renderer wrapper mounts the schema-only floor this way: no item yet);
   a same-file alias (`const S = a ?? C`; on main, the grouped setup form falls back to the
   schema field renderer this way: no item yet); a component handed on as a value (a prop, a
-  table entry, a registry entry).
+  table entry, a registry entry), and a same-file helper handed on as a value (a prop, an
+  array or object entry, `helper.bind`): the component that holds it is not derived.
 - **Declarations other than the three read:** a default export (`export default function`),
   an export list (`export { C }`, also renamed), a wrapper expression
   (`export const C = memo(…)`, `forwardRef(…)`), an overloaded function declaration, a
