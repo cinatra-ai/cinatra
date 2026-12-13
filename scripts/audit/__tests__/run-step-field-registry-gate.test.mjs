@@ -565,6 +565,9 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a new mount in a recorded file fails
 // red-first-expect: a base list from before the rule seeds the mounts
 // red-first-expect: a list without mounts fails closed
+// red-first-expect: a direct mount through a package whose exports is a plain string is read
+// red-first-expect: a direct mount through a .jsx specifier of a .tsx file is read
+// red-first-expect: a direct mount of a const function expression component is read
 // red-first-pin: the first rule's items of the made-up declaring file are unchanged
 // red-first-pin: a mount through a named re-export of a package entry gives no item (next stage)
 // red-first-pin: a mount through a star re-export gives no item (next stage)
@@ -744,6 +747,38 @@ describe("the rule mounts: a direct mount of a component that resolves", () => {
     });
     const mounts = m.scanRunStepRegistry(root).mounts ?? {};
     expect(mounts[page]?.items ?? [], "a direct mount through the @/ path is read").toEqual(["SrcPage:PretendSrcCard#1"]);
+  });
+
+  it("a package whose exports is a plain string is read at its root", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/str-page.tsx";
+    const root = makeRoot({
+      ...KIT_FILES,
+      "packages/pretend-str/package.json": JSON.stringify({ name: "@pretend/str", exports: "./src/Card.tsx" }),
+      "packages/pretend-str/src/Card.tsx": DECLARING_TEXT.replace("PretendWrapper", "PretendStrCard"),
+      [page]: `import { PretendStrCard } from "@pretend/str";\nexport function StrPage({ f }) {\n  return <PretendStrCard field={f} />;\n}\n`,
+    });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    expect(mounts[page]?.items ?? [], "a direct mount through a package whose exports is a plain string is read").toEqual(["StrPage:PretendStrCard#1"]);
+  });
+
+  it("a .jsx specifier that names a .tsx file is read", async () => {
+    const m = await gate();
+    const card = `${KIT_SRC}/pretend-jsx-card.tsx`;
+    const text = `import { PretendJsxCard } from "./pretend-jsx-card.jsx";\nexport function JsxPage({ f }) {\n  return <PretendJsxCard field={f} />;\n}\n`;
+    const root = makeRoot({ ...KIT_FILES, [card]: DECLARING_TEXT.replace("PretendWrapper", "PretendJsxCard"), [CASE]: text });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    expect(mounts[CASE]?.items ?? [], "a direct mount through a .jsx specifier of a .tsx file is read").toEqual(["JsxPage:PretendJsxCard#1"]);
+  });
+
+  it("a const function expression component that resolves is a derived component", async () => {
+    const m = await gate();
+    const expr = `${KIT_SRC}/pretend-expr.tsx`;
+    const declaring = `import { fieldRendererRegistry } from "./field-renderer-registry";\nexport const PretendExpr = function ({ field }) {\n  const e = fieldRendererRegistry.resolve(field.name, field.schema, {});\n  return e ? <e.renderer schema={field.schema} /> : null;\n};\n`;
+    const text = `import { PretendExpr } from "./pretend-expr";\nexport function ExprPage({ f }) {\n  return <PretendExpr field={f} />;\n}\n`;
+    const root = makeRoot({ ...KIT_FILES, [expr]: declaring, [CASE]: text });
+    const mounts = m.scanRunStepRegistry(root).mounts ?? {};
+    expect(mounts[CASE]?.items ?? [], "a direct mount of a const function expression component is read").toEqual(["ExprPage:PretendExpr#1"]);
   });
 
   it("the derived components of a file are its exported declarations whose own code resolves, directly or through the same file", async () => {

@@ -436,9 +436,9 @@ function workspacePackages(repoRoot) {
 
 /**
  * The read file a module specifier of `fromRel` names, or null: a relative
- * path, `@/` (the `src/` folder), or a workspace package subpath whose
- * `exports` entry is a plain string (no condition object, no pattern, no
- * `main`). Whether that file declares the imported name is the caller's test.
+ * path, `@/` (the `src/` folder), or a workspace package whose `exports` is a
+ * plain string (the root) or whose subpath entry is a plain string (no
+ * condition object, no pattern, no `main`). Whether that file declares the imported name is the caller's test.
  */
 export function resolveSpecifier(fromRel, spec, { packages, fileSet }) {
   let base;
@@ -450,11 +450,16 @@ export function resolveSpecifier(fromRel, spec, { packages, fileSet }) {
     const m = /^(@[^/]+\/[^/]+|[^@./][^/]*)(\/.+)?$/.exec(spec);
     const pkg = m && packages.get(m[1]);
     const sub = m?.[2] ? `.${m[2]}` : ".";
-    const target = isPlainObject(pkg?.exports) && Object.prototype.hasOwnProperty.call(pkg.exports, sub) ? pkg.exports[sub] : null;
+    const target =
+      typeof pkg?.exports === "string" && sub === "."
+        ? pkg.exports
+        : isPlainObject(pkg?.exports) && Object.prototype.hasOwnProperty.call(pkg.exports, sub)
+          ? pkg.exports[sub]
+          : null;
     if (typeof target !== "string") return null;
     base = posix.normalize(posix.join(pkg.dir, target));
   }
-  const stem = base.replace(/\.[mc]?js$/, "");
+  const stem = base.replace(/\.[mc]?jsx?$/, "");
   for (const c of [base, ...SOURCE_EXTS.map((e) => `${stem}${e}`), ...SOURCE_EXTS.map((e) => `${base}/index${e}`)]) {
     if (fileSet.has(c)) return c;
   }
