@@ -174,6 +174,19 @@ describe("rule: only a connector has setup page exports", () => {
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
     expect(hits[0].detail).toContain('exports["./setup-page"]');
   });
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s that exports ./skills-settings-page fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, {}, { exports: { ".": "./src/index.ts", "./skills-settings-page": "./src/index.ts" } }));
+    // red-first-expect: expected +0 to be 1
+    expect(hits.length).toBe(1);
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
+    expect(hits[0].detail).toContain('exports["./skills-settings-page"]');
+  });
+  // red-first-pin: a connector that exports the three page subpaths passes every role rule
+  it("a connector that exports the three page subpaths passes every role rule", () => {
+    const exportsField = { ".": "./src/index.ts", "./setup-page": "./src/index.ts", "./settings-page": "./src/index.ts", "./skills-settings-page": "./src/index.ts" };
+    expect(roleFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
+  });
   it("both subpaths count, whatever their value", () => {
     const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": null, "./setup-page": { import: "./x.js" } } }));
     expect(f.map((x) => x.detail.match(/exports\["[^"]+"\]/)[0])).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);

@@ -531,7 +531,14 @@ export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"
 /** The exact page file paths the manifest generator looks for (`entryFlags` in generate-extension-manifest.mjs). */
 export const SETUP_PAGE_FILES = Object.freeze(["src/setup-page.tsx", "src/settings-page.tsx", "src/skills-settings-page.tsx"]);
 /** The connector subpaths of EXTENSION_PACKAGE_EXPORT_CONTRACTS (packages/sdk-extensions/src/register.ts). */
-export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+export const CONTRACT_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+/**
+ * The connector subpaths the manifest generator loads that the contract does not
+ * list (`emitConnectorSetupPages` in generate-extension-manifest.mjs, cinatra#3828).
+ */
+export const GENERATOR_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./skills-settings-page"]);
+/** Every subpath only a connector exports: the setup page exports rule reads exactly these keys. */
+export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze([...CONTRACT_CONNECTOR_EXPORT_SUBPATHS, ...GENERATOR_CONNECTOR_EXPORT_SUBPATHS]);
 /** The contract's other subpaths, each with the reason the setup page exports rule does not read it. */
 export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
   "./register": "the one universal contract: every kind exposes it",
