@@ -203,8 +203,16 @@ export function readPausedStepChoice(
 // only this form; whether the catalogue declares the name and accepts the
 // properties is judged where the surface is published (the A2UI adapter), and
 // a step it refuses keeps the generic form, as before.
+// `propsFrom` maps a property name to one of the step's own declared inputs
+// (its title), as a choice's `rowsFrom` does: the property's value is that
+// input's value in the gate's own signed message. A property is static or from
+// an input, never both (the compiler refuses both).
 export const componentDeclarationSchema = z
-  .object({ name: z.string().min(1), props: z.record(z.string(), z.unknown()) })
+  .object({
+    name: z.string().min(1),
+    props: z.record(z.string(), z.unknown()),
+    propsFrom: z.record(z.string().min(1), z.string().min(1)).optional(),
+  })
   .strict();
 
 export type CompiledComponentDeclaration = z.infer<typeof componentDeclarationSchema>;
@@ -220,4 +228,40 @@ export function readPausedStepComponent(steps: unknown, stepNumber: number | nul
   if (step?.component === undefined) return undefined;
   const stored = componentDeclarationSchema.safeParse(step.component);
   return stored.success ? stored.data : undefined;
+}
+
+/**
+ * cinatra#5649: the component the paused step asks for, with each property its
+ * `propsFrom` names set to the value of that input in the gate's own message,
+ * read as a choice's rows are: only from the message the runtime signed as this
+ * step's node (its `pauseNode`), parsed whole as one JSON object that has the
+ * input as an own key. Undefined, so the step keeps its form, when: the step
+ * declares none; a property is both static and from an input; the step has no
+ * node stamp or the pause is not signed with it; the message is no JSON
+ * object; or an input is not in it. Whether the catalogue accepts the values,
+ * and their bounds, are judged where the surface is published, as for static
+ * properties. A step without `propsFrom` gives its declaration as stored.
+ */
+export function resolvePausedStepComponent(
+  steps: unknown,
+  stepNumber: number | null,
+  pause: { signedNode: string | null; messageText: string | undefined },
+): { name: string; props: Record<string, unknown> } | undefined {
+  const declared = readPausedStepComponent(steps, stepNumber);
+  if (declared === undefined || declared.propsFrom === undefined) return declared;
+  const from = Object.entries(declared.propsFrom);
+  if (from.some(([prop]) => Object.hasOwn(declared.props, prop))) return undefined;
+  const step = (steps as Array<{ stepNumber?: unknown; pauseNode?: unknown } | null>).find((s) => s?.stepNumber === stepNumber);
+  const node = step?.pauseNode;
+  if (typeof node !== "string" || node === "" || pause.signedNode !== node || pause.messageText === undefined) return undefined;
+  let message: unknown;
+  try {
+    message = JSON.parse(pause.messageText);
+  } catch {
+    return undefined;
+  }
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return undefined;
+  const gateMessage = message as Record<string, unknown>;
+  if (!from.every(([, input]) => Object.hasOwn(gateMessage, input))) return undefined;
+  return { name: declared.name, props: Object.fromEntries([...Object.entries(declared.props), ...from.map(([prop, input]) => [prop, gateMessage[input]])]) };
 }

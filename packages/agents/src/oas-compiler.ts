@@ -1333,7 +1333,9 @@ export type CompiledAgentOasStep = {
   // renderer of its own, no artifact review, no choice) that declares
   // `metadata.cinatra.component` of the checked form. Its pause asks for that
   // custom component of the host's catalogue (judged when it is published).
-  // Absent leaves the gate byte-identical.
+  // Its `propsFrom` properties are filled at the pause from the gate's own
+  // signed message (resolvePausedStepComponent). Absent leaves the gate
+  // byte-identical.
   component?: CompiledComponentDeclaration;
   // cinatra#5291: ONLY on a root InputMessageNode gate whose node id no other
   // pause can be signed with; a pause signed with this node is placed on this
@@ -2588,6 +2590,23 @@ export async function compileOasAgentJson(opts: {
     const _exhaustive: never = handledCompType;
     throw new Error(`unreachable: unhandled component_type "${String(_exhaustive)}"`);
   });
+
+  // cinatra#5649: a component property from an input (`propsFrom`) is read at
+  // the pause from the gate's own signed message, as a choice's rows are: each
+  // names a declared input of a gate with surfaceGateInputs (a key of that
+  // message), is not also a static property, and the gate has its node stamp.
+  for (let i = 0; i < agentSteps.length; i++) {
+    const s = agentSteps[i]!;
+    if (s.component?.propsFrom === undefined) continue;
+    const where = `INVALID_COMPONENT_DECLARATION: InputMessageNode ${JSON.stringify(expandedEntries[i]!.id)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.component.propsFrom`;
+    for (const [prop, input] of Object.entries(s.component.propsFrom)) {
+      if (hasOwn(s.component.props, prop)) return { ok: false, error: `${where}.${prop} is also a static property` };
+      if (!(s.surfaceGateInputKeys ?? []).includes(input)) {
+        return { ok: false, error: `${where}.${prop} names no declared input of this step: "${input}" (the step needs metadata.cinatra.surfaceGateInputs: true)` };
+      }
+    }
+    if (s.pauseNode === undefined) return { ok: false, error: `${where} is on a gate the root flow does not list by its own id, once in the document` };
+  }
 
   const steps: CompiledAgentOasStep[] = startNodeStep
     ? [startNodeStep, ...agentSteps]

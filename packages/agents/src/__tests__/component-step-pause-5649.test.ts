@@ -279,6 +279,156 @@ describe("cinatra#5649 — a step that names a custom component pauses and is pu
   });
 });
 
+// cinatra#5649: a property of the component may take its value from a declared
+// input of the step (`propsFrom: { <property>: <input title> }`), read from the
+// gate's own signed message as a choice's rows are. A made-up component, its
+// properties and its inputs.
+describe("cinatra#5649 — a custom component's property from an input of its step", () => {
+  const savedKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  beforeEach(() => {
+    process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+  });
+  afterEach(() => {
+    if (savedKey === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = savedKey;
+  });
+
+  /** The same component with schemas of no maximum, so only the surface's own bounds can refuse a value. */
+  const UNBOUNDED: A2UiSurfaceCatalogue = Object.freeze({
+    ...A2UI_SURFACE_CATALOGUE,
+    custom: Object.freeze({
+      ZorbelPick: {
+        properties: z.strictObject({ heading: z.string(), plinths: z.array(z.strictObject({ id: z.string(), title: z.string() })) }),
+        value: z.string().max(40),
+        empty: "",
+      },
+    }),
+  });
+
+  const FROM_INPUTS = { name: "ZorbelPick", props: {}, propsFrom: { heading: "heading_in", plinths: "plinths_in" } };
+  const MIXED = { name: "ZorbelPick", props: { heading: "Pick a plinth" }, propsFrom: { plinths: "plinths_in" } };
+
+  /** A gate that surfaces its declared inputs, with the component declaration. */
+  const surfacingGate = (component: unknown, inputs = ["heading_in", "plinths_in"], surface: unknown = true) => ({
+    ...gate(component, { surfaceGateInputs: surface }),
+    inputs: inputs.map((title) => ({ title, type: "string" })),
+  });
+
+  /** The gate's message as the runtime renders a surfacing gate's inputs, signed as `node`. */
+  const inputsMessage = (inputs: Record<string, unknown>, node = "pick_gate") => ({
+    role: "agent",
+    parts: [{ kind: "text", text: JSON.stringify(inputs) }],
+    metadata: { cinatra_gate_node: signedClaim(node) },
+  });
+
+  async function pauseWith(policy: unknown, message: ReturnType<typeof inputsMessage>): Promise<unknown[]> {
+    vi.clearAllMocks();
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
+    bindPolicy(policy);
+    const run = makeRun();
+    const task = { id: TASK, contextId: CTX, status: { state: "input-required", message: { parts: [] } }, history: [message] };
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    return onInterruptSpy.mock.calls[0]!;
+  }
+
+  async function compileError(doc: Record<string, unknown>): Promise<string> {
+    __resetRegistryCacheForTests();
+    const dir = mkdtempSync(path.join(tmpdir(), "component-props-from-5649-"));
+    try {
+      const p = path.join(dir, "oas.json");
+      writeFileSync(p, JSON.stringify(doc, null, 2));
+      const res = await compileOasAgentJson({ packageName: PACKAGE, oasSourcePath: p, registryPath: path.join(dir, "components.json") });
+      expect(res.ok).toBe(false);
+      return res.ok ? "" : res.error;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const componentOf = (messages: A2UiMessage[]) =>
+    (messages[1] as { updateComponents?: { components: Array<Record<string, unknown>> } } | undefined)?.updateComponents?.components
+      .find((c) => c.component === "ZorbelPick");
+
+  /**
+   * The step keeps its form: exactly what the adapter publishes for the same
+   * gate that names no component, paused with the same message. With every
+   * input in the message that is the step's form surface.
+   */
+  async function expectForm(policy: unknown, message: ReturnType<typeof inputsMessage>, catalogue: A2UiSurfaceCatalogue, allInputs = true): Promise<void> {
+    const messages = await published(await pauseWith(policy, message), catalogue);
+    expect(componentOf(messages)).toBeUndefined();
+    expect(messages).toEqual(await published(await pauseWith(await compiledPolicy(flow(surfacingGate(undefined))), message), catalogue));
+    if (allInputs) expect(inputOf(messages)).toBe("TextField");
+  }
+
+  it("a property from an input reaches the published surface with the input's value", async () => {
+    const policy = await compiledPolicy(flow(surfacingGate(FROM_INPUTS)));
+    // red-first-expect: expected undefined to deeply equal
+    expect(gateStep(policy).component).toEqual(FROM_INPUTS);
+    const args = await pauseWith(policy, inputsMessage({ heading_in: "Pick a plinth", plinths_in: PLINTHS }));
+    expect(args[6]).toEqual({ name: "ZorbelPick", props: { heading: "Pick a plinth", plinths: PLINTHS } });
+    const messages = await published(args, MADE_UP);
+    expect(messages).toHaveLength(3);
+    expect(componentOf(messages)).toMatchObject({ heading: "Pick a plinth", plinths: PLINTHS });
+  });
+
+  it("static properties and properties from an input mix", async () => {
+    const policy = await compiledPolicy(flow(surfacingGate(MIXED)));
+    // red-first-expect: expected undefined to deeply equal
+    expect(gateStep(policy).component).toEqual(MIXED);
+    const messages = await published(await pauseWith(policy, inputsMessage({ heading_in: "not read", plinths_in: PLINTHS })), MADE_UP);
+    expect(componentOf(messages)).toMatchObject({ heading: "Pick a plinth", plinths: PLINTHS });
+  });
+
+  it("a missing input, or a message not signed as the step's node, keeps the step's form", async () => {
+    const policy = await compiledPolicy(flow(surfacingGate(MIXED)));
+    // red-first-expect: expected undefined to deeply equal
+    expect(gateStep(policy).component).toEqual(MIXED);
+    const missing = inputsMessage({ heading_in: "Pick a plinth" });
+    expect((await pauseWith(policy, missing))[6]).toBeUndefined();
+    await expectForm(policy, missing, MADE_UP, false);
+    const otherNode = inputsMessage({ heading_in: "Pick a plinth", plinths_in: PLINTHS }, "other_gate");
+    expect((await pauseWith(policy, otherNode))[6]).toBeUndefined();
+    await expectForm(policy, otherNode, MADE_UP, false);
+  });
+
+  it("a value the component's schema refuses keeps the step's form, never a partly filled component", async () => {
+    const policy = await compiledPolicy(flow(surfacingGate(MIXED)));
+    // red-first-expect: expected undefined to deeply equal
+    expect(gateStep(policy).component).toEqual(MIXED);
+    for (const value of [[{ id: "p-1" }], "not rows", Array.from({ length: 21 }, (_, i) => ({ id: `p-${i}`, title: "x" }))]) {
+      const message = inputsMessage({ heading_in: "not read", plinths_in: value });
+      expect((await pauseWith(policy, message))[6]).toEqual({ name: "ZorbelPick", props: { heading: "Pick a plinth", plinths: value } });
+      await expectForm(policy, message, MADE_UP);
+    }
+  });
+
+  it("a value above the surface's bounds keeps the step's form", async () => {
+    const policy = await compiledPolicy(flow(surfacingGate(FROM_INPUTS)));
+    // red-first-expect: expected undefined to deeply equal
+    expect(gateStep(policy).component).toEqual(FROM_INPUTS);
+    const within = await published(await pauseWith(policy, inputsMessage({ heading_in: "h".repeat(2000), plinths_in: PLINTHS })), UNBOUNDED);
+    expect(componentOf(within)).toBeDefined();
+    // A text above the surface's text bound (2000 characters).
+    await expectForm(policy, inputsMessage({ heading_in: "h".repeat(2001), plinths_in: PLINTHS }), UNBOUNDED);
+    // More values than the surface's data bound (5000).
+    const many = Array.from({ length: 2600 }, (_, i) => ({ id: `p-${i}`, title: "x" }));
+    await expectForm(policy, inputsMessage({ heading_in: "h", plinths_in: many }), UNBOUNDED);
+    // A frame above the byte bound (1 MiB).
+    const large = Array.from({ length: 600 }, (_, i) => ({ id: `p-${i}`, title: "t".repeat(2000) }));
+    await expectForm(policy, inputsMessage({ heading_in: "h", plinths_in: large }), UNBOUNDED);
+  });
+
+  it("a property from an undeclared input, from an input of a step that does not surface them, or both static and from an input is refused at compile", async () => {
+    const at = `INVALID_COMPONENT_DECLARATION: InputMessageNode "pick_gate" in ${PACKAGE} metadata.cinatra.component.propsFrom`;
+    // red-first-expect: expected true to be false
+    expect(await compileError(flow(surfacingGate({ ...MIXED, propsFrom: { plinths: "missing_in" } })))).toContain(`${at}.plinths names no declared input of this step: "missing_in"`);
+    expect(await compileError(flow(surfacingGate(MIXED, ["heading_in", "plinths_in"], false)))).toContain(`${at}.plinths names no declared input`);
+    expect(await compileError(flow(surfacingGate({ ...MIXED, propsFrom: { heading: "heading_in" } })))).toContain(`${at}.heading is also a static property`);
+  });
+});
+
 describe("readPausedStepComponent (cinatra#5649)", () => {
   const steps = [
     { stepNumber: 1 },
