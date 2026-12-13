@@ -39,6 +39,7 @@
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { readRunGateSurfaceFrames } from "@cinatra-ai/agent-ui-protocol/server";
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import type { ActorRoleHints } from "./auth-policy";
@@ -140,6 +141,31 @@ export async function agentHitlScreenStateForRun(
 }
 
 /**
+ * The state for a run already read through the access door, WITH THE PAUSED
+ * STEP'S PUBLISHED SURFACE (cinatra#5649): the step a surface was published for
+ * (a declared choice, a plain input step's form) is drawn as that surface on
+ * every screen that shows it. The frames are read from the run's log by
+ * `readRunGateSurfaceFrames`, the frame reading the run stream route hands the
+ * same surface out with, so this answer and the stream cannot carry two
+ * surfaces for one step. A surface that cannot be read leaves the state as it
+ * is: the screen keeps its own drawing.
+ */
+export async function agentHitlScreenStateWithSurfaceForRun(
+  run: AgentRunRecord,
+): Promise<AgentHitlScreenState> {
+  const state = await agentHitlScreenStateForRun(run);
+  if (state.state !== "asking") return state;
+  const frames = await readRunGateSurfaceFrames(run.id, state.gate.reviewTaskId).catch(
+    () => null,
+  );
+  if (!frames || frames.length === 0) return state;
+  return {
+    ...state,
+    gate: { ...state.gate, a2uiSurfaces: { [frames[0].surfaceId]: frames } },
+  };
+}
+
+/**
  * THE READ, for one verified actor. The access door runs FIRST — a reader who
  * may not see the run never observes anything about its moment.
  */
@@ -154,5 +180,5 @@ export async function resolveAgentHitlScreenStateForActor(input: {
     input.who.roleHints,
   ).catch(() => null);
   if (!run) return AGENT_HITL_SCREEN_NONE;
-  return agentHitlScreenStateForRun(run);
+  return agentHitlScreenStateWithSurfaceForRun(run);
 }

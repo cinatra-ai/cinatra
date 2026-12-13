@@ -38,6 +38,12 @@ export type AgentHitlScreenGate = {
   currentValues: Record<string, unknown>;
   /** The setup-loop field identity, or `null` for a mid-run gate. */
   fieldName: string | null;
+  /**
+   * The step's published surface (cinatra#5649), by surface id, as the run
+   * stream carries it (`a2uiSurfaces`): present only when the cookie door read
+   * one off the run's log. UNTRUSTED frames; the surface mount reads them.
+   */
+  a2uiSurfaces?: Readonly<Record<string, unknown>>;
 };
 
 /**

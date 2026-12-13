@@ -33,6 +33,7 @@ export {
   subscribeToAgUiEventsWithId,
   subscribeToRunStreamWithId,
   readLatestAgUiInterrupt,
+  readRunGateSurfaceFrames,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
   type RunStreamItem,

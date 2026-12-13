@@ -134,6 +134,7 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
+import { GateSurfaceMount, selectGateSurface } from "./a2ui-surface-renderer";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
@@ -1453,6 +1454,27 @@ export function AgentHitlScreenCard({
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
+    // A STEP WITH A PUBLISHED SURFACE IS DRAWN AS IT (cinatra#5649), by the
+    // shared mount the chat run card and the flow run page use; the surface's
+    // own button is the send, through this card's one submit core. A step
+    // without one keeps the drawing below.
+    const surfaceGate = {
+      reviewTaskId: gate.reviewTaskId,
+      xRenderer: gate.xRenderer,
+      schema: gate.inputSchema,
+      fieldName: gate.fieldName,
+    };
+    const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: gate.a2uiSurfaces });
+    if (gateSurface !== undefined) {
+      return (
+        <GateSurfaceMount
+          surface={gateSurface}
+          gate={surfaceGate}
+          submitting={submitting}
+          onSend={(send) => submit(send.payload, undefined)}
+        />
+      );
+    }
     // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
     // not a grouped-setup form. A grouped-setup form carries its own submit, and
     // a setup-loop field submits on change — a second Continue on either would
