@@ -115,6 +115,7 @@ import {
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
+import { GateSurfaceMount, selectGateSurface } from "./a2ui-surface-renderer";
 import { GateContinueHoldContext, RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
@@ -697,9 +698,12 @@ function HitlApprovalCard({
   onApprovalSubmitted,
   onSetupAnswerAccepted,
   embedMode = false,
+  gateSurfaces,
 }: {
   interruptContext: InterruptCtx;
   runId: string;
+  /** The run's A2UI surfaces by surface id (the run stream's `a2uiSurfaces`, cinatra#5649). */
+  gateSurfaces?: Readonly<Record<string, unknown>>;
   /** May this person type in the run's prompt window (cinatra#2933)? */
   canRespondInWindow?: boolean;
   inputParams: Record<string, unknown> | undefined;
@@ -1343,19 +1347,24 @@ function HitlApprovalCard({
   // the second away synchronously, as the setup press guard does.
   const schemaGateSendRef = useRef<string | null>(null);
   const submitSchemaFieldGate = async (next: unknown): Promise<void> => {
+    // Built BEFORE the press is taken: an answer JSON cannot carry (a number
+    // that is not finite) is refused here, the card stays, nothing is sent.
+    let gatePayload: Record<string, unknown>;
+    try {
+      gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+    } catch {
+      toast.error("Could not continue this run.");
+      return;
+    }
+    await sendGateApproval(gatePayload);
+  };
+  // THE SAME PRESS FOR A STEP DRAWN AS ITS SURFACE (cinatra#5649): the shared
+  // mount reads the answer from the surface's action, and it is sent here.
+  const sendGateApproval = async (gatePayload: Record<string, unknown>): Promise<void> => {
     const gateKey = interruptContext.reviewTaskId;
     if (schemaGateSendRef.current === gateKey) return;
     schemaGateSendRef.current = gateKey;
     try {
-      // Built BEFORE the press is taken: an answer JSON cannot carry (a number
-      // that is not finite) is refused here, the card stays, nothing is sent.
-      let gatePayload: Record<string, unknown>;
-      try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
-      } catch {
-        toast.error("Could not continue this run.");
-        return;
-      }
       if (!(await checkRunName())) return;
       onApproved?.();
       try {
@@ -1493,7 +1502,24 @@ function HitlApprovalCard({
     onSubmit: handlePromptSubmit,
   });
 
-  const cardBody = (
+  // A STEP WITH A PUBLISHED SURFACE IS DRAWN AS IT, by the run card's shared
+  // mount (cinatra#5649); its answer takes this card's approval road above. A
+  // step without one keeps the drawing below.
+  const surfaceGate = {
+    reviewTaskId: interruptContext.reviewTaskId,
+    xRenderer: interruptContext.xRenderer,
+    schema: interruptContext.schema,
+    fieldName: interruptContext.fieldName,
+  };
+  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: gateSurfaces });
+  const cardBody = gateSurface !== undefined ? (
+    <GateSurfaceMount
+      surface={gateSurface}
+      gate={surfaceGate}
+      submitting={isApproving}
+      onSend={(send) => sendGateApproval(send.payload)}
+    />
+  ) : (
     <>
         {/* The renderer reports this gate's validity as its own. */}
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
@@ -3386,6 +3412,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           }
         }}
         embedMode={embedMode}
+        gateSurfaces={stream.a2uiSurfaces}
       />
     );
   } else if (settledSetupStepReading !== null) {
