@@ -7,8 +7,8 @@
 // component updates (a later definition of an id replaces the earlier one) and
 // data model updates. This stage accepts what core's choice translator emits
 // and nothing more: the default components of the catalogue declared below
-// (Column, Text, ChoicePicker and Button) with only the properties their
-// checks read, data model updates of the whole
+// (Column, Text, ChoicePicker, Button and CheckBox)
+// with only the properties their checks read, data model updates of the whole
 // model (path "/"), and action contexts of bindings. Anything else makes the
 // whole surface "cannot be shown", never a partial model.
 //
@@ -28,8 +28,8 @@ import type { z } from "zod";
 import { A2UI_ENVELOPE_VERSION, A2UI_MESSAGE_TYPES } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
-/** The bounds of a surface; one past any of them cannot be shown. */
-export const A2UI_SURFACE_BOUNDS = {
+/** The bounds of a surface; one past any of them cannot be shown. Frozen, so no module can widen them at run time. */
+export const A2UI_SURFACE_BOUNDS = Object.freeze({
   frames: 64,
   /** Distinct component ids of the surface, and components of one message. */
   components: 256,
@@ -39,13 +39,13 @@ export const A2UI_SURFACE_BOUNDS = {
   depth: 16,
   /** Values (objects, arrays and leaves) of one data model. */
   dataValues: 5000,
-  /** Characters of a drawn text and of a data model string. */
+  /** Characters of a drawn text, of a data model string and of a label. */
   textLength: 2000,
   /** Characters of an id, an option value, a pick, an action name or a context key. */
   idLength: 128,
   /** Characters of a binding path. */
   pathLength: 256,
-} as const;
+} as const);
 
 class Refusal extends Error {}
 function refuse(reason: string): never {
@@ -142,7 +142,8 @@ type Checked =
   | { component: "Column"; id: string; children: string[] }
   | { component: "Text"; id: string; text: Dyn; variant: A2UiTextVariant }
   | { component: "ChoicePicker"; id: string; label: Dyn | null; multiple: boolean; options: { label: Dyn; value: string }[]; value: string[] | { path: string } }
-  | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] };
+  | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] }
+  | { component: "CheckBox"; id: string; label: Dyn; valuePath: string };
 
 /** The property check of a component: its message object `c` (its id `cid` already checked) in, its checked shape out. */
 type PropertyCheck<C extends Checked = Checked> = (c: Obj, cid: string, what: string) => C;
@@ -201,6 +202,21 @@ const checkButton: PropertyCheck<Extract<Checked, { component: "Button" }>> = (c
   return { component: "Button", id: cid, child: id(c.child, `the child of ${what}`), variant: variant(BUTTON_VARIANTS, c.variant, "default", what), name, context };
 };
 
+/** An input's value: a binding to the data model (where the answer comes back), never a literal. */
+function valueBinding(v: unknown, what: string): string {
+  const path = binding(v, `the value of ${what}`);
+  if (path === null) refuse(`the value of ${what} is not a binding to the data model`);
+  return path;
+}
+
+// A checkbox always holds an answer (checked or not), so this stage reads no
+// check on it (a `checks` property is refused): it has nothing to validate but
+// that its value is a boolean.
+const checkCheckBox: PropertyCheck<Extract<Checked, { component: "CheckBox" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "label", "value"], what);
+  return { component: "CheckBox", id: cid, label: dyn(c.label, `the label of ${what}`), valuePath: valueBinding(c.value, what) };
+};
+
 /**
  * A custom component of the host's catalogue: its name is its key in the
  * catalogue's `custom` part, and its properties (all but `id` and `component`)
@@ -220,6 +236,7 @@ export const A2UI_SURFACE_CATALOGUE = Object.freeze({
     Text: checkText,
     ChoicePicker: checkChoicePicker,
     Button: checkButton,
+    CheckBox: checkCheckBox,
   } satisfies { [K in Checked["component"]]: PropertyCheck<Extract<Checked, { component: K }>> }),
   custom: Object.freeze({} satisfies Readonly<Record<string, A2UiCustomComponent>>),
 } as const);
@@ -275,12 +292,22 @@ export type A2UiSurfaceNode =
       variant: A2UiButtonVariant;
       child: A2UiSurfaceNode;
       action: { name: string; context: { key: string; path: string }[] };
-    };
+    }
+  | { component: "CheckBox"; id: string; label: string; valuePath: string; value: boolean };
+
+/** An input of a surface: a component whose value a person gives, bound to the data model. */
+export type A2UiFieldNode = Extract<A2UiSurfaceNode, { component: "CheckBox" }>;
 
 export type A2UiSurfaceModel = { surfaceId: string; root: A2UiSurfaceNode; data: A2UiJsonObject };
 export type A2UiSurfaceRead = { ok: true; model: A2UiSurfaceModel } | { ok: false; reason: string };
 export type A2UiActionRead =
-  | { ok: true; name: string; context: { key: string; value: A2UiJsonValue }[] }
+  | {
+      ok: true;
+      name: string;
+      context: { key: string; value: A2UiJsonValue }[];
+      /** Every input of the surface, in tree order, with the value it is answered with (given, else the data model's). */
+      fields: { path: string; value: A2UiJsonValue }[];
+    }
   | { ok: false; reason: string };
 
 /** The value a binding path names, or undefined when it names none. */
@@ -332,6 +359,32 @@ function text(d: Dyn, data: A2UiJsonObject, what: string): string {
   return "literal" in d ? d.literal : str(resolve(data, d.path), what, A2UI_SURFACE_BOUNDS.textLength);
 }
 
+/**
+ * A value of an input, as the data model holds it or a person gives it: a
+ * boolean for a CheckBox (checked or not, which its box shows as it is);
+ * anything else is refused. Constant work per value.
+ */
+function fieldValue(v: unknown, what: string): boolean {
+  if (typeof v !== "boolean") refuse(`${what} is not a boolean`);
+  return v;
+}
+
+/**
+ * What is wrong with a value for an input of a model the reader returned: a
+ * reason when it is not a value of the input's kind, or null when it may be
+ * answered. A checkbox has no check of its own, so this is constant work per
+ * input. The renderer holds its submit on it; resolveA2UiAction refuses such a
+ * value.
+ */
+export function a2uiFieldProblem(field: A2UiFieldNode, value: unknown): string | null {
+  try {
+    fieldValue(value, `the value of ${field.id}`);
+    return null;
+  } catch (e) {
+    return e instanceof Refusal ? e.message : "the value could not be read";
+  }
+}
+
 function build(components: Map<string, Checked>, data: A2UiJsonObject): A2UiSurfaceNode {
   const parentOf = new Map<string, string>();
   for (const c of components.values()) {
@@ -368,8 +421,19 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject): A2UiSurf
     } else if (c.component === "Text") {
       out = { component: "Text", id: cid, text: text(c.text, data, `the text of ${what}`), variant: c.variant };
     } else if (c.component === "Button") {
+      // A button is drawn as one interactive element: its child is its label
+      // only, never an input, a picker or a container that could hold one.
+      if (components.get(c.child)?.component !== "Text") refuse(`the child of ${what} is not a Text`);
       contextPaths.push(...c.context.map((e) => e.path));
       out = { component: "Button", id: cid, variant: c.variant, child: node(c.child, depth + 1, null), action: { name: c.name, context: c.context } };
+    } else if (c.component === "CheckBox") {
+      // An input: its value is read from the data model where it is bound, and
+      // no other input or picker may share that place.
+      if (valuePaths.includes(c.valuePath)) refuse(`two inputs share the value of ${what}`);
+      valuePaths.push(c.valuePath);
+      const raw = resolve(data, c.valuePath);
+      if (raw === undefined) refuse(`the value of ${what} does not resolve`);
+      out = { component: "CheckBox", id: cid, label: text(c.label, data, `the label of ${what}`), valuePath: c.valuePath, value: fieldValue(raw, `the value of ${what}`) };
     } else {
       const options = c.options.map((o, i) => {
         const detailPath = "path" in o.label && o.label.path.endsWith("/title") ? `${o.label.path.slice(0, -"title".length)}detail` : null;
@@ -394,8 +458,17 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject): A2UiSurf
     return out;
   };
   const root = node("root", 0, null);
-  // An action reads a selection by its exact value path only (resolveA2UiAction gives that path the picks).
-  if (contextPaths.some((p) => valuePaths.some((v) => p !== v && (p.startsWith(`${v}/`) || v.startsWith(`${p}/`))))) {
+  // An action reads a selection or an input's value by its exact value path only (resolveA2UiAction gives that path the picks or the value).
+  // Read through the paths' "/" prefixes (at most `depth` each), so the work is
+  // the number of paths times their depth, not context paths times value paths.
+  const prefixes = (p: string): string[] => {
+    const out: string[] = [];
+    for (let i = p.indexOf("/", 1); i !== -1; i = p.indexOf("/", i + 1)) out.push(p.slice(0, i));
+    return out;
+  };
+  const values = new Set(valuePaths);
+  const holders = new Set(valuePaths.flatMap(prefixes));
+  if (contextPaths.some((p) => holders.has(p) || prefixes(p).some((q) => values.has(q)))) {
     refuse("an action binds a part of a selection, or a value that holds one");
   }
   return root;
@@ -464,16 +537,35 @@ function findNodes(node: A2UiSurfaceNode): A2UiSurfaceNode[] {
  * the model's data. Every selection given must be one the action reads. A path
  * that names no value, an unknown button, or a pick that breaks a rule is a
  * refusal with a reason; it never throws.
+ *
+ * The inputs of the surface (CheckBox) are answered in `fields`: each with the
+ * value given for its value path in `values`, else the data model's own. A
+ * value given for no input, given twice, or not of the input's kind is a
+ * refusal. A binding of the action to an input's value path takes that value.
  */
 export function resolveA2UiAction(
   model: A2UiSurfaceModel,
   buttonId: string,
   selections: { path: string; selected: string[] }[],
+  values: { path: string; value: unknown }[] = [],
 ): A2UiActionRead {
   try {
     const nodes = findNodes(model.root);
     const button = nodes.find((n) => n.component === "Button" && n.id === buttonId);
     if (button?.component !== "Button") refuse("the model has no such button");
+    const inputs = nodes.filter((n): n is A2UiFieldNode => n.component === "CheckBox");
+    const typed = new Map<string, boolean>();
+    // One value per input at most, and a surface holds at most `components`
+    // inputs: the same bound, so a surface that can be shown can always answer.
+    for (const v of list(values, "the values", A2UI_SURFACE_BOUNDS.components)) {
+      if (!isObj(v)) refuse("a value is not an object");
+      const path = str(v.path, "a value path", A2UI_SURFACE_BOUNDS.pathLength);
+      const input = inputs.find((f) => f.valuePath === path);
+      if (input === undefined) refuse("a value is given for no input of the surface");
+      if (typed.has(path)) refuse("a value is given twice");
+      typed.set(path, fieldValue(v.value, "a given value"));
+    }
+    const fields = inputs.map((f) => ({ path: f.valuePath, value: typed.get(f.valuePath) ?? f.value }));
     const pickers = nodes.flatMap((n) => (n.component === "ChoicePicker" && n.valuePath !== null ? [n] : []));
     const read = new Set(button.action.context.map((e) => e.path));
     const given = new Map<string, string[]>();
@@ -492,11 +584,11 @@ export function resolveA2UiAction(
       const isSelection = pickers.some((p) => p.valuePath === path);
       const picks = given.get(path);
       if (isSelection && picks === undefined) refuse("the action reads a selection that is not given");
-      const value = picks ?? resolve(model.data, path);
+      const value = picks ?? fields.find((f) => f.path === path)?.value ?? resolve(model.data, path);
       if (value === undefined) refuse("a binding of the action names no value");
       return { key, value: json(value, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }) };
     });
-    return { ok: true, name: button.action.name, context };
+    return { ok: true, name: button.action.name, context, fields };
   } catch (e) {
     return { ok: false, reason: e instanceof Refusal ? e.message : "the action could not be read" };
   }

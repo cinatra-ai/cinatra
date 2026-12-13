@@ -6,7 +6,7 @@
 // drift apart, and the map cannot be changed at run time.
 //
 // red-first-expect: the renderer draws the catalogue's components
-// red-first-pin: a surface with a component that is not in the catalogue is no choice surface
+// red-first-pin: a surface with a component other than a choice surface's is no choice surface
 import { describe, expect, it } from "vitest";
 import { A2UI_SURFACE_CATALOGUE } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -21,7 +21,7 @@ describe("the renderer and the catalogue", () => {
     const { A2UI_SURFACE_DRAWERS } = await load();
     expect(A2UI_SURFACE_DRAWERS, "the renderer draws the catalogue's components").toBeDefined();
     const names = Object.keys(A2UI_SURFACE_CATALOGUE?.default ?? {});
-    expect(names).toEqual(["Column", "Text", "ChoicePicker", "Button"]);
+    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox"]);
     expect(Object.keys(A2UI_SURFACE_DRAWERS!).sort(), "the renderer draws the catalogue's components").toEqual([...names].sort());
     for (const name of names) expect(typeof (A2UI_SURFACE_DRAWERS as Record<string, unknown>)[name], name).toBe("function");
   });
@@ -43,7 +43,7 @@ describe("the renderer and the catalogue", () => {
     expect(map.Column).toBe(column);
   });
 
-  it("a surface with a component that is not in the catalogue is no choice surface", async () => {
+  it("a surface with a component other than a choice surface's is no choice surface", async () => {
     const { isA2UiChoiceSurface } = await load();
     const frames = (component: string) => [
       { kind: "createSurface", surfaceId: "s", message: { version: "v0.9", createSurface: { surfaceId: "s", catalogId: "cinatra-default" } } },
@@ -51,6 +51,7 @@ describe("the renderer and the catalogue", () => {
       { kind: "updateDataModel", surfaceId: "s", message: { version: "v0.9", updateDataModel: { surfaceId: "s", path: "/", value: { read: "ok", rows: [] } } } },
     ];
     expect(isA2UiChoiceSurface!(frames("Column"))).toBe(true);
-    for (const other of ["TextField", "__proto__", "constructor"]) expect(isA2UiChoiceSurface!(frames(other)), other).toBe(false);
+    // The catalogue's checkbox makes no choice surface either: a gate keeps its own screen for a form.
+    for (const other of ["TextField", "CheckBox", "Slider", "__proto__", "constructor"]) expect(isA2UiChoiceSurface!(frames(other)), other).toBe(false);
   });
 });
