@@ -7,9 +7,10 @@
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
-// Every text is drawn as a text node, never as markup. It is mounted by the
-// run panel for a gate's choice surface (cinatra#5785) and for a plain input
-// step's form surface (cinatra#5649).
+// Every text is drawn as a text node, never as markup. It is mounted for a
+// gate's choice surface (cinatra#5785) and for a plain input step's form
+// surface (cinatra#5649) through `GateSurfaceMount` below, the one mount a
+// screen that shows a run's paused step uses (today the chat run card).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -38,6 +39,19 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Textarea } from "@/components/ui/textarea";
+import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
+import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
+import { HITL_FIELDS_REGION_CLASS, hitlFieldPresentationFor } from "./agent-hitl-screen-card";
+import {
+  buildChatGateSubmitPayload,
+  buildFormSurfaceGatePayload,
+  choiceGateAnswerFromAction,
+  gateSchemaTakesFormSurface,
+  hitlGateIdentityKey,
+  isSetupGateTaskId,
+} from "./hitl-gate-submit";
+import { ReviewGateBlocked } from "./review-gate-states";
 
 /** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
 export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
@@ -518,6 +532,158 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   return (
     <div data-a2ui-surface="drawn" data-conformance-id={conformanceId}>
       {draw(model.root, false)}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// THE GATE'S SURFACE: ONE MOUNT FOR EVERY SCREEN THAT DRAWS A PAUSED STEP
+// (cinatra#5649). A paused step that has a published surface (a declared
+// choice, cinatra#5785, or a plain input step's form) is drawn by the renderer
+// above, and the surface's own button is the step's send. The choice of the
+// surface, the answer read from the pressed action and the region it is drawn
+// in are this one copy; each screen hands in only its own send core (the chat
+// run card's is its gate submit core). A step without such a surface is not
+// drawn here and keeps its screen.
+// ---------------------------------------------------------------------------
+
+/** A paused step as a screen that draws it holds it. */
+export type GateSurfaceGate = {
+  reviewTaskId: string;
+  xRenderer: string;
+  schema: unknown;
+  fieldName?: string | null;
+};
+
+/** The surface a paused step is drawn as. */
+export type GateSurface = { kind: "choice" | "form"; frames: unknown };
+
+/**
+ * The surface of the paused step, from the run's surfaces by surface id (the
+ * run stream's `a2uiSurfaces`), or undefined. A choice surface takes the step
+ * over; a form surface takes over only a plain input step of the run (the
+ * schema form's step, not a setup question) whose schema takes it. Any other
+ * surface published under the same id (a table, an output's review) leaves
+ * the step its own screen.
+ */
+export function selectGateSurface(args: {
+  runId: string;
+  gate: GateSurfaceGate | null | undefined;
+  surfaces: Readonly<Record<string, unknown>> | undefined;
+}): GateSurface | undefined {
+  const { gate, surfaces } = args;
+  if (!gate || !surfaces) return undefined;
+  const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
+  if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
+  const frames = surfaces[surfaceId];
+  if (isA2UiChoiceSurface(frames)) return { kind: "choice", frames };
+  if (
+    gate.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID &&
+    !isSetupGateTaskId(gate.reviewTaskId) &&
+    isA2UiFormSurface(frames) &&
+    gateSchemaTakesFormSurface(gate.schema)
+  ) {
+    return { kind: "form", frames };
+  }
+  return undefined;
+}
+
+/** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
+export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+
+/**
+ * The answer of a pressed action on the step's surface. A choice answers with
+ * the picked row ids and their titles (`choiceGateAnswerFromAction`), as a
+ * step approval; a form answers with the payload the schema form sends for the
+ * same input (`buildFormSurfaceGatePayload`). Null: the action carries no
+ * selection and nothing is sent. "refused": the answer cannot be read; nothing
+ * is sent and the line for a view that cannot be drawn takes the surface's place.
+ */
+export function gateSurfaceAnswer(args: {
+  surface: GateSurface["kind"];
+  gate: GateSurfaceGate;
+  action: A2UiSurfaceAction;
+  pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
+}): GateSurfaceSend | "refused" | null {
+  const { action, gate } = args;
+  if (args.surface === "choice") {
+    if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
+    const answer = choiceGateAnswerFromAction(action);
+    if (answer === null) return "refused";
+    const { payload } = buildChatGateSubmitPayload({
+      reviewTaskId: gate.reviewTaskId,
+      value: answer,
+      buffered: {},
+      pendingAttachments: args.pendingAttachments,
+    });
+    return { payload, clearAttachmentsOnSuccess: true };
+  }
+  const payload = buildFormSurfaceGatePayload({ schema: gate.schema, action });
+  return payload === null ? "refused" : { payload, clearAttachmentsOnSuccess: false };
+}
+
+/**
+ * The step's surface, drawn in the run card's field region: the blocked state
+ * when the step is gone, the line for a view that cannot be drawn after a
+ * refused answer, else the surface (a new instance for each step, so no pick
+ * carries over), disabled while the answer is being sent.
+ */
+export function GateSurfaceMount({
+  surface,
+  gate,
+  submitting,
+  blocked = null,
+  readPendingAttachments,
+  onSend,
+}: {
+  surface: GateSurface;
+  gate: GateSurfaceGate;
+  submitting: boolean;
+  blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
+  /** The screen's pending attachments, read when the action is pressed; none when absent. */
+  readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
+  onSend: (send: GateSurfaceSend) => void | Promise<void>;
+}) {
+  const gateKey = hitlGateIdentityKey(gate);
+  const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  const presentation = hitlFieldPresentationFor("run_card");
+  return (
+    <div
+      className={HITL_FIELDS_REGION_CLASS[presentation]}
+      data-conformance-id="hitl-screen-fields"
+      data-field-presentation={presentation}
+      data-a2ui-gate-surface=""
+    >
+      {blocked ? (
+        <ReviewGateBlocked reason={blocked} />
+      ) : refusedGate === gateKey ? (
+        <p className="text-sm text-muted-foreground" data-a2ui-surface="unavailable">
+          {A2UI_SURFACE_UNAVAILABLE_TEXT}
+        </p>
+      ) : (
+        <A2UiSurfaceRenderer
+          key={gateKey}
+          frames={surface.frames}
+          onAction={(action) => {
+            const answer = gateSurfaceAnswer({
+              surface: surface.kind,
+              gate,
+              action,
+              pendingAttachments: readPendingAttachments?.() ?? [],
+            });
+            if (answer === null) return;
+            if (answer === "refused") {
+              setRefusedGate(gateKey);
+              return;
+            }
+            void onSend(answer);
+          }}
+          disabled={submitting}
+          // The list step's anchor of the artifact review spec (section I)
+          // for the reading drawn: several picks, or a list not read.
+          conformanceId={choiceSurfaceListStepAnchor(surface.frames) ?? undefined}
+        />
+      )}
     </div>
   );
 }
