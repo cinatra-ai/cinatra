@@ -81,10 +81,10 @@ const TWO = { type: "object", properties: { plinth: { type: "string" }, note: { 
 const DECLARATION = { name: "ZorbelPick", props: { heading: "Pick a plinth", plinths: PLINTHS } };
 
 describe("the product's catalogue", () => {
-  it("the product declares its own custom components only (cinatra#5649 step 7: LinkSuggestionText, SearchableRowPick)", async () => {
+  it("the product declares its own custom components only (cinatra#5649 step 7: LinkSuggestionText, SearchableRowPick, LabelledValuePick)", async () => {
     const readerPath = "../a2ui-surface-reader";
     const r = (await import(/* @vite-ignore */ readerPath)) as typeof Reader;
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual(["LinkSuggestionText", "SearchableRowPick"]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual(["LinkSuggestionText", "SearchableRowPick", "LabelledValuePick"]);
     expect(Object.isFrozen(r.A2UI_SURFACE_CATALOGUE.custom)).toBe(true);
   });
 
@@ -94,7 +94,7 @@ describe("the product's catalogue", () => {
     expect(r.translateComponentStepToA2Ui(SID, DECLARATION, ONE_TEXT)).toBeNull();
     // The made-up catalogue is another object: the product's is as it was.
     madeUp(r);
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual(["LinkSuggestionText", "SearchableRowPick"]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual(["LinkSuggestionText", "SearchableRowPick", "LabelledValuePick"]);
   });
 });
 

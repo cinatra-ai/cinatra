@@ -135,7 +135,8 @@ function binding(v: unknown, what: string): string | null {
 //     schema, a schema of its value and its empty value. The reader reads a
 //     component of a declared name whose properties and value the schemas
 //     accept, and refuses any other. The product declares `LinkSuggestionText`
-//     and `SearchableRowPick` (cinatra#5649); a step asks for one by name. A custom
+//     `SearchableRowPick` and `LabelledValuePick` (cinatra#5649); a step asks
+//     for one by name. A custom
 //     component is declared HERE only: nothing adds one at run time. A test or
 //     a check may hand the reader another catalogue object as a parameter;
 //     product code passes none and so reads this one.
@@ -350,11 +351,16 @@ const checkCheckBox: PropertyCheck<Extract<Checked, { component: "CheckBox" }>> 
  *    the pressed action's `fields`. The schema checks the value the data model
  *    holds and the value a person gives.
  *  - `empty`: its value before a person answers (the schema accepts it).
+ *  - `answerProblem` (optional): what is wrong with answering a value the
+ *    value schema accepts, given the component's own properties (a pick that
+ *    is none of the given options, or no pick where one is required), or null.
+ *    It reads only its two arguments.
  */
 export type A2UiCustomComponent = {
   properties: z.ZodObject<z.ZodRawShape, z.core.$strict>;
   value: z.ZodType;
   empty: A2UiJsonValue;
+  answerProblem?: (props: A2UiJsonObject, value: A2UiJsonValue) => string | null;
 };
 
 /**
@@ -429,6 +435,51 @@ const SEARCHABLE_ROW_PICK = {
 /** The properties a `SearchableRowPick` is given, as its schema accepts them. */
 export type A2UiSearchableRowPickProps = z.infer<typeof SEARCHABLE_ROW_PICK.properties>;
 
+const LABELLED_VALUE_PICK_PROPERTIES = z.strictObject({
+  label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+  description: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  placeholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  required: z.boolean().optional(),
+  emptyText: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  options: z
+    .array(
+      z.strictObject({
+        value: z.string().min(1).max(A2UI_SURFACE_BOUNDS.idLength),
+        label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+        description: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+      }),
+    )
+    .max(A2UI_SURFACE_BOUNDS.items)
+    .refine((options) => new Set(options.map((o) => o.value)).size === options.length, "two options share a value"),
+});
+
+/**
+ * The custom component `LabelledValuePick` (cinatra#5649): one value a person
+ * picks from the options the step gives it, in one closed control that opens
+ * a list; each option shows its label and, when given, its description on the
+ * same line. Its properties are only data the step gives it (an earlier tool
+ * step of the agent's flow supplies the options through `propsFrom`): the
+ * label, an optional description, the placeholder, whether a pick is
+ * required, the text shown when there is no option, and the options, each a
+ * value, a label and an optional description. Its value is the picked value.
+ * It may be answered only with one of the given values, or with no pick when
+ * none is required; so a required pick without options cannot be answered.
+ */
+const LABELLED_VALUE_PICK = {
+  properties: LABELLED_VALUE_PICK_PROPERTIES,
+  value: z.string().max(A2UI_SURFACE_BOUNDS.idLength),
+  empty: "",
+  answerProblem: (props: A2UiJsonObject, value: A2UiJsonValue): string | null => {
+    const read = LABELLED_VALUE_PICK_PROPERTIES.safeParse(props);
+    if (!read.success) return "the properties are refused";
+    if (value === "") return read.data.required === true ? "a pick is required" : null;
+    return read.data.options.some((o) => o.value === value) ? null : "the pick is none of the given options";
+  },
+} satisfies A2UiCustomComponent;
+
+/** The properties a `LabelledValuePick` is given, as its schema accepts them. */
+export type A2UiLabelledValuePickProps = z.infer<typeof LABELLED_VALUE_PICK_PROPERTIES>;
+
 /**
  * The catalogue: its id (every surface's createSurface names it) and its two
  * parts. It is frozen, and so is each part, so no module can change at run time
@@ -447,6 +498,7 @@ export const A2UI_SURFACE_CATALOGUE = Object.freeze({
   custom: Object.freeze({
     LinkSuggestionText: Object.freeze(LINK_SUGGESTION_TEXT),
     SearchableRowPick: Object.freeze(SEARCHABLE_ROW_PICK),
+    LabelledValuePick: Object.freeze(LABELLED_VALUE_PICK),
   } satisfies Readonly<Record<string, A2UiCustomComponent>>),
 } as const);
 
@@ -672,10 +724,21 @@ function checkComponent(c: unknown, catalogue: A2UiSurfaceCatalogue): Checked {
  */
 export function a2uiCustomValueProblem(node: A2UiCustomNode, value: unknown, catalogue: A2UiSurfaceCatalogue = A2UI_SURFACE_CATALOGUE): string | null {
   try {
-    customValue(catalogue, node.name, value, "the value");
-    return null;
+    return customAnswerProblem(catalogue, node, customValue(catalogue, node.name, value, "the value"));
   } catch (e) {
     return e instanceof Refusal ? e.message : "the value could not be read";
+  }
+}
+
+/** What the declaration's own answer check finds wrong with answering a value its schema accepts, or null; a check that throws refuses. */
+function customAnswerProblem(catalogue: A2UiSurfaceCatalogue, node: A2UiCustomNode, value: A2UiJsonValue): string | null {
+  const check = customComponentOf(catalogue, node.name)?.answerProblem;
+  if (typeof check !== "function") return null;
+  try {
+    const problem = check(node.props, value);
+    return typeof problem === "string" ? problem : null;
+  } catch {
+    return "the value could not be checked";
   }
 }
 
@@ -894,7 +957,8 @@ function findNodes(node: A2UiSurfaceNode): A2UiSurfaceNode[] {
  *
  * A custom component is answered in `fields` in the same way: with the value
  * given for its value path, which its value schema in `catalogue` must accept,
- * else the data model's own. `catalogue` is the one the model was read with.
+ * else the data model's own; a declaration's answer check must find no
+ * problem with the value answered. `catalogue` is the one the model was read with.
  */
 export function resolveA2UiAction(
   model: A2UiSurfaceModel,
@@ -920,6 +984,7 @@ export function resolveA2UiAction(
     const fields = inputs.map((f) => {
       const value = typed.has(f.valuePath) ? typed.get(f.valuePath)! : f.value;
       if (f.component !== "custom" && brokenCheck(f, value as string | boolean) !== null) refuse("a value breaks a check of its input");
+      if (f.component === "custom" && customAnswerProblem(catalogue, f, value) !== null) refuse("a value breaks a check of its component");
       return { path: f.valuePath, value };
     });
     const pickers = nodes.flatMap((n) => (n.component === "ChoicePicker" && n.valuePath !== null ? [n] : []));

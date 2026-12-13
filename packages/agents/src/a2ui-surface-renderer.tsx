@@ -4,7 +4,7 @@
 // reader accepts, the components of the surface catalogue (cinatra#5649:
 // Column, Text, ChoicePicker, Button, TextField, CheckBox, and each custom
 // component the catalogue declares, by `A2UI_SURFACE_CUSTOM_DRAWERS`: today
-// LinkSuggestionText and SearchableRowPick),
+// LinkSuggestionText, SearchableRowPick and LabelledValuePick),
 // with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
@@ -778,6 +778,102 @@ function SearchableRowPickDrawing({ props, value, onValueChange, disabled }: A2U
   );
 }
 
+/** An option a person may pick in a `LabelledValuePickView`: its value, its label and an optional description. */
+type LabelledOption = { value: string; label: string; description?: string };
+
+/**
+ * The look of a pick of one value (cinatra#5649), drawn only from what it is
+ * given: its label (with the required mark), the design system's Select (one
+ * closed control that opens the list of options), then an optional
+ * description. Each option is one line: its label, then its description, if
+ * given, after a space in the muted ink; the closed control shows the picked
+ * option's line. Without an option it draws the empty text in the control's
+ * place.
+ */
+function LabelledValuePickView({
+  controlId,
+  label,
+  required,
+  description,
+  placeholder,
+  emptyText,
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  controlId: string;
+  label: string;
+  required: boolean;
+  description?: string;
+  placeholder: string;
+  emptyText: string;
+  options: readonly LabelledOption[];
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={controlId} className="text-foreground">
+        {label}
+        {required ? " *" : ""}
+      </Label>
+      {options.length === 0 ? (
+        <p id={controlId} className="text-sm text-muted-foreground">
+          {emptyText}
+        </p>
+      ) : (
+        <Select value={value} onValueChange={onChange} disabled={disabled}>
+          <SelectTrigger id={controlId} className="border-line">
+            <SelectValue placeholder={placeholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
+                {o.description === undefined ? null : <span className="text-muted-foreground"> {o.description}</span>}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+    </div>
+  );
+}
+
+/** The texts of a `LabelledValuePick` when the step gives none. */
+export const LABELLED_VALUE_PICK_TEXTS = Object.freeze({
+  placeholder: "Select an option",
+  emptyText: "Nothing to pick from yet.",
+});
+
+/**
+ * The drawing of the catalogue's `LabelledValuePick`: its properties as the
+ * schema accepted them, its value and its change. It draws nothing (so the
+ * surface holds no input) for properties the schema does not accept.
+ */
+function LabelledValuePickDrawing({ props, value, onValueChange, disabled, elementId }: A2UiCustomDrawingProps) {
+  const read = A2UI_SURFACE_CATALOGUE.custom.LabelledValuePick.properties.safeParse(props);
+  if (!read.success) return null;
+  const p = read.data;
+  return (
+    <LabelledValuePickView
+      controlId={elementId}
+      label={p.label}
+      required={p.required === true}
+      description={p.description}
+      placeholder={p.placeholder ?? LABELLED_VALUE_PICK_TEXTS.placeholder}
+      emptyText={p.emptyText ?? LABELLED_VALUE_PICK_TEXTS.emptyText}
+      options={p.options}
+      value={typeof value === "string" ? value : ""}
+      onChange={onValueChange}
+      disabled={disabled}
+    />
+  );
+}
+
 /**
  * The drawing of each custom component of the surface catalogue, by its name.
  * Its names are the catalogue's custom part: the type refuses a declared name
@@ -790,6 +886,7 @@ type CustomDrawers = { readonly [K in keyof typeof A2UI_SURFACE_CATALOGUE.custom
 export const A2UI_SURFACE_CUSTOM_DRAWERS: CustomDrawers = Object.freeze<CustomDrawers>({
   LinkSuggestionText: LinkSuggestionTextDrawing,
   SearchableRowPick: SearchableRowPickDrawing,
+  LabelledValuePick: LabelledValuePickDrawing,
 });
 
 /**
