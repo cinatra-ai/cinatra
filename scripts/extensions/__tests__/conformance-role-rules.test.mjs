@@ -187,13 +187,13 @@ describe("rule: only a connector has setup page exports", () => {
     expect(roleFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
     expect(setupPageExportFindings(pkgOf("connector", {}, { exports: exportsField }))).toEqual([]);
   });
-  it("both subpaths count, whatever their value but null", () => {
-    const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": ["./y.js"], "./setup-page": { import: "./x.js" } } }));
+  it("both subpaths count, whatever their value that resolves to a target", () => {
+    const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": { default: "./y.js" }, "./setup-page": { import: "./x.js" } } }));
     expect(f.map((x) => x.detail.match(/exports\["[^"]+"\]/)[0])).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s that sets each page subpath to null blocks it: no finding", (kind) => {
     const exportsField = { ".": "./src/index.ts", "./setup-page": null, "./settings-page": null, "./skills-settings-page": null };
-    // red-first-expect: expected [ [ …(2) ], [ …(2) ], [ …(2) ] ] to deeply equal []
+    // red-first-expect: expected [ [ …(2) ], [ …(2) ] ] to deeply equal []
     expect(roleFindings(pkgOf(kind, {}, { exports: exportsField })).map((f) => [f.rule, f.file])).toEqual([]);
   });
   it("exports as a string declares no subpath key and passes for a non-connector", () => {

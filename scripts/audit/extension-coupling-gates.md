@@ -346,13 +346,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      first two are the SDK's export contract, the third is the one the
      manifest generator loads that the contract does not list; a test
      compares the rule's list with the subpaths `emitConnectorSetupPages`
-     loads). A page key whose value is `null` is not a finding, for all three
-     keys alike: `null` blocks the subpath, as the repository's Node-style
-     reader of `exports` reads it (`selectExportTargets` in
-     `conformance-gate.mjs`), so nothing is exported. A conditions object
-     whose every condition is `null`, and an array of `null`, are still
-     findings (the reader gives no blocked verdict for them; a stated limit).
-     It reads `exports` that is `null`, a string or an array as the
+     loads). A page key whose value resolves to no target is not a finding,
+     for all three keys alike, because nothing is exported. "Resolves to no
+     target" is read exactly as the pinned resolver `resolveExportsSubpath`
+     (`packages/sdk-extensions/src/runtime-loader.ts`) reads a value
+     (`exportValueResolvesToNoTarget` in `conformance-rules.mjs`; a test runs
+     both over one table of value shapes): a string is a target when it
+     starts with `./`; a plain object is a target when the first of its
+     `import`, `default` and `require` that is neither `null` nor undefined
+     is such a string; `null`, an array (empty or not), an empty object, a
+     nested conditions object and any other value resolve to no target. It
+     reads `exports` that is `null`, a string or an array as the
      package root only (no subpath key), and reports a number or a boolean, a
      pattern that could match one of the three keys, and a folder mapping
      that could match one, as a form not read yet. Only a connector package
@@ -366,7 +370,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      loads a page for a connector only (`generate-extension-manifest.mjs`,
      `emitConnectorSetupPages`), so such a folder in another kind makes no
      page the product loads (it sets the `hasSetupPage` field of the
-     generated record, which no product code reads).
+     generated record, which no product code reads). The rule follows the
+     pinned resolver, not full Node `exports` resolution: a page export given
+     as an array or as nested conditions, which Node resolves, resolves to no
+     target in the pinned resolver and so is not a finding.
+     Next stage (not read yet): a pattern key whose value is `null` (for
+     example `"./skills-*": null`) is still reported as a form not read yet.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).

@@ -623,7 +623,23 @@ function exportsPatternMatch(key) {
   return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value is not null (null blocks the subpath). */
+/**
+ * Whether an `exports` subpath value resolves to no target, read exactly as the
+ * pinned resolver `resolveExportsSubpath` (packages/sdk-extensions/src/runtime-loader.ts)
+ * reads one (a drift test runs both over one table of value shapes): a string is a
+ * target when it starts with "./"; a plain object is a target when its first of
+ * `import`, `default`, `require` that is neither null nor undefined is such a string
+ * (one level: a nested object is no target); null, an array (empty or not), an
+ * empty object and any other value resolve to no target.
+ */
+export function exportValueResolvesToNoTarget(value) {
+  const isTarget = (t) => typeof t === "string" && t.startsWith("./");
+  if (typeof value === "string") return !isTarget(value);
+  if (isPlainObject(value)) return !isTarget(value.import ?? value.default ?? value.require);
+  return true;
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value resolves to a target (null and the other values that resolve to none export nothing). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
@@ -645,8 +661,8 @@ export function setupPageExportFindings(pkg) {
   const items = [];
   for (const key of keys) {
     if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
-      // A null value blocks the subpath (conformance-gate.mjs, selectExportTargets): nothing is exported.
-      if (value[key] === null) continue;
+      // A value that resolves to no target exports nothing (null blocks the subpath).
+      if (exportValueResolvesToNoTarget(value[key])) continue;
       items.push(`exports[${JSON.stringify(key)}]`);
       continue;
     }
