@@ -51,15 +51,55 @@
 // renderers of artifact views, the UI override registry) is not this export
 // and is not read.
 //
+// THE RULE `mounts` (stage 3). A screen that mounts a component whose own code
+// resolves through the registry draws the input through the registry as well.
+// This stage reads ONE exact form; everything else is refused (read as no
+// item, never as a failure):
+//   - The component (derived, never listed): a top-level `export function C`,
+//     `export class C` or `export const C = ` an arrow function or a function
+//     expression, whose code holds, in a position that runs (not a type
+//     position), a call `fieldRendererRegistry.resolve(…)` (or `?.resolve`) on
+//     the plain named import `{ fieldRendererRegistry }`, or a USE of a
+//     top-level function, class or such const of the same file that does. A use
+//     is exactly two forms: a call by the plain name (`h(…)`, `h?.(…)`) and a
+//     JSX element with the plain name (`<H …>`). Every other reference
+//     (`h.name`, `h` as a value or a prop, `typeof h`, `new h()`, a tagged
+//     template, an array or object holding it) is no use in this stage.
+//     FILE-WIDE RULE: `C`, every such helper and `fieldRendererRegistry` are
+//     each declared exactly once in the whole file (a value declaration of
+//     any kind, anywhere; type-level names do not count). A file that declares
+//     one of them a second time (shadowing, an overload) is not read for it.
+//   - The module: a specifier `./…`, `../…` or `@/…` (the `src/` folder) that
+//     names a FILE: after joining and normalizing, exactly one of `<path>`
+//     (when it ends in `.ts` or `.tsx`), `<path>.tsx`, `<path>.ts` exists. Two
+//     candidates, a trailing `/`, a last segment `.` or `..`, an `index` file,
+//     another extension (`.js .jsx .mjs .cjs .mts .cts`), a query or a hash:
+//     unresolved.
+//   - The mount: the mounting file imports the name plainly
+//     (`import { C } from "<module>"`) and mounts it as a JSX element
+//     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
+//     import (FILE-WIDE RULE again, no scope analysis).
+// Each such mount is an item of the mounting file, `<scope>:<component>#<n>`,
+// under the list's `mounts`, with the same judgment as the items. Its seed
+// names cinatra#5649. The design fixtures (`src/app/design-fixtures/`) draw no
+// run and are not read for mounts (isMountScanFile).
+//
 // STATED LIMITS (not read here; see the documentation):
-//   - A registry call reached through a wrapper or a helper in another file:
-//     the call is recorded where it is written (for example inside
-//     `SchemaFieldRenderer` or `GroupedSetupFormRenderer`), and a screen that
-//     mounts such a wrapper or calls such a helper gets no item of its own.
-//     Next stage: record the mounts of a component whose own code resolves
-//     through the registry.
-//   - Drawing a step without the registry and without the surface renderer
-//     (mounting the schema-only floor renderer directly): next stage.
+//   - Next stage for the rule `mounts`: package specifiers and every `exports`
+//     form, folder and index imports, other extensions, ambiguous candidates,
+//     files that redeclare the name, every re-export, a namespace, default or
+//     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
+//     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
+//     overloaded declaration, a lazy or dynamic import, a value handed on,
+//     a same-file helper handed on as a value (a prop, an array or object
+//     entry, `h.bind`), another form of reaching the registry inside the component.
+//   - One step only: a component that mounts a resolving component of another
+//     file is not itself derived, so a screen that mounts IT gets no item (the
+//     item is at the first mount outside the resolving file). A call of a
+//     resolving helper of another file is not a mount and is not read.
+//   - Drawing a step with neither the registry nor the surface renderer and
+//     without a resolving component (for example a field component mounted
+//     straight from its own module): next stage.
 //   - Forms that are not read: `.bind`/`.call`/`.apply` on the resolve method,
 //     an alias by a later assignment (`r = fieldRendererRegistry`), a default
 //     parameter or a class field that holds the registry, a re-export of the
@@ -107,8 +147,8 @@
 // Exit 0 = clean, 1 = findings, 2 = scanner error.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
@@ -122,10 +162,13 @@ export const LIST_REL = "scripts/audit/run-step-field-registry-gate.baseline.jso
 export const GATE_REL = "scripts/audit/run-step-field-registry-gate.mjs";
 export const LIST_BASE_VAR = "RUN_STEP_FIELD_REGISTRY_BASE";
 export const ISSUE = "cinatra#5851";
+/** The issue that removes the items of the rule `mounts` (every run screen draws through the surface renderer). */
+export const MOUNTS_ISSUE = "cinatra#5649";
 const GATE = "run-step-field-registry";
 const NOTE =
   "Run step field registry gate (cinatra#5851): per file, each call that resolves an input the agent asks for through " +
-  "the field renderer registry instead of the surface renderer, recorded as <scope>#<n>; a list that may only shrink. " +
+  "the field renderer registry instead of the surface renderer, recorded as <scope>#<n> (items); and per file, each mount of a " +
+  "component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#5649); a list that may only shrink. " +
   "Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.";
 
 /** The registry's export name and the method that picks a component. */
@@ -146,6 +189,16 @@ export function isScanFile(rel) {
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.split("/").some((p) => PRUNED_DIRS.has(p))) return false;
   return !TEST_PATH_RE.test(rel);
+}
+
+/**
+ * Is the read file `rel` a file the rule `mounts` reads for mounts? The design
+ * fixtures (`src/app/design-fixtures/`) draw no run: they are left out, in the
+ * form of the sibling border checks (artifact-ui-boundary-gate.mjs,
+ * host-display-floor-gate.mjs). The rule `items` still reads them.
+ */
+export function isMountScanFile(rel) {
+  return isScanFile(rel) && !rel.startsWith("src/app/design-fixtures/");
 }
 
 function walk(dir, rel, acc) {
@@ -361,21 +414,254 @@ export function itemsOfSource(rel, text) {
   });
 }
 
-/** The live items: `{ items: { <file>: { issue, count, items } }, fileCount }`. Throws ScannerError. */
+// --- The mounts (the rule `mounts`, stage 3) -----------------------------
+//
+// One exact form is read (see the header). Out of scope is refused: no item,
+// never a failure. No scope analysis: a name the file declares twice is out.
+
+/** A specifier the stage does not read: another extension, a query or a hash, a trailing `/`, a last segment `.` or `..`. */
+const UNREAD_SPEC_RE = /\.(?:[mc]?jsx?|[mc]ts)$|[?#]|\/$|(?:^|\/)\.\.?$/;
+
+/**
+ * The repo-relative FILE a specifier of `fromRel` names, or null: `./…`,
+ * `../…` or `@/…` (the `src/` folder), joined and normalized, when exactly one
+ * of `<path>` (if it ends in `.ts`/`.tsx`), `<path>.tsx`, `<path>.ts` is a file.
+ * Package specifiers, folders, `index` files and two candidates are null.
+ */
+export function resolveSpecifier(fromRel, spec, repoRoot) {
+  let joined;
+  if (spec.startsWith("./") || spec.startsWith("../")) joined = posix.join(posix.dirname(fromRel), spec);
+  else if (spec.startsWith("@/")) joined = `src/${spec.slice(2)}`;
+  else return null;
+  if (UNREAD_SPEC_RE.test(spec)) return null;
+  const path = posix.normalize(joined);
+  if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
+  const candidates = [...(/\.tsx?$/.test(path) ? [path] : []), `${path}.tsx`, `${path}.ts`];
+  const found = candidates.filter((c) => isFile(join(repoRoot, c)));
+  return found.length === 1 ? found[0] : null;
+}
+
+function isFile(abs) {
+  try {
+    return statSync(abs).isFile();
+  } catch {
+    return false; // missing, or a path through a file (ENOTDIR): no candidate
+  }
+}
+
+const hasModifier = (node, kind) => Boolean(ts.canHaveModifiers?.(node) && ts.getModifiers(node)?.some((m) => m.kind === kind));
+
+/**
+ * The top-level declarations the rule reads, each declared exactly once in
+ * the file (`once`): a function declaration, a class declaration, or
+ * `const C = ` an arrow function or a function expression; name -> { name,
+ * node, exported }. `exported`: the declaration carries `export`, not `default`.
+ */
+function topLevelDeclarations(sf, once) {
+  const decls = new Map();
+  const add = (name, node, st) => {
+    if (once(name)) decls.set(name, { name, node, exported: hasModifier(st, ts.SyntaxKind.ExportKeyword) && !hasModifier(st, ts.SyntaxKind.DefaultKeyword) });
+  };
+  for (const st of sf.statements) {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) add(st.name.text, st, st);
+    else if (ts.isVariableStatement(st) && st.declarationList.flags & ts.NodeFlags.Const) {
+      for (const d of st.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) add(d.name.text, d, st);
+      }
+    }
+  }
+  return decls;
+}
+
+/** Is `id` the tag of an intrinsic JSX element (`<div>`: a lower-case tag names no component)? */
+function isIntrinsicTag(id) {
+  const p = id.parent;
+  return (ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p)) && p.tagName === id && /^[a-z]/.test(id.text);
+}
+
+/**
+ * Is `node` a type position? Nothing in it runs: a type annotation, a type
+ * argument, `typeof X` inside a type, the type of `as` and `satisfies`, a type
+ * alias, an interface, a type parameter, an `implements` clause. The expression
+ * of an `extends` clause runs and is read.
+ */
+function isTypePosition(node) {
+  if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isTypeParameterDeclaration(node)) return true;
+  if (ts.isHeritageClause(node)) return node.token === ts.SyntaxKind.ImplementsKeyword;
+  if (ts.isExpressionWithTypeArguments(node)) return false; // its expression runs; its type arguments are type nodes
+  return ts.isTypeNode(node);
+}
+
+function bindingNames(name, out = []) {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) if (ts.isBindingElement(el)) bindingNames(el.name, out);
+  }
+  return out;
+}
+
+/**
+ * THE FILE-WIDE RULE: how often the file declares each value name, anywhere
+ * (no scope analysis): a variable (also of a `for` statement or a catch
+ * clause), a parameter, a destructured binding, a function, a class, an enum,
+ * a namespace, the name of a function or class expression, an import. Names
+ * in a type position and type-only imports do not count.
+ */
+function declarationCounts(sf) {
+  const counts = new Map();
+  const add = (names) => {
+    for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
+  };
+  const visit = (node) => {
+    if (isTypePosition(node) || (ts.isImportClause(node) && node.isTypeOnly) || (ts.isImportSpecifier(node) && node.isTypeOnly)) return;
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) add(bindingNames(node.name));
+    else if (
+      (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node) ||
+        ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportClause(node) ||
+        ts.isNamespaceImport(node) || ts.isImportSpecifier(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      add([node.name.text]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return counts;
+}
+
+/** The plain named imports of a file (`import { N } from "…"`, no rename, not type-only), each with its specifier. */
+function plainImports(sf) {
+  const out = [];
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !st.importClause || st.importClause.isTypeOnly || !ts.isStringLiteralLike(st.moduleSpecifier)) continue;
+    const bindings = st.importClause.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const el of bindings.elements) if (!el.isTypeOnly && !el.propertyName) out.push({ name: el.name.text, spec: st.moduleSpecifier.text });
+  }
+  return out;
+}
+
+/**
+ * The components of one source text the rule `mounts` reads: the names of the
+ * top-level declarations that carry `export` and whose own code resolves
+ * through the plain registry import, directly or through another top-level
+ * declaration of the same file, sorted. Each name involved is declared exactly
+ * once in the file (the file-wide rule); otherwise it is not read.
+ */
+export function derivedComponents(rel, text) {
+  if (!text.includes(REGISTRY_EXPORT)) return [];
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
+  const counts = declarationCounts(sf);
+  const once = (name) => counts.get(name) === 1;
+  if (!once(REGISTRY_EXPORT) || !plainImports(sf).some((i) => i.name === REGISTRY_EXPORT)) return [];
+  const decls = topLevelDeclarations(sf, once);
+  const byNode = new Map([...decls.values()].map((d) => [d.node, d]));
+  const ownerOf = (node) => {
+    for (let p = node.parent; p; p = p.parent) if (byNode.has(p)) return byNode.get(p);
+    return null;
+  };
+  const resolving = new Set();
+  const uses = new Map([...decls.keys()].map((k) => [k, new Set()]));
+  const visit = (node) => {
+    const callee = ts.isCallExpression(node) ? node.expression : null;
+    if (
+      callee &&
+      ts.isPropertyAccessExpression(callee) &&
+      callee.name.text === RESOLVE_METHOD &&
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === REGISTRY_EXPORT
+    ) {
+      const owner = ownerOf(node);
+      if (owner) resolving.add(owner.name);
+    } else {
+      // A same-file helper is used in two forms only: a call by its plain name (`h(…)`, `h?.(…)`)
+      // and a JSX element with its plain name (`<H …>`). Every other reference is no use.
+      const jsxTag = (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && !isIntrinsicTag(node.tagName) ? node.tagName : null;
+      const name = callee && ts.isIdentifier(callee) ? callee : jsxTag && ts.isIdentifier(jsxTag) ? jsxTag : null;
+      if (name && decls.has(name.text)) {
+        const owner = ownerOf(node);
+        if (owner && owner.name !== name.text) uses.get(owner.name).add(name.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, used] of uses) {
+      if (resolving.has(name) || ![...used].some((u) => resolving.has(u))) continue;
+      resolving.add(name);
+      grew = true;
+    }
+  }
+  return [...resolving].filter((name) => decls.get(name).exported).sort();
+}
+
+/**
+ * The mount items of one source text: `<scope>:<component>#<n>`, in source
+ * order. `components`: declaring file -> Set of derived component names.
+ */
+function mountItemsOf(rel, text, components, repoRoot) {
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
+  // The names this file imports plainly from the declaring file, and declares nowhere else (the file-wide rule).
+  const counts = declarationCounts(sf);
+  const imported = new Set();
+  for (const { name, spec } of plainImports(sf)) {
+    if (counts.get(name) !== 1) continue;
+    const from = resolveSpecifier(rel, spec, repoRoot);
+    if (from && from !== rel && components.get(from)?.has(name)) imported.add(name);
+  }
+  if (!imported.size) return [];
+  const found = [];
+  const visit = (node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName;
+      if (ts.isIdentifier(tag) && imported.has(tag.text) && !isIntrinsicTag(tag)) found.push(`${scopeOf(node)}:${tag.text}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const seen = new Map();
+  return found.map((s) => {
+    const n = (seen.get(s) ?? 0) + 1;
+    seen.set(s, n);
+    return `${s}#${n}`;
+  });
+}
+
+/**
+ * The live items of both rules: `{ items, mounts, fileCount }`, each
+ * `{ <file>: { issue, count, items } }`. Throws ScannerError.
+ */
 export function scanRunStepRegistry(repoRoot) {
   const files = listScanFiles(repoRoot);
-  const items = Object.create(null);
+  const texts = new Map();
   for (const rel of files) {
-    let text;
     try {
-      text = readFileSync(join(repoRoot, rel), "utf8");
+      texts.set(rel, readFileSync(join(repoRoot, rel), "utf8"));
     } catch (err) {
       throw new ScannerError(`${rel} cannot be read (${err?.message ?? err})`);
     }
-    const found = itemsOfSource(rel, text);
-    if (found.length) items[rel] = { issue: ISSUE, count: found.length, items: found };
   }
-  return { items, fileCount: files.length };
+  const items = Object.create(null);
+  const components = new Map();
+  for (const rel of files) {
+    const found = itemsOfSource(rel, texts.get(rel));
+    if (!found.length) continue;
+    items[rel] = { issue: ISSUE, count: found.length, items: found };
+    const derived = derivedComponents(rel, texts.get(rel));
+    if (derived.length) components.set(rel, new Set(derived));
+  }
+  // A file is parsed for mounts when its text spells the name of a derived component: the one form read spells it.
+  const known = [...new Set([...components.values()].flatMap((names) => [...names]))];
+  const mounts = Object.create(null);
+  for (const rel of files) {
+    if (!isMountScanFile(rel) || !known.some((name) => texts.get(rel).includes(name))) continue;
+    const found = mountItemsOf(rel, texts.get(rel), components, repoRoot);
+    if (found.length) mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found };
+  }
+  return { items, mounts, fileCount: files.length };
 }
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -384,8 +670,24 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 export function parseList(text) {
   const doc = JSON.parse(text);
   if (!isPlainObject(doc) || !isPlainObject(doc.items)) throw new Error("the list carries no items object");
+  return parseEntries(doc.items);
+}
+
+/**
+ * Parse the list's `mounts` (the rule `mounts`): `{ <file>: { issue, count, items } }`.
+ * A list without it is malformed; with `{ optional: true }` (a base's copy from
+ * before the rule) it is null.
+ */
+export function parseMounts(text, { optional = false } = {}) {
+  const doc = JSON.parse(text);
+  if (isPlainObject(doc) && !Object.prototype.hasOwnProperty.call(doc, "mounts") && optional) return null;
+  if (!isPlainObject(doc) || !isPlainObject(doc.mounts)) throw new Error("the list carries no mounts object");
+  return parseEntries(doc.mounts);
+}
+
+function parseEntries(entries) {
   const out = Object.create(null);
-  for (const [k, v] of Object.entries(doc.items)) {
+  for (const [k, v] of Object.entries(entries)) {
     if (
       !isPlainObject(v) ||
       typeof v.issue !== "string" ||
@@ -543,33 +845,64 @@ export function listGrowth(base, head, renames = new Map()) {
   );
 }
 
-/** The list file's text. An entry keeps the issue the list names for it. */
-export function listDocument(items, previous = {}) {
-  const sorted = Object.fromEntries(
-    Object.keys(items)
+const sortedEntries = (entries, previous, fallbackIssue) =>
+  Object.fromEntries(
+    Object.keys(entries)
       .sort()
-      .map((k) => [k, { issue: previous[k]?.issue ?? items[k].issue ?? ISSUE, count: items[k].items.length, items: [...items[k].items].sort() }]),
+      .map((k) => [
+        k,
+        { issue: previous[k]?.issue ?? entries[k].issue ?? fallbackIssue, count: entries[k].items.length, items: [...entries[k].items].sort() },
+      ]),
   );
-  return `${JSON.stringify({ note: NOTE, items: sorted }, null, 2)}\n`;
+
+/** The list file's text, with both rules. An entry keeps the issue the list names for it. */
+export function listDocument(items, previous = {}, mounts = {}, previousMounts = {}) {
+  return `${JSON.stringify(
+    { note: NOTE, items: sortedEntries(items, previous, ISSUE), mounts: sortedEntries(mounts, previousMounts, MOUNTS_ISSUE) },
+    null,
+    2,
+  )}\n`;
 }
+
+/** A line of the rule `mounts`, told apart from a line of the rule `items`. */
+const MOUNT_TAG = "[mounts] ";
+const tagMounts = (lines) => lines.map((l) => `${MOUNT_TAG}${l}`);
 
 /**
  * The committed list against the base (lib/floor-base-guard.mjs). The base's
  * copy is read with the renames git reads from that base (or from the merge
  * base the guard settles on) to the working tree; growth is a count that grows
- * per file or per renamed pair, or a file with no origin at the base.
+ * per file or per renamed pair, or a file with no origin at the base, in either
+ * rule. A base whose list has no `mounts` (from before the rule) holds no
+ * judgment for that rule: this change introduces it, and its mounts are the seed.
  */
-export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList }) {
+export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList, headMounts = {} }) {
   const result = compareFloorWithBase({
     gate: GATE,
     envVar: LIST_BASE_VAR,
     floorPath: LIST_REL,
-    headFloor: headList,
-    parse: (text, at) => ({ list: parseList(text), renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref) }),
-    grown: (base, head) => listGrowth(base.list, head, base.renames),
+    headFloor: { list: headList, mounts: headMounts },
+    parse: (text, at) => ({
+      list: parseList(text),
+      mounts: parseMounts(text, { optional: true }),
+      renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref),
+    }),
+    grown: (base, head) => [
+      ...listGrowth(base.list, head.list, base.renames),
+      ...(base.mounts === null ? [] : tagMounts(listGrowth(base.mounts, head.mounts, base.renames))),
+    ],
     repoRoot,
     env,
   });
+  if (result.ok && result.baseFloor && result.baseFloor.mounts === null) {
+    return {
+      ...result,
+      lines: [
+        ...result.lines,
+        `[${GATE}] floor base guard: the list on "${result.ref}" has no mounts — this change introduces the rule \`mounts\`, and its mounts are the seed.`,
+      ],
+    };
+  }
   if (result.status !== "unreadable" || !result.ref) return result;
   const listAtBase = readFileAtBase(repoRoot, result.ref, LIST_REL);
   const gateAtBase = readFileAtBase(repoRoot, result.ref, GATE_REL);
@@ -583,12 +916,28 @@ export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, 
   };
 }
 
+/**
+ * Both rules against the list: `{ fresh, rekeyed, stale }`, the lines of the
+ * rule `mounts` tagged `[mounts] `.
+ */
+export function diffBoth(scan, list, mounts, renames = new Map()) {
+  const a = diffWithList(scan.items, list, renames);
+  const b = diffWithList(scan.mounts, mounts, renames);
+  return {
+    fresh: [...a.fresh, ...tagMounts(b.fresh)],
+    rekeyed: [...a.rekeyed, ...tagMounts(b.rekeyed)],
+    stale: [...a.stale, ...tagMounts(b.stale)],
+  };
+}
+
 /** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, rekeyed, stale, guard }`. */
 export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
-  const list = parseList(readFileSync(join(repoRoot, LIST_REL), "utf8"));
-  const { items } = scanRunStepRegistry(repoRoot);
-  const { fresh, rekeyed, stale } = diffWithList(items, list, renamedFiles(repoRoot, lastListCommit(repoRoot)));
-  const guard = checkListAgainstBase({ repoRoot, env, headList: list });
+  const text = readFileSync(join(repoRoot, LIST_REL), "utf8");
+  const list = parseList(text);
+  const mounts = parseMounts(text);
+  const scan = scanRunStepRegistry(repoRoot);
+  const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renamedFiles(repoRoot, lastListCommit(repoRoot)));
+  const guard = checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts });
   return { fresh, rekeyed, stale, guard };
 }
 
@@ -603,11 +952,14 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   const listPath = join(repoRoot, LIST_REL);
   let scan;
   let list = null;
+  let mounts = null;
   try {
     scan = scanRunStepRegistry(repoRoot);
     if (!existsSync(listPath)) throw new ScannerError(`${LIST_REL} is missing`);
     try {
-      list = parseList(readFileSync(listPath, "utf8"));
+      const text = readFileSync(listPath, "utf8");
+      list = parseList(text);
+      mounts = parseMounts(text);
     } catch (err) {
       throw new ScannerError(`${LIST_REL} is not a readable list (${err?.message ?? err})`);
     }
@@ -616,17 +968,22 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     return 2;
   }
   const total = Object.values(scan.items).reduce((n, e) => n + e.count, 0);
-  const summary = `${total} registry resolution(s) in ${Object.keys(scan.items).length} file(s) over ${scan.fileCount} file(s) read`;
+  const mountTotal = Object.values(scan.mounts).reduce((n, e) => n + e.count, 0);
+  const summary =
+    `${total} registry resolution(s) in ${Object.keys(scan.items).length} file(s) over ${scan.fileCount} file(s) read; ` +
+    `${mountTotal} mount(s) of a component that resolves through the registry in ${Object.keys(scan.mounts).length} file(s)`;
   if (argv.includes("--report")) {
     out.log(`[${GATE}] ${summary}.`);
-    for (const k of Object.keys(scan.items).sort()) {
-      out.log(`  ${k}: ${scan.items[k].count}`);
-      for (const i of scan.items[k].items) out.log(`    ${i}`);
+    for (const [tag, entries] of [["", scan.items], [MOUNT_TAG, scan.mounts]]) {
+      for (const k of Object.keys(entries).sort()) {
+        out.log(`  ${tag}${k}: ${entries[k].count}`);
+        for (const i of entries[k].items) out.log(`    ${i}`);
+      }
     }
     return 0;
   }
   const renames = renamedFiles(repoRoot, lastListCommit(repoRoot));
-  const { fresh, rekeyed, stale } = diffWithList(scan.items, list, renames);
+  const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renames);
   if (argv.includes("--write-baseline")) {
     if (fresh.length) {
       out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks (a file's count may not grow, and a file the list does not hold may not join it):`);
@@ -634,16 +991,22 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
       return 1;
     }
     // A moved file keeps the issue its old path names.
-    const previous = { ...list };
-    for (const [k, o] of compareItems(list, scan.items, renames).origin) if (o !== null && !holds(previous, k)) previous[k] = list[o];
-    writeFileSync(listPath, listDocument(scan.items, previous));
+    const keep = (recorded, found) => {
+      const previous = { ...recorded };
+      for (const [k, o] of compareItems(recorded, found, renames).origin) if (o !== null && !holds(previous, k)) previous[k] = recorded[o];
+      return previous;
+    };
+    writeFileSync(listPath, listDocument(scan.items, keep(list, scan.items), scan.mounts, keep(mounts, scan.mounts)));
     out.log(`[${GATE}] wrote ${relative(repoRoot, listPath)}: ${summary}.`);
     return 0;
   }
   let failed = false;
   if (fresh.length) {
     failed = true;
-    out.error(`[${GATE}] FAIL — registry resolutions the list does not hold (a screen draws an input the agent asks for through the field renderer registry):`);
+    out.error(
+      `[${GATE}] FAIL — items the list does not hold (a screen draws an input the agent asks for through the field renderer registry: ` +
+        `a resolution, or [mounts] a mount of a component whose own code resolves through it):`,
+    );
     for (const f of fresh) out.error(`  + ${f}`);
   }
   if (rekeyed.length) {
@@ -656,7 +1019,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     out.error(`[${GATE}] FAIL — recorded items that are gone (shrink the list: --write-baseline):`);
     for (const s of stale) out.error(`  - ${s}`);
   }
-  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list }), out)) failed = true;
+  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts }), out)) failed = true;
   if (failed) {
     out.error(`[${GATE}] Fix: draw the step through the surface renderer (A2UiSurfaceRenderer) from the step's declared surface, not through fieldRendererRegistry.resolve.`);
     return 1;
