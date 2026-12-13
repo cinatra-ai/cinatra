@@ -135,7 +135,7 @@ function binding(v: unknown, what: string): string | null {
 //     schema, a schema of its value and its empty value. The reader reads a
 //     component of a declared name whose properties and value the schemas
 //     accept, and refuses any other. The product declares `LinkSuggestionText`
-//     (cinatra#5649); a step asks for it by name. A custom
+//     and `SearchableRowPick` (cinatra#5649); a step asks for one by name. A custom
 //     component is declared HERE only: nothing adds one at run time. A test or
 //     a check may hand the reader another catalogue object as a parameter;
 //     product code passes none and so reads this one.
@@ -393,6 +393,43 @@ const LINK_SUGGESTION_TEXT = {
 export type A2UiLinkSuggestionTextProps = z.infer<typeof LINK_SUGGESTION_TEXT.properties>;
 
 /**
+ * The custom component `SearchableRowPick` (cinatra#5649): one row a person
+ * picks from the rows the step gives it, with a search field that narrows the
+ * given rows by their title in the browser. Its properties are only data the
+ * step gives it (an earlier tool step of the agent's flow supplies the rows
+ * through `propsFrom`): the label, an optional description, whether the label
+ * carries the required mark, the search field's placeholder, the texts shown
+ * when there is no row and when no row matches the search, and the rows, each
+ * an id, a title, an optional short badge and optional short facts drawn on
+ * one line. Its value is the picked row's id.
+ */
+const SEARCHABLE_ROW_PICK = {
+  properties: z.strictObject({
+    label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+    description: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    required: z.boolean().optional(),
+    searchPlaceholder: z.string().max(A2UI_SURFACE_BOUNDS.idLength).optional(),
+    emptyText: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    noMatchText: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    rows: z
+      .array(
+        z.strictObject({
+          id: z.string().min(1).max(A2UI_SURFACE_BOUNDS.idLength),
+          title: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+          badge: z.string().min(1).max(A2UI_SURFACE_BOUNDS.idLength).optional(),
+          facts: z.array(z.string().min(1).max(A2UI_SURFACE_BOUNDS.idLength)).max(4).optional(),
+        }),
+      )
+      .max(A2UI_SURFACE_BOUNDS.items),
+  }),
+  value: z.string().max(A2UI_SURFACE_BOUNDS.idLength),
+  empty: "",
+} satisfies A2UiCustomComponent;
+
+/** The properties a `SearchableRowPick` is given, as its schema accepts them. */
+export type A2UiSearchableRowPickProps = z.infer<typeof SEARCHABLE_ROW_PICK.properties>;
+
+/**
  * The catalogue: its id (every surface's createSurface names it) and its two
  * parts. It is frozen, and so is each part, so no module can change at run time
  * which components the reader accepts: not the id, not a part, not a member.
@@ -409,6 +446,7 @@ export const A2UI_SURFACE_CATALOGUE = Object.freeze({
   } satisfies { [K in Exclude<Checked["component"], "custom">]: PropertyCheck<Extract<Checked, { component: K }>> }),
   custom: Object.freeze({
     LinkSuggestionText: Object.freeze(LINK_SUGGESTION_TEXT),
+    SearchableRowPick: Object.freeze(SEARCHABLE_ROW_PICK),
   } satisfies Readonly<Record<string, A2UiCustomComponent>>),
 } as const);
 

@@ -114,7 +114,7 @@ describe("the catalogue's custom part and the renderer's custom drawings", () =>
     expect(() => {
       (renderer.A2UI_SURFACE_CUSTOM_DRAWERS as Any).ZorbelPick = ZorbelPickDrawing;
     }).toThrow(TypeError);
-    expect(Object.keys(renderer.A2UI_SURFACE_CUSTOM_DRAWERS)).toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(renderer.A2UI_SURFACE_CUSTOM_DRAWERS)).toEqual(["LinkSuggestionText", "SearchableRowPick"]);
   });
 
   it("a declared name without a drawing is reported, and so is a drawing of no declared name", async () => {
@@ -123,7 +123,7 @@ describe("the catalogue's custom part and the renderer's custom drawings", () =>
     expect(renderer.a2uiCustomDrawingGaps(catalogue, DRAWERS)).toEqual({ undrawn: [], undeclared: [] });
     // The equality the product's test above asserts fails for a declared name that has no drawing.
     expect(renderer.a2uiCustomDrawingGaps(catalogue, {})).toEqual({ undrawn: ["ZorbelPick"], undeclared: [] });
-    expect(renderer.a2uiCustomDrawingGaps(catalogue)).toEqual({ undrawn: ["ZorbelPick"], undeclared: ["LinkSuggestionText"] });
+    expect(renderer.a2uiCustomDrawingGaps(catalogue)).toEqual({ undrawn: ["ZorbelPick"], undeclared: ["LinkSuggestionText", "SearchableRowPick"] });
     expect(renderer.a2uiCustomDrawingGaps(catalogue, { ZorbelPick: "not a drawing" })).toEqual({ undrawn: ["ZorbelPick"], undeclared: [] });
     expect(renderer.a2uiCustomDrawingGaps(catalogue, { ...DRAWERS, QuillSwitch: ZorbelPickDrawing })).toEqual({ undrawn: [], undeclared: ["QuillSwitch"] });
   });

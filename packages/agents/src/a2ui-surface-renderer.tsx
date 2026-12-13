@@ -4,7 +4,7 @@
 // reader accepts, the components of the surface catalogue (cinatra#5649:
 // Column, Text, ChoicePicker, Button, TextField, CheckBox, and each custom
 // component the catalogue declares, by `A2UI_SURFACE_CUSTOM_DRAWERS`: today
-// LinkSuggestionText),
+// LinkSuggestionText and SearchableRowPick),
 // with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
@@ -19,7 +19,7 @@
 //
 // Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
 
-import { useId, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { Fragment, useId, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { COMPONENT_STEP_VALUE_PATH } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import {
   A2UI_COMPONENT_STEP_COMPONENT_ID,
@@ -40,7 +40,9 @@ import {
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -633,6 +635,149 @@ function LinkSuggestionTextDrawing({ props, value, onValueChange, disabled, elem
   );
 }
 
+/** A row a person may pick in a `SearchableRowPickView`: its id, its title, an optional badge and optional facts. */
+type PickableRow = { id: string; title: string; badge?: string; facts?: readonly string[] };
+
+/**
+ * The look of a pick of one row with a search (cinatra#5649), drawn only from
+ * what it is given: its label (with the required mark) and an optional
+ * description, a search field that narrows the given rows by their title in
+ * the browser, then each row as a card (its title, its badge, its facts on one
+ * line) that a person presses to pick it; the picked row is the one whose id
+ * the value holds. Without a row, or without a row that matches the search,
+ * it draws the matching text in a card.
+ *
+ * It is the look of the older list pick renderer (`list-picker-renderer.tsx`)
+ * as it replays a step, which a test holds equal. The older renderer does not
+ * import it, for the reason given at `LinkSuggestionTextView`.
+ */
+function SearchableRowPickView({
+  label,
+  required,
+  description,
+  searchPlaceholder,
+  emptyText,
+  noMatchText,
+  rows,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  required: boolean;
+  description?: string;
+  searchPlaceholder: string;
+  emptyText: string;
+  noMatchText: string;
+  rows: readonly PickableRow[];
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+}) {
+  const [search, setSearch] = useState("");
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q === "" ? rows : rows.filter((r) => r.title.toLowerCase().includes(q));
+  }, [rows, search]);
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span className="font-sans text-sm font-bold text-foreground">
+          {label}
+          {required ? " *" : ""}
+        </span>
+      </div>
+      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Input type="search" placeholder={searchPlaceholder} value={search} onChange={(e) => setSearch(e.target.value)} disabled={disabled} className="sm:max-w-sm" aria-label={searchPlaceholder} />
+      </div>
+
+      {shown.length === 0 ? (
+        <Card className="border-line bg-surface">
+          <CardContent className="py-6 text-center text-sm text-muted-foreground">{rows.length === 0 ? emptyText : noMatchText}</CardContent>
+        </Card>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {shown.map((row) => {
+            const picked = value === row.id;
+            const facts = row.facts ?? [];
+            return (
+              <Card
+                key={row.id}
+                role="button"
+                tabIndex={disabled ? -1 : 0}
+                aria-pressed={picked}
+                data-selected={picked ? "true" : "false"}
+                onClick={() => {
+                  if (!disabled) onChange(row.id);
+                }}
+                onKeyDown={(e) => {
+                  if (disabled) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onChange(row.id);
+                  }
+                }}
+                className={["cursor-pointer transition-colors", picked ? "border-primary bg-primary/5" : "border-line bg-surface hover:border-primary/50", disabled ? "opacity-50 cursor-not-allowed" : ""].filter(Boolean).join(" ")}
+              >
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    <span className="flex-1 truncate">{row.title}</span>
+                    {row.badge === undefined ? null : <Badge variant="secondary">{row.badge}</Badge>}
+                  </CardTitle>
+                </CardHeader>
+                {facts.length === 0 ? null : (
+                  <CardContent className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    {facts.map((fact, i) => (
+                      <Fragment key={i}>
+                        {i === 0 ? null : <span aria-hidden="true">·</span>}
+                        <span>{fact}</span>
+                      </Fragment>
+                    ))}
+                  </CardContent>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The texts of a `SearchableRowPick` when the step gives none. */
+export const SEARCHABLE_ROW_PICK_TEXTS = Object.freeze({
+  searchPlaceholder: "Search by name",
+  emptyText: "Nothing to pick from yet.",
+  noMatchText: "Nothing matches your search.",
+});
+
+/**
+ * The drawing of the catalogue's `SearchableRowPick`: its properties as the
+ * schema accepted them, its value and its change. It draws nothing (so the
+ * surface holds no input) for properties the schema does not accept.
+ */
+function SearchableRowPickDrawing({ props, value, onValueChange, disabled }: A2UiCustomDrawingProps) {
+  const read = A2UI_SURFACE_CATALOGUE.custom.SearchableRowPick.properties.safeParse(props);
+  if (!read.success) return null;
+  const p = read.data;
+  return (
+    <SearchableRowPickView
+      label={p.label}
+      required={p.required === true}
+      description={p.description}
+      searchPlaceholder={p.searchPlaceholder ?? SEARCHABLE_ROW_PICK_TEXTS.searchPlaceholder}
+      emptyText={p.emptyText ?? SEARCHABLE_ROW_PICK_TEXTS.emptyText}
+      noMatchText={p.noMatchText ?? SEARCHABLE_ROW_PICK_TEXTS.noMatchText}
+      rows={p.rows}
+      value={typeof value === "string" ? value : ""}
+      onChange={onValueChange}
+      disabled={disabled}
+    />
+  );
+}
+
 /**
  * The drawing of each custom component of the surface catalogue, by its name.
  * Its names are the catalogue's custom part: the type refuses a declared name
@@ -644,6 +789,7 @@ function LinkSuggestionTextDrawing({ props, value, onValueChange, disabled, elem
 type CustomDrawers = { readonly [K in keyof typeof A2UI_SURFACE_CATALOGUE.custom]: A2UiCustomDrawing };
 export const A2UI_SURFACE_CUSTOM_DRAWERS: CustomDrawers = Object.freeze<CustomDrawers>({
   LinkSuggestionText: LinkSuggestionTextDrawing,
+  SearchableRowPick: SearchableRowPickDrawing,
 });
 
 /**

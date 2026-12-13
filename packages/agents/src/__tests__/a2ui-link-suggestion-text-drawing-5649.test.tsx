@@ -77,9 +77,9 @@ async function drawStep(props: Any) {
 }
 
 describe("the product's drawing of LinkSuggestionText", () => {
-  it("is the one custom drawing of the product, and every declared component has a drawing", async () => {
+  it("is a custom drawing of the product, and every declared component has a drawing", async () => {
     const renderer = await load();
-    expect(Object.keys(renderer.A2UI_SURFACE_CUSTOM_DRAWERS)).toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(renderer.A2UI_SURFACE_CUSTOM_DRAWERS)).toContain("LinkSuggestionText");
     expect(renderer.a2uiCustomDrawingGaps()).toEqual({ undrawn: [], undeclared: [] });
   });
 
