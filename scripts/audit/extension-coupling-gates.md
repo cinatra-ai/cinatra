@@ -338,10 +338,44 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `.github/workflows/extension-conformance-gate.yml`, which a change to
      either lock file or to the root `package.json` starts. Their core-only
      copies and lists are removed (cinatra#3828). The setup page files rule
-     reads every regular file of the package tree, published or not; the setup
-     page exports rule reads `exports` that is `null`, a string or an array as
-     the package root only (no subpath key), and reports a number or a boolean
-     as a form not read yet.
+     reads every regular file of the package tree, published or not, and a
+     folder at one of the three page paths (`src/setup-page.tsx`,
+     `src/settings-page.tsx`, `src/skills-settings-page.tsx`) that holds an
+     entry; the setup page exports rule reads the three subpath keys
+     `./setup-page`, `./settings-page` and `./skills-settings-page` (the
+     first two are the SDK's export contract, the third is the one the
+     manifest generator loads that the contract does not list; a test
+     compares the rule's list with the subpaths `emitConnectorSetupPages`
+     loads). A page key whose value resolves to no target is not a finding,
+     for all three keys alike, because nothing is exported. "Resolves to no
+     target" is read exactly as the pinned resolver `resolveExportsSubpath`
+     (`packages/sdk-extensions/src/runtime-loader.ts`) reads a value
+     (`exportValueResolvesToNoTarget` in `conformance-rules.mjs`; a test runs
+     both over one table of value shapes): a string is a target when it
+     starts with `./`; a plain object is a target when the first of its
+     `import`, `default` and `require` that is neither `null` nor undefined
+     is such a string; `null`, an array (empty or not), an empty object, a
+     nested conditions object and any other value resolve to no target. It
+     reads `exports` that is `null`, a string or an array as the
+     package root only (no subpath key), and reports a number or a boolean, a
+     pattern that could match one of the three keys, and a folder mapping
+     that could match one, as a form not read yet. Only a connector package
+     passes either rule.
+     Stated limits: a link at a page path is not read (whether the product
+     takes it depends on its target); a page made at build time (a file the
+     package's build writes, not in the pinned tree) is not read; an empty
+     folder at a page path is not read: git tracks no empty folder, so it can
+     be in a scan only as a submodule entry of the pinned commit that is not
+     checked out (the clone does not update submodules), and the generator
+     loads a page for a connector only (`generate-extension-manifest.mjs`,
+     `emitConnectorSetupPages`), so such a folder in another kind makes no
+     page the product loads (it sets the `hasSetupPage` field of the
+     generated record, which no product code reads). The rule follows the
+     pinned resolver, not full Node `exports` resolution: a page export given
+     as an array or as nested conditions, which Node resolves, resolves to no
+     target in the pinned resolver and so is not a finding.
+     Next stage (not read yet): a pattern key whose value is `null` (for
+     example `"./skills-*": null`) is still reported as a form not read yet.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
