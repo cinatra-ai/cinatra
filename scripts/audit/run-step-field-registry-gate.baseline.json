@@ -61,6 +61,14 @@
       "items": [
         "SetupCompletionWatcher:AgenticRunPanel#1"
       ]
+    },
+    "src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx": {
+      "issue": "cinatra#5649",
+      "count": 2,
+      "items": [
+        "RunGateCardGroundFixture:OrchestratorStepperPanel#1",
+        "RunPageRailWidthFixtures:OrchestratorStepperPanel#1"
+      ]
     }
   }
 }

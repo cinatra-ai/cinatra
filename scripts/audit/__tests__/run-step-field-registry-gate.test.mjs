@@ -566,6 +566,8 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a renamed scope of a mount is a re-key
 // red-first-expect: a new mount in a recorded file fails
 // red-first-expect: a base list from before the rule seeds the mounts
+// red-first-expect: a mount in a design fixture is read like any other file
+// red-first-expect: an import of a file of every kind the scan reads is read, explicit or bare
 // red-first-expect: a list without mounts fails closed
 // red-first-pin: the first rule's items of the made-up declaring files are unchanged
 // red-first-pin: a mount through a package subpath gives no item (next stage)
@@ -598,7 +600,6 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a component that reaches the registry in another form is not derived (next stage)
 // red-first-pin: a mount of a component that names a resolving one only in a type position gives no item
 // red-first-pin: an import used only in type positions is no mount
-// red-first-pin: a design fixture that mounts a derived component gives no item
 // red-first-pin: a test file that mounts a derived component gives no item
 // red-first-pin: a screen that mounts a mounting screen gives no item (one step)
 // red-first-pin: a mount of a plain component of a resolving file gives no item
@@ -986,10 +987,31 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
         `export function Case(props: ComponentProps<typeof PretendWrapper> & ComponentProps<typeof PretendArrow>) {\n  return <PretendLabel text={String(props.field)} />;\n}\n`,
     }));
 
-  it("a design fixture that mounts a derived component gives no item", () =>
-    expectNoMount({ "src/app/design-fixtures/pretend/pretend-fixture.tsx": mounting("PretendSrcCard", "@/components/pretend-src-card") }, {
-      "src/components/pretend-src-card.tsx": plainCard("PretendSrcCard"),
-    }));
+  it("a design fixture that mounts a derived component is an item like any other file", async () => {
+    const m = await gate();
+    const fixture = "src/app/design-fixtures/pretend/pretend-fixture.tsx";
+    const files = { "src/components/pretend-src-card.tsx": plainCard("PretendSrcCard"), [fixture]: mounting("PretendSrcCard", "@/components/pretend-src-card") };
+    expect(mountsAt(m, files, fixture), "a mount in a design fixture is read like any other file").toEqual(["Case:PretendSrcCard#1"]);
+  });
+
+  it("an import of a file of every kind the scan reads names that file, explicit or bare", async () => {
+    const m = await gate();
+    const kinds = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+    const files = {};
+    const expected = {};
+    kinds.forEach((ext, i) => {
+      const name = `PretendKind${i}`;
+      files[`${KIT_SRC}/pretend-kind-${i}${ext}`] = plainCard(name);
+      for (const [how, spec] of [["explicit", `./pretend-kind-${i}${ext}`], ["bare", `./pretend-kind-${i}`]]) {
+        const rel = `${KIT_SRC}/pretend-kind-${how}-${i}.tsx`;
+        files[rel] = mounting(name, spec);
+        expected[rel] = [`Case:${name}#1`];
+      }
+    });
+    const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, ...files })).mounts ?? {};
+    const got = Object.fromEntries(Object.keys(expected).map((rel) => [rel, mounts[rel]?.items ?? []]));
+    expect(got, "an import of a file of every kind the scan reads is read, explicit or bare").toEqual(expected);
+  });
 
   it("a test file that mounts a derived component gives no item", () =>
     expectNoMount({ [`${KIT_SRC}/__tests__/pretend-step.test.tsx`]: mounting("PretendWrapper", "../pretend-wrapper") }));

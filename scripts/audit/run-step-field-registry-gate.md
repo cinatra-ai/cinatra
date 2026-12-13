@@ -70,21 +70,23 @@ left out is listed under "Not read by the rule `mounts`" below.
   `?.resolve(…)`), one of the call forms the rule `items` reads; its other forms are listed
   below.
 - **The module.** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
-  after joining and normalizing, exactly one of `<path>` (when it already ends in `.ts` or
-  `.tsx`), `<path>.tsx` and `<path>.ts` exists. Anything else is unresolved: two candidates
-  (`card.ts` beside `card.tsx`), a trailing `/` (`"./card/"`), the specifier `.` or `..`, an
-  import that needs an `index` file, another extension (`.js`, `.jsx`, `.mjs`, `.cjs`,
-  `.mts`, `.cts`), a query or a hash, a path that leaves the repository root (or, for `@/`,
-  the `src/` folder), and every package specifier.
+  after joining and normalizing, exactly one of `<path>` (when it already ends in a file
+  kind of the list below) and `<path>` plus a file kind of the list exists. The file kinds
+  are ONE list, the one the scan itself reads (`FILE_EXTENSIONS` in the check): `.ts`,
+  `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` (`tsconfig.json` allows the
+  TypeScript kinds and `allowJs`). An explicit `"./card.mts"` names the file `card.mts`; an
+  explicit `"./card.js"` names the file `card.js` only and is not read as `card.ts`.
+  Anything else is unresolved: two candidates (`card.ts` beside `card.tsx`), a trailing `/`
+  (`"./card/"`), the specifier `.` or `..`, an import that needs an `index` file, an
+  extension outside the list, a query or a hash, a path that leaves the repository root (or,
+  for `@/`, the `src/` folder), and every package specifier.
 - **The item.** A file other than the component's own file imports the component plainly
   (`import { C } from "<module>"`; not `import type`, not `{ type C }`, not renamed), the
   module names the declaring file, `C` falls under the file-wide rule in the mounting file
   (its one declaration is that import), and the file mounts `C` as a JSX element (`<C …>` or
   `<C/>`).
-- **The files read for mounts** are the files above, except the design fixtures
-  (`src/app/design-fixtures/`): a design fixture draws no run, and the sibling border checks
-  (`artifact-ui-boundary-gate.mjs`, `host-display-floor-gate.mjs`) leave that folder out in
-  the same form. The rule `items` still reads it.
+- **The files read for mounts** are exactly the files the rule `items` reads (see "What the
+  check reads"): no folder is left out for mounts alone.
 - **The record.** Per file, `<scope>:<component>#<n>`: the scope of the mount (as for the
   first rule), the component's declared name, and the count of that pair in the file.
 - **The judgment** is the one of the first rule below, per rule: a count that grows fails, a
@@ -172,11 +174,14 @@ issue that removes them:
 | `packages/agents/src/agentic-run-panel.tsx` | `AgenticRunPanel:AgentHitlScreenCard#1` |
 | `packages/agents/src/instance-screens.tsx` | `SetupScreen:OrchestratorStepperPanel#1` |
 | `packages/agents/src/setup-completion-watcher.tsx` | `SetupCompletionWatcher:AgenticRunPanel#1` |
+| `src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx` | `RunGateCardGroundFixture:OrchestratorStepperPanel#1`, `RunPageRailWidthFixtures:OrchestratorStepperPanel#1` |
 
-3 mounts in 3 files. The components that the check derives on main and that another file
+5 mounts in 4 files. The components that the check derives on main and that another file
 mounts in the form read: `AgentHitlScreenCard` (it uses `AgentHitlScreenFields` and
 `resolveHitlGateEntry`), `AgenticRunPanel` and `OrchestratorStepperPanel` (it mounts
-`HitlApprovalCard`). Each of the three files imports the component by a relative path.
+`HitlApprovalCard`). Each of the four files imports the component by a relative path. The
+fixture file is a design fixture (`src/app/design-fixtures/`): the check reads
+it like every other file of the scan, so its two mounts are recorded.
 
 ## Not read by the rule `mounts` (next stage)
 
@@ -192,8 +197,8 @@ no item today:
   through `@cinatra-ai/agents/agent-hitl-screen-card`.
 - **Specifiers that do not name exactly one file:** a folder or `index` import (`"./card"`
   with only `card/index.tsx`, `"./card/"`, `"."`, `".."`), two candidates (`card.ts` beside
-  `card.tsx`), another extension (`.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`), a query or
-  a hash, a path alias other than `@/`.
+  `card.tsx`), an extension outside the list above (an explicit `"./card.js"` for a file
+  `card.ts` is one: it names no file), a query or a hash, a path alias other than `@/`.
 - **Files that declare the name a second time** (the file-wide rule): in the mounting file
   (a parameter, a local variable, a body `var`, a catch binding with the component's name),
   and in the declaring file (a second declaration of the component, of a helper or of

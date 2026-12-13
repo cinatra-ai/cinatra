@@ -71,22 +71,23 @@
 //     one of them a second time (shadowing, an overload) is not read for it.
 //   - The module: a specifier `./…`, `../…` or `@/…` (the `src/` folder) that
 //     names a FILE: after joining and normalizing, exactly one of `<path>`
-//     (when it ends in `.ts` or `.tsx`), `<path>.tsx`, `<path>.ts` exists. Two
-//     candidates, a trailing `/`, a last segment `.` or `..`, an `index` file,
-//     another extension (`.js .jsx .mjs .cjs .mts .cts`), a query or a hash:
-//     unresolved.
+//     (when it ends in one of the file kinds the scan reads) and `<path>` plus
+//     one of them exists. The file kinds are ONE list (FILE_EXTENSIONS):
+//     `.ts .tsx .mts .cts .js .jsx .mjs .cjs`. Two candidates, a trailing `/`,
+//     a last segment `.` or `..`, an `index` file, an extension outside the
+//     list, a query or a hash: unresolved. An explicit `./card.js` names the
+//     file `card.js` only; it is not read as `card.ts`.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
 //     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
 //     import (FILE-WIDE RULE again, no scope analysis).
 // Each such mount is an item of the mounting file, `<scope>:<component>#<n>`,
 // under the list's `mounts`, with the same judgment as the items. Its seed
-// names cinatra#5649. The design fixtures (`src/app/design-fixtures/`) draw no
-// run and are not read for mounts (isMountScanFile).
+// names cinatra#5649. The mounts are read in the same files as the items.
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage for the rule `mounts`: package specifiers and every `exports`
-//     form, folder and index imports, other extensions, ambiguous candidates,
+//     form, folder and index imports, extensions outside the list, ambiguous candidates,
 //     files that redeclare the name, every re-export, a namespace, default or
 //     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
 //     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
@@ -177,7 +178,12 @@ export const RESOLVE_METHOD = "resolve";
 
 export class ScannerError extends Error {}
 
-const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+/**
+ * The file kinds the check reads, in ONE list: the scan takes a file of one of
+ * them, and an exact import of a file of one of them names that file.
+ */
+export const FILE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const CODE_FILE_RE = new RegExp(`(?:${FILE_EXTENSIONS.map((e) => e.replace(".", "\\.")).join("|")})$`);
 const DECLARATION_RE = /\.d\.[mc]?ts$|\.d\.[^/]+\.ts$/;
 const TEST_PATH_RE =
   /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests?|mocks?|fixtures?)\/)/;
@@ -189,16 +195,6 @@ export function isScanFile(rel) {
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.split("/").some((p) => PRUNED_DIRS.has(p))) return false;
   return !TEST_PATH_RE.test(rel);
-}
-
-/**
- * Is the read file `rel` a file the rule `mounts` reads for mounts? The design
- * fixtures (`src/app/design-fixtures/`) draw no run: they are left out, in the
- * form of the sibling border checks (artifact-ui-boundary-gate.mjs,
- * host-display-floor-gate.mjs). The rule `items` still reads them.
- */
-export function isMountScanFile(rel) {
-  return isScanFile(rel) && !rel.startsWith("src/app/design-fixtures/");
 }
 
 function walk(dir, rel, acc) {
@@ -419,13 +415,14 @@ export function itemsOfSource(rel, text) {
 // One exact form is read (see the header). Out of scope is refused: no item,
 // never a failure. No scope analysis: a name the file declares twice is out.
 
-/** A specifier the stage does not read: another extension, a query or a hash, a trailing `/`, a last segment `.` or `..`. */
-const UNREAD_SPEC_RE = /\.(?:[mc]?jsx?|[mc]ts)$|[?#]|\/$|(?:^|\/)\.\.?$/;
+/** A specifier the stage does not read: a query or a hash, a trailing `/`, a last segment `.` or `..`. */
+const UNREAD_SPEC_RE = /[?#]|\/$|(?:^|\/)\.\.?$/;
 
 /**
  * The repo-relative FILE a specifier of `fromRel` names, or null: `./…`,
  * `../…` or `@/…` (the `src/` folder), joined and normalized, when exactly one
- * of `<path>` (if it ends in `.ts`/`.tsx`), `<path>.tsx`, `<path>.ts` is a file.
+ * of `<path>` (if it ends in one of FILE_EXTENSIONS) and `<path>` plus one of
+ * FILE_EXTENSIONS is a file.
  * Package specifiers, folders, `index` files and two candidates are null.
  */
 export function resolveSpecifier(fromRel, spec, repoRoot) {
@@ -436,7 +433,7 @@ export function resolveSpecifier(fromRel, spec, repoRoot) {
   if (UNREAD_SPEC_RE.test(spec)) return null;
   const path = posix.normalize(joined);
   if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
-  const candidates = [...(/\.tsx?$/.test(path) ? [path] : []), `${path}.tsx`, `${path}.ts`];
+  const candidates = [...(FILE_EXTENSIONS.some((e) => path.endsWith(e)) ? [path] : []), ...FILE_EXTENSIONS.map((e) => `${path}${e}`)];
   const found = candidates.filter((c) => isFile(join(repoRoot, c)));
   return found.length === 1 ? found[0] : null;
 }
@@ -657,7 +654,7 @@ export function scanRunStepRegistry(repoRoot) {
   const known = [...new Set([...components.values()].flatMap((names) => [...names]))];
   const mounts = Object.create(null);
   for (const rel of files) {
-    if (!isMountScanFile(rel) || !known.some((name) => texts.get(rel).includes(name))) continue;
+    if (!known.some((name) => texts.get(rel).includes(name))) continue;
     const found = mountItemsOf(rel, texts.get(rel), components, repoRoot);
     if (found.length) mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found };
   }
