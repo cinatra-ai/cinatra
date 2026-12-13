@@ -99,7 +99,6 @@ describe("the choice surface in its states, drawn from the translator's own outp
     expect(screen.queryAllByRole("checkbox").length + screen.queryAllByRole("radio").length + screen.queryAllByRole("button").length).toBe(0);
   });
 
-  // red-first-expect: Unable to find an accessible element with the role "alert"
   it("failed read with a retry: the error text and a retry button that reports an empty context", async () => {
     const { onAction } = await draw(framesOf({ ...base, read: "failed" }));
     expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
@@ -160,6 +159,18 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     await draw(framesOf({ ...base, read: "failed" }));
     expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).querySelector("svg")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Again" }).querySelector("svg")).toBeNull();
+  });
+
+  // red-first-expect: expected [ 'min-w-0', 'flex-1' ] to include 'basis-56'
+  it("the failed read's alert wraps: the message keeps a 14rem line, so a narrow alert puts Try again under it", async () => {
+    await draw(framesOf({ ...base, read: "failed" }));
+    const content = screen.getByRole("alert").querySelector("[data-slot=alert-description]");
+    expect(classesOf(content)).toContain("flex-wrap");
+    const message = screen.getByText("The zorbels could not be read.").parentElement;
+    expect(classesOf(message)).toContain("basis-56");
+    expect(classesOf(message)).not.toContain("flex-1");
+    expect(message?.parentElement).toBe(content);
+    expect(screen.getByRole("button", { name: "Again" }).parentElement).toBe(content);
   });
 
   it("a surface that is no choice surface takes none of it: no pill, no arrow, its text as it was", async () => {
