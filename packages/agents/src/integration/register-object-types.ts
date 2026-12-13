@@ -1,10 +1,5 @@
 import { objectTypeRegistry } from "@cinatra-ai/objects";
 import { z } from "zod";
-import {
-  AgentTemplateListRow,
-  AgentTemplateCard,
-  AgentTemplateDetail,
-} from "./renderers";
 import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 
 export function registerAgentBuilderObjectTypes() {
@@ -48,10 +43,13 @@ export function registerAgentBuilderObjectTypes() {
       sources: ["user"],
       mutableBy: ["user", "agent"],
     },
+    // No consumer reads an object type's renderer slots, so the server
+    // registration carries null placeholders, as the host's other types do,
+    // and loads no screen module (cinatra#5649).
     renderers: {
-      listRow: AgentTemplateListRow,
-      card: AgentTemplateCard,
-      detail: AgentTemplateDetail,
+      listRow: null,
+      card: null,
+      detail: null,
     },
   });
 }
