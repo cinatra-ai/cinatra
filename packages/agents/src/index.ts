@@ -582,14 +582,13 @@ export {
   resumeStoppedOrchestratorAction,
 } from "./orchestrator-actions";
 
-// ---------------------------------------------------------------------------
-// OrchestratorStepperPanel (state-driven Run tab UX)
-// ---------------------------------------------------------------------------
-export { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
-export type {
-  StepperStep,
-  OrchestratorStepperPanelProps,
-} from "./orchestrator-stepper-panel";
+// `OrchestratorStepperPanel` and its types (`StepperStep`,
+// `OrchestratorStepperPanelProps`) are NOT re-exported here (cinatra#5649,
+// route-graph ratchet): the flow run page's stepper is a client screen, and
+// this re-export put it on every route that imports anything from this bare
+// barrel, API routes included. Import it from
+// `packages/agents/src/orchestrator-stepper-panel` (inside the package) or,
+// for a consumer that needs a subpath specifier, add one to `package.json`.
 
 // ---------------------------------------------------------------------------
 // AgentAuthPolicy framework.
