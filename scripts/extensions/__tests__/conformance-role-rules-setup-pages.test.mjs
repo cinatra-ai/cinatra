@@ -106,7 +106,7 @@ describe("rule: only a connector has setup page exports (every decision of core'
   it.each(OTHER_KINDS)("a %s: each connector-only subpath key counts, whatever its value; nothing else", (kind) => {
     expect(items(kind, { "./setup-page": "./a.js" })).toEqual(['exports["./setup-page"]']);
     expect(items(kind, { "./settings-page": { import: "./a.js" } })).toEqual(['exports["./settings-page"]']);
-    expect(items(kind, { "./settings-page": null, ".": "./i.js", "./setup-page": ["./a.js"] })).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
+    expect(items(kind, { "./settings-page": { import: "./b.js" }, ".": "./i.js", "./setup-page": ["./a.js"] })).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
     expect(items(kind, undefined)).toEqual([]);
     expect(items(kind, "./index.js")).toEqual([]);
     expect(items(kind, {})).toEqual([]);
@@ -116,7 +116,7 @@ describe("rule: only a connector has setup page exports (every decision of core'
     ).toEqual([]);
   });
   it.each(OTHER_KINDS)("a %s: the skills settings page subpath counts, whatever its value", (kind) => {
-    for (const value of ["./a.js", { import: "./a.js" }, null, ["./a.js"]]) {
+    for (const value of ["./a.js", { import: "./a.js" }, ["./a.js"]]) {
       // red-first-expect: "./a.js": expected [] to deeply equal [ 'exports["./skills-settings-page"]' ]
       expect(items(kind, { ".": "./i.js", "./skills-settings-page": value }), JSON.stringify(value)).toEqual(['exports["./skills-settings-page"]']);
     }
@@ -125,6 +125,21 @@ describe("rule: only a connector has setup page exports (every decision of core'
       'exports["./setup-page"]',
       'exports["./skills-settings-page"]',
     ]);
+  });
+  it.each(OTHER_KINDS)("a %s: a page subpath set to null is blocked (nothing is exported) and is no finding, for each of the three keys", (kind) => {
+    for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
+      // red-first-expect: ./setup-page: expected [ 'exports["./setup-page"]' ] to deeply equal []
+      expect(items(kind, { ".": "./i.js", [key]: null }), key).toEqual([]);
+    }
+    // Only the null key is dropped: a page subpath beside it that exports something is still a finding.
+    expect(items(kind, { "./setup-page": null, "./settings-page": null, "./skills-settings-page": "./a.js" })).toEqual(['exports["./skills-settings-page"]']);
+    // null exempts one path from a broader pattern that is itself read as a finding (a form not read yet): the exact key adds no finding of its own.
+    expect(items(kind, { "./*-page": "./x.js", "./skills-settings-page": null })).toEqual(["exports"]);
+  });
+  // red-first-pin: a conditions object whose every condition is null is not read as blocked: a form of a page subpath that is still a finding
+  it.each(OTHER_KINDS)("a %s: a page subpath whose conditions are all null stays a finding (stated limit)", (kind) => {
+    expect(items(kind, { "./skills-settings-page": { import: null, default: null } })).toEqual(['exports["./skills-settings-page"]']);
+    expect(items(kind, { "./setup-page": [null] })).toEqual(['exports["./setup-page"]']);
   });
   it.each(OTHER_KINDS)("a %s: a pattern that could match the skills settings page subpath is a form not read yet", (kind) => {
     for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*"]) {

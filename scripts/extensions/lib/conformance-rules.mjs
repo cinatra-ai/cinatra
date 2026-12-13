@@ -623,7 +623,7 @@ function exportsPatternMatch(key) {
   return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS. */
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value is not null (null blocks the subpath). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
@@ -645,6 +645,8 @@ export function setupPageExportFindings(pkg) {
   const items = [];
   for (const key of keys) {
     if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
+      // A null value blocks the subpath (conformance-gate.mjs, selectExportTargets): nothing is exported.
+      if (value[key] === null) continue;
       items.push(`exports[${JSON.stringify(key)}]`);
       continue;
     }

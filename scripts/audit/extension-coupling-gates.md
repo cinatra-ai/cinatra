@@ -346,7 +346,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      first two are the SDK's export contract, the third is the one the
      manifest generator loads that the contract does not list; a test
      compares the rule's list with the subpaths `emitConnectorSetupPages`
-     loads). It reads `exports` that is `null`, a string or an array as the
+     loads). A page key whose value is `null` is not a finding, for all three
+     keys alike: `null` blocks the subpath, as the repository's Node-style
+     reader of `exports` reads it (`selectExportTargets` in
+     `conformance-gate.mjs`), so nothing is exported. A conditions object
+     whose every condition is `null`, and an array of `null`, are still
+     findings (the reader gives no blocked verdict for them; a stated limit).
+     It reads `exports` that is `null`, a string or an array as the
      package root only (no subpath key), and reports a number or a boolean, a
      pattern that could match one of the three keys, and a folder mapping
      that could match one, as a form not read yet. Only a connector package
