@@ -339,8 +339,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      either lock file or to the root `package.json` starts. Their core-only
      copies and lists are removed (cinatra#3828). The setup page files rule
      reads every regular file of the package tree, published or not; the setup
-     page exports rule reports `exports` that is `null` or an array as a form
-     not read yet.
+     page exports rule reads `exports` that is `null`, a string or an array as
+     the package root only (no subpath key), and reports a number or a boolean
+     as a form not read yet.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).

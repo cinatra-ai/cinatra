@@ -620,16 +620,17 @@ function exportsPatternMatch(key) {
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
-  // Absent or a string: the package root only, no subpath key. Null, an array
-  // (a fallback list whose elements may be objects), a number or a boolean is a
-  // form not read yet below: never a pass.
-  if (value === undefined || typeof value === "string") return [];
+  // Absent, null, a string or an array: the package root only, no subpath key
+  // (Node reads an array as fallback targets of "."; an object inside it is a
+  // target, never a subpath map; the gate's `readExportsField` classifies it as
+  // the "." sugar). A number or a boolean is a form not read yet below: never a pass.
+  if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
   // cinatra#5424: the item of a finding is the export subpath it names (`exports["./setup-page"]`),
   // or `exports` for a form not read yet (that form is the package's only finding of this rule).
   const notYet = (what) => [
     finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`, "exports"),
   ];
-  if (!isPlainObject(value)) return notYet(` is ${value === null ? "a null" : Array.isArray(value) ? "an array" : `a ${typeof value}`}`);
+  if (!isPlainObject(value)) return notYet(` is a ${typeof value}`);
   const keys = Object.keys(value);
   const subpathKeys = keys.filter((k) => k.startsWith("."));
   if (subpathKeys.length === 0) return [];

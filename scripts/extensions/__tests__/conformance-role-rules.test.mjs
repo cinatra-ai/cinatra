@@ -182,19 +182,21 @@ describe("rule: only a connector has setup page exports", () => {
     expect(roleFindings(pkgOf("agent", {}, { exports: "./src/index.ts" }))).toEqual([]);
     expect(setupPageExportFindings(pkgOf("skill", {}, { exports: "./src/index.ts" }))).toEqual([]);
   });
-  it.each(KINDS.filter((k) => k !== "connector").flatMap((k) => [[k, "a null", null], [k, "an array", ["./a.js"]], [k, "an array", [{ "./setup-page": "./a.js" }]]]))(
-    "a %s whose exports is %s never passes: a form not read yet",
-    (kind, label, exportsValue) => {
-      const hits = roleFindings(pkgOf(kind, {}, { exports: exportsValue }));
-      // red-first-expect: expected +0 to be 1
-      expect(hits.length).toBe(1);
-      expect(hits.map((f) => [f.rule, f.file, f.item])).toEqual([[ROLE_RULES.setupPageExports, "package.json", "exports"]]);
-      expect(hits[0].detail).toContain(`package.json \`exports\` is ${label}, a form not read yet`);
-    },
-  );
-  it("a connector whose exports is null or an array passes", () => {
-    expect(setupPageExportFindings(pkgOf("connector", {}, { exports: null }))).toEqual([]);
-    expect(setupPageExportFindings(pkgOf("connector", {}, { exports: [1, 2] }))).toEqual([]);
+  // red-first-pin: a non-connector whose exports is null or an array declares no subpath key and passes
+  it("a non-connector whose exports is null or an array declares no subpath key and passes", () => {
+    // An array is the "." subpath alone (its members are fallback targets, an object inside it is a target, never a subpath map).
+    for (const kind of KINDS.filter((k) => k !== "connector")) {
+      for (const exportsValue of [null, ["./a.js"], [{ "./setup-page": "./a.js" }]]) {
+        expect(roleFindings(pkgOf(kind, {}, { exports: exportsValue })), `${kind} ${JSON.stringify(exportsValue)}`).toEqual([]);
+      }
+    }
+  });
+  // red-first-pin: a skill with an exports array, a matching server entry and no page files passes every role rule
+  it("a skill with an exports array, a matching server entry and no page files passes every role rule", () => {
+    for (const kind of ["skill", "workflow", "artifact"]) {
+      const pkg = pkgOf(kind, { serverEntry: "./src/index.js" }, { exports: ["./src/index.js"] });
+      expect(roleFindings(pkg, { "src/index.js": "export {};\n" }), kind).toEqual([]);
+    }
   });
   it("a connector passes; absent, a string, an empty object or conditions only declare nothing", () => {
     expect(setupPageExportFindings(pkgOf("connector", {}, { exports: { "./setup-page": "./a.js" } }))).toEqual([]);

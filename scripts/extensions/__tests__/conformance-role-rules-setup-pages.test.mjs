@@ -106,10 +106,16 @@ describe("rule: only a connector has setup page exports (every decision of core'
     ).toEqual([]);
   });
   it.each(OTHER_KINDS)("a %s: every form not read yet is a finding, never a pass", (kind) => {
-    for (const value of [null, ["./a.js"], 1, true]) expect(items(kind, value), JSON.stringify(value)).toEqual(["exports"]);
+    for (const value of [1, true]) expect(items(kind, value), JSON.stringify(value)).toEqual(["exports"]);
     expect(items(kind, { ".": "./a.js", import: "./b.js" })).toEqual(["exports"]);
     for (const key of ["./*", "./set*", "./*-page", "./*page", "./settings-*", "./*/*"]) expect(items(kind, { [key]: "./x.js" }), key).toEqual(["exports"]);
     expect(items(kind, { "./": "./src/" })).toEqual(["exports"]);
+  });
+  // red-first-pin: a null or an array as exports is the package root only: no subpath key, no finding
+  it("a null or an array as exports is the package root only: no subpath key, no finding", () => {
+    for (const kind of OTHER_KINDS) {
+      for (const value of [null, ["./a.js"], ["./a.js", "./b.js"], [], [{ "./setup-page": "./a.js" }]]) expect(items(kind, value), `${kind} ${JSON.stringify(value)}`).toEqual([]);
+    }
   });
   it("the finding of a form not read yet names it", () => {
     const detail = (v) => setupPageExportFindings(pkgOf("agent", { exports: v }))[0].detail;
