@@ -7,6 +7,8 @@
 // values. Made-up surfaces only.
 //
 // red-first-expect: This view could not be rendered
+// red-first-pin: a short text value holding a line break is not drawn
+// red-first-pin: an input the reader refuses (the obscured variant) draws the product's line
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -146,6 +148,27 @@ describe("what a field shows is what it submits", () => {
     expect((screen.getByRole("textbox", { name: "Zorbel name" }) as HTMLInputElement).value).toBe("Kept");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/second": "Kept", "/form/note": "", "/form/count": "", "/form/keep": false } });
+  });
+
+  it("picks made for one binding are dropped when an update binds the same picker elsewhere", async () => {
+    const { A2UiSurfaceRenderer } = await load();
+    expect(typeof A2UiSurfaceRenderer).toBe("function");
+    const onAction = vi.fn();
+    const pickerFrames = (path: string) =>
+      framesOf({ first: [], second: ["b"] }, [
+        { id: "root", component: "Column", children: ["pick", "go"] },
+        { id: "pick", component: "ChoicePicker", label: "Zorbels", variant: "multipleSelection", options: [{ label: "Zorbel A", value: "a" }, { label: "Zorbel B", value: "b" }], value: { path } },
+        { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { picked: { path } } } } },
+        { id: "go-label", component: "Text", text: "Send" },
+      ]);
+    const view = render(createElement(A2UiSurfaceRenderer!, { frames: pickerFrames("/first"), onAction, disabled: false }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Zorbel A" }));
+    expect(screen.getByRole("checkbox", { name: "Zorbel A" }).getAttribute("aria-checked")).toBe("true");
+    view.rerender(createElement(A2UiSurfaceRenderer!, { frames: pickerFrames("/second"), onAction, disabled: false }));
+    expect(screen.getByRole("checkbox", { name: "Zorbel A" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: "Zorbel B" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: { picked: ["b"] } });
   });
 });
 
