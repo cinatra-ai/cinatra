@@ -567,6 +567,7 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-expect: a new mount in a recorded file fails
 // red-first-expect: a base list from before the rule seeds the mounts
 // red-first-expect: a mount in a design fixture is read like any other file
+// red-first-expect: a bare import with two candidate files is read as the first in the fixed order
 // red-first-expect: an import of a file of every kind the scan reads is read, explicit or bare
 // red-first-expect: a list without mounts fails closed
 // red-first-pin: the first rule's items of the made-up declaring files are unchanged
@@ -577,7 +578,6 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a mount through the specifier . or .. gives no item (next stage)
 // red-first-pin: a mount through a .js, .jsx, .mjs or .cjs specifier gives no item (next stage)
 // red-first-pin: a mount through a specifier with a query or a hash gives no item (next stage)
-// red-first-pin: two candidate files card.ts and card.tsx give no item
 // red-first-pin: a file that declares the name as a body var while using it in a parameter default gives no item
 // red-first-pin: a parameter with the name of the import gives no item
 // red-first-pin: a local constant with the name of the import gives no item
@@ -832,11 +832,19 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
       [`${KIT_SRC}/pretend-hash.tsx`]: mounting("PretendWrapper", "./pretend-wrapper#part"),
     }));
 
-  it("two candidate files card.ts and card.tsx give no item", () =>
-    expectNoMount(
-      { [CASE]: mounting("PretendTwin", "./pretend-twin") },
-      { [`${KIT_SRC}/pretend-twin.ts`]: plainCard("PretendTwin"), [`${KIT_SRC}/pretend-twin.tsx`]: plainCard("PretendTwin") },
-    ));
+  it("a bare import with two candidate files resolves to the first in the fixed order", async () => {
+    const m = await gate();
+    // Only card.ts has the component: were the resolution to take card.js, there would be no item.
+    const files = {
+      [`${KIT_SRC}/pretend-twin.js`]: `export function PretendOther() {\n  return null;\n}\n`,
+      [`${KIT_SRC}/pretend-twin.ts`]: plainCard("PretendTwin"),
+      [CASE]: mounting("PretendTwin", "./pretend-twin"),
+    };
+    expect(mountsAt(m, files), "a bare import with two candidate files is read as the first in the fixed order").toEqual(["Case:PretendTwin#1"]);
+    // The first in the order is the only one read: the component of the later file is not mounted through it.
+    const later = { [`${KIT_SRC}/pretend-twin.js`]: plainCard("PretendLate"), [`${KIT_SRC}/pretend-twin.ts`]: `export function PretendOther() {\n  return null;\n}\n`, [CASE]: mounting("PretendLate", "./pretend-twin") };
+    expect(mountsAt(m, later), "a later candidate is not read when an earlier one exists").toEqual([]);
+  });
 
   it("a file that declares the name as a body var while using it in a parameter default gives no item", () =>
     expectNoMount({

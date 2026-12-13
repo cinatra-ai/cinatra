@@ -70,12 +70,13 @@
 //     any kind, anywhere; type-level names do not count). A file that declares
 //     one of them a second time (shadowing, an overload) is not read for it.
 //   - The module: a specifier `./…`, `../…` or `@/…` (the `src/` folder) that
-//     names a FILE: after joining and normalizing, exactly one of `<path>`
-//     (when it ends in one of the file kinds the scan reads) and `<path>` plus
-//     one of them exists. The file kinds are ONE list (FILE_EXTENSIONS):
-//     `.ts .tsx .mts .cts .js .jsx .mjs .cjs`. Two candidates, a trailing `/`,
-//     a last segment `.` or `..`, an `index` file, an extension outside the
-//     list, a query or a hash: unresolved. An explicit `./card.js` names the
+//     names a FILE: after joining and normalizing, the first existing of
+//     `<path>` (when it ends in one of the file kinds the scan reads) and
+//     `<path>` plus one of them, in this order. The file kinds are ONE list
+//     (FILE_EXTENSIONS): `.ts .tsx .mts .cts .js .jsx .mjs .cjs`; the order is
+//     the check's own fixed one. A trailing `/`, a last segment `.` or `..`,
+//     an `index` file, an extension outside the list, a query or a hash:
+//     unresolved. An explicit `./card.js` names the
 //     file `card.js` only; it is not read as `card.ts`.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
@@ -87,7 +88,7 @@
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage for the rule `mounts`: package specifiers and every `exports`
-//     form, folder and index imports, extensions outside the list, ambiguous candidates,
+//     form, folder and index imports, extensions outside the list,
 //     files that redeclare the name, every re-export, a namespace, default or
 //     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
 //     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
@@ -422,8 +423,9 @@ const UNREAD_SPEC_RE = /[?#]|\/$|(?:^|\/)\.\.?$/;
  * The repo-relative FILE a specifier of `fromRel` names, or null: `./…`,
  * `../…` or `@/…` (the `src/` folder), joined and normalized, when exactly one
  * of `<path>` (if it ends in one of FILE_EXTENSIONS) and `<path>` plus one of
- * FILE_EXTENSIONS is a file.
- * Package specifiers, folders, `index` files and two candidates are null.
+ * FILE_EXTENSIONS is a file: the FIRST existing one in that order (the check's
+ * own fixed order, not a bundler's).
+ * Package specifiers, folders and `index` files are null.
  */
 export function resolveSpecifier(fromRel, spec, repoRoot) {
   let joined;
@@ -434,8 +436,7 @@ export function resolveSpecifier(fromRel, spec, repoRoot) {
   const path = posix.normalize(joined);
   if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
   const candidates = [...(FILE_EXTENSIONS.some((e) => path.endsWith(e)) ? [path] : []), ...FILE_EXTENSIONS.map((e) => `${path}${e}`)];
-  const found = candidates.filter((c) => isFile(join(repoRoot, c)));
-  return found.length === 1 ? found[0] : null;
+  return candidates.find((c) => isFile(join(repoRoot, c))) ?? null;
 }
 
 function isFile(abs) {

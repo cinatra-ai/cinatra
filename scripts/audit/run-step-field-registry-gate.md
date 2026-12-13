@@ -70,16 +70,19 @@ left out is listed under "Not read by the rule `mounts`" below.
   `?.resolve(…)`), one of the call forms the rule `items` reads; its other forms are listed
   below.
 - **The module.** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
-  after joining and normalizing, exactly one of `<path>` (when it already ends in a file
-  kind of the list below) and `<path>` plus a file kind of the list exists. The file kinds
-  are ONE list, the one the scan itself reads (`FILE_EXTENSIONS` in the check): `.ts`,
-  `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` (`tsconfig.json` allows the
-  TypeScript kinds and `allowJs`). An explicit `"./card.mts"` names the file `card.mts`; an
-  explicit `"./card.js"` names the file `card.js` only and is not read as `card.ts`.
-  Anything else is unresolved: two candidates (`card.ts` beside `card.tsx`), a trailing `/`
-  (`"./card/"`), the specifier `.` or `..`, an import that needs an `index` file, an
-  extension outside the list, a query or a hash, a path that leaves the repository root (or,
-  for `@/`, the `src/` folder), and every package specifier.
+  after joining and normalizing, the first existing file of `<path>` (when it already ends
+  in a file kind of the list below) and `<path>` plus a file kind of the list, in the order
+  of the list. The file kinds are ONE list, the one the scan itself reads
+  (`FILE_EXTENSIONS` in the check): `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+  `.cjs` (`tsconfig.json` allows the TypeScript kinds and `allowJs`). A bare `"./card"` with
+  `card.ts` and `card.js` present names `card.ts`: the first existing file in this order.
+  This is the check's own fixed order; it is not claimed to equal a bundler's resolution
+  (neither `tsconfig.json` nor the Next config sets one). An explicit `"./card.mts"` names
+  the file `card.mts`; an explicit `"./card.js"` names the file `card.js` only and is not
+  read as `card.ts`. Anything else is unresolved: a trailing `/` (`"./card/"`), the
+  specifier `.` or `..`, an import that needs an `index` file, an extension outside the
+  list, a query or a hash, a path that leaves the repository root (or, for `@/`, the `src/`
+  folder), and every package specifier.
 - **The item.** A file other than the component's own file imports the component plainly
   (`import { C } from "<module>"`; not `import type`, not `{ type C }`, not renamed), the
   module names the declaring file, `C` falls under the file-wide rule in the mounting file
@@ -195,9 +198,8 @@ no item today:
   (`packages/chat/src/chat-messages-view.tsx`) and the run review page
   (`src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx`), both
   through `@cinatra-ai/agents/agent-hitl-screen-card`.
-- **Specifiers that do not name exactly one file:** a folder or `index` import (`"./card"`
-  with only `card/index.tsx`, `"./card/"`, `"."`, `".."`), two candidates (`card.ts` beside
-  `card.tsx`), an extension outside the list above (an explicit `"./card.js"` for a file
+- **Specifiers that do not name a file:** a folder or `index` import (`"./card"`
+  with only `card/index.tsx`, `"./card/"`, `"."`, `".."`), an extension outside the list above (an explicit `"./card.js"` for a file
   `card.ts` is one: it names no file), a query or a hash, a path alias other than `@/`.
 - **Files that declare the name a second time** (the file-wide rule): in the mounting file
   (a parameter, a local variable, a body `var`, a catch binding with the component's name),
