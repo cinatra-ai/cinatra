@@ -90,7 +90,7 @@ const malformed: [string, () => unknown][] = [
   ["a component list that is no list", () => [create(), frame("updateComponents", { components: {} })]],
   ["a component id twice in one message", () => surface((c) => c.push({ id: "q", component: "Text", text: "again" }))],
   ["a component that is no object", () => surface((c) => (c as unknown[]).push(7))],
-  ["a component this stage does not read", () => surface((c) => c.push({ id: "tf", component: "TextField", label: "x" }))],
+  ["a component this stage does not read", () => surface((c) => c.push({ id: "sl", component: "Slider", value: 1 }))],
   ["a property this stage does not read", () => surface((c) => (byId(c, "q").weight = 1))],
   ["an unknown variant", () => surface((c) => (byId(c, "q").variant = "shout"))],
   ["an id that is not plain", () => surface((c) => c.push({ id: "a b", component: "Text", text: "x" }))],
@@ -194,6 +194,20 @@ describe("each size bound accepts its limit and refuses one past it", () => {
     const { A2UI_SURFACE_BOUNDS } = await load();
     expect(A2UI_SURFACE_BOUNDS).toEqual(B);
   });
+
+  // red-first-expect: the bounds cannot be widened at run time
+  it("the bounds are frozen: a bound cannot be widened or added at run time", async () => {
+    const { A2UI_SURFACE_BOUNDS } = await load();
+    expect(Object.isFrozen(A2UI_SURFACE_BOUNDS), "the bounds cannot be widened at run time").toBe(true);
+    const bounds = A2UI_SURFACE_BOUNDS as unknown as Record<string, number>;
+    expect(() => {
+      bounds.textLength = 1e9;
+    }).toThrow(TypeError);
+    expect(() => {
+      bounds.extra = 1;
+    }).toThrow(TypeError);
+    expect(A2UI_SURFACE_BOUNDS).toEqual(B);
+  });
   for (const [name, make, limit] of bounds) {
     it(`${name}: ${limit} accepted, ${limit + 1} refused`, async () => {
       await expectRead(make(limit), true);
@@ -232,13 +246,15 @@ describe("an action that cannot be resolved is refused, never thrown", () => {
     expect(typeof resolveA2UiAction).toBe("function");
     const read = readA2UiSurface!(surface());
     if (!read.ok) expect.fail(read.reason);
-    expect(resolveA2UiAction!(read.model, "submit", [{ path: "/selected", selected: ["b"] }])).toEqual({
+    // red-first-expect: the action also answers the surface's inputs
+    expect(resolveA2UiAction!(read.model, "submit", [{ path: "/selected", selected: ["b"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "go",
       context: [
         { key: "selected", value: ["b"] },
         { key: "rows", value: baseData().rows },
       ],
+      fields: [],
     });
   });
 });
