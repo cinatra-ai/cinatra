@@ -2,28 +2,28 @@
   "note": "Route-graph ratchet baseline (no-new-rot ratchet). Each entry is the CURRENT reachable-first-party-module-count ceiling for a LOCKED FIXED_ROUTES route (the primary dev-perf 'first-party graph pressure' metric from scripts/route-graph.mjs). The gate fails when a tracked route's count grows BEYOND its ceiling and when the committed baseline raises any ceiling vs the base branch WITHOUT a matching absorb record. Counts are captured WITH the companion extension repos cloned pinned (exactly as CI does via clone-extensions) so they reproduce in CI. The counts exclude modules under the extension tree (extensions/**): they are walked and reported per route as the excluded count, and each changed pack is read by the pin-advance host-tool check. A core module a route reaches only through a pack's modules is that pack's cost: it is reported per pack ('reached through <pack>') and excluded as well; a core module the route also reaches through core modules counts. Regenerate with `node scripts/audit/route-graph-ratchet.mjs --write-baseline` after cloning the extensions — a ceiling should only ever be LOWERED as barrel imports are narrowed, and is never raised SILENTLY. A sanctioned raise must be ANNOTATED: a sibling `absorbs` record `route -> { from, to, reason, pr }` whose from/to exactly match the raise vs the base branch (from = the base ceiling, to = the new committed ceiling, reason = why the growth is accepted, pr = the PR carrying the absorbed change). The gate and its tests validate the committed records strictly against the base (malformed/stale/orphan records fail closed, naming the route and the field; a carried-forward record may not be deleted while its raised ceiling is kept) and the gate prints a LOUD NOTICE line for every absorbed raise. The tracked route set is route-graph.mjs FIXED_ROUTES; change it there, then regenerate.",
   "routes": {
     "/sign-in": 167,
-    "/api/mcp": 1338,
+    "/api/mcp": 1339,
     "/chat": 1446,
-    "/api/a2a": 1346,
-    "/api/llm-bridge": 1356
+    "/api/a2a": 1347,
+    "/api/llm-bridge": 1357
   },
   "absorbs": {
     "/api/a2a": {
-      "from": 1345,
-      "to": 1346,
-      "reason": "Issue 5278 (a generic host step, list_bind, that binds one list of a run to another by a key) adds exactly one core module to this route, reached through the step's host tool in src/lib/extension-scoped-tools.ts, which every host tool request serves. The step is generic machinery with no domain behaviour and the module is part of the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1345.",
+      "from": 1346,
+      "to": 1347,
+      "reason": "Issue 5649 (a flow step that asks for a custom component of the host's surface catalogue) adds exactly one core module to this route: packages/agent-ui-protocol/src/a2ui-surface-reader.ts, the surface catalogue module. The A2UI adapter (packages/agent-ui-protocol/src/a2ui-adapter.ts), which publishes a paused step's surface on the server, judges the step's component declaration by that catalogue before it publishes the surface, so the server has to read the catalogue where the run pauses. Raised by the owner ruling of 2026-12-13, which allows exactly this one module on this route and on /api/mcp and /api/llm-bridge. The growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against its base: +1 over the ceiling of 1346.",
       "pr": 0
     },
     "/api/llm-bridge": {
-      "from": 1355,
-      "to": 1356,
-      "reason": "Issue 5278 (a generic host step, list_bind, that binds one list of a run to another by a key) adds exactly one core module to this route, reached through the step's host tool in src/lib/extension-scoped-tools.ts, which every host tool request serves. The step is generic machinery with no domain behaviour and the module is part of the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1355.",
+      "from": 1356,
+      "to": 1357,
+      "reason": "Issue 5649 (a flow step that asks for a custom component of the host's surface catalogue) adds exactly one core module to this route: packages/agent-ui-protocol/src/a2ui-surface-reader.ts, the surface catalogue module. The A2UI adapter (packages/agent-ui-protocol/src/a2ui-adapter.ts), which publishes a paused step's surface on the server, judges the step's component declaration by that catalogue before it publishes the surface, so the server has to read the catalogue where the run pauses. Raised by the owner ruling of 2026-12-13, which allows exactly this one module on this route and on /api/mcp and /api/a2a. The growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against its base: +1 over the ceiling of 1356.",
       "pr": 0
     },
     "/api/mcp": {
-      "from": 1337,
-      "to": 1338,
-      "reason": "Issue 5278 (a generic host step, list_bind, that binds one list of a run to another by a key) adds exactly one core module to this route, reached through the step's host tool in src/lib/extension-scoped-tools.ts, which every host tool request serves. The step is generic machinery with no domain behaviour and the module is part of the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1337.",
+      "from": 1338,
+      "to": 1339,
+      "reason": "Issue 5649 (a flow step that asks for a custom component of the host's surface catalogue) adds exactly one core module to this route: packages/agent-ui-protocol/src/a2ui-surface-reader.ts, the surface catalogue module. The A2UI adapter (packages/agent-ui-protocol/src/a2ui-adapter.ts), which publishes a paused step's surface on the server, judges the step's component declaration by that catalogue before it publishes the surface, so the server has to read the catalogue where the run pauses. Raised by the owner ruling of 2026-12-13, which allows exactly this one module on this route and on /api/a2a and /api/llm-bridge. The growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against its base: +1 over the ceiling of 1338.",
       "pr": 0
     },
     "/chat": {

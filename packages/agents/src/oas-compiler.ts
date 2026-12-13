@@ -67,7 +67,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, componentDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration, type CompiledComponentDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -1329,6 +1329,12 @@ export type CompiledAgentOasStep = {
   // runtime signed as that node's own). Absent leaves the gate byte-identical.
   choice?: CompiledChoiceDeclaration;
   choiceGateNode?: string;
+  // cinatra#5649: ONLY on a root gate drawn by the generic schema form (no
+  // renderer of its own, no artifact review, no choice) that declares
+  // `metadata.cinatra.component` of the checked form. Its pause asks for that
+  // custom component of the host's catalogue (judged when it is published).
+  // Absent leaves the gate byte-identical.
+  component?: CompiledComponentDeclaration;
   // cinatra#5291: ONLY on a root InputMessageNode gate whose node id no other
   // pause can be signed with; a pause signed with this node is placed on this
   // step (placePauseByNode). Absent: the pause is placed by position.
@@ -2288,7 +2294,7 @@ export async function compileOasAgentJson(opts: {
         name?: string;
         outputs?: Array<{ id?: string; title?: string }>;
         inputs?: Array<{ id?: string; title?: unknown; schema?: Record<string, unknown> }>;
-        metadata?: { cinatra?: { description?: string; inputRenderers?: Record<string, string>; renderer?: string; inputMessageSchema?: Record<string, unknown>; artifactReview?: { targetsInput?: unknown }; surfaceGateInputs?: unknown } };
+        metadata?: { cinatra?: { description?: string; inputRenderers?: Record<string, string>; renderer?: string; inputMessageSchema?: Record<string, unknown>; artifactReview?: { targetsInput?: unknown }; surfaceGateInputs?: unknown; component?: unknown } };
       };
       const out0 = ime.outputs?.[0] ?? {};
       const field = out0.title ?? out0.id ?? id;
@@ -2318,6 +2324,15 @@ export async function compileOasAgentJson(opts: {
           : [];
       const choice = choiceByNode.get(id);
       const pauseNode = rootGatePauseNode(id);
+      // cinatra#5649: a step that names a custom component is a human-input
+      // pause like a choice step; it is kept only on a gate the generic schema
+      // form draws, as a copy of plain data. Any other value, or the key on any
+      // other gate, is not read: the gate compiles as before.
+      const componentRead =
+        ime.metadata?.cinatra?.component !== undefined && renderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID && !artifactReviewTargetsInput && !choice
+          ? componentDeclarationSchema.safeParse(ime.metadata?.cinatra?.component)
+          : undefined;
+      const component = componentRead?.success ? (JSON.parse(JSON.stringify(componentRead.data)) as CompiledComponentDeclaration) : undefined;
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2333,6 +2348,7 @@ export async function compileOasAgentJson(opts: {
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
         ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
+        ...(component ? { component } : {}),
         ...(pauseNode ? { pauseNode } : {}),
       };
     }

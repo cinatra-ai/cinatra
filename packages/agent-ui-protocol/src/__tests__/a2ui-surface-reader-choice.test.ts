@@ -199,6 +199,8 @@ describe("the entry", () => {
       (entry.endsWith(': "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(') ||
         entry.endsWith(': "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",'));
     expect(importers.filter((entry) => !isTestAlias(entry)).sort()).toEqual([
+      // cinatra#5649: the adapter judges a step's custom component by the catalogue on the server.
+      'packages/agent-ui-protocol/src/a2ui-adapter.ts: import { A2UI_SURFACE_CATALOGUE, translateComponentStepToA2Ui, type A2UiSurfaceCatalogue } from "./a2ui-surface-reader";',
       'packages/agents/src/a2ui-surface-renderer.tsx: } from "@cinatra-ai/agent-ui-protocol/surface-reader";',
     ]);
     expect(importers.filter(isTestAlias)).toContain(

@@ -17,7 +17,7 @@
  */
 
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { formStepAnswerProblem, readFormStepAnswer, readFormStepSchema } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { formStepAnswerProblem, readComponentStepAnswer, readComponentStepField, readFormStepAnswer, readFormStepSchema } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
@@ -1264,6 +1264,30 @@ export function buildFormSurfaceGatePayload(args: {
 }): Record<string, unknown> | null {
   if (!gateSchemaTakesFormSurface(args.schema)) return null;
   const answer = readFormStepAnswer(args.schema, args.action);
+  if (answer === null) return null;
+  try {
+    return buildSchemaFieldGatePayload({ schema: args.schema, next: answer, now: args.now });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The approval payload of the submit of a step's custom component surface
+ * (cinatra#5649): the component's value under the step schema's one property
+ * (`readComponentStepAnswer`), sent through `buildSchemaFieldGatePayload`
+ * exactly as the schema form sends the same answer, so the server checks it
+ * with the form step's check. Null when the schema takes no form surface, asks
+ * for more than one property, or the action carries no value of its kind;
+ * nothing is then sent.
+ */
+export function buildComponentSurfaceGatePayload(args: {
+  schema: unknown;
+  action: { fields?: Record<string, unknown> };
+  now?: string;
+}): Record<string, unknown> | null {
+  if (!gateSchemaTakesFormSurface(args.schema) || readComponentStepField(args.schema) === null) return null;
+  const answer = readComponentStepAnswer(args.schema, args.action);
   if (answer === null) return null;
   try {
     return buildSchemaFieldGatePayload({ schema: args.schema, next: answer, now: args.now });

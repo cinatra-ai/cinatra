@@ -92,6 +92,7 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
+  buildComponentSurfaceGatePayload,
   buildFormSurfaceGatePayload,
   choiceGateAnswerFromAction,
   gateSchemaTakesFormSurface,
@@ -157,6 +158,7 @@ import {
   A2UiSurfaceRenderer,
   choiceSurfaceListStepAnchor,
   isA2UiChoiceSurface,
+  isA2UiComponentSurface,
   isA2UiFormSurface,
   type A2UiSurfaceAction,
 } from "./a2ui-surface-renderer";
@@ -1600,12 +1602,17 @@ export function AgenticRunPanel({
   // for the same input (`buildFormSurfaceGatePayload`), through the same submit
   // core; an action that is not the form's submit draws the line for a view
   // that cannot be drawn, as a refused choice does, and sends nothing.
+  // A step's custom component surface answers the same way: its value under
+  // the schema's one property (`buildComponentSurfaceGatePayload`).
   const submitFormSurface = useCallback(
-    async (action: A2UiSurfaceAction) => {
+    async (action: A2UiSurfaceAction, asks: "form" | "component") => {
       const ctx = latestHitlContextRef.current;
       if (!ctx) return;
       const gateKey = hitlGateIdentityKey(ctx);
-      const payload = buildFormSurfaceGatePayload({ schema: ctx.inputSchema, action });
+      const payload =
+        asks === "component"
+          ? buildComponentSurfaceGatePayload({ schema: ctx.inputSchema, action })
+          : buildFormSurfaceGatePayload({ schema: ctx.inputSchema, action });
       if (payload === null) {
         setRefusedChoiceGate(gateKey);
         return;
@@ -1637,13 +1644,15 @@ export function AgenticRunPanel({
     gateSurfaceFrames !== undefined && isA2UiChoiceSurface(gateSurfaceFrames) ? gateSurfaceFrames : undefined;
   // A form surface takes over only a plain input step of the run (the schema
   // form's gate, not a setup question) whose schema takes it; any other gate
-  // keeps its own screen (cinatra#5649).
+  // keeps its own screen (cinatra#5649). So does the surface of a step that
+  // names a custom component, published only for such a step.
+  const componentSurfaceDrawn = gateSurfaceFrames !== undefined && isA2UiComponentSurface(gateSurfaceFrames);
   const formSurfaceFrames =
     choiceSurfaceFrames === undefined &&
     gateSurfaceFrames !== undefined &&
     effectiveHitlContext?.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID &&
     !isSetupGateTaskId(effectiveHitlContext.reviewTaskId) &&
-    isA2UiFormSurface(gateSurfaceFrames) &&
+    (isA2UiFormSurface(gateSurfaceFrames) || componentSurfaceDrawn) &&
     gateSchemaTakesFormSurface(effectiveHitlContext.inputSchema)
       ? gateSurfaceFrames
       : undefined;
@@ -3302,7 +3311,9 @@ export function AgenticRunPanel({
                   key={hitlGateIdentityKey(effectiveHitlContext)}
                   frames={gateSurfaceFramesDrawn}
                   onAction={(action) =>
-                    void (choiceSurfaceFrames !== undefined ? submitChoiceSurface(action) : submitFormSurface(action))
+                    void (choiceSurfaceFrames !== undefined
+                      ? submitChoiceSurface(action)
+                      : submitFormSurface(action, componentSurfaceDrawn ? "component" : "form"))
                   }
                   disabled={isApproving}
                   // The list step's anchor of the artifact review spec (section I)

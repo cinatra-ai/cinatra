@@ -571,7 +571,7 @@ import {
   buildA2UiMidRunTranslatorResolver,
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepComponent, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
@@ -2754,6 +2754,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
       return value === null ? [] : value;
     })();
+    // cinatra#5649 — the custom component the step this pause resolved to
+    // asks for, if any; none for a context ask or a pause of no step. The
+    // adapter judges it by the host's catalogue when it publishes the surface.
+    const pauseComponent = gateAsksForContext
+      ? undefined
+      : readPausedStepComponent(pauseTemplate?.approvalPolicy?.steps, wayflowStepNumber);
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -3244,6 +3250,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           // cinatra#5666: a step that declares a choice also gets its surface,
           // with the rows of the gate's own signed message (pauseChoiceRows).
           adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
+          return;
+        }
+        if (pauseComponent) {
+          // cinatra#5649: a step that names a custom component gets its surface
+          // when the catalogue accepts it, else the step's form, as before.
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, undefined, pauseComponent);
           return;
         }
         adapter.onInterrupt(

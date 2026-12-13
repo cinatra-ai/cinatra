@@ -9,8 +9,8 @@
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
 // Every text is drawn as a text node, never as markup. It is mounted by the
-// run panel for a gate's choice surface (cinatra#5785) and for a plain input
-// step's form surface (cinatra#5649).
+// run panel for a gate's choice surface (cinatra#5785), for a plain input
+// step's form surface and for a step's custom component surface (cinatra#5649).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -19,7 +19,9 @@
 // Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
 
 import { useId, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { COMPONENT_STEP_VALUE_PATH } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import {
+  A2UI_COMPONENT_STEP_COMPONENT_ID,
   A2UI_SURFACE_BOUNDS,
   A2UI_SURFACE_CATALOGUE,
   a2uiCustomValueProblem,
@@ -176,6 +178,42 @@ export function isA2UiFormSurface(frames: unknown): boolean {
     if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
   }
   return components > 0 && data !== null && Array.isArray(data.names) && Array.isArray(data.values) && !Object.hasOwn(data, "rows");
+}
+
+/** The default components a step's custom component surface holds beside its one component (cinatra#5649). */
+const COMPONENT_SURFACE_FRAME: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "Button"]);
+
+/**
+ * Whether the frames of a gate's surface are the surface of a step that names
+ * a custom component, as core's step compiler publishes it (cinatra#5649):
+ * exactly one component of the step's own id, which is no default component,
+ * the others a column, texts and buttons, and a latest whole data model that
+ * holds the component's value and nothing of a form or a choice. Whether the
+ * catalogue declares that component is the reader's reading when it is drawn.
+ */
+export function isA2UiComponentSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  const asked = new Set<string>();
+  for (const frame of frames) {
+    const message = plainObject(plainObject(frame)?.message);
+    if (message === null) return false;
+    const update = plainObject(message.updateComponents);
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const component = plainObject(c);
+        const kind = component?.component;
+        if (typeof kind !== "string") return false;
+        if (COMPONENT_SURFACE_FRAME.has(kind)) continue;
+        if (component?.id !== A2UI_COMPONENT_STEP_COMPONENT_ID || Object.hasOwn(A2UI_SURFACE_CATALOGUE.default, kind)) return false;
+        asked.add(kind);
+      }
+    }
+    const model = plainObject(message.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
+  }
+  return asked.size === 1 && data !== null && Object.keys(data).length === 1 && Object.hasOwn(data, COMPONENT_STEP_VALUE_PATH.slice(1));
 }
 
 /** The list step anchors of the artifact review spec (section I) a choice surface draws. */

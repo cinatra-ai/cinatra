@@ -29,6 +29,13 @@ export type AgentUIAdapter = {
      * publishes the choice surface for it.
      */
     choice?: ChoiceStepPause,
+    /**
+     * The custom component the paused step names (cinatra#5649,
+     * `metadata.cinatra.component: { name, props }`), as compiled. The A2UI
+     * adapter publishes its surface when the host's catalogue accepts it, and
+     * the step's form otherwise.
+     */
+    component?: unknown,
   ): void;
   /** Signals that a HITL step was resumed so the client clears interruptContext. */
   onResume(): void;
