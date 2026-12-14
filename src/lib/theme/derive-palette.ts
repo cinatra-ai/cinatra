@@ -140,7 +140,7 @@ export function parseBrandInputs(raw: unknown): ParsedBrandInputs {
 // The tokens each input drives
 // ---------------------------------------------------------------------------
 
-/** Driven by the accent, both modes. `--accent`, the hover ground, is not written: it reads `--accent-soft`. */
+/** Driven by the accent, both modes. `--accent-soft` is not written: it reads `--accent`, the hover ground. */
 export const ACCENT_TOKENS: readonly string[] = [
   "--accent",
   "--primary",
@@ -162,9 +162,9 @@ export const SIDEBAR_SELECTION_TOKENS: readonly string[] = [
 /** Grounds the neutral tint re-hues (only those the pack states as a literal in a mode). */
 export const NEUTRAL_GROUND_TOKENS: readonly string[] = [
   "--background",
-  "--surface",
-  "--surface-strong",
-  "--surface-muted",
+  "--card",
+  "--popover",
+  "--muted",
   "--toolbar",
   "--toolbar-l2",
   "--toolbar-l3",
@@ -381,7 +381,7 @@ function deriveAccent(ctx: ModeContext, inputs: BrandInputs): void {
   write(ctx, "--ring", fill);
   write(ctx, "--chart-1", fill);
   const soft = clampChroma({ l: ACCENT_SOFT_LIGHTNESS[ctx.mode], c: Math.min(accent.c, ACCENT_SOFT_CHROMA_CAP[ctx.mode]), h: accent.h });
-  write(ctx, "--accent-soft", toHex(oklchToSrgb(soft)));
+  write(ctx, "--accent", toHex(oklchToSrgb(soft)));
   const sidebar = paintedOrThrow(ctx, "--sidebar");
   const tinted = compositeOver({ ...(parseCssColor(fill) as Rgba), a: SIDEBAR_ACCENT_ALPHA[ctx.mode] }, sidebar);
   write(ctx, "--sidebar-accent", toHex(tinted));

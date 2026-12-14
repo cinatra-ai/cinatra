@@ -53,7 +53,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent-soft": "#192846",
+          "--accent": "#192846",
           "--chart-1": "#73a2ff",
           "--primary": "#73a2ff",
           "--sidebar-accent": "#172442",
@@ -62,7 +62,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--sidebar-ring": "#73a2ff",
         },
         "light": {
-          "--accent-soft": "#dce8ff",
+          "--accent": "#dce8ff",
           "--chart-1": "#2559c9",
           "--primary": "#2559c9",
           "--sidebar-accent": "#dce2e7",
@@ -78,7 +78,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent-soft": "#3b2301",
+          "--accent": "#3b2301",
           "--chart-1": "#f59e0b",
           "--primary": "#f59e0b",
           "--sidebar-accent": "#2c241b",
@@ -89,7 +89,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--warning-foreground": "#ffffff",
         },
         "light": {
-          "--accent-soft": "#fae4cc",
+          "--accent": "#fae4cc",
           "--chart-1": "#a66900",
           "--primary": "#a66900",
           "--sidebar-accent": "#e6e3d7",
@@ -134,7 +134,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent-soft": "#252931",
+          "--accent": "#252931",
           "--chart-1": "#a0a5af",
           "--primary": "#a0a5af",
           "--sidebar-accent": "#1e2535",
@@ -143,7 +143,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--sidebar-ring": "#a0a5af",
         },
         "light": {
-          "--accent-soft": "#e2e8f2",
+          "--accent": "#e2e8f2",
           "--chart-1": "#71767f",
           "--primary": "#71767f",
           "--sidebar-accent": "#e2e4e1",
@@ -303,7 +303,7 @@ describe("derivePalette: the rules", () => {
     expect(result.refusals).toEqual([]);
     const tintHue = srgbToOklch(rgb("#c0392b")).h;
     for (const mode of ["light", "dark"] as const) {
-      for (const token of ["--background", "--surface", "--sidebar", "--foreground", "--muted-foreground"]) {
+      for (const token of ["--background", "--card", "--sidebar", "--foreground", "--muted-foreground"]) {
         const value = result.set.overrides[mode][token];
         expect(value, `${mode} ${token}`).toBeDefined();
         const own = srgbToOklch(rgb(value));
@@ -318,7 +318,7 @@ describe("derivePalette: the rules", () => {
       }
     }
     // White stays white: the tint cannot move a ground at lightness 1.
-    expect(result.set.overrides.light["--surface-strong"]).toBeUndefined();
+    expect(result.set.overrides.light["--popover"]).toBeUndefined();
   });
 
   it("gives the sidebar's selection to the second accent, else to the accent", () => {

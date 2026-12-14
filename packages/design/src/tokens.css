@@ -112,9 +112,9 @@
   --cinatra-red: #a6384f;
   --background: #f1f1ed;
   --foreground: #15213a;
-  --surface: #f7f7f3;
-  --surface-strong: #ffffff;
-  --surface-muted: #e8e8e3;
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
   /* Toolbar ground (design-system.html §Toolbar): spec chrome #dcddd5, darker
      than --surface-muted on purpose: embedded controls are borderless, so the
      ground itself must read as the container. §Nested toolbar: child levels
@@ -124,11 +124,11 @@
   --toolbar-l2: #e3e4dc;
   --toolbar-l3: #e9eae2;
   --muted-foreground: #5a6477;
-  --accent: var(--accent-soft);
-  --accent-soft: #e6ede7;
+  --accent: #e6ede7;
+  --accent-soft: var(--accent);
   /* Burgundy logo color — exclusive to themed mode. */
   --logo-color: #7a2e3a;
-  --line: rgba(21, 33, 58, 0.14);
+  --line: var(--border);
   --line-strong: #15213a;
   --stripe-mid: #b8c4d4;
   --stripe-light: #e3e8ee;
@@ -137,15 +137,15 @@
   --control-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   --selection: rgba(15, 23, 42, 0.14);
 
-  --card: var(--surface);
+  --card: #f7f7f3;
   --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
+  --popover: #ffffff;
   --popover-foreground: var(--foreground);
   --primary: #364e81;
   --primary-foreground: #ffffff;
-  --secondary: var(--surface-muted);
+  --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --muted: var(--surface-muted);
+  --muted: #e8e8e3;
   --destructive: var(--cinatra-red);
   --destructive-foreground: #ffffff;
   --success: #3f6e6b;
@@ -166,7 +166,7 @@
      that tint's own value text would not clear the contrast floor. Consumed as
      `text-mustard-ink` through the @theme inline binding in theme.css. */
   --mustard-ink: #7a5a1f;
-  --border: var(--line);
+  --border: rgba(21, 33, 58, 0.14);
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
      control sits on. */
@@ -183,7 +183,7 @@
 
   --sidebar: #eceeea;
   --sidebar-foreground: var(--foreground);
-  --sidebar-border: var(--line);
+  --sidebar-border: var(--border);
   --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(54, 78, 129, 0.06);
   --sidebar-accent-foreground: var(--foreground);
@@ -231,18 +231,18 @@
   --cinatra-red: #a6384f;
   --background: oklch(0.129 0.042 264.695);
   --foreground: oklch(0.984 0.003 247.858);
-  --surface: oklch(0.165 0.04 259);
-  --surface-strong: oklch(0.21 0.04 259);
-  --surface-muted: oklch(0.279 0.041 260.031);
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
   /* Dark nested-toolbar levels step toward the darker page background
      (the light-mode "lighten toward the page" rule, inverted). */
   --toolbar: var(--surface-muted);
   --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, var(--background));
   --toolbar-l3: color-mix(in oklab, var(--toolbar) 45%, var(--background));
   --muted-foreground: oklch(0.704 0.04 256.788);
-  --accent: var(--accent-soft);
-  --accent-soft: oklch(0.279 0.041 260.031);
-  --line: oklch(1 0 0 / 10%);
+  --accent: oklch(0.279 0.041 260.031);
+  --accent-soft: var(--accent);
+  --line: var(--border);
   /* Section rule: the dark palette's own text colour (app.html, Section rule). */
   --line-strong: var(--foreground);
   /* Control chrome (cinatra#3107). The light palette's full navy IS invisible
@@ -293,14 +293,14 @@
      `.cinatra` re-declares the same aliases for exactly this reason. Each line
      below is textually the `:root` declaration it completes, so on the document
      root every computed value is unchanged. */
-  --card: var(--surface);
+  --card: oklch(0.165 0.04 259);
   --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
+  --popover: oklch(0.21 0.04 259);
   --popover-foreground: var(--foreground);
   --primary: oklch(0.929 0.013 255.508);
-  --secondary: var(--surface-muted);
-  --muted: var(--surface-muted);
-  --border: var(--line);
+  --secondary: var(--muted);
+  --muted: oklch(0.279 0.041 260.031);
+  --border: oklch(1 0 0 / 10%);
   --ring: var(--primary);
 
   /* Sidebar dark mode — must override :root values which are light (#eceeea) */
@@ -391,13 +391,13 @@
 :root:not([data-theme="retro"]) [data-mode="light"] {
   --background: #f7f7f4;
   --foreground: #15213a;
-  --surface: #fcfcfa;
-  --surface-strong: #fcfcfa;
-  --surface-muted: rgba(21,33,58,.05);
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
   --muted-foreground: rgba(21,33,58,.63);
-  --accent: var(--accent-soft);
-  --accent-soft: #e6edf3;
-  --line: rgba(21,33,58,.09);
+  --accent: #e6edf3;
+  --accent-soft: var(--accent);
+  --line: var(--border);
   --line-strong: rgba(21,33,58,.49);
   --line-control: var(--line-strong);
   --primary: #44657f;
@@ -420,19 +420,19 @@
   --r-panel: 12px;
   --r-control: 8px;
   --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
-  --card: var(--surface);
+  --card: #fcfcfa;
   --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
+  --popover: #fcfcfa;
   --popover-foreground: var(--foreground);
-  --secondary: var(--surface-muted);
+  --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --muted: var(--surface-muted);
+  --muted: rgba(21,33,58,.05);
   --accent-foreground: var(--foreground);
-  --border: var(--line);
+  --border: rgba(21,33,58,.09);
   --input: var(--line-control);
   --input-fill: var(--line-strong);
   --sidebar-foreground: var(--foreground);
-  --sidebar-border: var(--line);
+  --sidebar-border: var(--border);
   --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(21,33,58,.045);
   --sidebar-accent-foreground: var(--foreground);
@@ -487,13 +487,13 @@
 :root:not([data-theme="retro"]) [data-mode="dark"] {
   --background: #0b0e14;
   --foreground: #eef1f7;
-  --surface: #11151d;
-  --surface-strong: #11151d;
-  --surface-muted: #171c26;
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
   --muted-foreground: #9aa4b8;
-  --accent: var(--accent-soft);
-  --accent-soft: #1a2733;
-  --line: #222938;
+  --accent: #1a2733;
+  --accent-soft: var(--accent);
+  --line: var(--border);
   --line-strong: #2f384b;
   --line-control: var(--line-strong);
   --primary: #8fb0cc;
@@ -516,19 +516,19 @@
   --r-panel: 12px;
   --r-control: 8px;
   --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
-  --card: var(--surface);
+  --card: #11151d;
   --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
+  --popover: #11151d;
   --popover-foreground: var(--foreground);
-  --secondary: var(--surface-muted);
+  --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --muted: var(--surface-muted);
+  --muted: #171c26;
   --accent-foreground: var(--foreground);
-  --border: var(--line);
+  --border: #222938;
   --input: var(--line-control);
   --input-fill: var(--line);
   --sidebar-foreground: var(--foreground);
-  --sidebar-border: var(--line);
+  --sidebar-border: var(--border);
   --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(255,255,255,.055);
   --sidebar-accent-foreground: var(--foreground);

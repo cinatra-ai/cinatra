@@ -126,8 +126,12 @@ describe("--input, the resting outline of every form control", () => {
 describe("the tokens that must NOT move with it", () => {
   it("leaves the section-divider hairline untouched in both themes", () => {
     expect(ROOT.has("--line"), ":root carries no colour (cinatra#5613)").toBe(false);
-    expect(CINATRA.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
-    expect(DARK.get("--line")).toBe("oklch(1 0 0 / 10%)");
+    // `--border` holds the hairline; `--line` reads it.
+    expect(CINATRA.get("--border")).toBe("rgba(21, 33, 58, 0.14)");
+    expect(DARK.get("--border")).toBe("oklch(1 0 0 / 10%)");
+    for (const [name, theme] of THEMES) {
+      expect(theme.get("--line"), `${name}: --line must read --border`).toBe("var(--border)");
+    }
   });
 
   it("keeps the light section rule and uses the approved dark palette ink", () => {

@@ -37,7 +37,7 @@ describe("readOperatorTheme", () => {
   it("returns what writeOperatorTheme stored, under the instance_appearance key", () => {
     writeOperatorTheme(valid);
     expect(readOperatorTheme()).toEqual(valid);
-    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 3 });
+    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 4 });
   });
 
   it("treats a stored row that fails the validator as absent, so a failing palette never renders", () => {
@@ -121,8 +121,55 @@ describe("the token names of a stored record (cinatra#5902)", () => {
     expect(two).toEqual({ tokenNames: 2, overrides: { light: { "--muted": "#e4e4de", "--primary": "#2559c9" } } });
   });
 
+  it("moves a Cinatra name of an older record to the standard name that now holds the value", () => {
+    const three = withCurrentTokenNames({
+      tokenNames: 3,
+      overrides: {
+        shared: { "--line": "#cccccc" },
+        light: { "--surface": "#fafafa", "--surface-strong": "#ffffff", "--surface-muted": "#eeeeee", "--accent-soft": "#e6ede7" },
+        dark: { "--line-control": "#777777" },
+      },
+    });
+    expect(three).toEqual({
+      tokenNames: 3,
+      overrides: {
+        shared: { "--border": "#cccccc" },
+        light: { "--card": "#fafafa", "--popover": "#ffffff", "--muted": "#eeeeee", "--accent": "#e6ede7" },
+        // `--input` still reads `--line-control`: that pair does not move.
+        dark: { "--line-control": "#777777" },
+      },
+    });
+  });
+
+  it("a record that names both names of a pair keeps both, in the scope and from `shared`", () => {
+    const inScope = { tokenNames: 3, overrides: { light: { "--surface": "#fafafa", "--card": "#f0f0f0" } } };
+    expect(withCurrentTokenNames(inScope)).toEqual(inScope);
+    const fromShared = { tokenNames: 3, overrides: { shared: { "--border": "#cccccc" }, dark: { "--line": "#333333" } } };
+    expect(withCurrentTokenNames(fromShared)).toEqual(fromShared);
+  });
+
+  it("keeps the Cinatra name in `shared` when a mode sets the standard name", () => {
+    const moved = withCurrentTokenNames({
+      tokenNames: 3,
+      overrides: { shared: { "--surface": "#fafafa" }, light: { "--card": "#f0f0f0" } },
+    });
+    expect(moved).toEqual({
+      tokenNames: 3,
+      overrides: { shared: { "--surface": "#fafafa", "--card": "#fafafa" }, light: { "--card": "#f0f0f0" } },
+    });
+  });
+
+  it("reads a record with no version through every step: the old `--accent-soft` becomes `--accent`", () => {
+    const one = withCurrentTokenNames({
+      overrides: { light: { "--accent": "#2559c9", "--accent-soft": "#dce8ff", "--muted": "#5a6477", "--surface-muted": "#e8e8e3" } },
+    });
+    expect(one).toEqual({
+      overrides: { light: { "--primary": "#2559c9", "--accent": "#dce8ff", "--muted-foreground": "#5a6477", "--muted": "#e8e8e3" } },
+    });
+  });
+
   it("returns a current record, and a value that is no record, as it is", () => {
-    const current = { tokenNames: 3, overrides: { light: { "--muted": "#e4e4de", "--accent": "#e6ede7" } } };
+    const current = { tokenNames: 4, overrides: { light: { "--muted": "#e4e4de", "--accent": "#e6ede7", "--surface": "#f7f7f3" } } };
     expect(withCurrentTokenNames(current)).toBe(current);
     expect(withCurrentTokenNames("not an object")).toBe("not an object");
     expect(withCurrentTokenNames(null)).toBeNull();

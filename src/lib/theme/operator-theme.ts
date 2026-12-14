@@ -58,15 +58,29 @@ export const MODES_FOR_VALIDATION: readonly Mode[] = ["light", "dark"];
  * Version 3: `--accent` is the hover ground, as in shadcn, and the brand colour
  * is `--primary`. In an older record `--accent` was the brand colour, and
  * `--primary` read it where the pack stated no value of its own.
+ *
+ * Version 4: the standard shadcn names hold the values, and the Cinatra names
+ * read them: `--surface` reads `--card`, `--surface-strong` reads `--popover`,
+ * `--surface-muted` reads `--muted`, `--accent-soft` reads `--accent` and
+ * `--line` reads `--border`. In an older record each standard name read its
+ * Cinatra name. `--input` still reads `--line-control`; that pair does not move.
  */
-export const TOKEN_NAMES_VERSION = 3;
+export const TOKEN_NAMES_VERSION = 4;
 
-/** One renamed role: the name an older record used, and the name that holds the role now. */
-type RenamedToken = { since: number; from: string; to: string };
+/**
+ * One renamed role: the name an older record used, and the name that holds the
+ * role now. With `fromReadsTo` the old name still exists and reads the new one.
+ */
+type RenamedToken = { since: number; from: string; to: string; fromReadsTo?: true };
 
 const RENAMED_TOKENS: readonly RenamedToken[] = [
   { since: 2, from: "--muted", to: "--muted-foreground" },
   { since: 3, from: "--accent", to: "--primary" },
+  { since: 4, from: "--surface", to: "--card", fromReadsTo: true },
+  { since: 4, from: "--surface-strong", to: "--popover", fromReadsTo: true },
+  { since: 4, from: "--surface-muted", to: "--muted", fromReadsTo: true },
+  { since: 4, from: "--accent-soft", to: "--accent", fromReadsTo: true },
+  { since: 4, from: "--line", to: "--border", fromReadsTo: true },
 ];
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -80,6 +94,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * The old cascade holds: a value the record already names for the new name, in
  * that scope or in `shared`, wins over the moved value, as it did when the
  * new name read the old one only where nothing set it.
+ * Where the old name still exists and reads the new one, a record that names
+ * both keeps both: each name keeps the value it had. One case cannot be kept: a
+ * record that names only the standard name of a version 4 pair. There the
+ * Cinatra name kept the pack value; it now follows the standard name.
  */
 export function withCurrentTokenNames(raw: unknown): unknown {
   if (!isPlainRecord(raw)) return raw;
@@ -87,16 +105,24 @@ export function withCurrentTokenNames(raw: unknown): unknown {
   if (version >= TOKEN_NAMES_VERSION) return raw;
   if (!isPlainRecord(raw.overrides)) return raw;
   let scopes: Record<string, unknown> = raw.overrides;
-  for (const { since, from, to } of RENAMED_TOKENS) {
+  for (const { since, from, to, fromReadsTo } of RENAMED_TOKENS) {
     if (version >= since) continue;
-    const shared = isPlainRecord(scopes.shared) ? scopes.shared[to] : undefined;
-    const next: Record<string, unknown> = { ...scopes };
+    const current: Record<string, unknown> = scopes;
+    const shared = isPlainRecord(current.shared) ? current.shared[to] : undefined;
+    const setInAMode = OVERRIDE_SCOPES.some((scope) => {
+      const values = current[scope];
+      return scope !== "shared" && isPlainRecord(values) && to in values;
+    });
+    const next: Record<string, unknown> = { ...current };
     for (const scope of OVERRIDE_SCOPES) {
-      const values = scopes[scope];
+      const values = current[scope];
       if (!isPlainRecord(values) || !(from in values)) continue;
       const { [from]: moved, ...rest } = values;
       const alreadySet = to in rest || (scope !== "shared" && shared !== undefined);
-      next[scope] = alreadySet ? rest : { ...rest, [to]: moved };
+      if (!fromReadsTo) next[scope] = alreadySet ? rest : { ...rest, [to]: moved };
+      else if (alreadySet) continue;
+      // A mode that sets the new name must not move the old name of `shared` with it.
+      else next[scope] = scope === "shared" && setInAMode ? { ...values, [to]: moved } : { ...rest, [to]: moved };
     }
     scopes = next;
   }
