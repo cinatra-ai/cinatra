@@ -9,13 +9,13 @@
 // surface disabled after it was drawn takes no value from the component. The
 // step is the one the host reads from a gate (readSchemaFieldGateComponentStep).
 //
-// The product declares no custom component and its map holds no custom
-// drawing. So the cases that draw one load a copy of the reader and the
-// renderer with a no-op Object.freeze, and add a made-up component to that
+// The product declares one custom component (LinkSuggestionText, whose drawing
+// is tested on its own). The cases of the road load a copy of the reader and
+// the renderer with a no-op Object.freeze, and add a made-up component to that
 // copy's catalogue and a made-up drawing to that copy's map. Made-up names only.
 //
-// red-first-expect: expected undefined to be type of 'function'
-// red-first-pin: the product's map of drawings has exactly the names of the catalogue
+// red-first-expect: the product declares its own custom component
+// red-first-pin: holds the submit while the component's value is one its value schema refuses
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -145,14 +145,15 @@ async function drawStep(drawn: boolean) {
 }
 
 describe("the product's map of drawings", () => {
-  it("the product's map of drawings has exactly the names of the catalogue, and the catalogue declares no custom component", async () => {
+  it("the product's map of drawings has exactly the names of the catalogue, its own custom component included", async () => {
     vi.resetModules();
     const readerPath = "@cinatra-ai/agent-ui-protocol/surface-reader";
     const rendererPath = "../a2ui-surface-renderer";
     const reader = (await import(/* @vite-ignore */ readerPath)) as typeof Reader;
     const renderer = (await import(/* @vite-ignore */ rendererPath)) as typeof Renderer;
-    expect(Object.keys(reader.A2UI_SURFACE_CATALOGUE.custom)).toEqual([]);
+    expect(Object.keys(reader.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
     expect(Object.keys(renderer.A2UI_SURFACE_DRAWERS).sort()).toEqual([...reader.A2UI_SURFACE_CATALOGUE_COMPONENTS].sort());
+    expect(typeof (renderer.A2UI_SURFACE_DRAWERS as Record<string, unknown>).LinkSuggestionText).toBe("function");
     expect(Object.isFrozen(renderer.A2UI_SURFACE_DRAWERS)).toBe(true);
   });
 });

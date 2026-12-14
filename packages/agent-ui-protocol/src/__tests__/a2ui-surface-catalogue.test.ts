@@ -42,17 +42,18 @@ const SMALLEST: Record<string, () => unknown[]> = {
   CheckBox: () => surfaceOf([{ id: "k", component: "CheckBox", label: "Zorbel", value: { path: "/k" } }], [], { k: false }),
   TextField: () => surfaceOf([{ id: "f", component: "TextField", label: "Zorbel", value: { path: "/f" } }], [], { f: "" }),
   DateTimeInput: () => surfaceOf([{ id: "d", component: "DateTimeInput", label: "Zorbel", enableDate: true, value: { path: "/d" } }], [], { d: "" }),
+  LinkSuggestionText: () => surfaceOf([{ id: "l", component: "LinkSuggestionText", label: "Zorbel", links: [], value: { path: "/l" } }], [], { l: "" }),
 };
 
 /** The default part of the catalogue: the four of the choice surface, then the checkbox, the text field and the date input (cinatra#5649). */
 const DEFAULT_NAMES = ["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField", "DateTimeInput"];
 
 describe("the catalogue module", () => {
-  it("lists exactly the seven default components and no custom one", async () => {
+  it("lists exactly the seven default components, then the host's one custom component", async () => {
     const { catalogue } = await load();
-    expect(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS, "the catalogue names its components").toEqual(DEFAULT_NAMES);
+    expect(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS, "the catalogue names its components").toEqual([...DEFAULT_NAMES, "LinkSuggestionText"]);
     expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.default ?? {})).toEqual(DEFAULT_NAMES);
-    expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.custom ?? { missing: true })).toEqual([]);
+    expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.custom ?? { missing: true })).toEqual(["LinkSuggestionText"]);
   });
 
   it("declares the catalogue id every surface names", async () => {
@@ -132,7 +133,7 @@ describe("the catalogue cannot be changed at run time", () => {
     }
     expect(fresh.A2UI_SURFACE_CATALOGUE, "the catalogue names its components").toBeDefined();
     (fresh.A2UI_SURFACE_CATALOGUE!.custom as Any).MadeUpCustom = { properties: null };
-    expect(Object.keys(fresh.A2UI_SURFACE_CATALOGUE!.custom)).toEqual(["MadeUpCustom"]);
+    expect(Object.keys(fresh.A2UI_SURFACE_CATALOGUE!.custom)).toEqual(["LinkSuggestionText", "MadeUpCustom"]);
     expect(fresh.readA2UiSurface!(surfaceOf([{ id: "x", component: "MadeUpCustom" }]))).toEqual({
       ok: false,
       reason: "component x is a component this stage does not read",

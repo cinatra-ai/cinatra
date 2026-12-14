@@ -28,7 +28,7 @@
 // Public entry: `@cinatra-ai/agent-ui-protocol/surface-reader`.
 // ---------------------------------------------------------------------------
 
-import type { z } from "zod";
+import { z } from "zod";
 
 import {
   FORM_NAMES_KEY,
@@ -146,7 +146,8 @@ function binding(v: unknown, what: string): string | null {
 //   - `custom`: the host's own components, each a name with a strict property
 //     schema and a schema of its value. The reader reads a
 //     component of a declared name whose properties and value the schemas
-//     accept, and refuses any other. The product declares none yet. A custom
+//     accept, and refuses any other. The product declares `LinkSuggestionText`
+//     (cinatra#5649); a step asks for it by name. A custom
 //     component is declared HERE only: nothing adds one at run time. A test or
 //     a check may hand the reader another catalogue object as a parameter;
 //     product code passes none and so reads this one.
@@ -483,6 +484,41 @@ export type A2UiCustomValueKind = "text" | "yesNo" | "json";
 const CUSTOM_VALUE_KINDS: readonly string[] = ["text", "yesNo", "json"];
 
 /**
+ * The custom component `LinkSuggestionText` (cinatra#5649): a text a person
+ * writes, with links the step offers to pick from. With no link given it is a
+ * text box; with links it is a pick of one of them by its title, and the
+ * answer is the step's `linkPrefix` followed by the picked link's address.
+ * Its properties are only data the step gives it: the label, an optional
+ * description, the two placeholders, and the links as rows of a title and an
+ * address, which must be an http(s) address (no other scheme is accepted).
+ * Its value is the text (of the kind `text`, so it answers a text field
+ * only). It carries no required mark: a component step whose
+ * field is required gives no surface, so nothing would check the mark.
+ */
+const LINK_SUGGESTION_TEXT = {
+  properties: z.strictObject({
+    label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+    description: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    placeholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    pickPlaceholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    linkPrefix: z.string().max(A2UI_SURFACE_BOUNDS.idLength).optional(),
+    links: z
+      .array(
+        z.strictObject({
+          title: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+          url: z.url({ protocol: /^https?$/ }).max(A2UI_SURFACE_BOUNDS.textLength),
+        }),
+      )
+      .max(A2UI_SURFACE_BOUNDS.items),
+  }),
+  kind: "text",
+  value: z.string().max(A2UI_SURFACE_BOUNDS.textLength),
+} satisfies A2UiCustomComponent;
+
+/** The properties a `LinkSuggestionText` is given, as its schema accepts them. */
+export type A2UiLinkSuggestionTextProps = z.infer<typeof LINK_SUGGESTION_TEXT.properties>;
+
+/**
  * The catalogue: its id (every surface's createSurface names it) and its two
  * parts. It is frozen, and so is each part, so no module can change at run time
  * which components the reader accepts: not the id, not a part, not a member.
@@ -498,7 +534,9 @@ export const A2UI_SURFACE_CATALOGUE = Object.freeze({
     TextField: checkTextField,
     DateTimeInput: checkDateTimeInput,
   } satisfies { [K in Exclude<Checked["component"], "custom">]: PropertyCheck<Extract<Checked, { component: K }>> }),
-  custom: Object.freeze({} satisfies Readonly<Record<string, A2UiCustomComponent>>),
+  custom: Object.freeze({
+    LinkSuggestionText: Object.freeze(LINK_SUGGESTION_TEXT),
+  } satisfies Readonly<Record<string, A2UiCustomComponent>>),
 } as const);
 
 /**

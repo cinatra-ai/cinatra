@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The renderer draws exactly the components of the surface catalogue that the
-// reader accepts, its default part (cinatra#5649): its one map from a component
+// reader accepts, its default and its custom part (cinatra#5649): its one map from a component
 // name to its drawing has those names, so the reader and the renderer cannot
 // drift apart, and the map cannot be changed at run time.
 //
@@ -17,11 +17,13 @@ async function load(): Promise<Partial<typeof Renderer>> {
 }
 
 describe("the renderer and the catalogue", () => {
-  it("the renderer's map of drawings has exactly the names of the catalogue's default part", async () => {
+  it("the renderer's map of drawings has exactly the names of the catalogue: its default part, then its custom part", async () => {
     const { A2UI_SURFACE_DRAWERS } = await load();
     expect(A2UI_SURFACE_DRAWERS, "the renderer draws the catalogue's components").toBeDefined();
-    const names = Object.keys(A2UI_SURFACE_CATALOGUE?.default ?? {});
-    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField", "DateTimeInput"]);
+    const defaults = Object.keys(A2UI_SURFACE_CATALOGUE?.default ?? {});
+    expect(defaults, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField", "DateTimeInput"]);
+    const names = [...defaults, ...Object.keys(A2UI_SURFACE_CATALOGUE?.custom ?? {})];
+    expect(names, "the renderer draws the catalogue's components").toContain("LinkSuggestionText");
     expect(Object.keys(A2UI_SURFACE_DRAWERS!).sort(), "the renderer draws the catalogue's components").toEqual([...names].sort());
     for (const name of names) expect(typeof (A2UI_SURFACE_DRAWERS as Record<string, unknown>)[name], name).toBe("function");
   });
