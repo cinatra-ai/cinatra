@@ -123,8 +123,8 @@ function openingTags(source, tag) {
 }
 
 describe("the retro stylesheet", () => {
-  it("holds rules in the components layer and the utilities layer only", () => {
-    expect(LAYERS.map((layer) => layer.name).sort()).toEqual(["components", "utilities"]);
+  it("holds rules in the base layer and the utilities layer only", () => {
+    expect(LAYERS.map((layer) => layer.name).sort()).toEqual(["base", "utilities"]);
     const outside = LAYERS.reduce((rest, layer) => rest.replace(layer.body, ""), CSS).replace(/@layer\s+[a-z]+\s*\{\s*\}/g, "");
     expect(outside.trim()).toBe("");
   });
@@ -196,13 +196,29 @@ describe("the retro stylesheet", () => {
   });
 
   it("an ADDITIVE rule holds no class, so every utility wins against it", () => {
-    const additive = rules(layerBody("components"));
+    const additive = rules(layerBody("base"));
     expect(additive.length).toBeGreaterThan(0);
     for (const rule of additive) {
       // The marker class of a component (`group/button`) is a key, not a utility.
       expect(rule.selector.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
       expect(rule.selector).not.toContain(":where(");
     }
+  });
+
+  it("the layer of an ADDITIVE rule comes before the utilities layer of the host", () => {
+    // The first appearance of a layer sets its place in the order. The host
+    // loads the base layer, then the utilities layer, and its components layer
+    // starts after both: a rule there wins against a utility of a call site.
+    const host = read("src/app/globals.css");
+    const base = host.indexOf("layer(base)");
+    const utilities = host.indexOf("layer(utilities)");
+    expect(base).toBeGreaterThan(-1);
+    expect(utilities).toBeGreaterThan(base);
+    expect(host.indexOf("@layer components")).toBeGreaterThan(utilities);
+    // No layer statement sets another order.
+    expect(host).not.toMatch(/@layer\s+[a-z]+\s*,/);
+    expect(rules(layerBody("base")).length).toBeGreaterThan(0);
+    expect(LAYERS.map((layer) => layer.name)).not.toContain("components");
   });
 
   it("holds no colour literal: each colour comes from a token", () => {
