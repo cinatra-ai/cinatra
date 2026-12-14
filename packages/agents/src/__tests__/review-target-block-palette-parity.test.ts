@@ -116,7 +116,7 @@ const over = (fg: Rgb, alpha: number, bg: Rgb): Rgb =>
 /**
  * ONE TOKEN'S PAINTED VALUE, followed through the indirection the palette
  * actually writes. A palette entry may name another entry rather than a colour
- * (`--muted: var(--surface-muted)` in the light palette), and a reader that
+ * (`--muted-foreground: var(--muted)` in the light palette), and a reader that
  * cannot follow that cannot measure the ink at all — which is how the first cut
  * of this suite came to measure a pair the block does not paint. A name a
  * palette does not restate is inherited from the light one, as the cascade

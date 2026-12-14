@@ -534,6 +534,8 @@ describe("the run page rail in the LIGHT palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("light", "--foreground")).toBe("rgb(21, 33, 58)");
     expect(tokenLiteral("light", "--muted-foreground")).toBe("rgb(90, 100, 119)");
+    // `--muted` is the muted ground, as in shadcn: never the ink of a title.
+    expect(tokenLiteral("light", "--muted")).toBe(tokenLiteral("light", "--surface-muted"));
     readsTheSplit("light");
   });
 
@@ -550,6 +552,7 @@ describe("the run page rail in the DARK palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("dark", "--foreground")).toBe("oklch(0.984 0.003 247.858)");
     expect(tokenLiteral("dark", "--muted-foreground")).toBe("oklch(0.704 0.04 256.788)");
+    expect(tokenLiteral("dark", "--muted")).toBe(tokenLiteral("dark", "--surface-muted"));
     readsTheSplit("dark");
   });
 

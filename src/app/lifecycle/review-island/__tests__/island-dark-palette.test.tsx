@@ -11,7 +11,7 @@
 // that element is honoured.
 //
 // It is NOT enough for the ALIAS layer `:root` declares over those tokens —
-// `--border: var(--line)`, `--muted: var(--surface-muted)`, and the rest. A
+// `--border: var(--line)`, `--muted-foreground: var(--muted)`, and the rest. A
 // custom property is substituted where it is DECLARED and then inherits its
 // COMPUTED value, so an alias declared on the document root resolves against the
 // ROOT's raw tokens once and hands the answer down; a palette class one element

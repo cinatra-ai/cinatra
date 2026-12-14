@@ -317,7 +317,7 @@ describe("AccessCombobox — the helper line is gone from the picker itself", ()
 //                            label module's own (cinatra#3523 C14), which is why
 //                            "trigger ≡ row, verbatim" (c-3.1) still reads the
 //                            same DOM text above.
-//   text-muted-foreground -> the drawing's var(--muted) (the muted ink, --muted-foreground)
+//   text-muted-foreground -> var(--muted) (--muted-foreground: var(--muted))
 //   tracking-picker-prefix -> var(--picker-prefix-tracking), the drawing's own
 //                            0.08em, named beside the scale's other tracking
 //                            tokens by this change: the scale carried no 0.08em
