@@ -477,7 +477,9 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     for (const token of ["bg-background", "border-border", "dark:bg-input-fill/30", "dark:border-input"]) {
       expect(tokens, `the shared outline's ${token} gives way`).not.toContain(token);
     }
-    expect(tokenIn(".cinatra", "--surface")).toBe("#f7f7f3");
+    // `--card` holds the value; `--surface` reads it.
+    expect(tokenIn(".cinatra", "--surface")).toBe("var(--card)");
+    expect(tokenIn(".cinatra", "--card")).toBe("#f7f7f3");
   });
 
   it('"beside the red Disconnect confirm (same unplug icon)": the red on its tint, a border of the red at 24%, a 14px unplug', async () => {
