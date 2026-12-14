@@ -551,13 +551,21 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     expect(classifyMidRunHitl(id)).toBe(true);
   });
 
-  it("registers a runtime binding idempotently and skips unknown kinds with a warning", () => {
+  it("registers a runtime binding idempotently and draws an unknown kind by the plain form, with a warning", () => {
+    // red-first-expect: expected undefined to be [Function SchemaOnlyFloorRenderer]
     registerFieldRendererBindings([
       { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
-      { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70 },
+      { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70, midRunHitl: true },
     ]);
     expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(CtaRenderer);
-    expect(resolveWith("@cinatra-ai/future-agent:unknown")).toBeNull();
+    // cinatra#5849: the binding is kept on the plain schema form, which draws its
+    // own Continue and needs no session; its declared mid-run flag is kept.
+    const unknown = resolveWith("@cinatra-ai/future-agent:unknown");
+    expect(unknown?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(unknown).toMatchObject({ priority: 70, drawsOwnSubmit: true, credentialSafe: true });
+    expect(classifyMidRunHitl("@cinatra-ai/future-agent:unknown")).toBe(true);
+    // An id with no binding at all still resolves to nothing.
+    expect(resolveWith("@cinatra-ai/future-agent:unbound")).toBeNull();
     // replace-by-id idempotency
     registerFieldRendererBindings([
       { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },

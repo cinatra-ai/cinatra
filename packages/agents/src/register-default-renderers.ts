@@ -283,10 +283,10 @@ function withBindingParams(
 
 /**
  * Register normalized manifest bindings into the client registry.
- * Idempotent (registry replace-by-id). Unknown kinds are SKIPPED with a
- * warning — runtime data can never break the host; build-time data cannot
- * contain unknown kinds (generation is fail-closed against the shared
- * validator vocabulary).
+ * Idempotent (registry replace-by-id). An unknown kind is drawn by the plain
+ * schema form with a warning — runtime data can never break the host;
+ * build-time data cannot contain unknown kinds (generation is fail-closed
+ * against the shared validator vocabulary).
  */
 export function registerFieldRendererBindings(
   bindings: ReadonlyArray<FieldRendererBindingInput>,
@@ -338,13 +338,18 @@ export function registerFieldRendererBindings(
       });
       continue;
     }
-    const kindEntry = RENDERER_KIND_TABLE[b.kind];
-    if (!kindEntry) {
+    // A kind core does not know (an installed package's binding, cinatra#5849)
+    // is drawn like a step with no renderer of its own: the plain schema form,
+    // which is credential-safe and draws its own Continue, so the step stays
+    // answerable. An id with no binding at all is not registered here.
+    const knownEntry = RENDERER_KIND_TABLE[b.kind];
+    if (!knownEntry) {
       console.warn(
-        `[field-renderers] unknown renderer kind "${b.kind}" for ${b.id} — skipped (host has no component for it)`,
+        `[field-renderers] unknown renderer kind "${b.kind}" for ${b.id} — drawn by the plain schema form`,
       );
-      continue;
     }
+    const kindEntry: (typeof RENDERER_KIND_TABLE)[string] =
+      knownEntry ?? { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true };
     fieldRendererRegistry.register({
       id: b.id,
       priority: b.priority,

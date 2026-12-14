@@ -80,16 +80,28 @@ function isPlainObject(v) {
 
 /**
  * Validate one `cinatra.fieldRenderers` array. Returns
- * `{ entries: [...normalized], errors: [...strings] }`. Callers decide the
- * failure posture (generator: any error -> throw; runtime collector: any
- * error -> skip entry + warn).
+ * `{ entries: [...normalized], errors: [...strings] }`, plus
+ * `warnings: [...strings]` when `keepUnknownKind` is passed.
+ * Callers decide the failure posture (generator: any error -> throw; runtime
+ * collector: any error -> skip entry + warn).
+ *
+ * `keepUnknownKind` (the runtime collector only, cinatra#5849): an entry of an
+ * already installed package whose kind is not in the vocabulary is KEPT, with a
+ * warning instead of an error, so its step is drawn by the plain schema form
+ * (registerFieldRendererBindings) rather than left with no renderer. The
+ * generator does not pass it: a package built into core with an unknown kind
+ * still fails generation.
  */
-export function validateFieldRendererDeclarations(packageName, raw) {
+export function validateFieldRendererDeclarations(packageName, raw, { keepUnknownKind = false } = {}) {
   const errors = [];
+  const warnings = [];
   const entries = [];
-  if (raw === undefined || raw === null) return { entries, errors };
+  // The result carries `warnings` only for a caller that asked to keep.
+  const result = () => (keepUnknownKind ? { entries, errors, warnings } : { entries, errors });
+  if (raw === undefined || raw === null) return result();
   if (!Array.isArray(raw)) {
-    return { entries, errors: [`${packageName}: cinatra.fieldRenderers must be an array`] };
+    errors.push(`${packageName}: cinatra.fieldRenderers must be an array`);
+    return result();
   }
   raw.forEach((e, i) => {
     const where = `${packageName} cinatra.fieldRenderers[${i}]`;
@@ -108,8 +120,12 @@ export function validateFieldRendererDeclarations(packageName, raw) {
       return;
     }
     if (typeof kind !== "string" || !KNOWN_FIELD_RENDERER_KINDS.includes(kind)) {
-      errors.push(`${where}: unknown kind ${JSON.stringify(kind)} (known: ${KNOWN_FIELD_RENDERER_KINDS.join(", ")})`);
-      return;
+      const message = `${where}: unknown kind ${JSON.stringify(kind)} (known: ${KNOWN_FIELD_RENDERER_KINDS.join(", ")})`;
+      if (!keepUnknownKind || typeof kind !== "string" || kind === "") {
+        errors.push(message);
+        return;
+      }
+      warnings.push(`${message}; kept, drawn by the plain schema form`);
     }
     if (!Number.isInteger(priority) || priority < 1 || priority > 100) {
       errors.push(`${where}: priority must be an integer 1..100 (got ${JSON.stringify(priority)})`);
@@ -198,7 +214,7 @@ export function validateFieldRendererDeclarations(packageName, raw) {
       declaredBy: packageName,
     });
   });
-  return { entries, errors };
+  return result();
 }
 
 /**
