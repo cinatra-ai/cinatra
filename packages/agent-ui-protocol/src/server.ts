@@ -33,8 +33,10 @@ export {
   subscribeToAgUiEventsWithId,
   subscribeToRunStreamWithId,
   readLatestAgUiInterrupt,
+  readRunGateSurfaceFrames,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
+  type RunGateSurfaceRead,
   type RunStreamItem,
   type RunStreamSubscribeOptions,
 } from "./ag-ui-subscriber";

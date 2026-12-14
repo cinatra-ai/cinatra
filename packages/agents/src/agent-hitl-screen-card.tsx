@@ -129,6 +129,7 @@ import {
 } from "./lifecycle-card-runtime";
 import {
   AGENT_HITL_SCREEN_NONE,
+  keepGateSurfaceFrames,
   parseAgentHitlScreenState,
   type AgentHitlScreenGate,
   type AgentHitlScreenState,
@@ -485,6 +486,10 @@ export function useAgentHitlScreenState(params: {
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
     () => (runId && carried ? { runId, state: carried } : null),
   );
+  // The last answer landed, read by the next one: a read of the same surface
+  // keeps its frame objects (`keepGateSurfaceFrames`), so the person's picks
+  // on it survive the re-read.
+  const resolvedRef = useRef(resolved);
   const [focusToken, setFocusToken] = useState(0);
 
   useEffect(() => {
@@ -507,8 +512,11 @@ export function useAgentHitlScreenState(params: {
       // A read that could not be completed is a FAILURE, not a state: the last
       // authorized answer stands, and an unread card stays silent.
       if (!live || state === null) return;
-      setResolved({ runId, state });
-      onResolved?.(state);
+      const held = resolvedRef.current;
+      const kept = keepGateSurfaceFrames(held !== null && held.runId === runId ? held.state : null, state);
+      resolvedRef.current = { runId, state: kept };
+      setResolved(resolvedRef.current);
+      onResolved?.(kept);
     })();
     return () => {
       live = false;
@@ -1465,6 +1473,29 @@ export function AgentHitlScreenCard({
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
+    // A STEP PUBLISHED AS A CHOICE SURFACE IS DRAWN AS IT (cinatra#5649), by
+    // the shared mount the chat run card uses; the surface's own button is the
+    // send, through this card's one submit core, with the payload the run
+    // card's surface send builds. A step without one keeps the drawing below.
+    const surfaceGate = {
+      reviewTaskId: gate.reviewTaskId,
+      xRenderer: gate.xRenderer,
+      fieldName: gate.fieldName,
+    };
+    // Only where there is a session: the surface's send is the cookie door's.
+    const gateSurface = cookieSession
+      ? selectGateSurface({ runId, gate: surfaceGate, surfaces: gate.a2uiSurfaces })
+      : undefined;
+    if (gateSurface !== undefined) {
+      return (
+        <GateSurfaceMount
+          surface={gateSurface}
+          gate={surfaceGate}
+          submitting={submitting}
+          onSend={(send) => submit(send.payload, undefined)}
+        />
+      );
+    }
     // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
     // not a grouped-setup form. A grouped-setup form carries its own submit, and
     // a setup-loop field submits on change — a second Continue on either would
