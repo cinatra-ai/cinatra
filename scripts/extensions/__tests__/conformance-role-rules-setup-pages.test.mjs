@@ -21,6 +21,9 @@ import {
   OTHER_KIND_EXPORT_SUBPATHS,
   setupPageFileFindings,
   setupPageExportFindings,
+  nodePackageExportsResolve,
+  NODE_IMPORT_CONDITIONS,
+  NODE_REQUIRE_CONDITIONS,
 } from "../lib/conformance-rules.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -33,10 +36,8 @@ const PAGE = "export default function Page() { return null; }\n";
 // Every value form of an `exports` key that the rule can see: [label, value, inScope]. What Node serves for each is NOT
 // written here: a test runs real Node (`import()` and `require()`) over each form, as the value of four kinds of key
 // (VALUE_CARRIERS), and reads the rule against that. In scope: the rule and Node agree both ways (a finding if and only
-// if Node serves some page path). Out of scope, the rule is stricter than Node, for the reasons stated at
-// `exportValueServesNothing`: a target under a condition the rule does not know (the host's bundler is not Node; an
-// integer-like key is such a condition, though Node refuses the whole object), and a "./" string that Node refuses for
-// a `..` segment.
+// if Node serves some page path). Out of scope, the rule is stricter than Node, for the one reason stated at
+// adjustment 1 of the rule: a target under a condition the rule does not know (the host's bundler is not Node).
 const TARGET = "./a.dat";
 const VALUE_FORMS = [
   ["null", null, true],
@@ -45,7 +46,14 @@ const VALUE_FORMS = [
   ["number 1", 1, true],
   ["string target", TARGET, true],
   ["string that is not a ./ target", "a.dat", true],
-  ["string with a .. segment", "./../a.dat", false],
+  ["string with a .. segment", "./../a.dat", true],
+  ["string with a node_modules segment", "./node_modules/a.dat", true],
+  ["string with a node_modules segment in capitals", "./NODE_MODULES/a.dat", true],
+  ["string with a percent-encoded node_modules segment", "./%6eode%5Fmodules/a.dat", true],
+  ["string with a percent-encoded .. segment", "./%2e%2E/a.dat", true],
+  ["string with a . segment", "./a/./b.dat", true],
+  ["string with an empty segment", "./a//b.dat", true],
+  ["string that is only ./", "./", true],
   ["array [target]", [TARGET], true],
   ["array [null, target]", [null, TARGET], true],
   ["array [not a target, target]", ["a.dat", TARGET], true],
@@ -70,7 +78,11 @@ const VALUE_FORMS = [
   ["{ import: false, default: target }", { import: false, default: TARGET }, true],
   ["{ 0: null }", { 0: null }, true],
   ["{ 1: null, import: target }", { 1: null, import: TARGET }, true],
-  ["{ 0: target }", { 0: TARGET }, false],
+  ["{ import: { node: [{ types: target }], default: target } }", { import: { node: [{ types: TARGET }], default: TARGET } }, true],
+  ["array [{ types: target }]", [{ types: TARGET }], true],
+  ["array [[], {}]", [[], {}], true],
+  ["{ 0: target }", { 0: TARGET }, true],
+  ["{ 0: null, browser: target }", { 0: null, browser: TARGET }, true],
   ["{ browser: target }", { browser: TARGET }, false],
   ["{ webpack: target }", { webpack: TARGET }, false],
   ["{ import: { browser: target } }", { import: { browser: TARGET } }, false],
@@ -104,6 +116,105 @@ const VALUE_COMBINATIONS = [
 
 const SETUP_PAGE_SUBPATHS = [...CONNECTOR_ONLY_EXPORT_SUBPATHS];
 
+// THE GENERATED COMPARISON. The grammar: strings (valid targets, targets with each forbidden segment in each spelling,
+// bare names, empty), null, booleans, numbers, arrays of any of these to depth 3 (also empty), objects to depth 3 whose
+// keys are drawn from the known conditions, `types`, `default`, unknown conditions and integer-like keys (and keys that
+// only look like them), in every order. A fixed seed makes the same values every run.
+const GENERATED_SEED = 3828;
+const GENERATED_COUNT = 3000;
+const GENERATED_STRINGS = [
+  "./a.dat", "./a.dat", "./a.dat", "./b.dat", "./a/b.dat", "./package.json", "./a.dat/", "./", "./.", "./..", "./a//b.dat",
+  "./node_modules/a.dat", "./NODE_MODULES/a.dat", "./%6eode%5Fmodules/a.dat", "./a/node_modules/b.dat", "./node_modules",
+  "./../a.dat", "./%2e%2E/a.dat", "./.%2e/a.dat", "./%2e/a.dat", "./a/./b.dat", "./a/../a.dat", "./a\\b.dat", "./a\\..\\b.dat",
+  "a.dat", "../a.dat", "/a.dat", "", ".", "node:fs", "#a",
+];
+const GENERATED_KEYS = ["import", "require", "node", "default", "module-sync", "node-addons", "types", "browser", "webpack", "development", "0", "1", "7", "01", "-1", "1.5", "4294967295", "4294967294"];
+const KNOWN_CONDITION_KEYS = new Set(["import", "require", "node", "default", "module-sync", "node-addons", "types"]);
+
+/** `count` distinct JSON values of the grammar, from the seed (mulberry32). */
+function generatedValues(count, seed) {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const leaf = () => {
+    const r = random();
+    if (r < 0.66) return pick(GENERATED_STRINGS);
+    if (r < 0.76) return null;
+    if (r < 0.84) return pick([true, false]);
+    return pick([0, 1, -1, 2.5]);
+  };
+  const generate = (depth) => {
+    if (depth >= 3 || random() < (depth === 0 ? 0.2 : 0.4)) return leaf();
+    if (random() < 0.45) return Array.from({ length: Math.floor(random() * 4) }, () => generate(depth + 1));
+    const pool = [...GENERATED_KEYS];
+    const object = {};
+    for (let n = Math.floor(random() * 5); n > 0 && pool.length > 0; n--) object[pool.splice(Math.floor(random() * pool.length), 1)[0]] = generate(depth + 1);
+    return object;
+  };
+  const seen = new Set();
+  const values = [];
+  for (let attempts = 0; values.length < count && attempts < count * 50; attempts++) {
+    const value = generate(0);
+    const text = JSON.stringify(value);
+    if (seen.has(text)) continue;
+    seen.add(text);
+    values.push(value);
+  }
+  return values;
+}
+
+/** Whether a generated value has an object key that is neither a known condition nor an integer-like key. */
+function holdsUnknownCondition(value) {
+  if (Array.isArray(value)) return value.some(holdsUnknownCondition);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, inner]) => !KNOWN_CONDITION_KEYS.has(key) || holdsUnknownCondition(inner));
+}
+
+/**
+ * Real Node, once for all the fixtures: for each `{ map, request }`, a package whose `exports` is `map` and the outcome
+ * of `import(<pkg>/<request>)` and of `require.resolve(<pkg>/<request>)`: "served" (a target was named: Node went on to
+ * the file, which may be missing or of an unknown type), "not-exported", or the code of the error Node threw.
+ */
+function nodeOutcomes(fixtures) {
+  const dir = mkdtempSync(join(tmpdir(), "conformance-node-generated-"));
+  try {
+    fixtures.forEach((fixture, i) => {
+      const packageDir = join(dir, "node_modules", `g${i}`);
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(join(packageDir, "package.json"), JSON.stringify({ name: `g${i}`, exports: fixture.map }));
+      writeFileSync(join(packageDir, "a.dat"), "");
+    });
+    writeFileSync(join(dir, "requests.json"), JSON.stringify(fixtures.map((fixture) => fixture.request)));
+    const child = [
+      'import { createRequire } from "node:module";',
+      'import { readFileSync } from "node:fs";',
+      "const loader = createRequire(process.cwd() + '/x.js');",
+      "const requests = JSON.parse(readFileSync('requests.json', 'utf8'));",
+      "const reached = new Set(['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_UNSUPPORTED_DIR_IMPORT', 'ERR_IMPORT_ATTRIBUTE_MISSING']);",
+      "const kind = (e) => (e && e.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ? 'not-exported' : e && reached.has(e.code) ? 'served' : (e && e.code) || 'unexpected-error');",
+      "const out = [];",
+      "for (let i = 0; i < requests.length; i++) {",
+      "  const specifier = 'g' + i + requests[i].slice(1);",
+      "  let viaImport = 'served';",
+      "  try { await import(specifier); } catch (e) { viaImport = kind(e); }",
+      "  let viaResolve = 'served';",
+      "  try { loader.resolve(specifier); } catch (e) { viaResolve = kind(e); }",
+      "  out.push({ import: viaImport, require: viaResolve });",
+      "}",
+      "console.log(JSON.stringify(out));",
+    ].join("\n");
+    return JSON.parse(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", child], { cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Node itself, over one package per `exports` map: for each of `subpaths` (`"./setup-page"`), whether
  * `import("<pkg>/<subpath>")` resolves and whether `require.resolve` does (an unknown file extension error
@@ -128,8 +239,9 @@ function nodeResolution(exportsMaps, subpaths) {
       "  out[n] = {};",
       "  for (const s of subpaths) {",
       "    let esm, cjs;",
-      "    try { await import(n + s.slice(1)); esm = true; } catch (e) { esm = e.code === 'ERR_UNKNOWN_FILE_EXTENSION'; }",
-      "    try { require.resolve(n + s.slice(1)); cjs = true; } catch { cjs = false; }",
+      "    const reached = ['ERR_UNKNOWN_FILE_EXTENSION', 'ERR_MODULE_NOT_FOUND', 'ERR_UNSUPPORTED_DIR_IMPORT', 'ERR_IMPORT_ATTRIBUTE_MISSING'];",
+      "    try { await import(n + s.slice(1)); esm = true; } catch (e) { esm = reached.includes(e.code); }",
+      "    try { require.resolve(n + s.slice(1)); cjs = true; } catch (e) { cjs = e.code === 'MODULE_NOT_FOUND'; }",
       "    out[n][s] = { import: esm, require: cjs };",
       "  }",
       "}",
@@ -388,6 +500,46 @@ describe("rule: only a connector has setup page exports (every decision of core'
       }
     });
   });
+  // The comparison that does not depend on anyone thinking of the next form: values generated from a grammar with
+  // a fixed seed, each as an exact page key and as a selected pattern, the port (Node's own steps, ported) against real
+  // Node on every one, in the outcome Node gives for import() and for require.resolve(), not only "served or not".
+  it("the port of Node's steps equals real Node on every value generated from a grammar with a fixed seed, and the rule follows it", () => {
+    // red-first-expect: the port is exported: expected 'undefined' to be 'function'
+    expect(typeof nodePackageExportsResolve, "the port is exported").toBe("function");
+    const started = Date.now();
+    const values = generatedValues(GENERATED_COUNT, GENERATED_SEED);
+    expect(values.length, "the generator gives the count it was asked for").toBe(GENERATED_COUNT);
+    const fixtures = values.flatMap((value) => [
+      { value, carrier: "an exact page key", map: { "./setup-page": value }, request: "./setup-page" },
+      { value, carrier: "a selected pattern", map: { "./skills-*": value }, request: "./skills-settings-page" },
+    ]);
+    const node = nodeOutcomes(fixtures);
+    // The grammar must reach every outcome, or the comparison proves little.
+    const seen = new Set(node.flatMap((n) => [n.import, n.require]));
+    for (const outcome of ["served", "not-exported", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_PACKAGE_CONFIG"]) expect(seen.has(outcome), `the grammar reaches ${outcome}`).toBe(true);
+    expect(node.some((n) => n.import !== n.require), "the grammar reaches a value that import and require read differently").toBe(true);
+    const mismatches = [];
+    const ruleMismatches = [];
+    fixtures.forEach((fixture, i) => {
+      const label = `${fixture.carrier} ${JSON.stringify(fixture.value)}`;
+      const port = {
+        import: nodePackageExportsResolve(fixture.map, fixture.request, NODE_IMPORT_CONDITIONS).outcome,
+        require: nodePackageExportsResolve(fixture.map, fixture.request, NODE_REQUIRE_CONDITIONS).outcome,
+      };
+      if (port.import !== node[i].import || port.require !== node[i].require) mismatches.push(`${label}: port ${JSON.stringify(port)}, Node ${JSON.stringify(node[i])}`);
+      // The rule: a finding whenever Node serves the page; where the value holds no unknown condition, a finding only then
+      // (inside the stated scope the two are equal); a value with an unknown condition may give a finding where Node serves
+      // nothing, which is adjustment 1 of the rule.
+      const served = node[i].import === "served" || node[i].require === "served";
+      const found = setupPageExportFindings(pkgOf("agent", { exports: fixture.map })).length > 0;
+      if (served && !found) ruleMismatches.push(`${label}: Node serves it, the rule gives no finding`);
+      if (!served && found && !holdsUnknownCondition(fixture.value)) ruleMismatches.push(`${label}: Node serves nothing, the rule gives a finding, and no unknown condition is in the value`);
+    });
+    expect(mismatches.slice(0, 8), `the port against Node: ${mismatches.length} of ${fixtures.length} differ`).toEqual([]);
+    expect(ruleMismatches.slice(0, 8), `the rule against Node: ${ruleMismatches.length} of ${fixtures.length} differ`).toEqual([]);
+    // How long the whole comparison took, for the record of the pull request.
+    expect(Date.now() - started, "the generated comparison finishes in a minute").toBeLessThan(60_000);
+  }, 120_000);
   // red-first-pin: the rule asks which exports key Node selects for each page path: a fixture of several keys, read against Node
   it("the rule asks which exports key Node selects for each page path: a fixture of several keys, read against Node", () => {
     const maps = PAGE_PATH_FIXTURES.map(([, map]) => map);

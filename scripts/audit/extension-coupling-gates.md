@@ -346,46 +346,64 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      first two are the SDK's export contract, the third is the one the
      manifest generator loads that the contract does not list; a test
      compares the rule's list with the subpaths `emitConnectorSetupPages`
-     loads). A key whose value serves nothing is not a finding, because
-     nothing is exported. "Serves nothing" is read by ONE function,
-     `exportValueServesNothing` in `conformance-rules.mjs`, for every value
-     form and every kind of key the rule meets (an exact page key, the
-     selected pattern, a key with several `*`, a folder mapping): Node's
-     package target resolution, run for `import()` and for `require()` (a
-     string is a target when it starts with `./`; a conditions object takes
-     the first key, in order, that matches `default` or one of Node's
-     conditions, and a `null` or a refused value there ends it; `null`, an
-     empty array and a number or a boolean serve nothing). Node's resolution
-     has five distinct outcomes, each its own result in the rule: a target;
-     blocked (`null`); no condition matched (the next key, the next array item
-     is tried); an invalid target (a string that does not start with `./`,
-     `false`, a number: an array skips it and tries its next item); and an
-     invalid package configuration (an object with an integer-like key such as
-     `"0"`, checked before any of its conditions: nothing catches it, an array
-     included, so it ends the whole resolution, and `[{"0": null}, "./a.js"]`
-     serves nothing). A page is served
-     when either reaches a target. The pinned server-entry resolver
-     (`resolveExportsSubpath`) is not used: it reads an array and nested
-     conditions as no target, where Node resolves them. A test runs real Node
-     over every value form, as each kind of key, and over combinations: each
-     form as an item of an array before and after a valid target, and under
-     `import`, `default` or `require` of a conditions object beside a valid
-     sibling. The rule is stricter than
-     Node in two stated ways, so it never passes what the host may serve: a
-     target under a condition it does not know (`browser`, `module`,
-     `webpack`, or an integer-like key, which Node refuses for the whole
-     object) counts as served, because the host's bundler is not Node
-     (`types` counts as never matching: it serves the compiler only); this
-     holds wherever the key stands, so an unknown condition beside a numeric
-     key, or in an array item Node would never reach, is a finding where Node
-     serves nothing; and a `./` string counts as served although Node refuses
-     one with a `..` or `node_modules` segment or a missing file (the rule
-     reads the manifest, not files), also as an array item before a valid
-     target. It reads `exports` that is `null`, a string or an array as the
-     package root only (no subpath key), and reports a number or a boolean, a
-     pattern that could match one of the three keys, and a folder mapping
-     that could match one, as a form not read yet while their value may serve.
-     Only a connector package passes either rule.
+     loads). The rule does not read an `exports` value with a reading of its
+     own: it runs a PORT of Node's own steps, `nodePackageExportsResolve` in
+     `conformance-rules.mjs`, function for function and in Node's order from
+     `lib/internal/modules/esm/resolve.js` of Node v24.20.0 (the copy inside
+     the binary; the same functions are in v22.23.2): the two
+     invalid-segment patterns, `resolvePackageTargetString` (the `./` start,
+     the forbidden `.`, `..` and `node_modules` segments in any case and in
+     their percent-encoded forms, the URL that must stay under the package),
+     `resolvePackageTarget` (a string; an array with its last-exception and
+     null rules: it skips an `ERR_INVALID_PACKAGE_TARGET` and rethrows every
+     other error, so an object with an integer-like key, which throws
+     `ERR_INVALID_PACKAGE_CONFIG` before any of its conditions are read, ends
+     the whole resolution; an object, whose first key that is `default` or a
+     matching condition decides unless it gives no match; `null`), then
+     `patternKeyCompare` and `packageExportsResolve` (an exact key wins; else
+     the best pattern). It answers, for a request and a set of conditions: a
+     target is named, nothing is exported (Node's null and undefined), or the
+     error code Node throws. It leaves out what exports never use (`internal`,
+     the bare-specifier branch), the deprecation warnings (Node goes on after
+     them, the port too), and the files of a target (Node looks for the file
+     after this; the rule reads the manifest). The conditions are Node's:
+     `node`, `import`, `module-sync`, `node-addons` for `import()`, and `node`,
+     `require`, `module-sync`, `node-addons` for `require.resolve`; a page is
+     served when either reaches a target. A key whose value serves nothing is
+     not a finding, because nothing is exported. A forbidden segment follows
+     Node (it is refused: `./node_modules/a.js`, `./../a.js` and their
+     case and percent-encoded forms serve nothing); the rule is not stricter
+     there.
+     The rule differs from Node in exactly two named ways, each applied
+     around the port, so it never passes what the host may serve.
+     Adjustment 1, unknown conditions: the page is a literal import that the
+     host's bundler resolves, and a bundler is not Node; it matches conditions
+     of its own (`browser`, `module`, `webpack`, `development` ...), several at
+     once. So the port runs a second time for each loader with every key that
+     is neither one of the conditions above, `default` nor `types` matching,
+     and a target reached that way counts as served. An integer-like key
+     still ends the resolution first, so an unknown condition beside a numeric
+     key does not serve. Adjustment 2, keys Node never selects: a key with
+     more than one `*` matches no path in Node, and Node 17 and later does not
+     read a folder mapping (`"./"`, `"./lib/"`); an older or another bundler
+     may. Such a key whose value may serve (the port run on it as on an exact
+     key, with adjustment 1) stays a form not read yet, as before; a folder
+     mapping counts only when a page path starts with it. A test generates
+     3000 values from a grammar with a fixed seed (3828; strings: valid
+     targets and targets with each forbidden segment, bare names and empty;
+     `null`, booleans, numbers; arrays and objects to depth 3; object keys from
+     the known conditions, `types`, `default`, unknown conditions and
+     integer-like keys, in every order), puts each as an exact page key and as
+     a selected pattern, and compares the port's outcome with real Node's
+     `import()` and `require.resolve` on every one: they are equal. Where the
+     value holds an unknown condition the rule may give a finding where Node
+     serves nothing (adjustment 1); anywhere else the rule gives a finding if
+     and only if Node serves the path, and always when it does. It reads
+     `exports` that is `null`, a string or an array as the package root only
+     (no subpath key), and reports a number or a boolean, a pattern that could
+     match one of the three keys, and a folder mapping that could match one, as
+     a form not read yet while their value may serve. Only a connector package
+     passes either rule.
      Stated limits: a link at a page path is not read (whether the product
      takes it depends on its target); a page made at build time (a file the
      package's build writes, not in the pinned tree) is not read; an empty
@@ -399,35 +417,25 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      The rule asks the question per page path, because only all keys of
      `exports` together decide what Node serves at a path. It reads the
      top-level subpath keys of `exports` (no other position holds one). For
-     each of the three page paths: an exact key wins over every pattern and is
-     read as above; otherwise Node selects the best of the keys with one `*`
-     (the longest text before the `*`, then the longest key; the order
-     `scripts/route-graph.mjs` reads) and, when that key's value is exactly
-     `null` (or any other value that serves nothing, read as above), Node
-     blocks the path, so nothing is exported and there is no finding
-     (`{"./*": "./dist/*.js", "./*-page": null}` exports no page). When the
-     selected key is a pattern whose value may serve, the finding is a form not
-     read yet. A pattern that Node selects for no page path (it matches none,
-     or an exact key or a better pattern wins) gives no finding; before this
-     stage a pattern that merely could match a path gave one. A key with more
-     than one `*` is never selected by Node, and Node 22 and later does not
-     read a folder mapping (`"./lib/"`); both give no finding when their value
-     serves nothing and stay a form not read yet when it may serve, because the
-     host's bundler is not Node and its reading of such a key is not checked
-     here. A test runs real Node (`import()` and `require()`) over every value
-     form (string, array, conditions object nested to any depth, `null`,
-     `false`, a number, the `node`, `module-sync` and `node-addons` conditions,
-     a refused target, an integer-like key) as each of the four kinds of key,
-     and over packages of several keys (broad and specific patterns in both
-     key orders, an exact key beside a pattern, equal prefixes with different
-     suffixes, a pattern that matches no page path), and compares the rule's
-     result with Node's: a finding whenever Node serves a page path, no
-     finding only where Node serves none, and in scope both ways.
+     each of the three page paths the port selects the key (an exact key wins
+     over every pattern; among patterns the longest text before the `*`, then
+     the longest key) and resolves its value. When it names a target (or does
+     with unknown conditions matching) the finding is an item for an exact key
+     and a form not read yet for a pattern; otherwise nothing is exported and
+     there is no finding, whatever other key also could match
+     (`{"./*": "./dist/*.js", "./*-page": null}` exports no page). A pattern
+     that Node selects for no page path gives no finding. Tests also hold
+     explicit tables: every value form alone, in combination (as an item of an
+     array before and after a valid target, under `import`, `default`,
+     `require` and `node` beside a valid sibling), and packages of several
+     keys (broad and specific patterns in both key orders, an exact key beside
+     a pattern, equal prefixes with different suffixes, a pattern that matches
+     no page path).
      Next stage (not read yet): the files of a target (a `./` string whose
      file the package does not hold); the exports of a path other than the
-     three page paths; the check that a bundler condition the rule does not
-     know (`browser`, `module`, `webpack`) really serves a page, which would
-     let such a value pass.
+     three page paths; whether a bundler condition the rule does not know
+     (`browser`, `module`, `webpack`) really serves a page, which would let
+     such a value pass; what a bundler does with a key Node never selects.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
