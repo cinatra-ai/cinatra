@@ -252,7 +252,7 @@ describe("the terminal value is a reading, not a control that has been switched 
   // draws the VALUE inside that hairline box in the muted ink —
   // color:var(--muted) on "14.07.2026, 09:00" and on "Europe/Berlin" — and
   // the LABEL above it in the ink colour, color:var(--ink) on "Run at" and
-  // "Timezone". The app's tokens map --muted-foreground to var(--muted) and
+  // "Timezone". The app's tokens name the drawing's --muted ink --muted-foreground and map
   // --border to var(--line) (packages/design/src/tokens.css), so the drawn
   // value ink is `text-muted-foreground` and the drawn box border is
   // `border-border`.

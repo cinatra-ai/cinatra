@@ -457,7 +457,7 @@ body {
   .prose blockquote {
     border-inline-start: 2px solid var(--line-strong);
     padding-inline-start: 0.9em;
-    color: var(--muted);
+    color: var(--muted-foreground);
     margin-block: 0 0.9em;
   }
 
@@ -644,7 +644,7 @@ body {
   font-weight: 600;
   letter-spacing: var(--kicker-tracking, 0.18em);
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 .soft-panel {
@@ -854,7 +854,7 @@ textarea:focus::placeholder {
   font-size: var(--badge-text-2xs);
   letter-spacing: var(--badge-tracking);
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* §I "NO SEND" — the third give-up, where the CARD has taken the send over.

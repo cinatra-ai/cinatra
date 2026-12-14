@@ -45,8 +45,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
-  /* bg-muted → light surface (shadcn semantics) */
-  --color-muted: var(--surface-muted);
+  /* bg-muted reads --muted, the muted ground, as in shadcn. */
+  --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   /* bg-accent → soft hover tint (shadcn semantics) */
   --color-accent: var(--accent-soft);

@@ -508,7 +508,7 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     expect(titleTokens).not.toContain("font-semibold");
     expect(classesOf(description)).toEqual(expect.arrayContaining(["text-muted-foreground", "leading-[1.55]"]));
     expect(tokenIn(".cinatra", "--foreground")).toBe("#15213a");
-    expect(tokenIn(".cinatra", "--muted")).toBe("#5a6477");
+    expect(tokenIn(".cinatra", "--muted-foreground")).toBe("#5a6477");
   });
 
   it("keeps the drawing's copy word for word", async () => {

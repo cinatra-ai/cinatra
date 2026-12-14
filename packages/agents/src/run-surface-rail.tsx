@@ -178,7 +178,7 @@ export const RUN_SURFACE_RAIL_ROW_CLOSED_CLASS =
  *
  * The drawing writes the ground as a literal -- "background:
  * rgba(92,103,121,0.4)" -- and the rail takes it from the token instead:
- * `bg-muted-foreground/40`, whose ink is the system's own muted `--muted`,
+ * `bg-muted-foreground/40`, whose ink is the system's own muted `--muted-foreground`,
  * `#5a6477` = rgb(90,100,119). At four tenths the two compose one unit apart
  * per channel, which is the distance between a drawing that quotes a colour
  * and a page that owns one. THE TOKEN IS KEPT: a rail that hard-coded the

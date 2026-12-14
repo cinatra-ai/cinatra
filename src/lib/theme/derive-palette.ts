@@ -174,7 +174,7 @@ export const NEUTRAL_GROUND_TOKENS: readonly string[] = [
 ];
 
 /** Inks the neutral tint re-hues, each fitted to its text or boundary pairs afterwards. */
-export const NEUTRAL_INK_TOKENS: readonly string[] = ["--foreground", "--muted", "--line-strong"];
+export const NEUTRAL_INK_TOKENS: readonly string[] = ["--foreground", "--muted-foreground", "--line-strong"];
 
 /** The status colours and their hue families (OKLCH degrees). Both packs keep
  *  their status colours inside these families (cinatra#4728). */
@@ -421,7 +421,7 @@ function deriveNeutrals(ctx: ModeContext, pack: ThemePack, inputs: BrandInputs):
   }
   const inkRules: Array<{ token: string; grounds: readonly string[]; floor: number; what: string }> = [
     { token: "--foreground", grounds: FOREGROUND_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "text" },
-    { token: "--muted", grounds: MUTED_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "muted text" },
+    { token: "--muted-foreground", grounds: MUTED_GROUNDS, floor: TEXT_CONTRAST_FLOOR, what: "muted text" },
     { token: "--line-strong", grounds: BOUNDARY_GROUNDS, floor: NON_TEXT_CONTRAST_FLOOR, what: "a control boundary" },
   ];
   for (const rule of inkRules) {

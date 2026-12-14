@@ -322,8 +322,8 @@ export function resolveAccessLabel(
 // written in the app's OWN token utilities, never a raw value: `font-mono` IS
 // var(--font-mono); `text-badge-xs` IS the scale's 10px (the design theme's own
 // note: "The drawing's 10px tags need no token of their own: text-badge-xs IS
-// 10px"); `text-muted-foreground` IS var(--muted) (--muted-foreground:
-// var(--muted)); `shrink-0` IS the rule's `flex: none`. The `uppercase` is the
+// 10px"); `text-muted-foreground` IS the drawing's var(--muted) (the application
+// names the muted ink --muted-foreground); `shrink-0` IS the rule's `flex: none`. The `uppercase` is the
 // drawing's TEXT-TRANSFORM — the prefix STRING stays the label module's own
 // ("Workspace:", never "WORKSPACE:"), so "trigger ≡ row, verbatim" (c-3.1)
 // still holds on the DOM text, which is what the trigger-equals-row suite reads.

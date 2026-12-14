@@ -397,7 +397,7 @@ describe("the muted ground is the system's token, and the gap to the drawing's l
    *   ".rail .step.upcoming .glyph, .rail .step.settled .glyph {
    *      background: rgba(92,103,121,0.4); color: var(--paper); }"
    *
-   * The ink the rail draws is the design system's own muted token -- `--muted`
+   * The ink the rail draws is the design system's own muted token -- `--muted-foreground`
    * is `#5a6477` = rgb(90,100,119) -- so the two compose one unit apart and the
    * difference is imperceptible. The token is KEPT and the gap is named: a rail
    * that hard-coded the drawing's literal would be the one element on the page

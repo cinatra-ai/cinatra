@@ -424,7 +424,7 @@ function rowPaints(rows: Map<string, RailRow>, key: string, palette: Palette): s
  */
 function readsTheSplitOn(rows: Map<string, RailRow>, activeKey: string, palette: Palette) {
   const ink = tokenLiteral(palette, "--foreground");
-  const muted = tokenLiteral(palette, "--muted");
+  const muted = tokenLiteral(palette, "--muted-foreground");
   // Ink and muted are two colours, or the reading below proves nothing.
   expect(ink).not.toBe(muted);
 
@@ -533,7 +533,7 @@ async function liveRailRows(): Promise<Map<string, RailRow>> {
 describe("the run page rail in the LIGHT palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("light", "--foreground")).toBe("rgb(21, 33, 58)");
-    expect(tokenLiteral("light", "--muted")).toBe("rgb(90, 100, 119)");
+    expect(tokenLiteral("light", "--muted-foreground")).toBe("rgb(90, 100, 119)");
     readsTheSplit("light");
   });
 
@@ -549,7 +549,7 @@ describe("the run page rail in the LIGHT palette", () => {
 describe("the run page rail in the DARK palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("dark", "--foreground")).toBe("oklch(0.984 0.003 247.858)");
-    expect(tokenLiteral("dark", "--muted")).toBe("oklch(0.704 0.04 256.788)");
+    expect(tokenLiteral("dark", "--muted-foreground")).toBe("oklch(0.704 0.04 256.788)");
     readsTheSplit("dark");
   });
 
@@ -731,7 +731,7 @@ function readsTheInertRowMuted(palette: Palette) {
     </>,
   );
 
-  const muted = tokenLiteral(palette, "--muted");
+  const muted = tokenLiteral(palette, "--muted-foreground");
   const inertRows = Array.from(container.querySelectorAll<HTMLElement>("[data-rail-inert]"));
   expect(inertRows, "the page rail and the live rail's shared row each draw the row").toHaveLength(2);
   for (const row of inertRows) {

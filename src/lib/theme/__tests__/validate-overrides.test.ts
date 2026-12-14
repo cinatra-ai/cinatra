@@ -278,7 +278,7 @@ describe("the neutral pack against its own floors (cinatra#4728)", () => {
   });
 
   it("measures an override against the pack the set names", () => {
-    const override = { light: { "--muted": "#8a8f99" } };
+    const override = { light: { "--muted-foreground": "#8a8f99" } };
     const onRetro = validateOperatorTheme({ pack: "retro", overrides: override });
     const onNeutral = validateOperatorTheme({ pack: "neutral", overrides: override });
     const reading = (r: typeof onRetro) =>
