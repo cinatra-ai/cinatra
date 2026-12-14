@@ -374,8 +374,37 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      pinned resolver, not full Node `exports` resolution: a page export given
      as an array or as nested conditions, which Node resolves, resolves to no
      target in the pinned resolver and so is not a finding.
-     Next stage (not read yet): a pattern key whose value is `null` (for
-     example `"./skills-*": null`) is still reported as a form not read yet.
+     The rule asks the question per page path, because only all keys of
+     `exports` together decide what Node serves at a path. It reads the
+     top-level subpath keys of `exports` (no other position holds one). For
+     each of the three page paths: an exact key wins over every pattern and is
+     read as above; otherwise Node selects the best of the keys with one `*`
+     (the longest text before the `*`, then the longest key; the order
+     `scripts/route-graph.mjs` reads) and, when that key's value is exactly
+     `null`, Node blocks the path, so nothing is exported and there is no
+     finding (`{"./*": "./dist/*.js", "./*-page": null}` exports no page). When
+     the selected key is a pattern with any other value, the finding is a form
+     not read yet, as before. A pattern that Node selects for no page path (it
+     matches none, or an exact key or a better pattern wins) gives no finding;
+     before this stage a pattern that merely could match a path gave one. A key
+     with more than one `*` and a folder mapping (`"./lib/"`) keep their
+     earlier result, a form not read yet. For a pattern value the rule does not
+     use the value reading above: a setup page is a literal
+     `import("<pkg>/setup-page")` that the host's bundler resolves with Node's
+     package exports rules, and Node resolves an array of targets, a nested
+     conditions object and the `node` condition, which the pinned resolver
+     reads as no target. A test runs Node (`import()` and `require()`) over
+     each value shape of a pattern key and over packages of several keys
+     (broad and specific patterns in both key orders, an exact key beside a
+     pattern, equal prefixes with different suffixes, a pattern that matches
+     no page path), and compares the rule's result with Node's.
+     Next stage (not read yet): a selected pattern whose value Node resolves
+     to nothing under its default conditions (`false`, a number, a string that
+     does not start with `./`, an empty array, an array of only `null`, an
+     empty object, a conditions object without `import`, `default`, `require`
+     or `node`); a key with more than one `*` or a folder mapping set to
+     `null`; and the exact-key value reading above, which follows the pinned
+     resolver for an array or nested conditions where Node resolves them.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
