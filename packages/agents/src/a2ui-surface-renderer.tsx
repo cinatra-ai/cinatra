@@ -2,7 +2,7 @@
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
-// Column, Text, ChoicePicker, Button, CheckBox, TextField), with the product's primitives, one
+// Column, Text, ChoicePicker, Button, CheckBox, TextField, DateTimeInput), with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
@@ -30,6 +30,7 @@ import {
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -156,7 +157,7 @@ function pickersOf(node: A2UiSurfaceNode): Picker[] {
 
 // A button's child is a Text (the reader refuses any other), so this walk never enters a button.
 function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
-  if (node.component === "CheckBox" || node.component === "TextField") return [node];
+  if (node.component === "CheckBox" || node.component === "TextField" || node.component === "DateTimeInput") return [node];
   return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
 }
 
@@ -209,6 +210,30 @@ type DrawContext = {
   inline: boolean;
   inAlert: boolean;
 };
+
+const problemIdOf = (elementId: string) => `${elementId}/problem`;
+
+/**
+ * The schema form's field around an input's control: the label (" *" when
+ * required, else "(optional)", both kept out of the accessible name), the
+ * control, then the problem of a value the person gave, in the destructive ink.
+ */
+function fieldFrame(node: NodeOf<"TextField" | "DateTimeInput">, elementId: string, problem: string | null, control: ReactNode): ReactNode {
+  return (
+    <div key={node.id} className="flex flex-col gap-2" data-a2ui-field="">
+      <Label htmlFor={elementId} className="text-foreground">
+        {node.label}
+        {node.required ? <span aria-hidden="true"> *</span> : <span aria-hidden="true" className="ml-1 font-normal text-muted-foreground">(optional)</span>}
+      </Label>
+      {control}
+      {problem === null ? null : (
+        <p id={problemIdOf(elementId)} className="text-xs text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * The drawing of each default component of the surface catalogue, by its
@@ -359,12 +384,9 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     </div>
   ),
   TextField: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
-    // The schema form's field: the label (" *" when required, else "(optional)",
-    // both kept out of the accessible name, which aria-required states), the
-    // control, then the problem of a value the person gave, in the destructive
-    // ink, which describes the control.
+    // The problem describes the control, which states that it is required (the
+    // label's mark is kept out of the accessible name) and that it is invalid.
     const problem = shownProblem(node);
-    const problemId = `${elementId}/problem`;
     const shared = {
       id: elementId,
       value: valueOf(node),
@@ -373,28 +395,25 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       className: "border-line",
       "aria-required": node.required || undefined,
       "aria-invalid": problem !== null || undefined,
-      "aria-describedby": problem === null ? undefined : problemId,
+      "aria-describedby": problem === null ? undefined : problemIdOf(elementId),
     };
-    return (
-      <div key={node.id} className="flex flex-col gap-2" data-a2ui-field="">
-        <Label htmlFor={elementId} className="text-foreground">
-          {node.label}
-          {node.required ? <span aria-hidden="true"> *</span> : <span aria-hidden="true" className="ml-1 font-normal text-muted-foreground">(optional)</span>}
-        </Label>
-        {node.variant === "longText" ? (
-          <Textarea {...shared} rows={4} onChange={(e) => setValue(node, e.target.value)} />
-        ) : (
-          // A number is a text input with a numeric keyboard: it shows every value the reader's number check accepts as it is.
-          <Input {...shared} type="text" inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
-        )}
-        {problem === null ? null : (
-          <p id={problemId} className="text-xs text-destructive">
-            {problem}
-          </p>
-        )}
-      </div>
+    return fieldFrame(
+      node,
+      elementId,
+      problem,
+      node.variant === "longText" ? (
+        <Textarea {...shared} rows={4} onChange={(e) => setValue(node, e.target.value)} />
+      ) : (
+        // A number is a text input with a numeric keyboard: it shows every value the reader's number check accepts as it is.
+        <Input {...shared} type="text" inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
+      ),
     );
   },
+  // The product's date picker: its calendar in a popover, opened from a button
+  // in the input's chrome. A picked day is `YYYY-MM-DD`, the format the reader
+  // reads and the submit answers.
+  DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) =>
+    fieldFrame(node, elementId, shownProblem(node), <DatePicker id={elementId} className="border-line" value={valueOf(node)} disabled={disabled} onValueChange={(day) => setValue(node, day)} />),
 });
 
 /** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
@@ -405,8 +424,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
   const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
-  // The person's input values (keptKey), a checkbox's and a text field's
-  // alike, each with the reader's count of data model writes to its path when
+  // The person's input values (keptKey), a checkbox's, a text field's and a
+  // date input's alike, each with the reader's count of data model writes to its path when
   // it was given. A value is shown and answered only while that count is the
   // reader's count now: once the data model writes the path again, the model's
   // value is shown. Nothing is ever removed; an entry the count no longer
