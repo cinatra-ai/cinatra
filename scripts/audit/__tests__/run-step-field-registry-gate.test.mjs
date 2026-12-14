@@ -589,7 +589,6 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a mount through a namespace import gives no item (next stage)
 // red-first-pin: a mount of a default import gives no item (next stage)
 // red-first-pin: a mount of a renamed import gives no item (next stage)
-// red-first-pin: a mount by createElement gives no item (next stage)
 // red-first-pin: a mount of a wrapper expression gives no item (next stage)
 // red-first-pin: a mount of an overloaded declaration gives no item (next stage)
 // red-first-pin: a mount through a lazy import gives no item (next stage)
@@ -605,7 +604,7 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a screen that mounts a mounting screen gives no item (one step)
 // red-first-pin: a mount of a plain component of a resolving file gives no item
 // red-first-pin: a specifier that leaves the repository root or the src folder names no file
-// red-first-pin: a same-file helper is used only by a call of its plain name or a JSX element with its plain name
+// red-first-pin: a same-file helper is used only by a call of its plain name, a JSX element with its plain name or createElement
 // red-first-pin: a component that only renders helper.name is not derived, so its mount gives no item
 const KIT = "packages/pretend-kit";
 const KIT_SRC = `${KIT}/src`;
@@ -894,11 +893,6 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
   it("a mount of a renamed import gives no item (next stage)", () =>
     expectNoMount({ [CASE]: `import { PretendWrapper as Renamed } from "./pretend-wrapper";\nexport function Case({ f }) {\n  return <Renamed field={f} />;\n}\n` }));
 
-  it("a mount by createElement gives no item (next stage)", () =>
-    expectNoMount({
-      [CASE]: `import { createElement } from "react";\nimport { PretendWrapper } from "./pretend-wrapper";\nexport function Case(p) {\n  return createElement(PretendWrapper, p);\n}\n`,
-    }));
-
   it("a mount of a wrapper expression gives no item (next stage)", () => expectNoMount({ [CASE]: mounting("PretendWrapped", "./pretend-neighbours") }));
 
   it("a mount of an overloaded declaration gives no item (next stage)", () => expectNoMount({ [CASE]: mounting("PretendOverloaded", "./pretend-neighbours") }));
@@ -926,7 +920,7 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
     expect(derived("label.tsx", text) ?? ["PretendRetryCard"]).toEqual(["PretendRetryCard"]);
   });
 
-  it("a same-file helper is used only by a call of its plain name or a JSX element with its plain name", async () => {
+  it("a same-file helper is used only by a call of its plain name, a JSX element with its plain name or createElement", async () => {
     const m = await gate();
     const derived = m.derivedComponents ?? (() => null);
     const head =
@@ -1126,20 +1120,20 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
 // through a same-file const alias. The list names the forms it was read in
 // (`mountForms`); a mount read in a form the base's list does not name is the
 // seed of that form on the base comparison.
-// red-first-expect: a mount through a package subpath is read
-// red-first-expect: a mount through a package whose exports is a plain string is read
-// red-first-expect: a mount through a named re-export is read
-// red-first-expect: a mount through a package entry that re-exports is read
-// red-first-expect: a chain of named re-exports is followed
-// red-first-expect: a mount through a same-file alias is read in every alias form
-// red-first-expect: an alias in a callback mounted in a render prop is read
-// red-first-expect: an alias of a package import is read
-// red-first-expect: a component that imports the registry through a package specifier is derived and its package mount read
-// red-first-expect: a mount read in a form the base's list does not name is the seed of that form
-// red-first-expect: a list without the forms the check reads fails closed
-// red-first-expect: a list that names fewer forms than the check reads fails closed
-// red-first-expect: a package.json that does not parse fails closed
-// red-first-expect: the specifier resolution reads the exact exports entry
+// red-first-pin: a package subpath that exports names is read
+// red-first-pin: a package whose exports is a plain string is read
+// red-first-pin: a named re-export is followed to the declaring file
+// red-first-pin: a package entry that re-exports the component is read
+// red-first-pin: a chain of named re-exports is followed
+// red-first-pin: a mount through a same-file const alias is read: plain, ??, ||, ?: and an alias of an alias
+// red-first-pin: an alias declared in a callback and mounted in a render prop is recorded at the enclosing component
+// red-first-pin: an alias of a component imported through a package subpath is read
+// red-first-pin: a component that imports the registry through a package specifier is derived, and its mount through a subpath is read
+// red-first-pin: a mount read in a form the base's list does not name is the seed of that form
+// red-first-pin: a list without the forms the check reads fails closed
+// red-first-pin: a list that names fewer forms than the check reads fails closed
+// red-first-pin: a package.json under packages/ that does not parse fails closed
+// red-first-pin: the specifier resolution reads the exact exports entry and nothing else
 // red-first-pin: a package whose exports holds conditions gives no item (stated limit)
 // red-first-pin: a pattern key of exports gives no item (stated limit)
 // red-first-pin: an exports target outside its package folder gives no item
@@ -1402,6 +1396,238 @@ describe("the rule mounts, stage 4: package specifiers, named re-exports and sam
     expect(r.status, `a package.json that does not parse fails closed\n${r.out}`).toBe(2);
     expect(r.out).toMatch(/packages\/pretend-broken\/package\.json cannot be read/);
   });
+});
+
+// The fifth stage: the rule `mounts` reads `createElement(C, …)` (the element
+// factory imported plainly from react) as a mount of C, and a mount that passes
+// C's skip prop as the literal true is no mount: the skip prop is the one prop
+// of C, read from C's own code, under which every reason C resolves is skipped.
+// red-first-expect: the skip prop is read from the component's own code
+// red-first-expect: a floor that passes the skip prop as true is not derived, also in a cycle
+// red-first-expect: a component that mounts a same-file resolving one by createElement is derived
+// red-first-expect: a mount that passes the skip prop as the literal true is no item
+// red-first-expect: a mount by createElement is read
+// red-first-pin: a mount that passes the skip prop less certainly stays an item
+// red-first-pin: createElement in another form gives no item (stated limit)
+const SKIP = `${KIT_SRC}/pretend-skip.tsx`;
+
+/**
+ * A made-up declaring file. PretendField skips both of its lookups under
+ * `skipLookup`; PretendPattern and PretendTernary skip theirs under a pattern
+ * prop by `if … else` and `!P ? … : …`. The floors mount PretendField: three
+ * pass the prop as the literal true, the others less certainly. The last
+ * components resolve in a way no prop skips for certain.
+ */
+const SKIP_TEXT = `
+import { createElement } from "react";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+
+export function PretendField(props) {
+  const { field, skipLookup } = props;
+  if (!skipLookup && fieldRendererRegistry.resolve("flush", field.schema, {})) field.flush();
+  const e = skipLookup ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return e ? <e.renderer schema={field.schema} /> : <input name={field.name} />;
+}
+export function PretendFloor(props) {
+  return <PretendField {...props} skipLookup />;
+}
+export function PretendFloorTrue(props) {
+  return <PretendField {...props} skipLookup={true} />;
+}
+export function PretendFloorCall(props) {
+  return createElement(PretendField, { ...props, skipLookup: true });
+}
+export function PretendFloorLate(props) {
+  return <PretendField skipLookup {...props} />;
+}
+export function PretendFloorFlag({ flag, ...rest }) {
+  return <PretendField {...rest} skipLookup={flag} />;
+}
+export function PretendFloorFalse(props) {
+  return <PretendField {...props} skipLookup={false} />;
+}
+export function PretendFloorCallLate(props) {
+  return createElement(PretendField, { skipLookup: true, ...props });
+}
+export function PretendFloorCallProps(props) {
+  return createElement(PretendField, props);
+}
+export function PretendPattern({ field, quiet }) {
+  if (quiet) {
+    return <input name={field.name} />;
+  } else {
+    return fieldRendererRegistry.resolve(field.name, field.schema, {}) ? <span /> : null;
+  }
+}
+export function PretendTernary({ field, hush }) {
+  return !hush ? fieldRendererRegistry.resolve(field.name, field.schema, {}) : null;
+}
+export function PretendPartly({ field, mute }) {
+  const a = mute ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return a ?? fieldRendererRegistry.resolve("other", field.schema, {});
+}
+export function PretendEarly({ field, still }) {
+  if (still) return null;
+  return fieldRendererRegistry.resolve(field.name, field.schema, {});
+}
+export function PretendBoth({ field, calm, idle }) {
+  return !calm && !idle && fieldRendererRegistry.resolve(field.name, field.schema, {});
+}
+export function PretendMember(props) {
+  return props.muted ? null : fieldRendererRegistry.resolve(props.field.name, props.field.schema, {});
+}
+export function PretendRenamed({ field, softly: s }) {
+  return s ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});
+}
+export function PretendSecond(props) {
+  const seen = props.field;
+  const { later } = props;
+  return later ? null : fieldRendererRegistry.resolve(seen.name, seen.schema, {});
+}
+export function PretendUnguarded({ field, gag }) {
+  const e = gag ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});
+  return <div>{e ? null : <PretendFloorLate field={field} />}</div>;
+}
+`;
+
+/** A made-up mounting screen whose function body is `body`, with the imports `names` from the skip file. */
+const skipCase = (names, body, head = "") => `${head}import { ${names.join(", ")} } from "./pretend-skip";\nexport function Case(p) {\n  ${body}\n}\n`;
+const REACT_FACTORY = `import { createElement } from "react";\n`;
+
+/** The mount items of each file of `cases`, beside the kit and the skip file. */
+function mountsOfCases(m, cases) {
+  const mounts = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, [SKIP]: SKIP_TEXT, ...cases })).mounts ?? {};
+  return Object.fromEntries(Object.keys(cases).map((rel) => [rel, mounts[rel]?.items ?? []]));
+}
+
+describe("the rule mounts, stage 5: createElement and a mount that skips the registry", () => {
+  it("the skip prop of a component is read from its own code", async () => {
+    const m = await gate();
+    const skipProps = m.skipProps ?? (() => ({}));
+    expect(skipProps("skip.tsx", SKIP_TEXT), "the skip prop is read from the component's own code").toEqual({
+      PretendField: "skipLookup",
+      PretendPattern: "quiet",
+      PretendTernary: "hush",
+    });
+  });
+
+  it("a floor that passes the skip prop as the literal true resolves nothing and is not derived, also in a cycle of uses", async () => {
+    const m = await gate();
+    const derived = m.derivedComponents("skip.tsx", SKIP_TEXT);
+    const cycle =
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\n` +
+      `export function PretendSchema(props) {\n  const { field, bypass } = props;\n  const e = bypass ? null : fieldRendererRegistry.resolve(field.name, field.schema, {});\n` +
+      `  if (e) return <e.renderer />;\n  return field.object ? <PretendObject field={field} /> : <input />;\n}\n` +
+      `function PretendObject({ field }) {\n  return <div>{field.keys.map((k) => <PretendSchemaFloor key={k} field={field.sub(k)} />)}</div>;\n}\n` +
+      `export function PretendSchemaFloor(props) {\n  return <PretendSchema {...props} bypass />;\n}\n`;
+    expect(
+      { skipFile: derived.filter((n) => n.startsWith("PretendFloor")), cycle: m.derivedComponents("cycle.tsx", cycle) },
+      "a floor that passes the skip prop as true is not derived, also in a cycle",
+    ).toEqual({
+      skipFile: ["PretendFloorCallLate", "PretendFloorCallProps", "PretendFloorFalse", "PretendFloorFlag", "PretendFloorLate"],
+      cycle: ["PretendSchema"],
+    });
+    // Every component whose reasons no prop skips for certain stays derived.
+    expect(derived.filter((n) => !n.startsWith("PretendFloor"))).toEqual([
+      "PretendBoth",
+      "PretendEarly",
+      "PretendField",
+      "PretendMember",
+      "PretendPartly",
+      "PretendPattern",
+      "PretendRenamed",
+      "PretendSecond",
+      "PretendTernary",
+      "PretendUnguarded",
+    ]);
+  });
+
+  it("a component that mounts a same-file resolving component by createElement is derived", async () => {
+    const m = await gate();
+    const text =
+      `${REACT_FACTORY}import { fieldRendererRegistry } from "./field-renderer-registry";\n` +
+      `function PretendCoreCard({ field }) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {}) ? <span /> : null;\n}\n` +
+      `export function PretendMaker(p) {\n  return createElement(PretendCoreCard, p);\n}\n`;
+    expect(m.derivedComponents("maker.tsx", text), "a component that mounts a same-file resolving one by createElement is derived").toEqual(["PretendMaker"]);
+  });
+
+  it("a mount that passes the skip prop as the literal true is no item, as JSX, by createElement and through an alias", async () => {
+    const m = await gate();
+    const cases = {
+      [`${KIT_SRC}/skip-bare.tsx`]: skipCase(["PretendField"], "return <PretendField field={p.f} skipLookup />;"),
+      [`${KIT_SRC}/skip-true.tsx`]: skipCase(["PretendField"], "return <PretendField {...p} skipLookup={true} />;"),
+      [`${KIT_SRC}/skip-call.tsx`]: skipCase(["PretendField"], "return createElement(PretendField, { ...p, skipLookup: true });", REACT_FACTORY),
+      [`${KIT_SRC}/skip-alias.tsx`]: skipCase(["PretendField"], "const Sub = p.o ?? PretendField;\n  return <Sub field={p.f} skipLookup />;"),
+      [`${KIT_SRC}/skip-floor.tsx`]: skipCase(["PretendFloor"], "return <PretendFloor field={p.f} />;"),
+      [`${KIT_SRC}/skip-floor-call.tsx`]: skipCase(["PretendFloor"], "return createElement(PretendFloor, p);", REACT_FACTORY),
+    };
+    const want = Object.fromEntries(Object.keys(cases).map((rel) => [rel, []]));
+    expect(mountsOfCases(m, cases), "a mount that passes the skip prop as the literal true is no item").toEqual(want);
+    // The control: the plain mount of the same component is an item.
+    expect(mountsOfCases(m, { [CASE]: skipCase(["PretendField"], "return <PretendField field={p.f} />;") })).toEqual({ [CASE]: ["Case:PretendField#1"] });
+  });
+
+  it("a mount that passes the skip prop less certainly stays an item", async () => {
+    const m = await gate();
+    const one = (name, body) => skipCase([name], body);
+    const cases = {
+      [`${KIT_SRC}/late.tsx`]: one("PretendField", "return <PretendField skipLookup {...p} />;"),
+      [`${KIT_SRC}/flag.tsx`]: one("PretendField", "return <PretendField skipLookup={p.flag} />;"),
+      [`${KIT_SRC}/false.tsx`]: one("PretendField", "return <PretendField skipLookup={false} />;"),
+      [`${KIT_SRC}/text.tsx`]: one("PretendField", `return <PretendField skipLookup="yes" />;`),
+      [`${KIT_SRC}/floor-late.tsx`]: one("PretendFloorLate", "return <PretendFloorLate />;"),
+      [`${KIT_SRC}/floor-flag.tsx`]: one("PretendFloorFlag", "return <PretendFloorFlag flag />;"),
+      [`${KIT_SRC}/floor-false.tsx`]: one("PretendFloorFalse", "return <PretendFloorFalse />;"),
+      [`${KIT_SRC}/partly.tsx`]: one("PretendPartly", "return <PretendPartly mute />;"),
+      [`${KIT_SRC}/early.tsx`]: one("PretendEarly", "return <PretendEarly still />;"),
+      [`${KIT_SRC}/both.tsx`]: one("PretendBoth", "return <PretendBoth calm idle />;"),
+      [`${KIT_SRC}/member.tsx`]: one("PretendMember", "return <PretendMember muted />;"),
+      [`${KIT_SRC}/renamed.tsx`]: one("PretendRenamed", "return <PretendRenamed softly />;"),
+      [`${KIT_SRC}/second.tsx`]: one("PretendSecond", "return <PretendSecond later />;"),
+      [`${KIT_SRC}/unguarded.tsx`]: one("PretendUnguarded", "return <PretendUnguarded gag />;"),
+    };
+    const want = Object.fromEntries(Object.entries(cases).map(([rel, text]) => [rel, [`Case:${/import \{ (\w+) \}/.exec(text)[1]}#1`]]));
+    expect(mountsOfCases(m, cases), "a mount that passes the skip prop less certainly stays an item").toEqual(want);
+  });
+
+  it("a mount by createElement of an imported resolving component is an item, also of an alias and with a less certain skip prop", async () => {
+    const m = await gate();
+    const cases = {
+      [`${KIT_SRC}/call.tsx`]: `${REACT_FACTORY}${mounting("PretendWrapper", "./pretend-wrapper").replace("<PretendWrapper field={f} />", "createElement(PretendWrapper, { field: f })")}`,
+      [`${KIT_SRC}/call-alias.tsx`]: `${REACT_FACTORY}${aliasCase("p.o ?? PretendWrapper").replace("<Sub field={p.f} />", "createElement(Sub, p)")}`,
+      [`${KIT_SRC}/call-twice.tsx`]: `${REACT_FACTORY}${mounting("PretendWrapper", "./pretend-wrapper").replace("<PretendWrapper field={f} />", "<div>{createElement(PretendWrapper, { field: f })}<PretendWrapper field={f} /></div>")}`,
+      [`${KIT_SRC}/call-late.tsx`]: skipCase(["PretendField"], "return createElement(PretendField, { skipLookup: true, ...p });", REACT_FACTORY),
+      [`${KIT_SRC}/call-props.tsx`]: skipCase(["PretendField"], "return createElement(PretendField, p);", REACT_FACTORY),
+      [`${KIT_SRC}/call-flag.tsx`]: skipCase(["PretendField"], "return createElement(PretendField, { ...p, skipLookup: p.flag });", REACT_FACTORY),
+      [`${KIT_SRC}/call-floor.tsx`]: skipCase(["PretendFloorCallLate"], "return createElement(PretendFloorCallLate, p);", REACT_FACTORY),
+    };
+    const scan = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, [SKIP]: SKIP_TEXT, ...cases }));
+    const got = Object.fromEntries(Object.keys(cases).map((rel) => [rel, { items: scan.mounts?.[rel]?.items ?? [], forms: scan.mountForms?.[rel] ?? {} }]));
+    expect(got, "a mount by createElement is read").toEqual({
+      [`${KIT_SRC}/call.tsx`]: { items: ["Case:PretendWrapper#1"], forms: { "Case:PretendWrapper#1": ["file"] } },
+      [`${KIT_SRC}/call-alias.tsx`]: { items: ["Case:PretendWrapper#1"], forms: { "Case:PretendWrapper#1": ["file", "alias"] } },
+      [`${KIT_SRC}/call-twice.tsx`]: {
+        items: ["Case:PretendWrapper#1", "Case:PretendWrapper#2"],
+        forms: { "Case:PretendWrapper#1": ["file"], "Case:PretendWrapper#2": ["file"] },
+      },
+      [`${KIT_SRC}/call-late.tsx`]: { items: ["Case:PretendField#1"], forms: { "Case:PretendField#1": ["file"] } },
+      [`${KIT_SRC}/call-props.tsx`]: { items: ["Case:PretendField#1"], forms: { "Case:PretendField#1": ["file"] } },
+      [`${KIT_SRC}/call-flag.tsx`]: { items: ["Case:PretendField#1"], forms: { "Case:PretendField#1": ["file"] } },
+      [`${KIT_SRC}/call-floor.tsx`]: { items: ["Case:PretendFloorCallLate#1"], forms: { "Case:PretendFloorCallLate#1": ["file"] } },
+    });
+  });
+
+  it("createElement in another form gives no item (stated limit)", () =>
+    expectNoMount(
+      {
+        [`${KIT_SRC}/ns.tsx`]: `import * as React from "react";\n${mounting("PretendWrapper", "./pretend-wrapper").replace("<PretendWrapper field={f} />", "React.createElement(PretendWrapper, { field: f })")}`,
+        [`${KIT_SRC}/renamed-factory.tsx`]: `import { createElement as h } from "react";\n${mounting("PretendWrapper", "./pretend-wrapper").replace("<PretendWrapper field={f} />", "h(PretendWrapper, { field: f })")}`,
+        [`${KIT_SRC}/other-factory.tsx`]: `import { createElement } from "./pretend-factory";\n${mounting("PretendWrapper", "./pretend-wrapper").replace("<PretendWrapper field={f} />", "createElement(PretendWrapper, { field: f })")}`,
+        [`${KIT_SRC}/twice-factory.tsx`]: `${REACT_FACTORY}import { PretendWrapper } from "./pretend-wrapper";\nexport function Case({ f, createElement }) {\n  return createElement(PretendWrapper, { field: f });\n}\n`,
+        [`${KIT_SRC}/member-arg.tsx`]: `${REACT_FACTORY}import * as kit from "./pretend-wrapper";\nexport function Case({ f }) {\n  return createElement(kit.PretendWrapper, { field: f });\n}\n`,
+      },
+      { [`${KIT_SRC}/pretend-factory.ts`]: `export const createElement = (c, p) => ({ c, p });\n` },
+    ));
 });
 
 // ---------------------------------------------------------------------------

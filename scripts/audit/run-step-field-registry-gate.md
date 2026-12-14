@@ -45,9 +45,11 @@ may only shrink.
 A component whose own code resolves through the registry draws an agent's input through the
 registry wherever it is mounted. A screen that mounts it has an item of its own, under the
 list's `mounts`. Stage 3 read ONE exact form (the form `file`); stage 4 adds the forms
-`package`, `re-export` and `alias`, the forms the product itself uses on main. Everything
-outside them is refused: the check reads nothing there, records nothing and never fails on
-it. Each form left out is listed under "Not read by the rule `mounts`" below.
+`package`, `re-export` and `alias`, the forms the product itself uses on main; stage 5 reads
+the mount `createElement(C, …)` and a mount that passes a prop under which the component
+skips every registry lookup (the skip prop). Everything outside them is refused: the check
+reads nothing there, records nothing and never fails on it. Each form left out is listed
+under "Not read by the rule `mounts`" below.
 
 - **The file-wide rule (no scope analysis).** A name is read only when the file declares it
   exactly once. A declaration is any value declaration anywhere in the file: a variable
@@ -61,15 +63,38 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
   `fieldRendererRegistry.resolve(…)` (or `fieldRendererRegistry?.resolve(…)`) on the plain
   import `import { fieldRendererRegistry } from "…"`, or a use of a top-level function,
   class or such `const` of the same file that does. `C`, each such helper and
-  `fieldRendererRegistry` fall under the file-wide rule. A use of a helper is exactly two
-  forms: a call whose callee is the plain helper name (`helper(…)`, `helper?.(…)`), and a
+  `fieldRendererRegistry` fall under the file-wide rule. A use of a helper is exactly three
+  forms: a call whose callee is the plain helper name (`helper(…)`, `helper?.(…)`), a
   JSX element whose tag is the plain helper name (`<Helper …>`, a helper that is a component
-  is used by mounting it). Every other reference is no use and passes nothing on:
+  is used by mounting it), and (stage 5) `createElement(Helper, …)` read as below. A use
+  that passes the helper's skip prop as the literal `true` is no use (next point). Every
+  other reference is no use and passes nothing on:
   `helper.name`, `helper` passed as a value or a prop, `typeof helper`, an array or object
   holding it, `new helper()`, a tagged template, a label, a type position. The registry
   itself counts only as the exact call `fieldRendererRegistry.resolve(…)` (or
   `?.resolve(…)`), one of the call forms the rule `items` reads; its other forms are listed
   below.
+- **The skip prop (stage 5).** Derived from the component's own code, never listed. A prop
+  `P` of a resolving component is its skip prop when EVERY reason the component resolves
+  (each of its `resolve` calls and each of its uses of a resolving declaration of its file)
+  is skipped whenever `P` is truthy, and exactly one prop does so:
+  - `P` is a plain name of the first parameter's object pattern (`function C({ P })`), or of
+    an object pattern that the FIRST statement of the body destructures from that parameter
+    (`function C(props) { const { P } = props; … }`); not renamed; `P` falls under the
+    file-wide rule, so each `P` in the component is that binding, and it is a `const`;
+  - a reason is skipped when it sits on the right side of `!P && …`, on the `else` side of
+    `P ? … : …` or `if (P) … else …`, or on the `then` side of `!P ? … : …` or `if (!P) …`.
+
+  A mount of the component that passes `P` as the literal `true` resolves nothing: it is no
+  use in the component's own file and no item in another file. In JSX the last attribute that
+  is a spread or `P` must be `P`, bare (`<C P />`) or `P={true}`: JSX applies the attributes
+  in order and a later one overrides an earlier one, so `<C {...props} P />` always passes
+  `true`, while `<C P {...props} />` may pass what `props` carries. In `createElement(C, o)`,
+  `o` must be an object literal whose last property that is a spread or `P` is `P: true`.
+  Every other case keeps today's reading (the mount resolves): a spread after `P`, a value
+  that is not the literal `true`, a props object that is not an object literal, a component
+  with a reason that is not skipped under `P`. The skips are read to a least fixed point: a
+  declaration resolves only through a chain of uses that ends at a `resolve` call.
 - **The module (form `file`).** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
   after joining and normalizing, the specifier is read in two disjoint cases and nothing
   else. The file kinds are ONE list, the one the scan itself reads (`FILE_EXTENSIONS` in the
@@ -114,11 +139,15 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
   (`import { C } from "<module>"`; not `import type`, not `{ type C }`, not renamed), the
   module names the declaring file (directly or through named re-exports), `C` falls under the
   file-wide rule in the mounting file (its one declaration is that import), and the file
-  mounts `C` as a JSX element (`<C …>` or `<C/>`).
+  mounts `C` as a JSX element (`<C …>` or `<C/>`) or (stage 5) by a call
+  `createElement(C, …)` whose first argument is the plain name `C` and whose `createElement`
+  is imported plainly from `react` (`import { createElement } from "react"`, the name under
+  the file-wide rule). A mount that passes `C`'s skip prop as the literal `true` is no item.
+  `createElement` is a way of mounting, not a module form: it adds no value to `mountForms`.
 - **A same-file alias (form `alias`, stage 4).** `const S = C`, also `const S = x ?? C`,
   `const S = x || C` and `const S = c ? x : C`, and an alias of such an alias, where `C` is
   such an import and `S` is declared exactly once in the file (the file-wide rule). A JSX
-  element `<S …>` is a mount of `C`. When both sides name such a component, the first side in
+  element `<S …>` (or `createElement(S, …)`) is a mount of `C`, with `C`'s skip prop. When both sides name such a component, the first side in
   source order is the one recorded.
 - **The files read for mounts** are exactly the files the rule `items` reads (see "What the
   check reads"): no folder is left out for mounts alone.
@@ -247,16 +276,35 @@ derives on main and that another file mounts in a form read: `AgentHitlScreenCar
 The design fixtures (`src/app/design-fixtures/`) are read like every other file of the scan,
 so their mounts are recorded.
 
+Stage 5 leaves the list unchanged. On main the schema field renderer
+(`SchemaFieldRenderer`) reads its props as `const { …, bypassRegistry, … } = props;`, the
+first statement of its body, and both of its `resolve` calls are skipped under that prop
+(`!bypassRegistry && fieldRendererRegistry.resolve(…)` and
+`bypassRegistry ? null : fieldRendererRegistry.resolve(…)`), so `bypassRegistry` is its skip
+prop. The schema-only floor (`SchemaOnlyFloorRenderer`) is
+`<SchemaFieldRenderer {...props} bypassRegistry />`: the spread stands BEFORE the bare
+attribute, so the floor always passes `true`, and the floor is no longer derived as a
+resolving component. The one `createElement` mount of a name the scan resolves on main, the
+floor in the extension field renderer wrapper
+(`createElement(SchemaOnlyFloorRenderer, floorProps)`), is therefore no item. The grouped
+setup form mounts `SubRenderer` without that prop, so its mount stays.
+
 ## Not read by the rule `mounts` (next stage)
 
 The rule reads the forms above. These forms reach a resolving component as well and are
-NOT read yet; none of them mounts a resolving component on main (stage 4 checked each), and
-a mount written in one of them has no item today. Next stage / stated limit, one line each:
+NOT read yet; none of them mounts a resolving component on main (stages 4 and 5 checked
+each), and a mount written in one of them has no item today. Next stage / stated limit, one
+line each:
 
-- **`createElement(C, …)`.** On main its one use (the extension field renderer wrapper)
-  mounts the schema-only floor, which passes a flag that skips the registry; the derivation
-  counts the floor as resolving (it mounts the schema field renderer) and cannot yet tell
-  such a use apart, so reading `createElement` would record a mount that does not resolve.
+- **Other element calls:** `React.createElement`, a renamed or namespace `createElement`, a
+  `createElement` from another module, `jsx(…)` and `jsxs(…)` calls.
+- **A skip prop read another way** (the mount then stays resolving): `props.P`, a renamed
+  binding (`{ P: skip }`), a destructuring that is not the first statement of the body, a
+  class component's `this.props`, an early return (`if (P) return …;`), `P || …`, a
+  condition that combines `P` with another one.
+- **A skip prop passed another way** (the mount then stays resolving): a value that is not
+  the literal `true` (`P={flag}`), a props object that is not an object literal, a shorthand
+  `{ P }`.
 - **Other `exports` forms and package roads:** conditions, arrays, patterns, `main`, `types`,
   `tsconfig.json` paths, packages outside `packages/*`.
 - **Specifiers that do not name a file:** a folder or `index` import (`"./card"` with only

@@ -51,21 +51,42 @@
 // renderers of artifact views, the UI override registry) is not this export
 // and is not read.
 //
-// THE RULE `mounts` (stages 3 and 4). A screen that mounts a component whose
-// own code resolves through the registry draws the input through the registry
-// as well. These stages read the forms below (MOUNT_FORMS: `file`, `package`,
-// `re-export`, `alias`); everything else is refused (read as no item, never as
-// a failure):
+// THE RULE `mounts` (stages 3, 4 and 5). A screen that mounts a component
+// whose own code resolves through the registry draws the input through the
+// registry as well. These stages read the forms below (MOUNT_FORMS: `file`,
+// `package`, `re-export`, `alias`); everything else is refused (read as no
+// item, never as a failure):
 //   - The component (derived, never listed): a top-level `export function C`,
 //     `export class C` or `export const C = ` an arrow function or a function
 //     expression, whose code holds, in a position that runs (not a type
 //     position), a call `fieldRendererRegistry.resolve(…)` (or `?.resolve`) on
 //     the plain named import `{ fieldRendererRegistry }`, or a USE of a
 //     top-level function, class or such const of the same file that does. A use
-//     is exactly two forms: a call by the plain name (`h(…)`, `h?.(…)`) and a
-//     JSX element with the plain name (`<H …>`). Every other reference
-//     (`h.name`, `h` as a value or a prop, `typeof h`, `new h()`, a tagged
-//     template, an array or object holding it) is no use in this stage.
+//     is exactly three forms: a call by the plain name (`h(…)`, `h?.(…)`), a
+//     JSX element with the plain name (`<H …>`) and, stage 5, a call
+//     `createElement(H, …)` (below). Every other reference (`h.name`, `h` as a
+//     value or a prop, `typeof h`, `new h()`, a tagged template, an array or
+//     object holding it) is no use in this stage.
+//   - The skip prop (stage 5, derived from the code, never listed): a prop P of
+//     a resolving component under which EVERY reason it resolves (each resolve
+//     call and each use of a resolving declaration of its file) is skipped. P
+//     is a plain name of the component's first parameter's object pattern
+//     (`function C({ P })`), or of an object pattern destructured from that
+//     parameter `p` by the first statement of the body (`const { P } = p;`), not
+//     renamed, declared exactly once in the file (FILE-WIDE RULE). Skipped:
+//     the reason sits on the right of `!P && …`, on the `else` side of
+//     `P ? … : …` or `if (P) … else …`, or on the `then` side of `!P ? … : …`
+//     or `if (!P) …`. Exactly one such P, or none. A MOUNT of C (a use in its
+//     file, or a mount in another file) that passes P as the literal true
+//     resolves nothing: it is no use and no item. Passed as the literal true:
+//     in JSX the last attribute that is a spread or P is P, bare (`<C P />`)
+//     or `P={true}` (a later attribute overrides an earlier one, so a spread
+//     before P cannot undo it, a spread after P can); in `createElement(C, o)`,
+//     `o` is an object literal whose last property that is a spread or P is
+//     `P: true`. Every other case (a spread after P, a value that is not the
+//     literal true, a reason not skipped under P) keeps the mount resolving.
+//     The skips are read to a least fixed point: a declaration resolves only
+//     through a chain of uses that ends at a resolve call.
 //     FILE-WIDE RULE: `C`, every such helper and `fieldRendererRegistry` are
 //     each declared exactly once in the whole file (a value declaration of
 //     any kind, anywhere; type-level names do not count). A file that declares
@@ -99,12 +120,18 @@
 //     scan reads.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
-//     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
-//     import (FILE-WIDE RULE again, no scope analysis).
+//     (`<C …>`, `<C/>`) or, stage 5, by a call `createElement(C, …)` whose
+//     first argument is that plain name and whose `createElement` is imported
+//     plainly from `react` (`import { createElement } from "react"`), and the
+//     file declares each of the two names nowhere but in its import
+//     (FILE-WIDE RULE again, no scope analysis). A mount that passes C's skip
+//     prop as the literal true is no item. `createElement` is a way of
+//     mounting, not a module form: it adds no form to MOUNT_FORMS.
 //   - A same-file alias (form `alias`, stage 4): `const S = C`, also
 //     `const S = x ?? C`, `x || C`, `c ? x : C` (and an alias of such an
 //     alias), where C is such an import and S is declared exactly once in the
-//     file (FILE-WIDE RULE); a JSX element `<S …>` mounts C. When both sides
+//     file (FILE-WIDE RULE); a JSX element `<S …>` (or `createElement(S, …)`)
+//     mounts C, with C's skip prop. When both sides
 //     name such a component, the first side in source order is the one recorded.
 // Each such mount is an item of the mounting file, `<scope>:<component>#<n>`
 // (`<component>` the imported name), under the list's `mounts`, with the same
@@ -126,10 +153,14 @@
 //
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage / stated limit for the rule `mounts`, one line each:
-//     `createElement(C, …)`: not read; on main its one use mounts a floor that
-//       passes a flag that skips the registry, and the derivation cannot yet
-//       tell such a use from a resolving one, so reading it would record a mount
-//       that does not resolve.
+//     `React.createElement`, a renamed or namespace `createElement`, a
+//       `createElement` from another module, `jsx(…)`/`jsxs(…)` calls.
+//     A skip prop read another way: `props.P`, a renamed binding
+//       (`{ P: skip }`), a destructuring that is not the first statement, a
+//       class component's `this.props`, an early return (`if (P) return …;`),
+//       `P || …`, a condition that combines P with another one.
+//     A skip prop passed another way: a non-literal value (`P={flag}`), a
+//       props object that is not an object literal, a shorthand `{ P }`.
 //     Package `exports` forms other than an exact string entry, `main`,
 //       `types`, `tsconfig.json` paths, packages outside `packages/*`.
 //     Folder and `index` imports, an explicit `./card.js` for a file `card.ts`.
@@ -682,27 +713,166 @@ function plainImports(sf) {
   return out;
 }
 
+/** The module and the export of the element factory a mount by call reads (`import { createElement } from "react"`). */
+const ELEMENT_MODULE = "react";
+const ELEMENT_FACTORY = "createElement";
+
 /**
- * The components of one source text the rule `mounts` reads: the names of the
- * top-level declarations that carry `export` and whose own code resolves
- * through the plain registry import, directly or through another top-level
- * declaration of the same file, sorted. Each name involved is declared exactly
- * once in the file (the file-wide rule); otherwise it is not read.
+ * The local name of the element factory in this file, or null: the file
+ * imports `createElement` plainly from `react` and declares the name nowhere
+ * else (the file-wide rule).
  */
-export function derivedComponents(rel, text) {
-  if (!text.includes(REGISTRY_EXPORT)) return [];
+function elementFactoryName(sf, counts) {
+  const plain = plainImports(sf).some((i) => i.name === ELEMENT_FACTORY && i.spec === ELEMENT_MODULE);
+  return plain && counts.get(ELEMENT_FACTORY) === 1 ? ELEMENT_FACTORY : null;
+}
+
+const isTrueLiteral = (expr) => Boolean(expr) && unwrap(expr).kind === ts.SyntaxKind.TrueKeyword;
+
+/**
+ * Does a JSX element pass the prop `prop` as the literal `true`? The LAST
+ * attribute that is a spread or the prop itself decides (a later attribute
+ * overrides an earlier one): it must be the prop, bare (`<C prop />`) or
+ * `prop={true}`. A spread after it, or any other value, is no.
+ */
+function jsxPassesTrue(element, prop) {
+  let last = null;
+  for (const a of element.attributes.properties) {
+    if (ts.isJsxSpreadAttribute(a) || (ts.isJsxAttribute(a) && ts.isIdentifier(a.name) && a.name.text === prop)) last = a;
+  }
+  if (!last || !ts.isJsxAttribute(last)) return false;
+  if (!last.initializer) return true;
+  return ts.isJsxExpression(last.initializer) && isTrueLiteral(last.initializer.expression);
+}
+
+/**
+ * Does the props argument of `createElement(C, props)` pass the prop `prop`
+ * as the literal `true`? Only an object literal is read; its LAST property
+ * that is a spread or the prop itself decides: it must be `prop: true`.
+ */
+function objectPassesTrue(arg, prop) {
+  const o = arg && unwrap(arg);
+  if (!o || !ts.isObjectLiteralExpression(o)) return false;
+  let last = null;
+  for (const p of o.properties) if (ts.isSpreadAssignment(p) || (p.name && propertyNameText(p.name) === prop)) last = p;
+  return Boolean(last && ts.isPropertyAssignment(last) && isTrueLiteral(last.initializer));
+}
+
+/**
+ * The mount `node` is, or null: a JSX element whose tag is a plain name
+ * (`<C …>`), or a call `createElement(C, …)` of the file's element factory
+ * (`factory`) whose first argument is a plain name. `{ tag, passesTrue }`:
+ * the name node, and whether the mount passes a given prop as the literal true.
+ */
+function mountOf(node, factory) {
+  if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && !isIntrinsicTag(node.tagName)) {
+    return { tag: node.tagName, passesTrue: (prop) => jsxPassesTrue(node, prop) };
+  }
+  if (factory && ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === factory && node.arguments.length >= 1) {
+    const first = unwrap(node.arguments[0]);
+    if (first && ts.isIdentifier(first)) return { tag: first, passesTrue: (prop) => objectPassesTrue(node.arguments[1], prop) };
+  }
+  return null;
+}
+
+/** The names a binding pattern takes from props without renaming (`{ a, b = x }`; not `{ a: b }`, not `...rest`). */
+function plainPropNames(pattern) {
+  const out = [];
+  for (const el of pattern.elements) {
+    if (el.dotDotDotToken || !ts.isIdentifier(el.name)) continue;
+    if (el.propertyName && !(ts.isIdentifier(el.propertyName) && el.propertyName.text === el.name.text)) continue;
+    out.push(el.name.text);
+  }
+  return out;
+}
+
+/**
+ * The props a top-level declaration reads from its own code: the plain names
+ * of its first parameter's object pattern (`function C({ a, b })`), or, when
+ * that parameter is a plain name `p`, of an object pattern destructured from
+ * `p` by the FIRST statement of the body (`const { a, b } = p;`). A class
+ * reads none here.
+ */
+function propsOf(declNode) {
+  const fn = ts.isVariableDeclaration(declNode) ? declNode.initializer : declNode;
+  if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn))) return [];
+  const param = fn.parameters[0];
+  if (!param || param.dotDotDotToken) return [];
+  if (ts.isObjectBindingPattern(param.name)) return plainPropNames(param.name);
+  if (!ts.isIdentifier(param.name) || !fn.body || !ts.isBlock(fn.body)) return [];
+  const first = fn.body.statements[0];
+  if (!first || !ts.isVariableStatement(first) || !(first.declarationList.flags & ts.NodeFlags.Const)) return [];
+  const out = [];
+  for (const d of first.declarationList.declarations) {
+    const init = d.initializer && unwrap(d.initializer);
+    if (ts.isObjectBindingPattern(d.name) && init && ts.isIdentifier(init) && init.text === param.name.text) out.push(...plainPropNames(d.name));
+  }
+  return out;
+}
+
+const isName = (expr, name) => {
+  const e = unwrap(expr);
+  return Boolean(e) && ts.isIdentifier(e) && e.text === name;
+};
+const isNotName = (expr, name) => {
+  const e = unwrap(expr);
+  return Boolean(e) && ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && isName(e.operand, name);
+};
+
+/**
+ * Is `node` skipped whenever the name `prop` is truthy? It sits, inside
+ * `root`, in one of these positions: the right side of `!prop && …`, the
+ * `else` side of `prop ? … : …` or of `if (prop) … else …`, the `then` side of
+ * `!prop ? … : …` or of `if (!prop) …`. Nothing else (an early return, `||`,
+ * `props.prop`) is read.
+ */
+function skippedUnder(node, prop, root) {
+  for (let child = node, p = node.parent; p && child !== root; child = p, p = p.parent) {
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && p.right === child && isNotName(p.left, prop)) return true;
+    if (ts.isConditionalExpression(p) && ((p.whenFalse === child && isName(p.condition, prop)) || (p.whenTrue === child && isNotName(p.condition, prop)))) return true;
+    if (ts.isIfStatement(p) && ((p.elseStatement === child && isName(p.expression, prop)) || (p.thenStatement === child && isNotName(p.expression, prop)))) return true;
+  }
+  return false;
+}
+
+/**
+ * The prop of a resolving declaration under which every one of its reasons
+ * (`reasons`: its resolve calls and its uses of resolving declarations) is
+ * skipped, or null. The prop is one of the declaration's own props (propsOf),
+ * declared exactly once in the file (`once`), and exactly one prop does so.
+ */
+function skipProp(decl, reasons, once) {
+  if (!reasons.length) return null;
+  const props = propsOf(decl.node).filter((p) => once(p) && reasons.every((r) => skippedUnder(r, p, decl.node)));
+  return props.length === 1 ? props[0] : null;
+}
+
+/**
+ * The derivation of one source text: `{ names, skip }`. `names`: the top-level
+ * declarations that carry `export` and whose own code resolves through the
+ * plain registry import, directly or through a use of another top-level
+ * declaration of the same file, sorted. `skip`: name -> the prop under which
+ * every resolution of that component is skipped (skipProp), for the names that
+ * have one. A use that passes the used declaration's skip prop as the literal
+ * true resolves nothing and passes nothing on. Each name involved is declared
+ * exactly once in the file (the file-wide rule); otherwise it is not read.
+ */
+function deriveSource(rel, text) {
+  const none = { names: [], skip: new Map() };
+  if (!text.includes(REGISTRY_EXPORT)) return none;
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
   const counts = declarationCounts(sf);
   const once = (name) => counts.get(name) === 1;
-  if (!once(REGISTRY_EXPORT) || !plainImports(sf).some((i) => i.name === REGISTRY_EXPORT)) return [];
+  if (!once(REGISTRY_EXPORT) || !plainImports(sf).some((i) => i.name === REGISTRY_EXPORT)) return none;
   const decls = topLevelDeclarations(sf, once);
+  const factory = elementFactoryName(sf, counts);
   const byNode = new Map([...decls.values()].map((d) => [d.node, d]));
   const ownerOf = (node) => {
     for (let p = node.parent; p; p = p.parent) if (byNode.has(p)) return byNode.get(p);
     return null;
   };
-  const resolving = new Set();
-  const uses = new Map([...decls.keys()].map((k) => [k, new Set()]));
+  const direct = new Map(); // name -> its resolve calls
+  const uses = []; // { owner, target, node, passesTrue }
   const visit = (node) => {
     const callee = ts.isCallExpression(node) ? node.expression : null;
     if (
@@ -713,29 +883,57 @@ export function derivedComponents(rel, text) {
       callee.expression.text === REGISTRY_EXPORT
     ) {
       const owner = ownerOf(node);
-      if (owner) resolving.add(owner.name);
+      if (owner) direct.set(owner.name, [...(direct.get(owner.name) ?? []), node]);
     } else {
-      // A same-file helper is used in two forms only: a call by its plain name (`h(…)`, `h?.(…)`)
-      // and a JSX element with its plain name (`<H …>`). Every other reference is no use.
-      const jsxTag = (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && !isIntrinsicTag(node.tagName) ? node.tagName : null;
-      const name = callee && ts.isIdentifier(callee) ? callee : jsxTag && ts.isIdentifier(jsxTag) ? jsxTag : null;
-      if (name && decls.has(name.text)) {
+      // A same-file helper is used in three forms only: a call by its plain name (`h(…)`, `h?.(…)`),
+      // a JSX element with its plain name (`<H …>`) and `createElement(H, …)`. Every other reference is no use.
+      const called = callee && ts.isIdentifier(callee) && decls.has(callee.text) ? { tag: callee, passesTrue: () => false } : null;
+      const use = called ?? mountOf(node, factory);
+      if (use && decls.has(use.tag.text)) {
         const owner = ownerOf(node);
-        if (owner && owner.name !== name.text) uses.get(owner.name).add(name.text);
+        if (owner && owner.name !== use.tag.text) uses.push({ owner: owner.name, target: use.tag.text, node, passesTrue: use.passesTrue });
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  // The least fixed point: a declaration resolves when it calls resolve, or uses a resolving one
+  // without passing that one's skip prop as the literal true.
+  const resolving = new Set(direct.keys());
+  let skip = new Map();
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [name, used] of uses) {
-      if (resolving.has(name) || ![...used].some((u) => resolving.has(u))) continue;
-      resolving.add(name);
+    skip = new Map();
+    for (const name of resolving) {
+      const reasons = [...(direct.get(name) ?? []), ...uses.filter((u) => u.owner === name && resolving.has(u.target)).map((u) => u.node)];
+      const prop = skipProp(decls.get(name), reasons, once);
+      if (prop) skip.set(name, prop);
+    }
+    for (const u of uses) {
+      if (resolving.has(u.owner) || !resolving.has(u.target)) continue;
+      const prop = skip.get(u.target);
+      if (prop && u.passesTrue(prop)) continue;
+      resolving.add(u.owner);
       grew = true;
     }
   }
-  return [...resolving].filter((name) => decls.get(name).exported).sort();
+  const names = [...resolving].filter((name) => decls.get(name).exported).sort();
+  return { names, skip: new Map(names.filter((n) => skip.has(n)).map((n) => [n, skip.get(n)])) };
+}
+
+/**
+ * The components of one source text the rule `mounts` reads: the names of the
+ * top-level declarations that carry `export` and whose own code resolves
+ * through the plain registry import, directly or through another top-level
+ * declaration of the same file, sorted (see deriveSource).
+ */
+export function derivedComponents(rel, text) {
+  return deriveSource(rel, text).names;
+}
+
+/** Per derived component of one source text, the prop under which every resolution of it is skipped (see deriveSource). */
+export function skipProps(rel, text) {
+  return Object.fromEntries(deriveSource(rel, text).skip);
 }
 
 /**
@@ -798,7 +996,8 @@ function aliasSides(init) {
 /**
  * The mount items of one source text: `[{ item, forms }]`, `item` being
  * `<scope>:<component>#<n>`, in source order. `ctx`: { repoRoot, packages,
- * components (declaring file -> Set of derived names), texts, reExports }.
+ * components (declaring file -> Set of derived names), skips (declaring file
+ * -> Map derived name -> skip prop), texts, reExports }.
  */
 function mountItemsOf(rel, text, ctx) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
@@ -808,7 +1007,7 @@ function mountItemsOf(rel, text, ctx) {
   for (const { name, spec } of plainImports(sf)) {
     if (counts.get(name) !== 1) continue;
     const hit = componentAt(rel, spec, name, ctx);
-    if (hit && hit.file !== rel) mounted.set(name, { component: name, forms: hit.forms });
+    if (hit && hit.file !== rel) mounted.set(name, { component: name, forms: hit.forms, skip: ctx.skips.get(hit.file)?.get(name) ?? null });
   }
   if (!mounted.size) return [];
   // The same-file const aliases of such an import (and of such an alias), each name declared once.
@@ -834,18 +1033,18 @@ function mountItemsOf(rel, text, ctx) {
       const side = aliasSides(d.initializer).map(unwrap).find((s) => s && ts.isIdentifier(s) && mounted.has(s.text));
       if (!side) continue;
       const via = mounted.get(side.text);
-      mounted.set(d.name.text, { component: via.component, forms: [...new Set([...via.forms, "alias"])] });
+      mounted.set(d.name.text, { component: via.component, forms: [...new Set([...via.forms, "alias"])], skip: via.skip });
       grew = true;
     }
   }
+  // A mount is a JSX element or `createElement(C, …)`; one that passes the component's skip prop as the literal true resolves nothing.
+  const factory = elementFactoryName(sf, counts);
   const found = [];
   const visit = (node) => {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const tag = node.tagName;
-      if (ts.isIdentifier(tag) && mounted.has(tag.text) && !isIntrinsicTag(tag)) {
-        const { component, forms } = mounted.get(tag.text);
-        found.push({ key: `${scopeOf(node)}:${component}`, forms });
-      }
+    const mount = mountOf(node, factory);
+    if (mount && mounted.has(mount.tag.text)) {
+      const { component, forms, skip } = mounted.get(mount.tag.text);
+      if (!(skip && mount.passesTrue(skip))) found.push({ key: `${scopeOf(node)}:${component}`, forms });
     }
     ts.forEachChild(node, visit);
   };
@@ -876,18 +1075,20 @@ export function scanRunStepRegistry(repoRoot) {
   }
   const items = Object.create(null);
   const components = new Map();
+  const skips = new Map();
   for (const rel of files) {
     const found = itemsOfSource(rel, texts.get(rel));
     if (!found.length) continue;
     items[rel] = { issue: ISSUE, count: found.length, items: found };
-    const derived = derivedComponents(rel, texts.get(rel));
-    if (derived.length) components.set(rel, new Set(derived));
+    const derived = deriveSource(rel, texts.get(rel));
+    if (derived.names.length) components.set(rel, new Set(derived.names));
+    if (derived.skip.size) skips.set(rel, derived.skip);
   }
   // A file is parsed for mounts when its text spells the name of a derived component: every form read imports it by that name.
   const known = [...new Set([...components.values()].flatMap((names) => [...names]))];
   const mounts = Object.create(null);
   const mountForms = Object.create(null);
-  const ctx = { repoRoot, packages, components, texts, reExports: new Map() };
+  const ctx = { repoRoot, packages, components, skips, texts, reExports: new Map() };
   for (const rel of files) {
     if (!known.some((name) => texts.get(rel).includes(name))) continue;
     const found = mountItemsOf(rel, texts.get(rel), ctx);
