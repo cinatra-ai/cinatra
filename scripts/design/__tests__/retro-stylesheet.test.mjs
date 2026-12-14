@@ -64,7 +64,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element.
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -77,6 +77,11 @@ const remapRules = () => rules(layerBody("utilities")).filter((rule) => !isState
 const stateRules = () => rules(layerBody("utilities")).filter(isState);
 
 /** The component file and the JSX name that a key of a REMAP rule stands for. */
+/** The stock runs of classes that the keys of a REMAP rule name (`[class*="..."]`). */
+function runsOf(keys) {
+  return [...keys.matchAll(/\[class\*="([^"]+ [^"]+)"\]/g)].map((run) => run[1]);
+}
+
 /** The rule on the retro root itself: values for the theme, no drawing. */
 const isPack = (rule) => rule.selector.trim() === '[data-theme="retro"]';
 
@@ -98,6 +103,9 @@ const COMPONENTS = {
   '[data-slot="breadcrumb-item"]': { file: "breadcrumb", tags: ["BreadcrumbItem"] },
   '[data-slot="breadcrumb-page"]': { file: "breadcrumb", tags: ["BreadcrumbPage"] },
   '[data-slot="breadcrumb-separator"]': { file: "breadcrumb", tags: ["BreadcrumbSeparator"] },
+  '[data-slot="table-header"]': { file: "table", tags: ["TableHeader"] },
+  '[data-slot="table-body"]': { file: "table", tags: ["TableBody"] },
+  '[data-slot="table-head"]': { file: "table", tags: ["TableHead"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
@@ -230,7 +238,11 @@ describe("the retro stylesheet", () => {
     const wanted = [];
     for (const rule of remap) {
       const [, keys, escaped] = REMAP.exec(rule.selector);
-      for (const target of targetsOf(keys)) wanted.push({ ...target, stockClass: escaped.replace(/\\(.)/g, "$1") });
+      const stockClass = escaped.replace(/\\(.)/g, "$1");
+      // A rule that matches the stock run of classes does not match a call
+      // site that sets the class itself: the test below holds the run.
+      if (runsOf(keys).some((run) => run.split(" ").includes(stockClass))) continue;
+      for (const target of targetsOf(keys)) wanted.push({ ...target, stockClass });
     }
     const found = [];
     for (const file of sourceFiles()) {
@@ -254,6 +266,28 @@ describe("the retro stylesheet", () => {
       }
     }
     expect([...new Set(found)]).toEqual([]);
+  });
+
+  it("a REMAP rule for a class that call sites set matches the stock run of classes", () => {
+    // tailwind-merge keeps the last of two equal classes, so a class that a
+    // call site sets moves to the end of the list. The stock run (the class
+    // with its neighbours, in the order of the stock file) is then gone, and
+    // the rule does not match. The run must be a part of one class list of
+    // the stock file, and it must hold the class of the rule.
+    const withRun = remapRules().filter((rule) => runsOf(REMAP.exec(rule.selector)[1]).length > 0);
+    expect(withRun.length).toBeGreaterThan(0);
+    for (const rule of withRun) {
+      const [, keys, escaped] = REMAP.exec(rule.selector);
+      const stockClass = escaped.replace(/\\(.)/g, "$1");
+      for (const target of targetsOf(keys)) {
+        const lists = [...read(`src/components/ui/${target.file}.tsx`).matchAll(/"([^"]*)"/g)].map((text) => text[1]);
+        for (const run of runsOf(keys)) {
+          expect(run.split(" "), `${run} does not hold ${stockClass}`).toContain(stockClass);
+          expect(run.split(" ").length, `${run} names no neighbour`).toBeGreaterThan(1);
+          expect(lists.some((list) => list.includes(run)), `${target.file}.tsx holds no class list with the run ${run}`).toBe(true);
+        }
+      }
+    }
   });
 
   it("a STATE rule names no stock class and sits one step below a variant class", () => {

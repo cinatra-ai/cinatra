@@ -111,14 +111,15 @@
   background-repeat: no-repeat;
 }
 
-/* THE NEUTRAL PACK'S DIVIDER AND TABLE (cinatra#4728). The neutral contract
-   sets `divider-style: hairline` and `table-band: flat`: the etched paired
-   line above is the retro look, and the neutral pack draws the same divider as
-   one hairline. The alternate-row ground of `TableBody` is retro's band; the
-   neutral pack's rows carry no ground and are told apart by their lines. The
-   selector matches every root that is not retro, so an unknown pack falls back
-   to the neutral rules as it falls back to the neutral tokens. These rules sit
-   outside the cascade layers, so they win over the utilities they replace. */
+/* THE NEUTRAL PACK'S DIVIDER (cinatra#4728). The neutral contract sets
+   `divider-style: hairline`: the etched paired line above is the retro look,
+   and the neutral pack draws the same divider as one hairline. The selector
+   matches every root that is not retro, so an unknown pack falls back to the
+   neutral rules as it falls back to the neutral tokens. These rules sit
+   outside the cascade layers, so they win over the utilities they replace.
+   The table needs no rule here: the table is the stock shadcn file, and the
+   alternate-row band of the retro pack is a rule of the retro stylesheet
+   (cinatra#5902). */
 :root:not([data-theme="retro"]) .divider-etched {
   height: 1px;
   background: var(--line);
@@ -126,9 +127,6 @@
 :root:not([data-theme="retro"]) .divider-etched-after::after {
   height: 1px;
   background: var(--line);
-}
-:root:not([data-theme="retro"]) [data-slot="table-body"] > tr:nth-child(even) {
-  background: transparent;
 }
 
 /* Liner-notes utility.
@@ -1005,7 +1003,7 @@ textarea:focus::placeholder {
    DOM seam in BOTH palettes on the live boot by
    tests/e2e/design/conformance/primitive-wave-leg2.spec.ts.
    ===================================================================== */
-[data-slot="table-cell"][class~="p-2"]:not(
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:not(
     [class^="px-"], [class*=" px-"],
     [class^="py-"], [class*=" py-"],
     [class^="pt-"], [class*=" pt-"],
@@ -1021,7 +1019,7 @@ textarea:focus::placeholder {
 /* The checkbox column keeps the primitive's own exception: a cell that holds a
    checkbox drops its trailing padding so the control sits on the column edge.
    Restated here because the seam above outranks the utility that states it. */
-[data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
+[data-theme="retro"] [data-slot="table-cell"][class~="p-2"]:has([role="checkbox"]) {
   padding-right: 0;
 }
 
@@ -1062,7 +1060,7 @@ textarea:focus::placeholder {
    or logical padding utility in every file that mounts a TableCell or a
    TableHead), and the follow-up is a real `padding` declaration on the
    primitive rather than a utility, which needs the vendoring cascade. */
-[data-slot="table-head"][class~="px-2"]:not(
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:not(
     [class^="p-"], [class*=" p-"],
     [class^="py-"], [class*=" py-"],
     [class^="pt-"], [class*=" pt-"],
@@ -1081,7 +1079,7 @@ textarea:focus::placeholder {
    and the seam above, being unlayered, outranks the layered utility that
    states it. Without this the two checkbox columns stop sharing an edge: the
    head at 10px, the body cell beneath it at 0. */
-[data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
+[data-theme="retro"] [data-slot="table-head"][class~="px-2"]:has([role="checkbox"]) {
   padding-right: 0;
 }
 

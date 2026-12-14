@@ -49,6 +49,15 @@
   [data-theme="retro"] {
     --retro-radius-scale: 1;
   }
+  /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
+     wide tracking. A class that a call site sets wins against each value. */
+  [data-theme="retro"] [data-slot="table-head"] {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    --tw-tracking: 0.18em;
+    letter-spacing: 0.18em;
+  }
   /* Breadcrumb: the retro chevron is at half opacity. */
   [data-theme="retro"] [data-slot="breadcrumb-separator"] {
     opacity: 0.5;
@@ -332,6 +341,33 @@
     height: calc(var(--spacing) * 3);
   }
 
+  /* Table. The retro head cell is bold on the muted ink. Many call sites set
+     `font-medium` or `text-foreground` on a head cell themselves, and
+     tailwind-merge then moves that class to the end of the list. So each of
+     the two rules matches a stock run of classes only (the class with its
+     left or its right neighbour): a class that a call site sets keeps its
+     stock value, as it did. */
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"])).font-medium {
+    --tw-font-weight: var(--font-weight-bold);
+    font-weight: var(--font-weight-bold);
+  }
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="whitespace-nowrap text-foreground"], [class*="text-foreground [&"])).text-foreground {
+    color: var(--muted-foreground);
+  }
+  /* The rows of the header hold the strong line. The even rows of the body
+     hold the flat band: one step off the page, in each mode. Each rule ends
+     at the rows, as the stock class of its slot does, and has the
+     specificity of the retro class that it replaces. */
+  :where([data-theme="retro"] [data-slot="table-header"]).\[\&_tr\]\:border-b tr {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0 tr:nth-child(even) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="table-body"]).\[\&_tr\:last-child\]\:border-0:is(.dark *, [data-mode="dark"] *) tr:nth-child(even) {
+    background-color: var(--surface);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -362,5 +398,11 @@
   }
   :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
+  }
+  /* The table lays the page ground under its rows in dark mode: the band of
+     the even rows is the surface colour there, and a table on a surface
+     card keeps its band. */
+  :where([data-theme="retro"]) [data-slot="table"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: var(--background);
   }
 }

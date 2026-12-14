@@ -17,6 +17,13 @@ const RULES = [...CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((rule) => ({
   declarations: rule[2].trim().replace(/\s+/g, " "),
 }));
 
+/**
+ * Every rule of the stylesheet, in source order: the selector and the
+ * declarations as one line each. For a test that resolves the cascade itself
+ * (the band of the table).
+ */
+export const RETRO_RULES: readonly { selector: string; declarations: string }[] = RULES;
+
 /** The selector part of a rule that holds in dark mode only. */
 export const RETRO_DARK = ':is(.dark *, [data-mode="dark"] *)';
 
@@ -35,13 +42,18 @@ export const BUTTON_KEY = ".group\\/button";
 /** The key of the toggle rules: a toggle and each item of a toggle group hold it. */
 export const TOGGLE_KEY = ".group\\/toggle";
 
+/** The class selector of one stock class, as the stylesheet writes it. */
+function retroClass(stockClass: string): string {
+  return `.${stockClass.replace(/[^a-zA-Z0-9_-]/g, "\\$&")}`;
+}
+
 /**
  * The same for a key that is not a plain slot. `key` is the selector part
  * after the retro scope, with its condition: BUTTON_KEY, or
  * `${BUTTON_KEY}:not(a)`.
  */
 export function retroRemapOn(key: string, stockClass: string, state = ""): string {
-  const wanted = `.${stockClass.replace(/[^a-zA-Z0-9_-]/g, "\\$&")}${state}`;
+  const wanted = `${retroClass(stockClass)}${state}`;
   const opening = `:where([data-theme="retro"] ${key})`;
   for (const rule of RULES) {
     if (rule.selector === `${opening}${wanted}`) return rule.declarations;
@@ -53,6 +65,25 @@ export function retroRemapOn(key: string, stockClass: string, state = ""): strin
     }
   }
   throw new Error(`retro.css holds no REMAP rule for ${wanted} on ${key}`);
+}
+
+/**
+ * The REMAP rule for one stock class of one slot, where the rule matches a
+ * stock run of classes only (the table head cell). `runs` holds the runs that
+ * the key names as `[class*="..."]`: the rule matches an element whose class
+ * list holds one of them. A call site that sets the class itself moves it out
+ * of each run, so the rule does not match there.
+ */
+export function retroRemapOnRun(slot: string, stockClass: string): { runs: string[]; declarations: string } {
+  const wanted = `))${retroClass(stockClass)}`;
+  const opening = `:where([data-theme="retro"] [data-slot="${slot}"]:is(`;
+  for (const rule of RULES) {
+    if (!rule.selector.startsWith(opening) || !rule.selector.endsWith(wanted)) continue;
+    const terms = rule.selector.slice(opening.length, rule.selector.length - wanted.length).split(", ");
+    const runs = terms.map((term) => /^\[class\*="([^"]+)"\]$/.exec(term)?.[1]);
+    if (runs.every((run): run is string => run !== undefined)) return { runs, declarations: rule.declarations };
+  }
+  throw new Error(`retro.css holds no REMAP rule on a stock run for ${stockClass} on ${slot}`);
 }
 
 /**

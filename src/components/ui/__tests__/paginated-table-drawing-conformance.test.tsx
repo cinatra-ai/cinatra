@@ -30,6 +30,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+import { retroAdditive, retroRemapOnRun } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 // `pageSize={1}` against two rows is what puts the component over its own
@@ -114,8 +116,15 @@ describe('clause: "Table is the dumb DOM primitive"', () => {
   it("keeps the header chrome the Table primitive draws, unmodified", () => {
     const { container } = renderPaginated();
     const head = container.querySelector('[data-slot="table-head"]') as HTMLElement;
-    expect(head.className).toContain("font-mono");
-    expect(head.className).toContain("uppercase");
+    // The retro stylesheet draws the header chrome on the slot and on the
+    // stock classes of the head cell (cinatra#5902). The head that
+    // PaginatedTable renders holds the slot and a stock run of each class.
+    expect(retroAdditive("table-head")).toContain("font-family: var(--font-mono);");
+    expect(retroAdditive("table-head")).toContain("text-transform: uppercase;");
+    for (const stockClass of ["font-medium", "text-foreground"]) {
+      const { runs } = retroRemapOnRun("table-head", stockClass);
+      expect(runs.some((run) => head.className.includes(run))).toBe(true);
+    }
   });
 });
 
