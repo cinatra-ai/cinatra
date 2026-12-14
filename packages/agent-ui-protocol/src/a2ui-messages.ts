@@ -83,6 +83,10 @@ export type ChoicePickerComponent = {
 // validation functions of the catalog (required, regex, length, numeric,
 // email), which are mirrored below by their argument names. The mirror is the
 // message shape only: the surface reader reads no check on a checkbox.
+//
+// TextField is mirrored the same way. The mirror holds what the catalog
+// declares (its `validationRegexp` and the `regex` check included); the
+// surface reader refuses a publisher's pattern and the `obscured` variant.
 // ---------------------------------------------------------------------------
 
 export type A2UiDynamicBoolean = boolean | { path: string };
@@ -103,6 +107,18 @@ export type CheckBoxComponent = {
   component: "CheckBox";
   label: A2UiDynamicString;
   value: A2UiDynamicBoolean;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type TextFieldComponent = {
+  id: string;
+  component: "TextField";
+  label: A2UiDynamicString;
+  value?: A2UiDynamicString;
+  variant?: "longText" | "number" | "shortText" | "obscured";
+  validationRegexp?: string;
   checks?: A2UiCheckRule[];
   /** Relative weight inside a Row or Column (CatalogComponentCommon). */
   weight?: number;

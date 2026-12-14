@@ -53,6 +53,7 @@ export type {
   A2UiCheckCall,
   A2UiCheckRule,
   CheckBoxComponent,
+  TextFieldComponent,
 } from "./a2ui-messages";
 
 export {

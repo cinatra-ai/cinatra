@@ -90,7 +90,7 @@ const malformed: [string, () => unknown][] = [
   ["a component list that is no list", () => [create(), frame("updateComponents", { components: {} })]],
   ["a component id twice in one message", () => surface((c) => c.push({ id: "q", component: "Text", text: "again" }))],
   ["a component that is no object", () => surface((c) => (c as unknown[]).push(7))],
-  ["a component this stage does not read", () => surface((c) => c.push({ id: "tf", component: "TextField", label: "x" }))],
+  ["a component this stage does not read", () => surface((c) => c.push({ id: "sl", component: "Slider", value: 1 }))],
   ["a property this stage does not read", () => surface((c) => (byId(c, "q").weight = 1))],
   ["an unknown variant", () => surface((c) => (byId(c, "q").variant = "shout"))],
   ["an id that is not plain", () => surface((c) => c.push({ id: "a b", component: "Text", text: "x" }))],
@@ -151,7 +151,7 @@ describe("text that looks like markup", () => {
   });
 });
 
-const B = { frames: 64, components: 256, items: 200, depth: 16, dataValues: 5000, textLength: 2000, idLength: 128, pathLength: 256 };
+const B = { frames: 64, components: 256, items: 200, depth: 16, dataValues: 5000, textLength: 2000, idLength: 128, pathLength: 256, checks: 8 };
 const only = (components: Any[], value: Any = {}) => [create(), comps(components), data(value)];
 const texts = (n: number, prefix = "t") => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, component: "Text", text: "x" }));
 const nest = (levels: number): unknown => (levels === 0 ? "leaf" : { a: nest(levels - 1) });
@@ -171,7 +171,16 @@ const button = (keys: number): Any[] => [
   { id: "l", component: "Text", text: "Go" },
 ];
 
+const checked = (n: number): Any => ({
+  id: "root",
+  component: "TextField",
+  label: "Zorbel",
+  value: { path: "/f" },
+  checks: Array.from({ length: n }, () => ({ condition: { call: "length", args: { value: { path: "/f" }, max: 9 } }, message: "Nine at most." })),
+});
+
 const bounds: [string, (n: number) => unknown, number][] = [
+  ["checks of a text field", (n) => only([checked(n)], { f: "" }), B.checks],
   ["frames", (n) => [create(), comps([{ id: "root", component: "Text", text: "x" }]), ...Array.from({ length: n - 2 }, () => data({}))], B.frames],
   ["components in one message", (n) => only([{ id: "root", component: "Text", text: "x" }, ...texts(n - 1)]), B.components],
   ["components of the surface", (n) => [create(), comps([{ id: "root", component: "Text", text: "x" }, ...texts(127, "a")]), comps(texts(n - 128, "b"))], B.components],
@@ -192,7 +201,8 @@ const bounds: [string, (n: number) => unknown, number][] = [
 describe("each size bound accepts its limit and refuses one past it", () => {
   it("the bounds are the stated ones", async () => {
     const { A2UI_SURFACE_BOUNDS } = await load();
-    expect(A2UI_SURFACE_BOUNDS).toEqual(B);
+    // red-first-expect: the bounds include one on the checks of an input
+    expect(A2UI_SURFACE_BOUNDS, "the bounds include one on the checks of an input").toEqual(B);
   });
   for (const [name, make, limit] of bounds) {
     it(`${name}: ${limit} accepted, ${limit + 1} refused`, async () => {
@@ -232,7 +242,6 @@ describe("an action that cannot be resolved is refused, never thrown", () => {
     expect(typeof resolveA2UiAction).toBe("function");
     const read = readA2UiSurface!(surface());
     if (!read.ok) expect.fail(read.reason);
-    // red-first-expect: the action also answers the surface's inputs
     expect(resolveA2UiAction!(read.model, "submit", [{ path: "/selected", selected: ["b"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "go",

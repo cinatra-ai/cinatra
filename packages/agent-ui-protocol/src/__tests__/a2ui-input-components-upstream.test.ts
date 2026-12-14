@@ -1,9 +1,11 @@
-// The hand-written CheckBox type (a2ui-messages.ts) against the installed spec
-// 0.9 basic catalog (cinatra#5649), as the ChoicePicker type is compared in
-// a2ui-choice-translator.test.ts: the type's own key list is the schema's (less
-// `accessibility`, left out on purpose) and its required keys are not optional.
+// The hand-written CheckBox and TextField types (a2ui-messages.ts) against the
+// installed spec 0.9 basic catalog (cinatra#5649), as the ChoicePicker type is
+// compared in a2ui-choice-translator.test.ts: each type's own key list is the
+// schema's (less `accessibility`, left out on purpose), its required keys are
+// not optional, and its variant list is the schema's.
 //
 // red-first-expect: the type mirrors the installed schema
+// red-first-expect: the package entry exports the input types
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { installedUpstreamFolder } from "./upstream-spec-support";
 // Through the package entry (its `main`), not the private source: the typecheck
 // fails here when one of these names is not exported from it.
-import type { A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent } from "../index";
+import type { A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent, TextFieldComponent } from "../index";
 
 type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
 
@@ -51,7 +53,10 @@ describe("the input types against the installed spec 0.9 schema", () => {
     return folder!;
   };
 
-  for (const [component, typeName] of [["CheckBox", "CheckBoxComponent"]] as const) {
+  for (const [component, typeName] of [
+    ["CheckBox", "CheckBoxComponent"],
+    ["TextField", "TextFieldComponent"],
+  ] as const) {
     it(`${typeName}: the closed type alias's own key list, its required keys and its variants are the schema's`, (ctx) => {
       const { props, required } = componentSchema(need(ctx), component);
       const body = typeBody(typeName);
@@ -68,17 +73,18 @@ describe("the input types against the installed spec 0.9 schema", () => {
 });
 
 describe("the input types through the package entry", () => {
-  it("the package entry exports the checkbox type and its check and dynamic types", () => {
+  it("the package entry exports the input types and their check and dynamic types", () => {
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { main: string };
     const entry = readFileSync(fileURLToPath(new URL(`../../${pkg.main}`, import.meta.url)), "utf8");
     const fromMessages = [...entry.matchAll(/export type \{([^}]*)\} from "\.\/a2ui-messages";/g)].flatMap((m) => m[1]!.split(",").map((s) => s.trim()).filter(Boolean));
-    for (const name of ["CheckBoxComponent", "A2UiCheckRule", "A2UiCheckCall", "A2UiDynamicBoolean"]) {
+    for (const name of ["CheckBoxComponent", "TextFieldComponent", "A2UiCheckRule", "A2UiCheckCall", "A2UiDynamicBoolean"]) {
       expect(fromMessages, "the package entry exports the input types").toContain(name);
     }
     const check: A2UiCheckCall = { call: "required", args: { value: { path: "/b" } } };
     const rule: A2UiCheckRule = { condition: check, message: "Tick this." };
     const agree: A2UiDynamicBoolean = { path: "/b" };
     const box: CheckBoxComponent = { id: "b", component: "CheckBox", label: "B", value: agree, checks: [rule] };
-    expect(box.component).toBe("CheckBox");
+    const field: TextFieldComponent = { id: "a", component: "TextField", label: "A", value: { path: "/a" }, variant: "number" };
+    expect([box.component, field.component]).toEqual(["CheckBox", "TextField"]);
   });
 });
