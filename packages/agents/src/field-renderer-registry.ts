@@ -116,6 +116,14 @@ export type FieldRendererEntry = {
   drawsOwnSubmit?: boolean;
   /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
   holdsContinueUntilPicked?: boolean;
+  /**
+   * The declaration this entry was made from, as one string (cinatra#5849).
+   * The caller knows it; the registry does not (a renderer made from it is a new
+   * function every time). The entry with this id from the same source again
+   * changes nothing: the mounted entry, and so its component, stays and no
+   * reader is told. A different or absent source replaces it.
+   */
+  source?: string;
 };
 
 class FieldRendererRegistryImpl {
@@ -148,6 +156,13 @@ class FieldRendererRegistryImpl {
   }
 
   register(entry: FieldRendererEntry): void {
+    // The same declaration again keeps the mounted entry (see `source`).
+    if (
+      entry.source !== undefined &&
+      this.entries.some((e) => e.id === entry.id && e.source === entry.source)
+    ) {
+      return;
+    }
     // Warn in development when the ID is not in @scope/package:local-id format.
     if (process.env.NODE_ENV !== "production" && !RENDERER_NAMESPACE_RE.test(entry.id)) {
       console.warn(

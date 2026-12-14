@@ -137,6 +137,7 @@ import {
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
+import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
@@ -1114,6 +1115,11 @@ export function AgentHitlScreenCard({
   // The body below keeps its registry reads; a runtime binding registered
   // after they ran (by a run panel beside this card) changes this value.
   const registryVersion = useFieldRendererRegistryVersion();
+  // The review page and a chat turn draw this card with no run panel, so the
+  // card loads the runtime bindings itself where there is a session cookie
+  // (one request, shared with a panel mounted beside it). Without a cookie
+  // (the widget) it loads none, as before: the action answers [] there.
+  useRuntimeFieldRendererBindings(cookieSession);
   const answeredRegister = useAnsweredHitlQuestionRegister();
   const rendererContext = useFieldRendererContext(runId, cookieSession);
   const present = host !== null;

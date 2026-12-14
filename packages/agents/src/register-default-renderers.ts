@@ -281,6 +281,23 @@ function withBindingParams(
   return Wrapped;
 }
 
+// The declared binding as one string, keys sorted at every level (cinatra#5849).
+// Two declarations that give the same string are the same binding: the same
+// kind, flags and params draw the same component, so registering it again
+// keeps the mounted entry (and what a person typed into it).
+function bindingSource(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(bindingSource).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .filter((k) => record[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${bindingSource(record[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 /**
  * Register normalized manifest bindings into the client registry.
  * Idempotent (registry replace-by-id). Unknown kinds are SKIPPED with a
@@ -292,6 +309,7 @@ export function registerFieldRendererBindings(
   bindings: ReadonlyArray<FieldRendererBindingInput>,
 ): void {
   for (const b of bindings) {
+    const source = bindingSource(b);
     // S8 spine (cinatra#1625): a binding whose component has migrated into its
     // claiming extension (declared cinatra.fieldRenderers[].component and is in
     // THIS build) resolves to the extension-shipped component via the generated
@@ -337,6 +355,7 @@ export function registerFieldRendererBindings(
         midRunHitl: b.midRunHitl === true,
         // The binding's declared A2UI output translator (cinatra#5444).
         ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+        source,
       });
       continue;
     }
@@ -369,6 +388,7 @@ export function registerFieldRendererBindings(
       midRunHitl: b.midRunHitl === true,
       // The binding's declared A2UI output translator (cinatra#5444).
       ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+      source,
     });
   }
 }
@@ -379,6 +399,10 @@ export function registerFieldRendererBindings(
  * it would survive hot-reloads and permanently suppress re-registration after
  * the registry's entries are cleared.
  */
+// The host's own entries below are written in this file and never change in a
+// running page, so a second call keeps the mounted ones (cinatra#5849).
+const HOST_ENTRY_SOURCE = "host-internal";
+
 export function ensureDefaultFieldRenderersRegistered(): void {
   // -------------------------------------------------------------------------
   // Host-internal entries — agent-builder surfaces owned by the host itself.
@@ -394,6 +418,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     renderer: GroupedSetupFormRenderer,
     // The form owns ONE submit for the whole form (cinatra#3532).
     drawsOwnSubmit: true,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // NOTE (cinatra#1796): the artifact-review REDIRECT card is NOT registered as a
@@ -408,6 +433,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     priority: 90,
     condition: isPersonalSkillField,
     renderer: PersonalSkillRenderer,
+    source: HOST_ENTRY_SOURCE,
   });
 
   fieldRendererRegistry.register({
@@ -415,6 +441,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     priority: 95,
     condition: isSkillSelectorField,
     renderer: SkillSelectorRenderer,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // Fallback renderer for plain JSON Schema fields emitted as
@@ -439,6 +466,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     // here so the setup surfaces leave the send to it rather than drawing a
     // second one beside it.
     drawsOwnSubmit: true,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // -------------------------------------------------------------------------
