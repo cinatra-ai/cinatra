@@ -810,7 +810,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
-    file: "src/components/ui/button.tsx",
+    file: "src/components/ui/spinner.tsx",
     tokens: 0,
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
