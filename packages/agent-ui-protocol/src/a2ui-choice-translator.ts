@@ -4,7 +4,9 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the surface comes from the input; this file adds none.
+// Every text on the choice surface comes from the input; this file adds none.
+// It also compiles a plain input step's schema into a form surface (cinatra#5649,
+// below), whose only texts of its own are the host's submit and check messages.
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
@@ -12,9 +14,13 @@
 // ---------------------------------------------------------------------------
 
 import type {
+  A2UiCheckBounds,
+  A2UiCheckRule,
   A2UiMessage,
+  CheckBoxComponent,
   ChoicePickerComponent,
   ComponentDefinition,
+  TextFieldComponent,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
@@ -285,4 +291,311 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
   });
+}
+
+// ---------------------------------------------------------------------------
+// THE FORM OF A PLAIN INPUT STEP (cinatra#5649)
+//
+// A human-input step whose JSON schema asks only for kinds the catalogue draws
+// compiles to one form surface: per property a TextField (short text, long
+// text or number) or a CheckBox, and one submit button. Every reading is
+// generic: the schema's types, formats and bounds, its titles, descriptions
+// and `required`; never a property's name as a key of anything. A schema with
+// anything else (another type, an enum, a pattern, a date or another format, a
+// whole number, a default, a hint the form does not read) gives no form: the
+// step keeps the host's generic schema form. No constraint is dropped: a
+// constraint the catalogue cannot check means no form.
+// ---------------------------------------------------------------------------
+
+/** Data-model place of the inputs' values, one per property, in the schema's order. */
+export const FORM_VALUES_PATH = "/values";
+/** Data-model place of the property names, in the same order (the submit carries it). */
+export const FORM_NAMES_PATH = "/names";
+/** Event name of the form's submit button. */
+export const FORM_SUBMIT_EVENT = "submit";
+/** The submit button's text: the host's word for going on with a run. */
+export const FORM_SUBMIT_LABEL = "Continue";
+/** The context key of the submit under which the property names come back. */
+export const FORM_NAMES_KEY = "names";
+/** The binding path of the input of the property at `index`. */
+export const formValuePath = (index: number): string => `${FORM_VALUES_PATH}/${index}`;
+
+/** The most properties a form draws (each takes up to two children of the form's column). */
+const FORM_MAX_FIELDS = 50;
+/** The longest drawn text and the longest value of a text field (the surface reader's text bound). */
+const FORM_TEXT_MAX = 2000;
+/** The length of the shortest address the reader's email check accepts ("a@b.cd"). */
+const FORM_EMAIL_SHORTEST = 6;
+
+const FORM_TEXT = {
+  required: "Required",
+  email: "Enter a valid email address.",
+} as const;
+
+type FormFieldCommon = { name: string; label: string; helper: string | null; required: boolean };
+
+/** One property of a form step's schema, as the form draws and checks it. */
+export type FormStepField =
+  | (FormFieldCommon & { kind: "text"; long: boolean; email: boolean; minLength: number | null; maxLength: number | null })
+  | (FormFieldCommon & { kind: "number"; minimum: number | null; maximum: number | null })
+  | (FormFieldCommon & { kind: "boolean" });
+
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const ownOf = (o: Record<string, unknown>, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
+const optionalText = (v: unknown): string | null | false =>
+  v === undefined ? null : typeof v === "string" && v.length <= FORM_TEXT_MAX ? v : false;
+const wholeBound = (v: unknown): number | null | false =>
+  v === undefined ? null : typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : false;
+const finiteBound = (v: unknown): number | null | false =>
+  v === undefined ? null : typeof v === "number" && Number.isFinite(v) ? v : false;
+
+/** The keys a property of each kind may carry; any other key gives no form. */
+const FIELD_KEYS = {
+  text: ["type", "title", "description", "format", "minLength", "maxLength", "x-multiline"],
+  number: ["type", "title", "description", "minimum", "maximum"],
+  boolean: ["type", "title", "description"],
+} as const;
+
+/**
+ * The keys of the step's schema itself that are read. Any other key gives no
+ * form, except an `x-` note the host writes on the step about its values (not
+ * about how it is drawn); `x-renderer` (another screen) and `x-required` (the
+ * schema of one start input, which setup asks) give no form.
+ */
+const SCHEMA_KEYS = ["type", "properties", "required", "title", "description", "$schema", "additionalProperties"];
+const SCHEMA_X_KEYS_REFUSED = ["x-renderer", "x-required"];
+
+function readFormField(name: string, sub: unknown, required: boolean): FormStepField | null {
+  if (!isPlain(sub)) return null;
+  const type = ownOf(sub, "type");
+  const kind = type === "string" ? "text" : type === "number" ? "number" : type === "boolean" ? "boolean" : null;
+  if (kind === null) return null;
+  const allowed: readonly string[] = FIELD_KEYS[kind];
+  if (Object.keys(sub).some((k) => !allowed.includes(k))) return null;
+  const title = optionalText(ownOf(sub, "title"));
+  const description = optionalText(ownOf(sub, "description"));
+  if (title === false || description === false) return null;
+  const label = title !== null && title.trim() !== "" ? title : name;
+  if (label.length > FORM_TEXT_MAX) return null;
+  const common: FormFieldCommon = { name, label, helper: description !== null && description.trim() !== "" ? description : null, required };
+  if (kind === "boolean") return { ...common, kind };
+  if (kind === "number") {
+    const minimum = finiteBound(ownOf(sub, "minimum"));
+    const maximum = finiteBound(ownOf(sub, "maximum"));
+    if (minimum === false || maximum === false || (minimum !== null && maximum !== null && minimum > maximum)) return null;
+    return { ...common, kind, minimum, maximum };
+  }
+  const format = ownOf(sub, "format");
+  if (format !== undefined && format !== "email" && format !== "multiline") return null;
+  const multiline = ownOf(sub, "x-multiline");
+  if (multiline !== undefined && typeof multiline !== "boolean") return null;
+  const minLength = wholeBound(ownOf(sub, "minLength"));
+  const maxLength = wholeBound(ownOf(sub, "maxLength"));
+  if (minLength === false || maxLength === false) return null;
+  if (minLength !== null && maxLength !== null && minLength > maxLength) return null;
+  // Long text by the generic signals the schema form reads: an explicit
+  // `x-multiline`, else the `multiline` format or a long description.
+  const long = typeof multiline === "boolean" ? multiline : format === "multiline" || (description ?? "").length > 80;
+  const email = format === "email";
+  // The surface reader's rules for a text field, kept here so that every
+  // surface this compiler emits is one the reader reads (its `fieldChecks`):
+  // the email check only on a short text; no length minimum above
+  // the text bound; and a required field whose checks leave a value, a length
+  // from 1 (from the shortest address beside the email check) to the text bound.
+  if (email && long) return null;
+  if (minLength !== null && minLength > FORM_TEXT_MAX) return null;
+  if (required) {
+    const lo = Math.max(email ? FORM_EMAIL_SHORTEST : 1, minLength ?? 0);
+    const hi = Math.min(FORM_TEXT_MAX, maxLength ?? FORM_TEXT_MAX);
+    if (lo > hi) return null;
+  }
+  return { ...common, kind, long, email, minLength, maxLength };
+}
+
+/**
+ * The fields of a plain input step's form, in the schema's property order, or
+ * null when the schema is not one the form draws whole: not an object schema
+ * with one to FORM_MAX_FIELDS properties; a property of another kind or with a
+ * key the form does not read; a `required` that is not a list of declared
+ * property names; a step key the form does not read.
+ */
+export function readFormStepSchema(schema: unknown): FormStepField[] | null {
+  if (!isPlain(schema) || ownOf(schema, "type") !== "object") return null;
+  for (const key of Object.keys(schema)) {
+    if (key.startsWith("x-") ? SCHEMA_X_KEYS_REFUSED.includes(key) : !SCHEMA_KEYS.includes(key)) return null;
+  }
+  const additional = ownOf(schema, "additionalProperties");
+  if (additional !== undefined && typeof additional !== "boolean") return null;
+  const title = optionalText(ownOf(schema, "title"));
+  const description = optionalText(ownOf(schema, "description"));
+  if (title === false || description === false) return null;
+  const properties = ownOf(schema, "properties");
+  const required = ownOf(schema, "required") ?? [];
+  if (!isPlain(properties) || !Array.isArray(required)) return null;
+  const names = Object.keys(properties);
+  if (names.length === 0 || names.length > FORM_MAX_FIELDS) return null;
+  if (!required.every((r) => typeof r === "string" && Object.hasOwn(properties, r))) return null;
+  const fields: FormStepField[] = [];
+  for (const name of names) {
+    const field = readFormField(name, properties[name], required.includes(name));
+    if (field === null) return null;
+    fields.push(field);
+  }
+  return fields;
+}
+
+/** The bounds of a length or numeric check, or null when the schema states neither. */
+function checkBounds(min: number | null, max: number | null): A2UiCheckBounds | null {
+  if (min !== null && max !== null) return { min, max };
+  if (min !== null) return { min };
+  if (max !== null) return { max };
+  return null;
+}
+
+/** The checks of a text or number input: each a constraint the schema states, in a form the surface reader checks. */
+function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
+  const value = { path };
+  const out: A2UiCheckRule[] = [];
+  if (field.kind === "boolean") return out;
+  if (field.required) out.push({ condition: { call: "required", args: { value } }, message: FORM_TEXT.required });
+  if (field.kind === "text") {
+    const { minLength: min, maxLength: max } = field;
+    const bounds = checkBounds(min, max);
+    if (bounds !== null) {
+      const message =
+        min !== null && max !== null ? `Enter ${min} to ${max} characters.`
+        : min !== null ? `Enter at least ${min} characters.`
+        : `Enter at most ${max} characters.`;
+      out.push({ condition: { call: "length", args: { value, ...bounds } }, message });
+    }
+    if (field.email) out.push({ condition: { call: "email", args: { value } }, message: FORM_TEXT.email });
+  } else {
+    const { minimum: min, maximum: max } = field;
+    const bounds = checkBounds(min, max);
+    if (bounds !== null) {
+      const message =
+        min !== null && max !== null ? `Enter a number from ${min} to ${max}.`
+        : min !== null ? `Enter a number of at least ${min}.`
+        : `Enter a number of at most ${max}.`;
+      out.push({ condition: { call: "numeric", args: { value, ...bounds } }, message });
+    }
+  }
+  return out;
+}
+
+/**
+ * Compile a plain input step's schema into its form surface: createSurface +
+ * updateComponents + updateDataModel, or null when the schema gives no form
+ * (readFormStepSchema). The step's title and description, when given, head
+ * the form. Per property, in order: a TextField (short text, long text or
+ * number) or a CheckBox with the title (else the property name) as its label,
+ * and the description below it as a caption. One primary Button submits; its
+ * context carries the property names (FORM_NAMES_KEY); the inputs' values
+ * come back as the action's fields (formValuePath).
+ *
+ * The compiler emits only surfaces the surface reader reads: readFormStepSchema
+ * keeps every field to the reader's rules (see readFormField), so a schema the
+ * reader would refuse as a surface gives null, never a surface that cannot be
+ * shown. The test of this file reads every shape it emits with the reader.
+ */
+export function translateFormStepToA2Ui(surfaceId: string, schema: unknown): A2UiMessage[] | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null || !isPlain(schema)) return null;
+  const components: ComponentDefinition[] = [];
+  const rootChildren: string[] = [];
+  const heading = optionalText(ownOf(schema, "title"));
+  const intro = optionalText(ownOf(schema, "description"));
+  if (typeof heading === "string" && heading.trim() !== "") {
+    components.push({ id: "form-title", component: "Text", text: heading, variant: "h4" });
+    rootChildren.push("form-title");
+  }
+  if (typeof intro === "string" && intro.trim() !== "") {
+    components.push({ id: "form-description", component: "Text", text: intro, variant: "body" });
+    rootChildren.push("form-description");
+  }
+  const values: (string | boolean)[] = [];
+  fields.forEach((field, i) => {
+    const id = `field-${i}`;
+    const path = formValuePath(i);
+    if (field.kind === "boolean") {
+      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
+      components.push(box);
+      values.push(false);
+    } else {
+      const input: TextFieldComponent = {
+        id,
+        component: "TextField",
+        label: field.label,
+        value: { path },
+        variant: field.kind === "number" ? "number" : field.long ? "longText" : "shortText",
+      };
+      const checks = formChecks(field, path);
+      components.push(checks.length > 0 ? { ...input, checks } : input);
+      values.push("");
+    }
+    rootChildren.push(id);
+    if (field.helper !== null) {
+      components.push({ id: `${id}-help`, component: "Text", text: field.helper, variant: "caption" });
+      rootChildren.push(`${id}-help`);
+    }
+  });
+  components.push(
+    ...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
+      [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH },
+    }),
+  );
+  rootChildren.push("submit-btn");
+  const dataModel = { names: fields.map((f) => f.name), values };
+  return [
+    { version: VERSION, createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+    {
+      version: VERSION,
+      updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: rootChildren }, ...components] },
+    },
+    { version: VERSION, updateDataModel: { surfaceId, path: "/", value: dataModel } },
+  ];
+}
+
+/**
+ * The answer of a form surface's submit, in the shape the step's schema asks
+ * for and the generic schema form gives it: each answered property under its
+ * name (a text as typed, a number as a number, a checkbox as a boolean); a
+ * blank text and an empty number are left out. `action` is a resolved action
+ * of the surface (the surface reader's `resolveA2UiAction`). Null when the
+ * schema gives no form or the action is not that form's submit (another name,
+ * other property names, a value of another kind, a number that is not finite).
+ */
+export function readFormStepAnswer(
+  schema: unknown,
+  action: { name: string; context: { key: string; value: unknown }[]; fields: { path: string; value: unknown }[] },
+): Record<string, unknown> | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null || action.name !== FORM_SUBMIT_EVENT) return null;
+  const names = action.context.find((e) => e.key === FORM_NAMES_KEY)?.value;
+  if (!Array.isArray(names) || names.length !== fields.length || fields.some((f, i) => names[i] !== f.name)) return null;
+  const answer = Object.create(null) as Record<string, unknown>;
+  for (const [i, field] of fields.entries()) {
+    const set = (v: unknown) => Object.defineProperty(answer, field.name, { value: v, enumerable: true, writable: true, configurable: true });
+    const given = action.fields.find((f) => f.path === formValuePath(i));
+    if (given === undefined) return null;
+    const raw = given.value;
+    if (field.kind === "boolean") {
+      if (typeof raw !== "boolean") return null;
+      set(raw);
+      continue;
+    }
+    if (typeof raw !== "string") return null;
+    if (raw === "") continue;
+    if (field.kind === "number") {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return null;
+      set(n);
+    } else set(raw);
+  }
+  // A plain object again (the answer was built without a prototype, so a
+  // property named `__proto__` stays an own property), as the generic form gives it.
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(answer)) Object.defineProperty(out, key, { value: answer[key], enumerable: true, writable: true, configurable: true });
+  return out;
 }
