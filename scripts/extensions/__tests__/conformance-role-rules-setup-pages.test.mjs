@@ -185,6 +185,31 @@ describe("rule: only a connector has setup page exports (every decision of core'
     }
     expect(setupPageExportFindings(pkgOf(kind, { exports: { "./skills-*": "./x.js" } }))[0].detail).toMatch(/the subpath pattern "\.\/skills-\*" could match "\.\/skills-settings-page", a form not read yet/);
   });
+  it.each(OTHER_KINDS)("a %s: a pattern key whose value resolves to no target exports nothing and is no finding, whatever page path it could match", (kind) => {
+    for (const [value] of VALUE_SHAPES.filter(([, t]) => !t)) {
+      for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*", "./*", "./set*", "./*-page", "./*page", "./settings-*", "./setup-*"]) {
+        // red-first-expect: ./skills-* null: expected [ 'exports' ] to deeply equal []
+        expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([]);
+      }
+    }
+  });
+  it.each(OTHER_KINDS)("a %s: a null pattern key beside a real page export leaves the real finding, whatever the key order", (kind) => {
+    // red-first-expect: a null pattern beside a real page export: expected [ 'exports' ] to deeply equal [ 'exports["./setup-page"]' ]
+    expect(items(kind, { "./skills-*": null, "./setup-page": "./a.js" }), "a null pattern beside a real page export").toEqual(['exports["./setup-page"]']);
+    expect(items(kind, { "./setup-page": "./a.js", "./*-page": null }), "a null pattern after a real page export").toEqual(['exports["./setup-page"]']);
+    expect(items(kind, { "./*": null, "./skills-settings-page": { import: "./a.js" }, "./set*": [] }), "two null patterns around a real page export").toEqual(['exports["./skills-settings-page"]']);
+  });
+  // red-first-pin: a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding
+  it("a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding", () => {
+    for (const kind of OTHER_KINDS) {
+      for (const target of ["./x.js", { import: "./x.js" }, { default: "./x.js" }]) {
+        expect(items(kind, { "./skills-*": null, "./*-page": target }), `${kind} ${JSON.stringify(target)}`).toEqual(["exports"]);
+        expect(items(kind, { "./*-page": target, "./skills-*": null }), `${kind} ${JSON.stringify(target)} first`).toEqual(["exports"]);
+      }
+      // A pattern with more than one `*` is still a form not read yet, whatever its value (this stage reads one `*` only).
+      expect(items(kind, { "./*/*": null }), `${kind} two stars, null`).toEqual(["exports"]);
+    }
+  });
   // red-first-pin: a connector exporting the skills settings page subpath, or a pattern that could match it, is never read
   it("a connector exporting the skills settings page subpath, or a pattern that could match it, is never read", () => {
     for (const value of [{ "./skills-settings-page": "./a.js" }, { "./skills-*": "./x.js" }, { "./*": "./*.js" }]) {

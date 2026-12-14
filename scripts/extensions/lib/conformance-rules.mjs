@@ -673,6 +673,15 @@ export function setupPageExportFindings(pkg) {
     const stars = key.split("*").length - 1;
     if (stars > 1) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
     if (stars === 1) {
+      // Scope of this stage (cinatra#3828): a key with one `*` whose value resolves to no target
+      // (`exportValueResolvesToNoTarget`: null, an array, an empty object, a conditions object
+      // whose `import`, `default` and `require` give no "./" string, any other value) exports
+      // nothing, so it can never serve a setup page; it is skipped, as a null key without a
+      // `*` is. It reads the values of the top-level subpath keys of `exports` only: the
+      // helper reads a conditions object at the value of a key, one level, and a conditions
+      // object nested deeper is no target; no other position of `exports` holds a subpath key.
+      // A pattern whose value is a target and that could match a page path stays a form not read yet.
+      if (exportValueResolvesToNoTarget(value[key])) continue;
       const hit = exportsPatternMatch(key);
       if (hit) return notYet(`: the subpath pattern ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
       continue;

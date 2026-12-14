@@ -374,8 +374,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      pinned resolver, not full Node `exports` resolution: a page export given
      as an array or as nested conditions, which Node resolves, resolves to no
      target in the pinned resolver and so is not a finding.
-     Next stage (not read yet): a pattern key whose value is `null` (for
-     example `"./skills-*": null`) is still reported as a form not read yet.
+     A pattern key with one `*` whose value resolves to no target (for
+     example `"./skills-*": null`) exports nothing and is skipped, as a key
+     without a `*` is. This reads the value of each top-level subpath key of
+     `exports`, with the same one-level reading of a conditions object as
+     above. A pattern whose value is a target and that could match a page
+     path, and a pattern with more than one `*`, stay forms not read yet.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
