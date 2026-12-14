@@ -17,7 +17,15 @@
  */
 
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { formStepAnswerProblem, isA2UiFormSurface, readFormStepAnswer, readFormStepSchema } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import {
+  a2uiComponentStepAnswerProblem,
+  formStepAnswerProblem,
+  isA2UiFormSurface,
+  readA2UiComponentStepSurface,
+  readFormStepAnswer,
+  readFormStepSchema,
+  type A2UiComponentStepDeclaration,
+} from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
@@ -1334,7 +1342,9 @@ export type PublishedSurfaceRead = { frames: unknown } | null | "unreadable";
  * The answer to a form surface is judged by the checks that surface was
  * compiled with: when the step published a form surface (`isA2UiFormSurface`),
  * its answer is judged against the step's stored schema
- * (`formGateAnswerProblem`). A step that published none (its own screen, a
+ * (`formGateAnswerProblem`); when it published a custom component's surface
+ * (`readA2UiComponentStepSurface`), by that check and the component's own
+ * (`componentGateAnswerProblem`). A step that published none (its own screen, a
  * setup question, a schema the form does not draw whole, a frame above the
  * byte bound) is not judged here. It fails closed: a form surface with no
  * stored gate to judge by is refused, and so is an answer whose surface cannot
@@ -1346,9 +1356,34 @@ export function publishedFormAnswerProblem(gate: StoredGateRead, surface: Publis
       ? "the step's form cannot be read to check the answer; try again"
       : null;
   }
-  if (surface === null || !isA2UiFormSurface(surface.frames)) return null;
+  if (surface === null) return null;
+  const asked = readA2UiComponentStepSurface(surface.frames);
+  if (asked === null && !isA2UiFormSurface(surface.frames)) return null;
   if (gate === null || gate === "unreadable") return "the step's question cannot be read to check the answer; try again";
-  return formGateAnswerProblem(gate.inputSchema, values);
+  if (asked === null) return formGateAnswerProblem(gate.inputSchema, values);
+  return componentGateAnswerProblem(gate.inputSchema, asked, values);
+}
+
+/**
+ * The check of an answer to a step's custom component surface (cinatra#5649):
+ * the step's schema is one the component step compiler compiles (it takes a
+ * form surface and asks for exactly one property), the answer passes the form
+ * step's check of that schema (`formGateAnswerProblem`), and the property's
+ * value passes the component's checks as the surface showed it
+ * (`a2uiComponentStepAnswerProblem`: its value schema and its declaration's
+ * answer check, with the properties the surface published). Any other schema
+ * fails closed: such a surface is never compiled for it.
+ */
+function componentGateAnswerProblem(schema: unknown, asked: A2UiComponentStepDeclaration, values: unknown): string | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null || fields.length !== 1 || !gateSchemaTakesFormSurface(schema)) return "the answer is not of the shape the step asks for";
+  const problem = formGateAnswerProblem(schema, values);
+  if (problem !== null) return problem;
+  const valuesObj = isPlainSchemaObject(values) ? values : {};
+  const given = ownValue(valuesObj, fields[0]!.name);
+  // A number property's answer is the number the component's text gave; the
+  // component's checks read it as the text the surface held.
+  return a2uiComponentStepAnswerProblem(asked, fields[0]!.kind === "number" && typeof given === "number" ? String(given) : given);
 }
 
 /**

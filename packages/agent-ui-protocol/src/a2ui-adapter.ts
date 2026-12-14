@@ -9,7 +9,14 @@ import {
   type A2UiMessage,
 } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
-import { translateChoiceStepToA2Ui, translateFormStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
+import {
+  A2UI_SURFACE_CUSTOM_CATALOGUE,
+  translateChoiceStepToA2Ui,
+  translateComponentStepToA2Ui,
+  translateFormStepToA2Ui,
+  type A2UiCustomCatalogue,
+  type ChoiceStepPause,
+} from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
@@ -149,6 +156,12 @@ export class A2UiAdapter implements AgentUIAdapter {
      * dispatch, identical to an ID that had no MID_RUN_TRANSLATORS entry.
      */
     private readonly resolveMidRunTranslator?: MidRunTranslatorResolver,
+    /**
+     * The catalogue a step's custom component is compiled against
+     * (cinatra#5649): its id and its custom part. Product code passes none and
+     * so uses the product's frozen one; only a test hands another one.
+     */
+    private readonly catalogue: A2UiCustomCatalogue = A2UI_SURFACE_CUSTOM_CATALOGUE,
   ) {}
 
   onRunStarted(): void {
@@ -190,6 +203,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     reviewTaskId: string,
     _fieldName?: string,
     choice?: ChoiceStepPause,
+    component?: unknown,
   ): void {
     // The translator emits `createSurface` on every invocation. If this adapter
     // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
@@ -291,8 +305,14 @@ export class A2UiAdapter implements AgentUIAdapter {
     // form surface draws whole gets that surface. A schema it does not draw
     // whole publishes nothing, and so does a surface with a frame above the byte
     // bound: the step stays on the generic schema form, as before.
+    // A step that names a custom component (cinatra#5649) gets the surface of
+    // that component when the catalogue declares it and accepts its properties
+    // and the step's schema (translateComponentStepToA2Ui: it publishes what the
+    // compiler returns, as for the form); any other declaration goes on as a
+    // step without one.
     if (xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID && !reviewTaskId.startsWith(SETUP_GATE_TASK_ID_PREFIX)) {
-      const form = translateFormStepToA2Ui(surfaceId, schema);
+      const asked = component === undefined ? null : translateComponentStepToA2Ui(surfaceId, component, schema, this.catalogue);
+      const form = asked !== null && !asked.some(isA2UiFrameAboveBound) ? asked : translateFormStepToA2Ui(surfaceId, schema);
       if (form === null || form.some(isA2UiFrameAboveBound)) return;
       void (async () => {
         for (const msg of form) {

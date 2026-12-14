@@ -196,3 +196,28 @@ export function readPausedStepChoice(
   const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
 }
+
+// cinatra#5649: `metadata.cinatra.component` on an InputMessageNode asks a
+// person for one custom component of the host's surface catalogue, by its name,
+// with its properties as data the step gives. The compiler and the pause read
+// only this form; whether the catalogue declares the name and accepts the
+// properties is judged where the surface is published (the A2UI adapter), and
+// a step it refuses keeps the generic form, as before.
+export const componentDeclarationSchema = z
+  .object({ name: z.string().min(1), props: z.record(z.string(), z.unknown()) })
+  .strict();
+
+export type CompiledComponentDeclaration = z.infer<typeof componentDeclarationSchema>;
+
+/**
+ * cinatra#5649: the component the step a pause resolved to (by its step
+ * number) declares, read again with the compiler's own schema; none for a step
+ * without one, a stored value of another form or a null step number.
+ */
+export function readPausedStepComponent(steps: unknown, stepNumber: number | null): CompiledComponentDeclaration | undefined {
+  if (!Array.isArray(steps) || stepNumber === null) return undefined;
+  const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as { component?: unknown } | undefined;
+  if (step?.component === undefined) return undefined;
+  const stored = componentDeclarationSchema.safeParse(step.component);
+  return stored.success ? stored.data : undefined;
+}

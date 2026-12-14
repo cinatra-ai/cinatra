@@ -19,6 +19,7 @@ import { z } from "zod";
 
 import {
   A2UI_SURFACE_BOUNDS,
+  Refusal,
   a2uiFieldProblem,
   refuse,
   str,
@@ -622,6 +623,92 @@ export function isA2UiFormSurface(frames: unknown): boolean {
 }
 
 /**
+ * The component a step's surface asks for when its frames have the shape the
+ * component step compiler (`translateComponentStepToA2Ui`, below) publishes,
+ * else null: its components are a column, texts, buttons and exactly one
+ * other, of the component step's id and a custom name's form, bound to the
+ * form's first value place (`formValuePath(0)`); a button submits the form
+ * (`FORM_SUBMIT_EVENT` with the names under `FORM_NAMES_KEY`); and its latest
+ * whole data model holds one name and one value and no `rows`. It gives that
+ * component's name and its properties as bounded JSON. Whether the catalogue
+ * declares the name and accepts the properties is the value check's reading.
+ * The screens draw such a surface, and the server judges an answer to it by
+ * the same checks the screen holds its submit on.
+ */
+export function readA2UiComponentStepSurface(frames: unknown): A2UiComponentStepDeclaration | null {
+  if (!Array.isArray(frames)) return null;
+  let data: Record<string, unknown> | null = null;
+  let asked: A2UiComponentStepDeclaration | null = null;
+  let asks = 0;
+  let submits = false;
+  try {
+    for (const frame of frames) {
+      const message = isPlain(frame) && isPlain(frame.message) ? frame.message : null;
+      if (message === null) return null;
+      const update = isPlain(message.updateComponents) ? message.updateComponents : null;
+      if (update !== null) {
+        if (!Array.isArray(update.components)) return null;
+        for (const c of update.components) {
+          if (!isPlain(c) || typeof c.component !== "string") return null;
+          const kind = c.component;
+          if (kind === "Column" || kind === "Text") continue;
+          if (kind === "Button") {
+            const event = isPlain(c.action) && isPlain(c.action.event) ? c.action.event : null;
+            const context = event !== null && isPlain(event.context) ? event.context : null;
+            const names = context !== null ? ownOf(context, FORM_NAMES_KEY) : undefined;
+            if (event?.name === FORM_SUBMIT_EVENT && isPlain(names) && names.path === FORM_NAMES_PATH) submits = true;
+            continue;
+          }
+          const value = ownOf(c, "value");
+          if (c.id !== A2UI_COMPONENT_STEP_COMPONENT_ID || isDefaultComponentName(kind) || !CUSTOM_NAME.test(kind)) return null;
+          if (!isPlain(value) || Object.keys(value).length !== 1 || value.path !== formValuePath(0)) return null;
+          const props: Record<string, unknown> = {};
+          for (const key of Object.keys(c)) if (!A2UI_CUSTOM_OWN_KEYS.includes(key)) props[key] = c[key];
+          const bounded = a2uiBoundedJson(props, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, "the properties");
+          if (!isJsonObj(bounded)) return null;
+          asked = { name: kind, props: bounded };
+          asks += 1;
+        }
+      }
+      const model = isPlain(message.updateDataModel) ? message.updateDataModel : null;
+      if (model !== null && (model.path === undefined || model.path === "/")) data = isPlain(model.value) ? model.value : null;
+    }
+  } catch {
+    return null;
+  }
+  if (asks !== 1 || !submits || data === null || Object.hasOwn(data, "rows")) return null;
+  const names = ownOf(data, FORM_NAMES_PATH.slice(1));
+  const values = ownOf(data, FORM_VALUES_PATH.slice(1));
+  return Array.isArray(names) && names.length === 1 && Array.isArray(values) && values.length === 1 ? asked : null;
+}
+
+/** Whether the frames of a step's surface are a component step's surface as its compiler publishes it (`readA2UiComponentStepSurface`). */
+export function isA2UiComponentStepSurface(frames: unknown): boolean {
+  return readA2UiComponentStepSurface(frames) !== null;
+}
+
+/**
+ * What is wrong with answering `value` to the component a step's surface asked
+ * for (`readA2UiComponentStepSurface`), or null: the catalogue declares the
+ * component and its schema accepts the properties the surface showed, and the
+ * value passes the component's value schema and its declaration's answer
+ * check (`a2uiCustomComponentValueProblem`), the checks the screen holds its
+ * submit on. No value (a blank answer the payload leaves out) is the
+ * component's empty value, which the surface held. The server calls it with
+ * the product's catalogue; a test may pass another one.
+ */
+export function a2uiComponentStepAnswerProblem(
+  asked: A2UiComponentStepDeclaration,
+  value: unknown,
+  catalogue: A2UiCustomCatalogue = A2UI_SURFACE_CUSTOM_CATALOGUE,
+): string | null {
+  const component = customComponentOf(catalogue, asked.name);
+  if (component === undefined) return "the value is of a component the catalogue does not declare";
+  if (!a2uiSchemaAccepts(component.properties, asked.props)) return "the properties of the component are not ones its schema accepts";
+  return a2uiCustomComponentValueProblem(catalogue, asked.name, asked.props, value === undefined || value === null ? component.empty : value);
+}
+
+/**
  * The answer of a form surface's submit, in the shape the step's schema asks
  * for and the generic schema form gives it: each answered property under its
  * name (a text as typed, a number as a number, a checkbox as a boolean); a
@@ -926,6 +1013,47 @@ export function a2uiSchemaAccepts(schema: z.ZodType, value: unknown): boolean {
 
 /** The keys of a custom component's message that are not its properties. */
 export const A2UI_CUSTOM_OWN_KEYS: readonly string[] = Object.freeze(["id", "component", "value"]);
+
+/**
+ * A value of the custom component `name`, as the data model holds it or a
+ * person gives it: bounded JSON its value schema accepts, else a refusal
+ * (`Refusal`) whose message starts with `what`. The reader reads a surface's
+ * values with it; the browser and the server judge an answer with it.
+ */
+export function a2uiCustomValueOf(catalogue: A2UiCustomCatalogue, name: string, v: unknown, what: string): A2UiJsonValue {
+  const declared = customComponentOf(catalogue, name);
+  if (declared === undefined) refuse(`${what} is of a component the catalogue does not declare`);
+  const value = a2uiBoundedJson(v, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, what);
+  if (!a2uiSchemaAccepts(declared.value, value)) refuse(`${what} is not a value its schema accepts`);
+  return value;
+}
+
+/** What the declaration's own answer check finds wrong with answering a value its schema accepts, with its properties, or null; a check that throws refuses. */
+export function a2uiCustomAnswerCheck(catalogue: A2UiCustomCatalogue, name: string, props: A2UiJsonObject, value: A2UiJsonValue): string | null {
+  const check = customComponentOf(catalogue, name)?.answerProblem;
+  if (typeof check !== "function") return null;
+  try {
+    const problem = check(props, value);
+    return typeof problem === "string" ? problem : null;
+  } catch {
+    return "the value could not be checked";
+  }
+}
+
+/**
+ * What is wrong with answering `value` to the custom component `name` with
+ * these properties, or null when it may be answered: its value schema
+ * (`a2uiCustomValueOf`, as "the value"), then its declaration's answer check.
+ * The one judge of a custom component's answer, for the screen that holds its
+ * submit and the server that does not trust that screen.
+ */
+export function a2uiCustomComponentValueProblem(catalogue: A2UiCustomCatalogue, name: string, props: A2UiJsonObject, value: unknown): string | null {
+  try {
+    return a2uiCustomAnswerCheck(catalogue, name, props, a2uiCustomValueOf(catalogue, name, value, "the value"));
+  } catch (e) {
+    return e instanceof Refusal ? e.message : "the value could not be read";
+  }
+}
 
 // ---------------------------------------------------------------------------
 // THE STEP THAT NAMES A CUSTOM COMPONENT (cinatra#5649)

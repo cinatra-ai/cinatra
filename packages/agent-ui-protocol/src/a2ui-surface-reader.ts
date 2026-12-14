@@ -32,6 +32,9 @@ import {
   A2UI_DEFAULT_COMPONENT_NAMES,
   A2UI_SURFACE_CUSTOM_COMPONENTS,
   a2uiBoundedJson,
+  a2uiCustomAnswerCheck,
+  a2uiCustomComponentValueProblem,
+  a2uiCustomValueOf,
   a2uiSchemaAccepts,
   customComponentOf as customPartComponentOf,
   type A2UiCustomComponent,
@@ -620,13 +623,15 @@ function checkCustom(c: Obj, cid: string, what: string, name: string, declared: 
   return { component: "custom", id: cid, name, props, valuePath };
 }
 
-/** A value of a custom component, as the data model holds it or a person gives it: bounded JSON its value schema accepts. */
+/**
+ * A value of a custom component, as the data model holds it or a person gives
+ * it: bounded JSON its value schema accepts (`a2uiCustomValueOf` of the custom
+ * part's module, which the server judges an answer with too), for a name that
+ * is no default component of the catalogue either.
+ */
 function customValue(catalogue: A2UiSurfaceCatalogue, name: string, v: unknown, what: string): A2UiJsonValue {
-  const declared = customComponentOf(catalogue, name);
-  if (declared === undefined) refuse(`${what} is of a component the catalogue does not declare`);
-  const value = json(v, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, what);
-  if (!accepts(declared.value, value)) refuse(`${what} is not a value its schema accepts`);
-  return value;
+  if (customComponentOf(catalogue, name) === undefined) refuse(`${what} is of a component the catalogue does not declare`);
+  return a2uiCustomValueOf(catalogue, name, v, what);
 }
 
 /**
@@ -650,23 +655,13 @@ function checkComponent(c: unknown, catalogue: A2UiSurfaceCatalogue): Checked {
  * returned (read with the same catalogue), or null when it may be answered.
  */
 export function a2uiCustomValueProblem(node: A2UiCustomNode, value: unknown, catalogue: A2UiSurfaceCatalogue = A2UI_SURFACE_CATALOGUE): string | null {
-  try {
-    return customAnswerProblem(catalogue, node, customValue(catalogue, node.name, value, "the value"));
-  } catch (e) {
-    return e instanceof Refusal ? e.message : "the value could not be read";
-  }
+  if (customComponentOf(catalogue, node.name) === undefined) return "the value is of a component the catalogue does not declare";
+  return a2uiCustomComponentValueProblem(catalogue, node.name, node.props, value);
 }
 
-/** What the declaration's own answer check finds wrong with answering a value its schema accepts, or null; a check that throws refuses. */
+/** What the declaration's own answer check finds wrong with answering a value its schema accepts, or null (`a2uiCustomAnswerCheck`). */
 function customAnswerProblem(catalogue: A2UiSurfaceCatalogue, node: A2UiCustomNode, value: A2UiJsonValue): string | null {
-  const check = customComponentOf(catalogue, node.name)?.answerProblem;
-  if (typeof check !== "function") return null;
-  try {
-    const problem = check(node.props, value);
-    return typeof problem === "string" ? problem : null;
-  } catch {
-    return "the value could not be checked";
-  }
+  return a2uiCustomAnswerCheck(catalogue, node.name, node.props, value);
 }
 
 function text(d: Dyn, data: A2UiJsonObject, what: string): string {

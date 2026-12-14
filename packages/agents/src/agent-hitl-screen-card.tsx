@@ -170,7 +170,7 @@ import {
 } from "./hitl-gate-submit";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
-import { isA2UiFormSurface } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { isA2UiComponentStepSurface, isA2UiFormSurface } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -1629,7 +1629,9 @@ export type GateSurface = { kind: "choice" | "form"; frames: unknown };
  * run stream's `a2uiSurfaces`), or undefined. A choice surface takes the step
  * over; a form surface takes over only a plain input step of a run (drawn by
  * the generic schema form, not a setup question) whose schema takes the form
- * (`gateSchemaTakesFormSurface`). The same id also carries the surfaces of
+ * (`gateSchemaTakesFormSurface`); a step's custom component surface
+ * (`isA2UiComponentStepSurface`, cinatra#5649) is drawn and answered as that
+ * form, its one value the schema's one property. The same id also carries the surfaces of
  * other steps (a table, an output's review), and those steps keep their own
  * screen and Continue.
  */
@@ -1645,7 +1647,8 @@ export function selectGateSurface(args: {
   const frames = surfaces[surfaceId];
   if (isA2UiChoiceSurface(frames)) return { kind: "choice", frames };
   const plainStep = gate.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID && !isSetupGateTaskId(gate.reviewTaskId);
-  return plainStep && isA2UiFormSurface(frames) && gateSchemaTakesFormSurface(gate.inputSchema) ? { kind: "form", frames } : undefined;
+  const asksForm = isA2UiFormSurface(frames) || isA2UiComponentStepSurface(frames);
+  return plainStep && asksForm && gateSchemaTakesFormSurface(gate.inputSchema) ? { kind: "form", frames } : undefined;
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */

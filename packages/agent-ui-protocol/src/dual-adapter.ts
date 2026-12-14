@@ -74,9 +74,10 @@ export class DualAdapterDispatch implements AgentUIAdapter {
     reviewTaskId: string,
     fieldName?: string,
     choice?: ChoiceStepPause,
+    component?: unknown,
   ): void {
     this.agUi.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName);
-    this.a2ui.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice);
+    this.a2ui.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice, component);
   }
 
   onResume(): void {
