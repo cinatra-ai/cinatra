@@ -49,6 +49,10 @@
   [data-theme="retro"] {
     --retro-radius-scale: 1;
   }
+  /* Breadcrumb: the retro chevron is at half opacity. */
+  [data-theme="retro"] [data-slot="breadcrumb-separator"] {
+    opacity: 0.5;
+  }
   /* Input, textarea: the soft shadow of a retro field (the `shadow-xs` value
      of the Tailwind theme), the regular weight. */
   [data-theme="retro"] [data-slot="input"],
@@ -304,6 +308,28 @@
   }
   :where([data-theme="retro"] [data-slot="empty-content"]).gap-4 {
     gap: calc(var(--spacing) * 2.5);
+  }
+
+  /* Breadcrumb: the retro trail is 13px with the gap 2 at each width, the gap
+     in an item is 1, the current page is semibold and the chevron is 12px.
+     The list takes its line height from its parent, as it did. */
+  :where([data-theme="retro"] [data-slot="breadcrumb-list"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-list"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-item"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-page"]).font-normal {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="breadcrumb-separator"]).\[\&\>svg\]\:size-3\.5 > svg {
+    width: calc(var(--spacing) * 3);
+    height: calc(var(--spacing) * 3);
   }
 
   /* STATE rules. They come after each REMAP rule. */

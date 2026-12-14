@@ -64,7 +64,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element.
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\))?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -94,6 +94,10 @@ const COMPONENTS = {
   '[data-slot="empty-title"]': { file: "empty", tags: ["EmptyTitle"] },
   '[data-slot="empty-description"]': { file: "empty", tags: ["EmptyDescription"] },
   '[data-slot="empty-content"]': { file: "empty", tags: ["EmptyContent"] },
+  '[data-slot="breadcrumb-list"]': { file: "breadcrumb", tags: ["BreadcrumbList"] },
+  '[data-slot="breadcrumb-item"]': { file: "breadcrumb", tags: ["BreadcrumbItem"] },
+  '[data-slot="breadcrumb-page"]': { file: "breadcrumb", tags: ["BreadcrumbPage"] },
+  '[data-slot="breadcrumb-separator"]': { file: "breadcrumb", tags: ["BreadcrumbSeparator"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
