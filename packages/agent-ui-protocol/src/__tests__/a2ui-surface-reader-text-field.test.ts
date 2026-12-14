@@ -6,6 +6,8 @@
 // where the reader is stricter, the test names the reason.
 //
 // red-first-pin: the bounds of a length or numeric check are the schema's type and minimum
+// red-first-expect: has a minimum no value within the text bound of 2000 can meet
+// red-first-expect: leave no value it could be answered with
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -470,5 +472,74 @@ describe("the text field and its checks follow the installed catalog's schema ru
     // The schema allows a validationRegexp; a publisher's pattern is not evaluated.
     expect(textField.properties.validationRegexp!.type).toBe("string");
     expect(await read(surface((c) => (byId(c, "note").validationRegexp = "^a$")))).toEqual({ ok: false, reason: "component note has a property this stage does not read" });
+  });
+});
+
+describe("a line end never passes a number or email check: without the m flag, `$` matches only at the very end of the value", () => {
+  // A long text keeps a line break, so a value with one reaches its checks.
+  const cases: [string, Any, string][] = [
+    ["numeric", { min: 0 }, "5"],
+    ["email", {}, "user@example.com"],
+  ];
+  for (const [call, bounds, good] of cases) {
+    it(`a long text with a ${call} check: "${good}" passes; with a line feed after or before it, or a line separator after it, the check refuses it and holds the submit`, async () => {
+      const { a2uiFieldProblem, resolveA2UiAction } = await load();
+      const m = await model((c) => (byId(c, "note").checks = [{ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: "Not so." }]));
+      const note = child(m, 1);
+      if (note?.component !== "TextField" || note.variant !== "longText") expect.fail("no long text field");
+      const answer = (value: string) => resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value }]);
+      expect(a2uiFieldProblem!(note, good)).toBeNull();
+      expect(answer(good).ok).toBe(true);
+      for (const value of [`${good}\n`, `\n${good}`, `${good} `]) {
+        expect(a2uiFieldProblem!(note, value), JSON.stringify(value)).toBe("Not so.");
+        expect(answer(value), JSON.stringify(value)).toEqual({ ok: false, reason: "a value breaks a check of its input" });
+      }
+    });
+
+    it(`a long text with a ${call} check: "${good}" with a carriage return and line feed after it is refused before the check, as a character its field does not show`, async () => {
+      const { a2uiFieldProblem, resolveA2UiAction } = await load();
+      const m = await model((c) => (byId(c, "note").checks = [{ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: "Not so." }]));
+      const note = child(m, 1);
+      if (note?.component !== "TextField") expect.fail("no text field");
+      expect(a2uiFieldProblem!(note, `${good}\r\n`)).toBe("Plinth note holds a character its field does not show");
+      expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: `${good}\r\n` }])).toEqual({
+        ok: false,
+        reason: "a given value holds a character its field does not show",
+      });
+    });
+  }
+});
+
+describe("a field no value could answer is refused: every button would stay disabled for good", () => {
+  const length = (path: string, bounds: Any) => ({ condition: { call: "length", args: { value: { path }, ...bounds } }, message: "Out of range." });
+  const numeric = (path: string, bounds: Any) => ({ condition: { call: "numeric", args: { value: { path }, ...bounds } }, message: "Out of range." });
+  const NONE = (id: string) => ({ ok: false, reason: `the checks of component ${id} leave no value it could be answered with` });
+
+  it("a length minimum above the text bound has a minimum no value within the text bound can meet; at the bound it is read", async () => {
+    const above = `check 1 of component name has a minimum no value within the text bound of ${B.textLength} can meet`;
+    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: B.textLength + 1 }))))).toEqual({ ok: false, reason: above });
+    // Also on an optional field: the check could never pass a value.
+    expect(await read(surface((c) => (byId(c, "note").checks = [length("/form/note", { min: B.textLength + 1 })])))).toEqual({
+      ok: false,
+      reason: `check 0 of component note has a minimum no value within the text bound of ${B.textLength} can meet`,
+    });
+    expect((await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: B.textLength }))))).ok).toBe(true);
+  });
+
+  it("a required field whose length checks together leave no value of 1 to the text bound's characters is refused: leave no value it could be answered with", async () => {
+    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { max: 0 }))))).toEqual(NONE("name"));
+    expect(await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: 5 }), length("/form/name", { max: 3 }))))).toEqual(NONE("name"));
+    expect((await read(surface((c) => byId(c, "name").checks.push(length("/form/name", { min: 3 }), length("/form/name", { max: 3 }))))).ok).toBe(true);
+  });
+
+  it("a required field whose numeric checks together leave no number is refused: leave no value it could be answered with", async () => {
+    const both = (a: Any, b: Any) => surface((c) => (byId(c, "count").checks = [req("/form/count"), numeric("/form/count", a), numeric("/form/count", b)]));
+    expect(await read(both({ min: 5 }, { max: 3 }))).toEqual(NONE("count"));
+    expect((await read(both({ min: 3 }, { max: 3 }))).ok).toBe(true);
+  });
+
+  it("an optional field with such checks is read: it can be answered empty", async () => {
+    expect((await read(surface((c) => (byId(c, "note").checks = [length("/form/note", { min: 5 }), length("/form/note", { max: 3 })])))).ok).toBe(true);
+    expect((await read(surface((c) => (byId(c, "count").checks = [numeric("/form/count", { min: 5 }), numeric("/form/count", { max: 3 })])))).ok).toBe(true);
   });
 });

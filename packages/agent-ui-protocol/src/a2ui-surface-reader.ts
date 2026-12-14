@@ -278,13 +278,14 @@ function checkBound(v: unknown, whole: boolean, what: string): number | null {
  *   - the call's `value` is a binding to the field's own value path, never a
  *     literal or another path: the same reason;
  *   - a `min` above the `max` is refused: no value could pass, so the submit
- *     would be held for good.
+ *     would be held for good; so is a length `min` above the text bound, and
+ *     a required field whose length or numeric checks together leave no value.
  * An empty value is judged by `required` only (A2UiFieldCheck): an optional
  * field left empty is not answered, so its other checks have nothing to judge.
  */
 function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldCheck[] {
   if (v === undefined) return [];
-  return list(v, `the checks of ${what}`, A2UI_SURFACE_BOUNDS.checks).map((rule, i) => {
+  const checks = list(v, `the checks of ${what}`, A2UI_SURFACE_BOUNDS.checks).map((rule, i): A2UiFieldCheck => {
     const where = `check ${i} of ${what}`;
     if (!isObj(rule) || !isObj(rule.condition)) refuse(`${where} is not a check of a function call`);
     onlyKeys(rule, ["condition", "message"], where);
@@ -305,10 +306,28 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
       // The catalog's schema requires a `min` or a `max` (its `anyOf`); the check has no meaning without one.
       if (min === null && max === null) refuse(`${where} needs a minimum or a maximum`);
       if (min !== null && max !== null && min > max) refuse(`${where} has an empty range`);
+      // A value is at most `textLength` characters, so a longer minimum is never met.
+      if (name === "length" && min !== null && min > A2UI_SURFACE_BOUNDS.textLength) refuse(`${where} has a minimum no value within the text bound of ${A2UI_SURFACE_BOUNDS.textLength} can meet`);
       return { call: name, min, max, message };
     }
     return { call: name, message };
   });
+  // A required field needs a value of 1 to `textLength` characters that every
+  // length check allows, and a number that every numeric check allows; where
+  // the bounds alone leave none, no answer could be given and the submit would
+  // be held for good. (An optional field can always be answered empty.)
+  if (checks.some((c) => c.call === "required")) {
+    const range = (call: "length" | "numeric", lo: number, hi: number) => {
+      for (const c of checks) {
+        if ((c.call !== "length" && c.call !== "numeric") || c.call !== call) continue;
+        lo = Math.max(lo, c.min ?? lo);
+        hi = Math.min(hi, c.max ?? hi);
+      }
+      return lo <= hi;
+    };
+    if (!range("length", 1, A2UI_SURFACE_BOUNDS.textLength) || !range("numeric", -Infinity, Infinity)) refuse(`the checks of ${what} leave no value it could be answered with`);
+  }
+  return checks;
 }
 
 const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>> = (c, cid, what) => {
