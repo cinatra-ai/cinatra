@@ -10,7 +10,7 @@
 // under the field it names. Made-up surfaces only; frames grow one at a time,
 // as the run stream hook appends them.
 //
-// red-first-expect: This view could not be rendered
+// red-first-pin: each field is judged exactly once per render, per field
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -155,7 +155,7 @@ describe("a field's problem holds the submit and is shown under the field it nam
     expect(screen.getByText("Nine at most.")).toBeTruthy();
   });
 
-  it("each field is judged once per render, whatever the number of checks and buttons", async () => {
+  it("each field is judged exactly once per render, per field, whatever the number of checks and buttons", async () => {
     const check = { condition: { call: "length", args: { value: { path: "/form/name" }, max: 90 } }, message: "Ninety at most." };
     const list = components("/form/name", Array(8).fill(check));
     const buttons = Array.from({ length: 10 }, (_, i) => i);
@@ -163,10 +163,20 @@ describe("a field's problem holds the submit and is shown under the field it nam
     list.push(...buttons.flatMap((i) => [{ id: `b${i}`, component: "Button", child: `b${i}-label`, action: { event: { name: `send-${i}`, context: {} } } }, { id: `b${i}-label`, component: "Text", text: `Send ${i}` }]));
     await draw(framesOf(formData(), list));
     const judged = vi.mocked(a2uiFieldProblem);
+    // The judgements of one render: per field's value path, the values it was judged with.
+    const judgements = () => {
+      const by: Record<string, unknown[]> = {};
+      for (const [f, value] of judged.mock.calls) (by[f.valuePath] ??= []).push(value);
+      judged.mockClear();
+      return by;
+    };
     judged.mockClear();
     type("Zorbel name", "Z");
     expect(field("Zorbel name").value).toBe("Z");
-    expect(judged).toHaveBeenCalledTimes(3);
+    expect(judgements()).toEqual({ "/form/name": ["Z"], "/form/note": [""], "/form/count": [""] });
+    // A second render, with another field changed: again each field once, with its current value.
+    type("Plinth note", "Kept");
+    expect(judgements()).toEqual({ "/form/name": ["Z"], "/form/note": ["Kept"], "/form/count": [""] });
   });
 });
 
