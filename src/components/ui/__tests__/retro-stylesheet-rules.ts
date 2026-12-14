@@ -4,13 +4,13 @@
 // is no longer a class on the component: it is a rule of
 // `packages/design/src/retro.css` on the component's slot. A conformance test
 // reads the rule here and the stock class on the rendered element.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const CSS = readFileSync(resolve(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(
-  /\/\*[\s\S]*?\*\//g,
-  "",
-);
+// A tree without the stylesheet reads as an empty one, so a test fails on its
+// own assertion there.
+const STYLESHEET = resolve(process.cwd(), "packages/design/src/retro.css");
+const CSS = (existsSync(STYLESHEET) ? readFileSync(STYLESHEET, "utf8") : "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const RULES = [...CSS.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((rule) => ({
   selector: rule[1].trim().replace(/\s+/g, " "),

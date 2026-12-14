@@ -1,6 +1,6 @@
 // The retro stylesheet (cinatra#5902, decision B): the form of its rules.
 // The pictures of `/design-fixtures` hold the result; this file holds the method.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const read = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
 
-const CSS = read("packages/design/src/retro.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// A tree without the stylesheet reads as an empty one, so each test fails on
+// its own assertion there.
+const STYLESHEET = "packages/design/src/retro.css";
+const CSS = (existsSync(join(REPO_ROOT, STYLESHEET)) ? read(STYLESHEET) : "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** The top-level `@layer <name> { ... }` blocks of the stylesheet. */
 function layers(css) {
@@ -55,6 +58,7 @@ function splitTop(selector) {
 }
 
 const LAYERS = layers(CSS);
+const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ?? "";
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
 // by one descendant (the icon of a button). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
@@ -136,7 +140,7 @@ describe("the retro stylesheet", () => {
   });
 
   it("a REMAP rule is one stock class on a slot, at the specificity of that class", () => {
-    const remap = rules(LAYERS.find((layer) => layer.name === "utilities").body);
+    const remap = rules(layerBody("utilities"));
     expect(remap.length).toBeGreaterThan(0);
     for (const rule of remap) {
       expect(rule.selector, `${rule.selector} is not a REMAP rule`).toMatch(REMAP);
@@ -144,7 +148,7 @@ describe("the retro stylesheet", () => {
   });
 
   it("a REMAP rule names a class that the stock component holds", () => {
-    const remap = rules(LAYERS.find((layer) => layer.name === "utilities").body);
+    const remap = rules(layerBody("utilities"));
     for (const rule of remap) {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
@@ -161,7 +165,7 @@ describe("the retro stylesheet", () => {
     // class, so the REMAP rule would also change the call site's value under
     // the retro pack. Such a call site writes the value in the bracket form
     // (`px-[0.75rem]`), which the rule does not match, or drops the class.
-    const remap = rules(LAYERS.find((layer) => layer.name === "utilities").body);
+    const remap = rules(layerBody("utilities"));
     const wanted = [];
     for (const rule of remap) {
       const [, keys, escaped] = REMAP.exec(rule.selector);
@@ -192,7 +196,7 @@ describe("the retro stylesheet", () => {
   });
 
   it("an ADDITIVE rule holds no class, so every utility wins against it", () => {
-    const additive = rules(LAYERS.find((layer) => layer.name === "components").body);
+    const additive = rules(layerBody("components"));
     expect(additive.length).toBeGreaterThan(0);
     for (const rule of additive) {
       // The marker class of a component (`group/button`) is a key, not a utility.
