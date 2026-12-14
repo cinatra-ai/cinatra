@@ -2,7 +2,8 @@
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
-// Column, Text, ChoicePicker, Button, CheckBox, TextField, DateTimeInput), with the product's primitives, one
+// Column, Text, ChoicePicker, Button, CheckBox, TextField, DateTimeInput, and
+// the custom LinkSuggestionText), with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names; a custom component of the catalogue is drawn by
 // the drawing this map holds under its name, else the surface is not drawn),
@@ -19,6 +20,7 @@
 import { useId, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import {
   A2UI_SURFACE_BOUNDS,
+  A2UI_SURFACE_CATALOGUE,
   a2uiCustomValueProblem,
   a2uiFieldProblem,
   defaultComponentCheck,
@@ -41,6 +43,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusPill } from "@/components/ui/status-pill";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -264,7 +267,109 @@ function fieldFrame(node: NodeOf<"TextField" | "DateTimeInput">, elementId: stri
   );
 }
 
-/** The names of the catalogue's custom part (none is declared yet). */
+/** A link a person may pick in a `LinkSuggestionTextView`: its title and its address. */
+type LinkSuggestion = { title: string; url: string };
+
+/**
+ * The look of a text with link suggestions (cinatra#5649), drawn only from
+ * what it is given: its label, an optional description, then a pick of one of
+ * the links by its title, or a text box when no link is given. Picking a link
+ * answers `linkPrefix` followed by its address; the picked link is the one
+ * whose address the value holds. No link is drawn as an anchor: an address is
+ * only a pick's value, and only one the catalogue's schema checked as http(s).
+ *
+ * It is the look of the older call-to-action field renderer
+ * (`cta-renderer.tsx`), which a test holds equal. The older renderer does not
+ * import it: routes reach that renderer through the package entry but not
+ * this module, so sharing it would add this module to their graphs. The older
+ * renderer is deleted once no pinned flow asks for its kind.
+ */
+function LinkSuggestionTextView({
+  controlId,
+  label,
+  description,
+  placeholder,
+  pickPlaceholder,
+  links,
+  linkPrefix,
+  value,
+  onChange,
+  disabled,
+}: {
+  controlId: string;
+  label: string;
+  description?: string;
+  placeholder?: string;
+  pickPlaceholder: string;
+  links: readonly LinkSuggestion[];
+  linkPrefix: string;
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+}) {
+  const pickedUrl = links.find((l) => value.includes(l.url))?.url ?? "";
+  const pick = (url: string) => {
+    const link = links.find((l) => l.url === url);
+    onChange(link ? `${linkPrefix}${link.url}` : "");
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={controlId} className="text-foreground">
+        {label}
+      </Label>
+      {description && <p className="text-xs text-muted-foreground">{description}</p>}
+
+      {links.length > 0 ? (
+        <Select value={pickedUrl} onValueChange={pick} disabled={disabled}>
+          <SelectTrigger id={controlId} className="border-line">
+            <SelectValue placeholder={pickPlaceholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {links.map((l) => (
+              <SelectItem key={l.url} value={l.url}>
+                {l.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        <Textarea id={controlId} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} placeholder={placeholder} rows={3} className="border-line" />
+      )}
+    </div>
+  );
+}
+
+/** The pick's placeholder when the step gives none. */
+export const LINK_SUGGESTION_PICK_PLACEHOLDER = "Select a link";
+
+/**
+ * The drawing of the catalogue's `LinkSuggestionText`: its properties as the
+ * catalogue's schema accepts them, its value and its change. It reads its
+ * properties through that schema again, so it draws nothing (and so the
+ * surface holds no input) for properties the schema refuses, an address of
+ * another scheme than http(s) included.
+ */
+function LinkSuggestionTextDrawing({ props, value, onValueChange, disabled, elementId }: A2UiCustomDrawingProps) {
+  const read = A2UI_SURFACE_CATALOGUE.custom.LinkSuggestionText.properties.safeParse(props);
+  if (!read.success) return null;
+  const p = read.data;
+  return (
+    <LinkSuggestionTextView
+      controlId={elementId}
+      label={p.label}
+      description={p.description}
+      placeholder={p.placeholder}
+      pickPlaceholder={p.pickPlaceholder ?? LINK_SUGGESTION_PICK_PLACEHOLDER}
+      links={p.links}
+      linkPrefix={p.linkPrefix ?? ""}
+      value={typeof value === "string" ? value : ""}
+      onChange={onValueChange}
+      disabled={disabled}
+    />
+  );
+}
+
+/** The names of the catalogue's custom part. */
 type CustomComponentName = Exclude<A2UiCatalogueComponentName, A2UiDefaultComponentName>;
 
 /**
@@ -463,6 +568,9 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   // reads and the submit answers.
   DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) =>
     fieldFrame(node, elementId, shownProblem(node), <DatePicker id={elementId} className="border-line" value={valueOf(node)} disabled={disabled} onValueChange={(day) => setValue(node, day)} />),
+  // The custom components: a drawing draws only from the properties it is
+  // given; it fetches nothing, reads no host context and calls no server action.
+  LinkSuggestionText: LinkSuggestionTextDrawing,
 });
 
 /**

@@ -7,12 +7,13 @@
 // value comes back in the action's fields, and the form step's answer reader
 // puts it under the step's one property.
 //
-// The product declares no custom component, so every case hands the reader and
-// the compiler a made-up catalogue as a parameter, the way they take the
-// product's. Made-up names only.
+// The product declares one custom component of its own (LinkSuggestionText,
+// tested on its own); every case of the road hands the reader and the compiler
+// a made-up catalogue as a parameter, the way they take the product's. Made-up
+// names only.
 //
-// red-first-expect: expected undefined to be type of 'function'
-// red-first-pin: the product declares no custom component
+// red-first-expect: the product declares its own custom component
+// red-first-pin: counts the data model writes to its value as an input's
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
@@ -93,10 +94,10 @@ const TWO = { type: "object", properties: { plinth: { type: "string" }, note: { 
 const DECLARATION = { name: "ZorbelPick", props: { heading: "Pick a plinth", plinths: PLINTHS } };
 
 describe("the product's catalogue", () => {
-  it("the product declares no custom component", async () => {
+  it("the product declares its own custom component only (LinkSuggestionText)", async () => {
     const readerPath = "../a2ui-surface-reader";
     const r = (await import(/* @vite-ignore */ readerPath)) as typeof Reader;
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual([]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
     expect(Object.isFrozen(r.A2UI_SURFACE_CATALOGUE.custom)).toBe(true);
   });
 
@@ -106,7 +107,7 @@ describe("the product's catalogue", () => {
     expect(r.translateComponentStepToA2Ui(SID, DECLARATION, ONE_TEXT)).toBeNull();
     // The made-up catalogue is another object: the product's is as it was.
     madeUp(r);
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom)).toEqual([]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
   });
 });
 
