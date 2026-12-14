@@ -518,3 +518,110 @@ describe("main — the caller rule in the gate process", () => {
     expect(r.status, out).toBe(1);
   });
 });
+
+// A caller job's `if:` (cinatra#3828): a job whose `if` can keep it from running for a pull request or
+// for a push to the default branch does not enforce. Forms read: `false`, a comparison of
+// github.event_name with a string and such comparisons joined by && and ||. Any other form is not
+// read: the job counts as before. The packs are made up.
+const ifCallerText = (ifLine, { enforce = "true", pin = FRESH } = {}) =>
+  `name: conformance\n${ON_BOTH}jobs:\n  conformance:\n${ifLine === null ? "" : `    ${ifLine}\n`}    uses: ${REUSABLE}@${pin}\n    with:\n      ref: ${pin}\n      enforce: ${enforce}\n`;
+const ifVerdict = (ifLine, opts) => judgeIt([pack("lever-agent", "agent", [ifCallerText(ifLine, opts)])]);
+
+describe("the caller rule reads a caller job's `if`", () => {
+  const SKIPPED = [
+    ["an if of the YAML boolean false", "if: false", "pull_request and push"],
+    ["an if of the string false", 'if: "false"', "pull_request and push"],
+    ["an if of the expression false", "if: ${{ false }}", "pull_request and push"],
+    ["an if that holds for push only", "if: github.event_name == 'push'", "pull_request"],
+    ["an if that holds for pull_request only", "if: ${{ github.event_name == 'pull_request' }}", "push"],
+    ["an if with the string on the left", `if: "'push' == github.event_name"`, "pull_request"],
+    ["an if that excludes pull_request", "if: github.event_name != 'pull_request'", "pull_request"],
+    ["an if that excludes both", "if: github.event_name != 'push' && github.event_name != 'pull_request'", "pull_request and push"],
+    ["an if that names two other events", "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", "pull_request and push"],
+    ["an if that compares in another case", "if: github.event_name == 'PUSH'", "pull_request"],
+  ];
+  it.each(SKIPPED)("%s: the job is not an enforcing caller, and the report says which events", (label, ifLine, events) => {
+    const r = ifVerdict(ifLine);
+    // red-first-expect: an if of the YAML boolean false: expected [] to deeply equal [ 'caller-gap not-enforcing' ]
+    expect(lines(r), label).toEqual(["caller-gap not-enforcing"]);
+    expect(r.packs[0].gaps, label).toEqual(["not-enforcing"]);
+    expect(r.packs[0].reason, label).toBe(`its job has an \`if:\` that does not hold for ${events}, so the job is skipped`);
+  });
+
+  const HOLDS = [
+    ["no if", null],
+    ["an if of true", "if: true"],
+    ["an if of the expression true", "if: ${{ true }}"],
+    ["an if that excludes only schedule", "if: github.event_name != 'schedule'"],
+    ["an if that names both events", "if: github.event_name == 'push' || github.event_name == 'pull_request'"],
+    ["an if that excludes two other events", "if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"],
+    ["an if with the string on the left that excludes schedule", `if: "'schedule' != github.event_name"`],
+  ];
+  // red-first-pin: no if: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if of true: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if of the expression true: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that excludes only schedule: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that names both events: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that excludes two other events: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if with the string on the left that excludes schedule: an if that holds for every pull request and every push is an enforcing caller
+  it.each(HOLDS)("%s: an if that holds for every pull request and every push is an enforcing caller", (label, ifLine) => {
+    const r = ifVerdict(ifLine);
+    expect(r.findings, label).toEqual([]);
+    expect(r.packs[0].gaps, label).toEqual([]);
+    expect(r.packs[0].reason, label).toBeUndefined();
+  });
+
+  const UNREAD = [
+    "if: github.ref == 'refs/heads/main'",
+    "if: github.actor != 'dependabot[bot]'",
+    "if: always()",
+    'if: "!cancelled()"',
+    "if: success()",
+    "if: ${{ vars.RUN_CONFORMANCE == 'yes' }}",
+    "if: needs.setup.outputs.run == 'true'",
+    "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    "if: (github.event_name == 'push')",
+    `if: "!(github.event_name == 'pull_request')"`,
+    "if: false || github.event_name == 'push'",
+    "if: contains(github.event_name, 'push')",
+    "if: 0",
+    "if:",
+  ];
+  // red-first-pin: an if of a form that is not read counts as before: the job runs, and no finding follows
+  it("an if of a form that is not read counts as before: the job runs, and no finding follows", () => {
+    for (const ifLine of UNREAD) {
+      const r = ifVerdict(ifLine);
+      expect(r.findings, ifLine).toEqual([]);
+      expect(r.packs[0].gaps, ifLine).toEqual([]);
+    }
+  });
+
+  // red-first-pin: a caller that is skipped by its if and also sets enforce: false has the one gap not-enforcing
+  it("a caller that is skipped by its if and also sets enforce: false has the one gap not-enforcing", () => {
+    const r = ifVerdict("if: false", { enforce: "false" });
+    expect(r.packs[0].gaps).toEqual(["not-enforcing"]);
+  });
+
+  // red-first-pin: a pack with a skipped caller job and an enforcing one takes the best caller
+  it("a pack with a skipped caller job and an enforcing one takes the best caller", () => {
+    const job = (id, ifLine) => `  ${id}:\n${ifLine}    uses: ${REUSABLE}@${FRESH}\n    with:\n      ref: ${FRESH}\n      enforce: true\n`;
+    const text = `name: conformance\n${ON_BOTH}jobs:\n${job("skipped", "    if: false\n")}${job("runs", "")}`;
+    const r = judgeIt([pack("lever-agent", "agent", [text])]);
+    expect(r.findings).toEqual([]);
+    expect(r.packs[0].gaps).toEqual([]);
+  });
+
+  it("a skipped caller does not hide a stale pin: both gaps are found", () => {
+    const r = judgeIt([pack("lever-agent", "agent", [ifCallerText("if: false", { pin: STALE })])]);
+    // red-first-expect: a skipped caller with a stale pin: expected [ 'pin-too-old' ] to deeply equal [ 'not-enforcing', 'pin-too-old' ]
+    expect(r.packs[0].gaps, "a skipped caller with a stale pin").toEqual(["not-enforcing", "pin-too-old"]);
+  });
+
+  // red-first-pin: a caller workflow whose trigger lacks pull_request or push has no caller
+  it("a caller workflow whose trigger lacks pull_request or push has no caller (the trigger is read already)", () => {
+    for (const on of ["on:\n  workflow_dispatch:\n", "on:\n  schedule:\n    - cron: '0 3 * * 1'\n", "on:\n  pull_request:\n", "on:\n  push:\n    branches: [main]\n"]) {
+      const r = judgeIt([pack("lever-agent", "agent", [callerText({ on })])]);
+      expect(r.packs[0].gaps, on).toEqual(["no-caller"]);
+    }
+  });
+});
