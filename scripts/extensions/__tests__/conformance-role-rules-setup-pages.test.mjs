@@ -179,9 +179,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
       items(kind, { ".": "./i.js", "./register": "./r.js", "./mcp-module": "./m.js", "./setup-pages": "./x.js", "./setup-page.js": "./x.js", "./skills-settings-page.js": "./x.js", "./skills-settings-pages": "./x.js", "./skills-settings-page/*": "./x/*.js", "./lib/*": "./lib/*.js", "./*.css": "./*.css", "./setup-page/*": "./x/*.js", "./lib/": "./src/" }),
     ).toEqual([]);
   });
+  // red-first-pin: a agent: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a skill: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a workflow: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a artifact: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a something-new: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a Connector: the skills settings page subpath counts, whatever its value
   it.each(OTHER_KINDS)("a %s: the skills settings page subpath counts, whatever its value", (kind) => {
     for (const value of ["./a.js", { import: "./a.js" }, { default: "./a.js" }, { require: "./a.js" }]) {
-      // red-first-expect: "./a.js": expected [] to deeply equal [ 'exports["./skills-settings-page"]' ]
       expect(items(kind, { ".": "./i.js", "./skills-settings-page": value }), JSON.stringify(value)).toEqual(['exports["./skills-settings-page"]']);
     }
     expect(items(kind, { "./skills-settings-page": "./a.js", "./settings-page": "./b.js", "./setup-page": "./c.js" })).toEqual([
@@ -190,9 +195,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
       'exports["./skills-settings-page"]',
     ]);
   });
+  // red-first-pin: a agent: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a skill: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a workflow: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a artifact: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a something-new: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a Connector: a page subpath set to null is blocked (nothing is exported) and is no finding
   it.each(OTHER_KINDS)("a %s: a page subpath set to null is blocked (nothing is exported) and is no finding, for each of the three keys", (kind) => {
     for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
-      // red-first-expect: ./setup-page: expected [ 'exports["./setup-page"]' ] to deeply equal []
       expect(items(kind, { ".": "./i.js", [key]: null }), key).toEqual([]);
     }
     // Only the null key is dropped: a page subpath beside it that exports something is still a finding.
@@ -200,9 +210,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
     // null exempts one path from a broader pattern that is itself read as a finding (a form not read yet): the exact key adds no finding of its own.
     expect(items(kind, { "./*-page": "./x.js", "./skills-settings-page": null })).toEqual(["exports"]);
   });
+  // red-first-pin: a agent: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a skill: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a workflow: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a artifact: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a something-new: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a Connector: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
   it.each(OTHER_KINDS)("a %s: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing and is no finding", (kind) => {
     for (const [value] of VALUE_SHAPES.filter(([, t]) => !t)) {
-      // red-first-expect: ./setup-page null: expected [ 'exports["./setup-page"]' ] to deeply equal []
       for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([]);
     }
   });
@@ -211,9 +226,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
       for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([`exports[${JSON.stringify(key)}]`]);
     }
   });
+  // red-first-pin: a agent: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a skill: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a workflow: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a artifact: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a something-new: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a Connector: a pattern that could match the skills settings page subpath is a form not read yet
   it.each(OTHER_KINDS)("a %s: a pattern that could match the skills settings page subpath is a form not read yet", (kind) => {
     for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*"]) {
-      // red-first-expect: ./skills-*: expected [] to deeply equal [ 'exports' ]
       expect(items(kind, { [key]: "./x.js" }), key).toEqual(["exports"]);
     }
     expect(setupPageExportFindings(pkgOf(kind, { exports: { "./skills-*": "./x.js" } }))[0].detail).toMatch(/the subpath pattern "\.\/skills-\*" could match "\.\/skills-settings-page", a form not read yet/);
@@ -444,7 +464,7 @@ describe("the export subpaths against the contract and the generator", () => {
     expect(contractSubpaths(source.replace(line, "  `./settings-${'page'}`,\n"))).toBeNull();
     expect(contractSubpaths(source.replace("EXTENSION_PACKAGE_EXPORT_CONTRACTS = [", "OTHER_NAME = ["))).toBeNull();
   });
-  // red-first-expect: the generator loads a subpath the rule does not read, or the rule reads one the generator does not load: expected [ './settings-page', …(2) ] to deeply equal [ './settings-page', './setup-page' ]
+  // red-first-pin: the subpaths the generator loads in emitConnectorSetupPages are exactly the connector-only subpaths of the rule
   it("the subpaths the generator loads in emitConnectorSetupPages are exactly the connector-only subpaths of the rule", () => {
     const source = readFileSync(join(REPO_ROOT, GENERATOR_REL), "utf8");
     const start = source.indexOf("function emitConnectorSetupPages(");
