@@ -208,7 +208,7 @@ describe("#3141 items 2-4 — the drawing's colours are REGISTERED colours", () 
     const ink = resolve(CINATRA_TOKENS, "--mustard-ink").toLowerCase();
     expect(ink).toBe("#7a5a1f");
     expect(resolve(CINATRA_TOKENS, "--mustard-ink").toLowerCase()).toBe("#7a5a1f");
-    expect(ink).not.toBe(resolve(CINATRA_TOKENS, "--muted-foreground").toLowerCase());
+    expect(ink).not.toBe(resolve(CINATRA_TOKENS, "--muted").toLowerCase());
   });
 
   it("carries a mustard ink in the dark palette too, distinct from the light one", () => {
