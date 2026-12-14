@@ -64,7 +64,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element.
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?)*)( svg:not\(\[class\*="size-"\]\))?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\))?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -78,10 +78,13 @@ const stateRules = () => rules(layerBody("utilities")).filter(isState);
 
 /** The component file and the JSX name that a key of a REMAP rule stands for. */
 const COMPONENTS = {
-  '[data-slot="input"]': { file: "input", tag: "Input" },
-  '[data-slot="textarea"]': { file: "textarea", tag: "Textarea" },
-  '[data-slot="skeleton"]': { file: "skeleton", tag: "Skeleton" },
-  ".group\\/button": { file: "button", tag: "Button" },
+  '[data-slot="input"]': { file: "input", tags: ["Input"] },
+  '[data-slot="textarea"]': { file: "textarea", tags: ["Textarea"] },
+  '[data-slot="skeleton"]': { file: "skeleton", tags: ["Skeleton"] },
+  ".group\\/button": { file: "button", tags: ["Button"] },
+  // An item of a toggle group takes the toggle classes too.
+  ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
+  '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
 };
 
 /** The components, sizes and variants that one REMAP rule is for. */
@@ -185,7 +188,7 @@ describe("the retro stylesheet", () => {
     for (const file of sourceFiles()) {
       if (file.startsWith("src/components/ui/")) continue;
       const source = read(file);
-      for (const tag of new Set(wanted.map((rule) => rule.tag))) {
+      for (const tag of new Set(wanted.flatMap((rule) => rule.tags))) {
         if (!source.includes(`<${tag}`)) continue;
         for (const text of openingTags(source, tag)) {
           const className = /className=(?:"([^"]*)"|\{((?:[^{}]|\{[^{}]*\})*)\})/.exec(text);
@@ -194,7 +197,7 @@ describe("the retro stylesheet", () => {
           const size = /\bsize="([a-z-]+)"/.exec(text)?.[1] ?? (/\bsize=\{/.test(text) ? null : "default");
           const variant = /\bvariant="([a-z-]+)"/.exec(text)?.[1] ?? (/\bvariant=\{/.test(text) ? null : "default");
           for (const rule of wanted) {
-            if (rule.tag !== tag || !tokens.has(rule.stockClass)) continue;
+            if (!rule.tags.includes(tag) || !tokens.has(rule.stockClass)) continue;
             if (rule.sizes.length > 0 && size !== null && !rule.sizes.includes(size)) continue;
             if (rule.variants.length > 0 && variant !== null && !rule.variants.includes(variant)) continue;
             found.push(`${file}: <${tag}> sets ${rule.stockClass}`);

@@ -196,7 +196,7 @@
     "toggle": {
       "source": "00c6d0fb3156e338674ab9983349e8c682e515423fbdda14b95d81aa959811ed",
       "body": "8f5f9e02444ea2e05182350e7f05acf1c5f37b9cdd61ab7c5aa44ebc926cc2ae",
-      "state": "differs"
+      "state": "same"
     },
     "tooltip": {
       "source": "d3cf635e9d0b386789f36e1609099e41b4e8a8233e9c103d0adedb2ee040b887",

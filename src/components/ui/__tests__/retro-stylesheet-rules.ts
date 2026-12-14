@@ -32,6 +32,9 @@ export function retroRemap(slot: string, stockClass: string, state = ""): string
 /** The key of the button rules: the marker class that each button element holds. */
 export const BUTTON_KEY = ".group\\/button";
 
+/** The key of the toggle rules: a toggle and each item of a toggle group hold it. */
+export const TOGGLE_KEY = ".group\\/toggle";
+
 /**
  * The same for a key that is not a plain slot. `key` is the selector part
  * after the retro scope, with its condition: BUTTON_KEY, or

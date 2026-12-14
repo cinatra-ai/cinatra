@@ -67,6 +67,15 @@
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
   }
+
+  /* Toggle: the muted text at rest, the primary text when it is pressed. The
+     class `group/toggle` marks a toggle and each item of a toggle group. */
+  [data-theme="retro"] .group\/toggle {
+    color: var(--muted-foreground);
+  }
+  [data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"]) {
+    color: var(--primary);
+  }
 }
 
 @layer utilities {
@@ -176,6 +185,43 @@
     line-height: var(--tw-leading, inherit);
   }
   :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
+  }
+
+  /* Toggle: a 7px corner, the transition of each property, the stronger
+     focus ring. An invalid toggle keeps the ring of its fault. */
+  :where([data-theme="retro"] .group\/toggle).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] .group\/toggle).transition-colors {
+    transition-property: all;
+  }
+  :where([data-theme="retro"] .group\/toggle).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Toggle, pressed: the primary tint and the primary text, above a text
+     colour of the call site and on hover too. An item of a single choice
+     group has the state but not `aria-pressed`. */
+  :where([data-theme="retro"] .group\/toggle).aria-pressed\:bg-muted[aria-pressed="true"] {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).data-\[state\=on\]\:bg-muted[data-state="on"] {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"])).hover\:text-foreground:hover {
+    color: var(--primary);
+  }
+
+  /* Toggle, small size: the smaller text and icon. */
+  :where([data-theme="retro"] .group\/toggle:is([data-size="sm"], .h-7:not([data-size]))).text-sm {
+    font-size: 0.8rem;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] .group\/toggle:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
     width: calc(var(--spacing) * 3.5);
     height: calc(var(--spacing) * 3.5);
   }
