@@ -33,6 +33,8 @@ import {
 } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 
+import { retroRemap } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderGroup() {
@@ -69,9 +71,19 @@ describe('clause: "surface-strong" / "line-strong border" / "7px radius"', () =>
     const { group } = renderGroup();
     const { container } = render(<Input aria-label="Plain" />);
     const plain = container.querySelector('[data-slot="input"]') as HTMLElement;
-    for (const token of ["bg-surface-strong", "border-input", "rounded-[7px]"]) {
+    // The plain input is the stock shadcn file (cinatra#5902): the retro
+    // stylesheet gives each of its three stock classes the value of the
+    // section. So the group holds the token, and the input holds the stock
+    // class whose retro rule states the same value.
+    const chrome: [string, string, string][] = [
+      ["bg-surface-strong", "bg-input/50", "background-color: var(--surface-strong);"],
+      ["border-input", "border-transparent", "border-color: var(--input);"],
+      ["rounded-[7px]", "rounded-2xl", "border-radius: 7px;"],
+    ];
+    for (const [token, stock, value] of chrome) {
       expect(group.className, `group is missing ${token}`).toContain(token);
-      expect(plain.className, `input is missing ${token}`).toContain(token);
+      expect(plain.className.split(/\s+/), `input is missing ${stock}`).toContain(stock);
+      expect(retroRemap("input", stock), `the retro rule of ${stock}`).toContain(value);
     }
   });
 
