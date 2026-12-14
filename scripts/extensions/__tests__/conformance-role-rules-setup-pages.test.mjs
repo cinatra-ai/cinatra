@@ -68,6 +68,8 @@ const VALUE_FORMS = [
   ["{ import: [null, target], default: null }", { import: [null, TARGET], default: null }, true],
   ["{ import: not a target, default: target }", { import: "a.dat", default: TARGET }, true],
   ["{ import: false, default: target }", { import: false, default: TARGET }, true],
+  ["{ 0: null }", { 0: null }, true],
+  ["{ 1: null, import: target }", { 1: null, import: TARGET }, true],
   ["{ 0: target }", { 0: TARGET }, false],
   ["{ browser: target }", { browser: TARGET }, false],
   ["{ webpack: target }", { webpack: TARGET }, false],
@@ -84,6 +86,20 @@ const VALUE_CARRIERS = [
   ["a selected pattern", (value) => ({ "./skills-*": value }), true],
   ["a key with more than one star", (value) => ({ "./*/*": value }), false],
   ["a folder mapping", (value) => ({ "./": value }), false],
+];
+
+// How a value form stands beside a valid target: as an item of an array before and after it, and as the value of a
+// condition of an object whose sibling is valid. Node's outcomes differ in combination: an array skips an invalid
+// TARGET and goes on, but an invalid package CONFIGURATION (an object with an integer-like key) ends the resolution.
+const VALUE_COMBINATIONS = [
+  ["an array with the form before a valid target", (value) => [value, TARGET]],
+  ["an array with the form after a valid target", (value) => [TARGET, value]],
+  ["the form under import beside a valid default", (value) => ({ import: value, default: TARGET })],
+  ["the form under default beside a valid import", (value) => ({ default: value, import: TARGET })],
+  ["the form under import beside a valid require", (value) => ({ import: value, require: TARGET })],
+  ["the form under require beside a valid import", (value) => ({ require: value, import: TARGET })],
+  ["the form under node beside a valid default", (value) => ({ node: value, default: TARGET })],
+  ["the form in an array under import beside a valid default", (value) => ({ import: [value], default: TARGET })],
 ];
 
 const SETUP_PAGE_SUBPATHS = [...CONNECTOR_ONLY_EXPORT_SUBPATHS];
@@ -330,6 +346,45 @@ describe("rule: only a connector has setup page exports (every decision of core'
           // red-first-expect: the key Node never reads, the rule, a key with more than one star, agent, null: expected true to be false
           expect(found, `the key Node never reads, the rule, ${message}`).toBe(asExact);
         }
+      }
+    });
+  });
+  it("every value form in combination, as an item of an array before and after a valid target and under a condition of an object beside a valid sibling, is read against real Node", () => {
+    const rows = [];
+    for (const [label, value, formInScope] of VALUE_FORMS) {
+      for (const [combination, build] of VALUE_COMBINATIONS) {
+        for (const [carrier, carry] of VALUE_CARRIERS.slice(0, 2)) rows.push({ label, combination, carrier, formInScope, map: carry(build(value)) });
+      }
+    }
+    const node = nodeResolution(rows.map((r) => r.map), SETUP_PAGE_SUBPATHS);
+    rows.forEach((row, i) => {
+      const served = SETUP_PAGE_SUBPATHS.some((page) => node[i][page].import || node[i][page].require);
+      for (const kind of OTHER_KINDS) {
+        const found = items(kind, row.map).length > 0;
+        const message = `${row.combination}, ${row.carrier}, ${kind}, ${row.label}`;
+        // Node serves a page path: the rule gives a finding. The rule gives no finding: Node serves nothing.
+        // red-first-expect: Node serves it, the rule, an array with the form before a valid target, an exact page key, agent, null: expected false to be true
+        if (served) expect(found, `Node serves it, the rule, ${message}`).toBe(true);
+        if (!found) expect(served, `no finding, Node, ${message}`).toBe(false);
+        // In scope the two agree both ways. A form outside the scope (a target under a condition the rule does not
+        // know, a "./" string with a `..` segment) is a finding where Node serves nothing, never the reverse.
+        if (row.formInScope) expect(found, `in scope, the rule against Node, ${message}`).toBe(served);
+      }
+    });
+  });
+  // The case of the review of the pull request: an invalid package configuration (an object with an integer-like key)
+  // ends the whole resolution, also inside an array that goes on after an invalid TARGET.
+  it("an invalid package configuration inside an array ends the resolution: Node serves nothing and the rule gives no finding", () => {
+    const values = [[{ 0: null }, TARGET], [{ 0: null }, [TARGET]], [{ 1: null, import: TARGET }, TARGET], ["a.dat", { 0: null }, TARGET], { default: { 0: null }, import: TARGET }];
+    const maps = values.flatMap((value) => VALUE_CARRIERS.slice(0, 2).map(([carrier, carry]) => ({ carrier, value, map: carry(value) })));
+    const node = nodeResolution(maps.map((m) => m.map), SETUP_PAGE_SUBPATHS);
+    maps.forEach((m, i) => {
+      const served = SETUP_PAGE_SUBPATHS.filter((page) => node[i][page].import || node[i][page].require);
+      for (const kind of OTHER_KINDS) {
+        const name = `${m.carrier}, ${kind}, ${JSON.stringify(m.value)}`;
+        // red-first-expect: the rule, a selected pattern, agent, [{"0":null},"./a.dat"]: expected [ 'exports' ] to deeply equal []
+        expect(served, `Node, ${name}`).toEqual([]);
+        expect(items(kind, m.map), `the rule, ${name}`).toEqual([]);
       }
     });
   });

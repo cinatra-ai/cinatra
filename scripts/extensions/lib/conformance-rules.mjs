@@ -642,44 +642,59 @@ function selectedPatternKey(patternKeys, subpath) {
 // The conditions Node matches, besides `default`, when `import("<pkg>/<page>")` or `require("<pkg>/<page>")`
 // resolves the value of an exports key (Node 22.12 and later, 24: `module-sync` and `node-addons` are on by
 // default). A test runs real Node over every value form, so a change of Node's set is seen.
-const NODE_CONDITIONS = Object.freeze({
-  import: new Set(["node", "import", "module-sync", "node-addons"]),
-  require: new Set(["node", "require", "module-sync", "node-addons"]),
-});
+// Held as a list of two sets, one for each way of loading, with no name that spells the loader.
+const NODE_CONDITION_SETS = Object.freeze([
+  new Set(["node", "import", "module-sync", "node-addons"]),
+  new Set(["node", "require", "module-sync", "node-addons"]),
+]);
 // Conditions the rule reads as matching nothing at run time: `types` only serves the TypeScript compiler.
 // Every other key (`browser`, `module`, `webpack`, `turbopack`, `next`, `react-server`, `development` ...)
 // may match in the host's bundler, which is not Node: see `exportValueServesNothing`.
 const KNOWN_CONDITIONS = Object.freeze(["import", "require", "node", "default", "module-sync", "node-addons", "types"]);
-const INVALID_TARGET = Symbol("invalid package target");
 
-// Node's `resolvePackageTarget` over one value, for one condition set: true when a string target is
-// reached, null when the value blocks the path (null, an empty array, an array of only null/no match),
-// undefined when no condition matched, INVALID_TARGET where Node throws (a string that does not start
-// with "./", a boolean or a number, an object with an integer-like key). Inside an array a throw skips
-// to the next item; inside an object it ends the resolution.
+// The outcomes of Node's `resolvePackageTarget` (lib/internal/modules/esm/resolve.js, read from the
+// Node 24.20 binary and the same in 22.23), each its own result:
+//   SERVED          a string that starts with "./" (the only outcome that serves a page);
+//   BLOCKED         `null`, an empty array, and an array whose last result was null (Node returns null);
+//   NO_MATCH        no condition of an object matched, or no item of an array did (Node returns undefined:
+//                   the next key of an object, the next item of an array, is tried);
+//   INVALID_TARGET  Node throws ERR_INVALID_PACKAGE_TARGET: a string that does not start with "./",
+//                   `false`, `true`, a number. An ARRAY catches exactly this code and goes on to its next
+//                   item (it throws it at the end when it was the last result); an object does not catch it;
+//   INVALID_CONFIG  Node throws ERR_INVALID_PACKAGE_CONFIG: an object with an integer-like key ("0", "1" ...),
+//                   checked for each object before any of its conditions. NOTHING catches it: an array
+//                   rethrows every code but ERR_INVALID_PACKAGE_TARGET, so it ends the whole resolution.
+// (Node also throws ERR_INVALID_MODULE_SPECIFIER for a matched part of a pattern that holds a `..` or
+// `node_modules` segment; the three page paths hold none, so it never arises here.)
+const SERVED = Symbol("served");
+const BLOCKED = Symbol("blocked");
+const NO_MATCH = Symbol("no match");
+const INVALID_TARGET = Symbol("invalid package target");
+const INVALID_CONFIG = Symbol("invalid package configuration");
+
+// Node's `resolvePackageTarget` over one value, for one condition set; one of the five outcomes above.
 function resolveNodeTarget(target, conditions) {
-  if (target === null) return null;
-  if (typeof target === "string") return target.startsWith("./") ? true : INVALID_TARGET;
+  if (target === null) return BLOCKED;
+  if (typeof target === "string") return target.startsWith("./") ? SERVED : INVALID_TARGET;
   if (Array.isArray(target)) {
-    if (target.length === 0) return null;
-    let last;
+    if (target.length === 0) return BLOCKED;
+    let last = NO_MATCH;
     for (const item of target) {
       const result = resolveNodeTarget(item, conditions);
-      if (result === INVALID_TARGET) last = INVALID_TARGET;
-      else if (result === null) last = null;
-      else if (result !== undefined) return result;
+      if (result === INVALID_CONFIG || result === SERVED) return result;
+      if (result === INVALID_TARGET || result === BLOCKED) last = result;
     }
     return last;
   }
   if (isPlainObject(target)) {
     const keys = Object.keys(target);
-    if (keys.some((k) => String(Number(k)) === k && Number(k) >= 0 && Number(k) < 2 ** 32 - 1)) return INVALID_TARGET;
+    if (keys.some((k) => String(Number(k)) === k && Number(k) >= 0 && Number(k) < 2 ** 32 - 1)) return INVALID_CONFIG;
     for (const key of keys) {
       if (key !== "default" && !conditions.has(key)) continue;
       const result = resolveNodeTarget(target[key], conditions);
-      if (result !== undefined) return result;
+      if (result !== NO_MATCH) return result;
     }
-    return undefined;
+    return NO_MATCH;
   }
   return INVALID_TARGET;
 }
@@ -700,16 +715,20 @@ function hasTargetUnderOtherCondition(value) {
  * `require()` of the page reaches a target. ONE reading for every value form and every kind of key
  * the rule meets (an exact page key, the selected pattern, a key with several `*`, a folder mapping):
  * Node's `resolvePackageTarget`, run for the import conditions and for the require conditions
- * (`resolveNodeTarget`); a string target counts when it starts with "./". The rule stays stricter than
- * Node in two stated ways, so it never passes what the host may serve: a target under a condition the
- * rule does not know (`browser`, `module`, `webpack` ..., and an integer-like key, which Node refuses
- * for the whole object) may match in the host's bundler, so the value is not "nothing"; and a string that starts with "./" counts as served although Node refuses one with
- * a `..` or `node_modules` segment, or whose file is missing (the rule reads the manifest, not files).
- * A test runs real Node over each value form.
+ * (`resolveNodeTarget`, five outcomes: only SERVED serves a page; an invalid target is skipped by an
+ * array and an invalid package configuration ends the whole resolution, see the outcomes above); a
+ * string target counts when it starts with "./". The rule stays stricter than Node in two stated ways,
+ * so it never passes what the host may serve: a target under a condition the rule does not know
+ * (`browser`, `module`, `webpack` ..., and an integer-like key, which Node refuses for the whole object)
+ * may match in the host's bundler, so the value is not "nothing", and that holds wherever the key stands,
+ * also beside a numeric key or inside an array that Node would end first; and a string that starts with
+ * "./" counts as served although Node refuses one with a `..` or `node_modules` segment, or whose file
+ * is missing (the rule reads the manifest, not files), also as an array item before a valid target.
+ * A test runs real Node over each value form alone and in combination.
  */
 export function exportValueServesNothing(value) {
   if (hasTargetUnderOtherCondition(value)) return false;
-  return !["import", "require"].some((mode) => resolveNodeTarget(value, NODE_CONDITIONS[mode]) === true);
+  return !NODE_CONDITION_SETS.some((conditions) => resolveNodeTarget(value, conditions) === SERVED);
 }
 
 /** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value Node resolves to a target (null and every other value that serves nothing export nothing). */

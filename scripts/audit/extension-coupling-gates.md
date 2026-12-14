@@ -352,22 +352,36 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      form and every kind of key the rule meets (an exact page key, the
      selected pattern, a key with several `*`, a folder mapping): Node's
      package target resolution, run for `import()` and for `require()` (a
-     string is a target when it starts with `./`; an array takes its first
-     item that serves, an item Node refuses is skipped; a conditions object
-     takes the first key, in order, that matches `default` or one of Node's
+     string is a target when it starts with `./`; a conditions object takes
+     the first key, in order, that matches `default` or one of Node's
      conditions, and a `null` or a refused value there ends it; `null`, an
-     empty array and a number or a boolean serve nothing). A page is served
+     empty array and a number or a boolean serve nothing). Node's resolution
+     has five distinct outcomes, each its own result in the rule: a target;
+     blocked (`null`); no condition matched (the next key, the next array item
+     is tried); an invalid target (a string that does not start with `./`,
+     `false`, a number: an array skips it and tries its next item); and an
+     invalid package configuration (an object with an integer-like key such as
+     `"0"`, checked before any of its conditions: nothing catches it, an array
+     included, so it ends the whole resolution, and `[{"0": null}, "./a.js"]`
+     serves nothing). A page is served
      when either reaches a target. The pinned server-entry resolver
      (`resolveExportsSubpath`) is not used: it reads an array and nested
      conditions as no target, where Node resolves them. A test runs real Node
-     over every value form, as each kind of key. The rule is stricter than
+     over every value form, as each kind of key, and over combinations: each
+     form as an item of an array before and after a valid target, and under
+     `import`, `default` or `require` of a conditions object beside a valid
+     sibling. The rule is stricter than
      Node in two stated ways, so it never passes what the host may serve: a
      target under a condition it does not know (`browser`, `module`,
-     `webpack` ...) counts as served, because the host's bundler is not Node
-     (`types` counts as never matching: it serves the compiler only); and a
-     `./` string counts as served although Node refuses one with a `..` or
-     `node_modules` segment or a missing file (the rule reads the manifest, not
-     files). It reads `exports` that is `null`, a string or an array as the
+     `webpack`, or an integer-like key, which Node refuses for the whole
+     object) counts as served, because the host's bundler is not Node
+     (`types` counts as never matching: it serves the compiler only); this
+     holds wherever the key stands, so an unknown condition beside a numeric
+     key, or in an array item Node would never reach, is a finding where Node
+     serves nothing; and a `./` string counts as served although Node refuses
+     one with a `..` or `node_modules` segment or a missing file (the rule
+     reads the manifest, not files), also as an array item before a valid
+     target. It reads `exports` that is `null`, a string or an array as the
      package root only (no subpath key), and reports a number or a boolean, a
      pattern that could match one of the three keys, and a folder mapping
      that could match one, as a form not read yet while their value may serve.
