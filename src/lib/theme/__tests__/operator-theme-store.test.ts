@@ -17,7 +17,7 @@ import {
   readOperatorTheme,
   writeOperatorTheme,
 } from "../operator-theme-store";
-import { emptyOperatorTheme, type OperatorThemeSet } from "../operator-theme";
+import { emptyOperatorTheme, withCurrentTokenNames, type OperatorThemeSet } from "../operator-theme";
 
 const valid: OperatorThemeSet = {
   pack: "retro",
@@ -37,7 +37,7 @@ describe("readOperatorTheme", () => {
   it("returns what writeOperatorTheme stored, under the instance_appearance key", () => {
     writeOperatorTheme(valid);
     expect(readOperatorTheme()).toEqual(valid);
-    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual(valid);
+    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 2 });
   });
 
   it("treats a stored row that fails the validator as absent, so a failing palette never renders", () => {
@@ -63,5 +63,49 @@ describe("readOperatorTheme", () => {
     writeOperatorTheme(valid);
     clearOperatorTheme();
     expect(readOperatorTheme()).toBeNull();
+  });
+});
+
+describe("the token names of a stored record (cinatra#5902)", () => {
+  beforeEach(() => {
+    clearOperatorTheme();
+  });
+
+  it("reads a record with no version in the current names: its `--muted` was the muted ink", () => {
+    writeConnectorConfigToDatabase(OPERATOR_THEME_CONFIG_KEY, {
+      pack: "retro",
+      overrides: { shared: {}, light: { "--muted": "#4a5468" }, dark: {} },
+      branding: {},
+    });
+    expect(readOperatorTheme()?.overrides.light).toEqual({ "--muted-foreground": "#4a5468" });
+  });
+
+  it("keeps `--muted` as the muted ground in a record written in the current names", () => {
+    const ground: OperatorThemeSet = {
+      ...emptyOperatorTheme("retro"),
+      overrides: { shared: {}, light: { "--muted": "#e4e4de" }, dark: {} },
+    };
+    writeOperatorTheme(ground);
+    expect(readOperatorTheme()?.overrides.light).toEqual({ "--muted": "#e4e4de" });
+  });
+
+  it("an older `--muted-foreground` wins over the moved `--muted`, in the scope and from `shared`", () => {
+    const sameScope = withCurrentTokenNames({
+      overrides: { light: { "--muted": "#111111", "--muted-foreground": "#222222" } },
+    });
+    expect(sameScope).toEqual({ overrides: { light: { "--muted-foreground": "#222222" } } });
+    const fromShared = withCurrentTokenNames({
+      overrides: { shared: { "--muted-foreground": "#222222" }, dark: { "--muted": "#111111" } },
+    });
+    expect(fromShared).toEqual({ overrides: { shared: { "--muted-foreground": "#222222" }, dark: {} } });
+    const sharedOnly = withCurrentTokenNames({ overrides: { shared: { "--muted": "#111111" } } });
+    expect(sharedOnly).toEqual({ overrides: { shared: { "--muted-foreground": "#111111" } } });
+  });
+
+  it("returns a current record, and a value that is no record, as it is", () => {
+    const current = { tokenNames: 2, overrides: { light: { "--muted": "#e4e4de" } } };
+    expect(withCurrentTokenNames(current)).toBe(current);
+    expect(withCurrentTokenNames("not an object")).toBe("not an object");
+    expect(withCurrentTokenNames(null)).toBeNull();
   });
 });

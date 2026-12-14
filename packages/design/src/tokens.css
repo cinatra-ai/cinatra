@@ -123,7 +123,7 @@
   --toolbar: #dcddd5;
   --toolbar-l2: #e3e4dc;
   --toolbar-l3: #e9eae2;
-  --muted: #5a6477;
+  --muted-foreground: #5a6477;
   --accent: #364e81;
   --accent-soft: #e6ede7;
   /* Burgundy logo color — exclusive to themed mode. */
@@ -145,7 +145,7 @@
   --primary-foreground: #ffffff;
   --secondary: var(--surface-muted);
   --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
+  --muted: var(--surface-muted);
   --destructive: var(--cinatra-red);
   --destructive-foreground: #ffffff;
   --success: #3f6e6b;
@@ -184,7 +184,7 @@
   --sidebar: #eceeea;
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--line);
-  --sidebar-muted: var(--muted);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(54, 78, 129, 0.06);
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-primary: var(--accent);
@@ -239,7 +239,7 @@
   --toolbar: var(--surface-muted);
   --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, var(--background));
   --toolbar-l3: color-mix(in oklab, var(--toolbar) 45%, var(--background));
-  --muted: oklch(0.704 0.04 256.788);
+  --muted-foreground: oklch(0.704 0.04 256.788);
   --accent: oklch(0.929 0.013 255.508);
   --accent-soft: oklch(0.279 0.041 260.031);
   --line: oklch(1 0 0 / 10%);
@@ -299,7 +299,7 @@
   --popover-foreground: var(--foreground);
   --primary: var(--accent);
   --secondary: var(--surface-muted);
-  --muted-foreground: var(--muted);
+  --muted: var(--surface-muted);
   --border: var(--line);
   --ring: var(--accent);
 
@@ -394,7 +394,7 @@
   --surface: #fcfcfa;
   --surface-strong: #fcfcfa;
   --surface-muted: rgba(21,33,58,.05);
-  --muted: rgba(21,33,58,.63);
+  --muted-foreground: rgba(21,33,58,.63);
   --accent: #44657f;
   --accent-soft: #e6edf3;
   --line: rgba(21,33,58,.09);
@@ -426,14 +426,14 @@
   --popover-foreground: var(--foreground);
   --secondary: var(--surface-muted);
   --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
+  --muted: var(--surface-muted);
   --accent-foreground: var(--foreground);
   --border: var(--line);
   --input: var(--line-control);
   --input-fill: var(--line-strong);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--line);
-  --sidebar-muted: var(--muted);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(21,33,58,.045);
   --sidebar-accent-foreground: var(--foreground);
   --toolbar: var(--surface-muted);
@@ -490,7 +490,7 @@
   --surface: #11151d;
   --surface-strong: #11151d;
   --surface-muted: #171c26;
-  --muted: #9aa4b8;
+  --muted-foreground: #9aa4b8;
   --accent: #8fb0cc;
   --accent-soft: #1a2733;
   --line: #222938;
@@ -522,14 +522,14 @@
   --popover-foreground: var(--foreground);
   --secondary: var(--surface-muted);
   --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
+  --muted: var(--surface-muted);
   --accent-foreground: var(--foreground);
   --border: var(--line);
   --input: var(--line-control);
   --input-fill: var(--line);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--line);
-  --sidebar-muted: var(--muted);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(255,255,255,.055);
   --sidebar-accent-foreground: var(--foreground);
   --toolbar: var(--surface-muted);

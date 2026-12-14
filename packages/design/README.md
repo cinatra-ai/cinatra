@@ -83,7 +83,7 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `surface.sidebar` | `--sidebar` | same | |
 | `ink.ink` | `--foreground` | same | Also `--line-strong`, `--warning-foreground`. |
 | `ink.blue` | `--accent` | same | Also `--info`, `--indigo-ink`, `--chart-1` and the `.cinatra` `--primary`. |
-| `ink.muted` | `--muted` | same | |
+| `ink.muted` | `--muted-foreground` | same | |
 | `ink.line` | `--line` | same | |
 | `ink.line-strong` | `--line-strong` | same | |
 | `chrome.toolbar` | `--toolbar` | same | |

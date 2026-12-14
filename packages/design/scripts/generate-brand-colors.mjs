@@ -134,7 +134,7 @@ export const CINATRA_THEME = {
   surface: ${q(hex("--surface"))},
   surfaceStrong: ${q(hex("--surface-strong"))},
   surfaceMuted: ${q(hex("--surface-muted"))},
-  muted: ${q(hex("--muted"))},
+  muted: ${q(hex("--muted-foreground"))},
   /** Ratified literal: navy hairline at ~8% alpha (\`--line\` is navy at 14%). */
   line: ${q(RATIFIED.line)},
   lineStrong: ${q(hex("--line-strong"))},

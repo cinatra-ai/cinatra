@@ -306,13 +306,13 @@ describe("derivePalette: the rules", () => {
     expect(result.refusals).toEqual([]);
     const tintHue = srgbToOklch(rgb("#c0392b")).h;
     for (const mode of ["light", "dark"] as const) {
-      for (const token of ["--background", "--surface", "--sidebar", "--foreground", "--muted"]) {
+      for (const token of ["--background", "--surface", "--sidebar", "--foreground", "--muted-foreground"]) {
         const value = result.set.overrides[mode][token];
         expect(value, `${mode} ${token}`).toBeDefined();
         const own = srgbToOklch(rgb(value));
         const pack = srgbToOklch(rgb(resolveTokenValue(packValues("retro", mode), token) as string));
         // A ground carries a tiny chroma; 8-bit rounding moves its hue a few degrees.
-        expect(hueDistance(own.h, tintHue), `${mode} ${token} hue`).toBeLessThan(token.endsWith("ground") || token === "--muted" ? 3 : 15);
+        expect(hueDistance(own.h, tintHue), `${mode} ${token} hue`).toBeLessThan(token.endsWith("ground") ? 3 : 15);
         expect(Math.abs(own.l - pack.l), `${mode} ${token} lightness`).toBeLessThan(0.06);
       }
       const fg = rgb(effective(result.set, "--foreground", mode));
