@@ -170,8 +170,8 @@
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
      control sits on. */
-  --line-control: var(--line-strong);
-  --input: var(--line-control);
+  --line-control: var(--input);
+  --input: var(--line-strong);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
@@ -255,8 +255,8 @@
      (the control's own fill). The former `--input: var(--line)` read
      1.23 / 1.27 / 1.32 to 1 — no boundary at all. Pinned by
      src/app/__tests__/control-border-contrast.test.ts. */
-  --line-control: oklch(1 0 0 / 40%);
-  --input: var(--line-control);
+  --line-control: var(--input);
+  --input: oklch(1 0 0 / 40%);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
@@ -399,7 +399,7 @@
   --accent-soft: var(--accent);
   --line: var(--border);
   --line-strong: rgba(21,33,58,.49);
-  --line-control: var(--line-strong);
+  --line-control: var(--input);
   --primary: #44657f;
   --primary-foreground: #fff;
   --ring: var(--primary);
@@ -429,7 +429,7 @@
   --muted: rgba(21,33,58,.05);
   --accent-foreground: var(--foreground);
   --border: rgba(21,33,58,.09);
-  --input: var(--line-control);
+  --input: var(--line-strong);
   --input-fill: var(--line-strong);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--border);
@@ -495,7 +495,7 @@
   --accent-soft: var(--accent);
   --line: var(--border);
   --line-strong: #2f384b;
-  --line-control: var(--line-strong);
+  --line-control: var(--input);
   --primary: #8fb0cc;
   --primary-foreground: #0b1620;
   --ring: var(--primary);
@@ -525,7 +525,7 @@
   --muted: #171c26;
   --accent-foreground: var(--foreground);
   --border: #222938;
-  --input: var(--line-control);
+  --input: var(--line-strong);
   --input-fill: var(--line);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--border);

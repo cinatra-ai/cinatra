@@ -63,9 +63,12 @@ export const MODES_FOR_VALIDATION: readonly Mode[] = ["light", "dark"];
  * read them: `--surface` reads `--card`, `--surface-strong` reads `--popover`,
  * `--surface-muted` reads `--muted`, `--accent-soft` reads `--accent` and
  * `--line` reads `--border`. In an older record each standard name read its
- * Cinatra name. `--input` still reads `--line-control`; that pair does not move.
+ * Cinatra name.
+ *
+ * Version 5: `--input` holds the control boundary, and `--line-control` reads
+ * it. In an older record `--input` read `--line-control`.
  */
-export const TOKEN_NAMES_VERSION = 4;
+export const TOKEN_NAMES_VERSION = 5;
 
 /**
  * One renamed role: the name an older record used, and the name that holds the
@@ -81,6 +84,7 @@ const RENAMED_TOKENS: readonly RenamedToken[] = [
   { since: 4, from: "--surface-muted", to: "--muted", fromReadsTo: true },
   { since: 4, from: "--accent-soft", to: "--accent", fromReadsTo: true },
   { since: 4, from: "--line", to: "--border", fromReadsTo: true },
+  { since: 5, from: "--line-control", to: "--input", fromReadsTo: true },
 ];
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -96,7 +100,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * new name read the old one only where nothing set it.
  * Where the old name still exists and reads the new one, a record that names
  * both keeps both: each name keeps the value it had. One case cannot be kept: a
- * record that names only the standard name of a version 4 pair. There the
+ * record that names only the standard name of a version 4 or 5 pair. There the
  * Cinatra name kept the pack value; it now follows the standard name.
  */
 export function withCurrentTokenNames(raw: unknown): unknown {

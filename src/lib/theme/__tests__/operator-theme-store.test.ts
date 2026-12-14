@@ -37,7 +37,7 @@ describe("readOperatorTheme", () => {
   it("returns what writeOperatorTheme stored, under the instance_appearance key", () => {
     writeOperatorTheme(valid);
     expect(readOperatorTheme()).toEqual(valid);
-    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 4 });
+    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 5 });
   });
 
   it("treats a stored row that fails the validator as absent, so a failing palette never renders", () => {
@@ -135,10 +135,16 @@ describe("the token names of a stored record (cinatra#5902)", () => {
       overrides: {
         shared: { "--border": "#cccccc" },
         light: { "--card": "#fafafa", "--popover": "#ffffff", "--muted": "#eeeeee", "--accent": "#e6ede7" },
-        // `--input` still reads `--line-control`: that pair does not move.
-        dark: { "--line-control": "#777777" },
+        dark: { "--input": "#777777" },
       },
     });
+  });
+
+  it("moves the control boundary of a version 4 record to `--input`", () => {
+    const four = withCurrentTokenNames({ tokenNames: 4, overrides: { dark: { "--line-control": "#777777" } } });
+    expect(four).toEqual({ tokenNames: 4, overrides: { dark: { "--input": "#777777" } } });
+    const both = { tokenNames: 4, overrides: { dark: { "--line-control": "#777777", "--input": "#888888" } } };
+    expect(withCurrentTokenNames(both)).toEqual(both);
   });
 
   it("a record that names both names of a pair keeps both, in the scope and from `shared`", () => {
@@ -169,7 +175,7 @@ describe("the token names of a stored record (cinatra#5902)", () => {
   });
 
   it("returns a current record, and a value that is no record, as it is", () => {
-    const current = { tokenNames: 4, overrides: { light: { "--muted": "#e4e4de", "--accent": "#e6ede7", "--surface": "#f7f7f3" } } };
+    const current = { tokenNames: 5, overrides: { light: { "--muted": "#e4e4de", "--accent": "#e6ede7", "--surface": "#f7f7f3" } } };
     expect(withCurrentTokenNames(current)).toBe(current);
     expect(withCurrentTokenNames("not an object")).toBe("not an object");
     expect(withCurrentTokenNames(null)).toBeNull();
