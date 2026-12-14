@@ -278,7 +278,7 @@ describe("the drawn card", () => {
 
   it("frames a HOST-SUPPLIED screen rather than composing its own", async () => {
     const mounted = mountOn("run_card", {
-      screen: <div data-panel-screen>the run panel's own pause screen</div>,
+      screen: <div data-panel-screen>the run panel&apos;s own pause screen</div>,
     });
     await settle();
     const root = await waitFor(() => {
@@ -379,6 +379,25 @@ describe("the absences", () => {
     // Nothing from the gate that is gone: the payload is the approval envelope
     // and whatever was typed into THIS gate, which is nothing.
     expect(Object.keys(values).sort()).toEqual(["approved", "approvedAt"]);
+  });
+
+  it("in a widget session without a session cookie no runtime binding is loaded: an installed package's step is as before", async () => {
+    // red-first-pin: in a widget session without a session cookie no runtime binding is loaded
+    // cinatra#5849: the card loads no runtime bindings (only the run panels do,
+    // through a session-guarded action), so an installed package's binding, of
+    // a kind core knows or not, never reaches the registry here.
+    const id = "@example-org/made-up-agent:made-up-step";
+    const gate = { ...ASKING, gate: { ...ASKING.gate, xRenderer: id } };
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(gate), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+    const mounted = mountOn("site_widget");
+    await settle();
+    await waitFor(() =>
+      expect(mounted.container.querySelector('[data-lifecycle-card="agent_hitl_screen"]')).not.toBeNull(),
+    );
+    expect(fieldRendererRegistry.list().some((e) => e.id === id)).toBe(false);
+    expect(mounted.container.querySelector('[data-action="submit-hitl-screen"]')).toBeNull();
+    expect(mounted.container.textContent ?? "").not.toMatch(new RegExp(`${SAFE_MARKER}|${BOUND_MARKER}`));
   });
 
   it("a subtree that declared no host draws nothing and asks nothing", async () => {

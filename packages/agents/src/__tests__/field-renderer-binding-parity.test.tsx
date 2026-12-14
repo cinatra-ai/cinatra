@@ -234,7 +234,7 @@ describe("resolution parity with the retired hand map", () => {
   // parked on that screen keeps the host's schema floor with its Continue (the
   // runtime-path case below).
   it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind stays", () => {
-    // red-first-expect: expected true to be false
+    // red-first-pin: the WordPress draft-confirm id has no bundled binding at this pin
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
     expect(resolveWith(id), id).toBeNull();
@@ -449,7 +449,7 @@ describe("mid-run HITL classification parity", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    // red-first-expect: noteFieldRendererBindingKinds) is not a function
+    // red-first-pin: suffix fallbacks are preserved
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);

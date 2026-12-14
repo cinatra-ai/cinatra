@@ -347,8 +347,14 @@ export function registerFieldRendererBindings(
     }
     // A kind core does not know (an installed package's binding, cinatra#5849)
     // is drawn like a step with no renderer of its own: the plain schema form,
-    // which is credential-safe and draws its own Continue, so the step stays
-    // answerable. An id with no binding at all is not registered here.
+    // which draws its own Continue, so the step stays answerable. An id with no
+    // binding at all is not registered here.
+    // WHERE THIS HOLDS: a runtime binding reaches this function only through
+    // the run panels' useRuntimeFieldRendererBindings, whose server action
+    // returns [] without a session cookie. So in a widget session without a
+    // session cookie no runtime binding is loaded, of any kind, and such a step
+    // is as before. `credentialSafe` below says only what the plain form needs
+    // to draw (no session of its own); it does not load the binding there.
     const knownEntry = kindEntryOf(b.kind);
     if (!knownEntry) {
       console.warn(
