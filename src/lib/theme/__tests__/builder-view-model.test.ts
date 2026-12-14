@@ -13,6 +13,7 @@ import {
   fieldForToken,
   fieldNotes,
   formatFloor,
+  formatLevel,
   formatReading,
   pairRows,
   previewVariables,
@@ -47,11 +48,18 @@ describe("pairRows and the count line", () => {
     const rows = pairRows(measurements);
     expect(rows.length).toBe(measurements.length / 2);
     expect(rows[0].rule).toBe("text-contrast");
+    expect(rows[0].role).toBe("text");
+    expect(rows[0].label).toBe("text");
     expect(rows.at(-1)?.rule).toBe("status-separation");
+    // The roles keep the order of the floors file.
+    expect([...new Set(rows.map((row) => row.role))]).toEqual([
+      "text", "muted-text", "status-ink", "control-boundary", "focus-ring", "mark", "hairline", "chart", "status-separation",
+    ]);
     const primary = rows.find((row) => row.token === "--primary-foreground" && row.against === "--primary");
     expect(primary?.light?.ok).toBe(true);
     expect(primary?.dark?.ok).toBe(true);
     expect(primary?.ok).toBe(true);
+    expect(primary?.level).toBe("pass");
     expect(primary?.affected).toBe(false);
     // The warning pair passes in both modes since cinatra#5190 moved the dark ink onto the navy; the row stays untouched.
     const warning = rows.find((row) => row.token === "--warning-foreground" && row.against === "--warning");
@@ -59,21 +67,38 @@ describe("pairRows and the count line", () => {
     expect(warning?.dark?.ok).toBe(true);
     expect(warning?.ok).toBe(true);
     expect(warning?.affected).toBe(false);
+    expect(warning?.label).toBe("ink on a fill");
     expect(formatReading(warning?.dark, "text-contrast")).toMatch(/^\d\.\d\d:1$/);
-    expect(formatFloor(warning!)).toBe("4.5:1");
+    // An ink on a fill never refuses: its floor is what the shadcn default reaches in each mode.
+    expect(formatFloor(warning!)).toBe("3.19:1 light, 2.89:1 dark");
+    // Body text has one error floor for both modes.
+    expect(formatFloor(rows[0])).toBe("4.5:1");
     expect(formatReading(undefined, "text-contrast")).toBe("no reading");
     const apart = rows.find((row) => row.rule === "status-separation");
     expect(formatReading(apart?.light, "status-separation")).toMatch(/^\d+\.\d$/);
-    expect(formatFloor(apart!)).toBe("20");
+    expect(formatFloor(apart!)).toBe("20.94 light, 24.17 dark");
+    // The retro pack's dark hairline is under the shadcn default: a warning row, never a failing one.
+    const hairline = rows.find((row) => row.token === "--line" && row.against === "--background");
+    expect(hairline?.ok).toBe(true);
+    expect(hairline?.level).toBe("warning");
+    expect(hairline?.light?.level).toBe("pass");
+    expect(hairline?.dark?.level).toBe("warning");
+    expect(formatLevel("warning")).toBe("Under the shadcn default");
+    expect(formatLevel("error")).toBe("Under the floor");
+    expect(formatLevel("pass")).toBe("Passes");
   });
 
-  it("counts the failing checks", () => {
-    const pass: Measurement[] = [
-      { rule: "text-contrast", mode: "light", token: "a", against: "b", measured: 5, floor: 4.5, ok: true, affected: false },
-      { rule: "text-contrast", mode: "dark", token: "a", against: "b", measured: 5, floor: 4.5, ok: true, affected: false },
-    ];
+  it("counts the failing checks and the warnings", () => {
+    const one = { rule: "text-contrast", role: "text", token: "a", against: "b", measured: 8, floor: 4.5, warningFloor: 7, level: "pass", ok: true, affected: false } as const;
+    const pass: Measurement[] = [{ ...one, mode: "light" }, { ...one, mode: "dark" }];
     expect(checksSummary(pass)).toBe("All 2 checks pass in light and dark.");
-    expect(checksSummary([{ ...pass[0], ok: false, measured: 2 }, pass[1]])).toBe("1 of 2 checks fail.");
+    expect(checksSummary([{ ...pass[0], ok: false, level: "error", measured: 2 }, pass[1]])).toBe("1 of 2 checks fail.");
+    expect(checksSummary([{ ...pass[0], level: "warning", measured: 5 }, pass[1]])).toBe(
+      "No check of 2 fails. 1 is under the shadcn default; that does not stop a save.",
+    );
+    expect(checksSummary([{ ...pass[0], ok: false, level: "error", measured: 2 }, { ...pass[1], level: "warning", measured: 5 }])).toBe(
+      "1 of 2 checks fail. 1 is under the shadcn default; that does not stop a save.",
+    );
     expect(checksSummary([])).toBe("No check has run yet.");
   });
 });
