@@ -4,6 +4,7 @@
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
 // red-first-expect: input-step-surface-gate
+// red-first-expect: a plain input step of text, number and yes/no fields is a form surface
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -113,6 +114,15 @@ describe("what is an item", () => {
     expect(r.found.steps).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
     expect(r.ok).toBe(false);
     expect(text(r)).toContain("+ @example-org/ask-agent: cinatra/oas.json ask");
+  }, 120_000);
+
+  it("a plain input step whose schema has only text, number and yes/no fields is no item; one with a date field still is (cinatra#5649)", async () => {
+    const formGate = (id, properties) => gate(id, { inputMessageSchema: { type: "object", properties, required: Object.keys(properties).slice(0, 1) } });
+    const form = formGate("form", { zorbel: { type: "string", title: "Zorbel name" }, weight: { type: "number", minimum: 1 }, keep: { type: "boolean" } });
+    const dated = formGate("dated", { zorbel: { type: "string" }, when: { type: "string", format: "date" } });
+    const r = await check(makeRoot({ packs: { "form-agent": flow("f", ["form", "dated"], { form, dated }) } }));
+    expect(r.found?.steps, text(r)).not.toBeUndefined();
+    expect(r.found.steps, "a plain input step of text, number and yes/no fields is a form surface").toEqual(["@example-org/form-agent: cinatra/oas.json dated"]);
   }, 120_000);
 
   it("a required start input is an item; an optional one and a hidden one that setup never asks are not", async () => {
