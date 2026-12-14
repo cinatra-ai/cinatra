@@ -9,14 +9,18 @@
  *   today, floored to two decimals. A pack value cannot fall under it silently:
  *   the retro dark control boundary stays at 3.72:1, although the floors file
  *   itself asks for much less. The default pack is the reference pack of the
- *   file, so its ratchet is the file's own floors. To lower a value on
- *   purpose, lower its number here in the same change.
+ *   file plus one action colour (Steel on `--primary` and `--ring`), so its
+ *   ratchet is the file's own floors, and more on the focus ring. To lower a
+ *   value on purpose, lower its number here in the same change.
  *
  *   THE FLOORS FILE. Its error floors (WCAG AA on body text) hold for every
  *   pack. Its warning floors are what the shadcn default reaches; a reading
  *   under one is a warning, never a failure of this suite. The pairs each pack
  *   has under a warning floor are pinned in validate-overrides.test.ts.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { emptyOperatorTheme, THEME_PACKS, type ThemePack } from "../operator-theme";
@@ -26,14 +30,15 @@ type Mode = "light" | "dark";
 
 /** The lowest reading of each role, per mode, floored to two decimals. */
 const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
-  // The default pack holds the shadcn neutral values (cinatra#5902): it is the
-  // reference pack, so its lowest readings are the warning floors of the file.
+  // The default pack holds the shadcn neutral values and one action colour
+  // (cinatra#5902). Its lowest readings are the warning floors of the file,
+  // except the focus ring: the Steel ring reads higher than the shadcn one.
   neutral: {
     text: { light: 18.14, dark: 14.47 },
     "muted-text": { light: 4.53, dark: 6.9 },
     "status-ink": { light: 3.19, dark: 2.89 },
     "control-boundary": { light: 1.25, dark: 1.47 },
-    "focus-ring": { light: 2.48, dark: 3.78 },
+    "focus-ring": { light: 5.89, dark: 7.89 },
     mark: { light: 4.76, dark: 6.84 },
     hairline: { light: 1.2, dark: 1.25 },
     chart: { light: 1.48, dark: 1.3 },
@@ -52,9 +57,36 @@ const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
   },
 };
 
-const lowest = (pack: ThemePack) => {
+/**
+ * The values shadcn ships for the names that carry the action colour of the
+ * default pack. The design source holds them in the group `stock` of its pack
+ * file and measures the warning floors with them.
+ */
+const STOCK: Record<Mode, Record<string, string>> = {
+  light: {
+    "--primary": "oklch(0.205 0 0)",
+    "--primary-foreground": "oklch(0.985 0 0)",
+    "--ring": "oklch(0.708 0 0)",
+    "--sidebar-primary-foreground": "oklch(0.985 0 0)",
+    "--sidebar-ring": "oklch(0.708 0 0)",
+  },
+  dark: {
+    "--primary": "oklch(0.922 0 0)",
+    "--primary-foreground": "oklch(0.205 0 0)",
+    "--ring": "oklch(0.556 0 0)",
+    "--sidebar-primary-foreground": "oklch(0.205 0 0)",
+    "--sidebar-ring": "oklch(0.556 0 0)",
+  },
+};
+
+const lowest = (pack: ThemePack, overrides?: Record<Mode, Record<string, string>>) => {
   const out: Record<string, Partial<Record<Mode, number>>> = {};
-  for (const m of measureOperatorTheme(emptyOperatorTheme(pack)).measurements) {
+  const theme = emptyOperatorTheme(pack);
+  if (overrides) {
+    theme.overrides.light = { ...overrides.light };
+    theme.overrides.dark = { ...overrides.dark };
+  }
+  for (const m of measureOperatorTheme(theme).measurements) {
     const role = (out[m.role] ??= {});
     role[m.mode] = Math.min(role[m.mode] ?? Infinity, m.measured);
   }
@@ -98,13 +130,15 @@ describe("the shipped packs against the contrast floors", () => {
     expect(RATCHET.retro["control-boundary"].dark).toBeGreaterThan(FLOOR_ROLES["control-boundary"].warning.dark);
   });
 
-  it("the default pack is the reference: the warning floors computed again from it are the floors of the file", () => {
+  it("the default pack with the stock values is the reference: the warning floors computed again from it are the floors of the file", () => {
     // The design source computes each warning floor as the lowest reading of
     // the reference pack on the role's pairs, floored to two decimals and
-    // capped at 7:1 for a contrast role. The application holds the same pack
-    // (the default) and its own maths. Equal floors, on every role whose pairs
-    // the application measures in full, hold the two maths together.
-    const readings = lowest("neutral");
+    // capped at 7:1 for a contrast role. It measures the reference with the
+    // values shadcn ships, so the action colour does not move a floor. The
+    // application holds the same pack (the default) and its own maths. Equal
+    // floors, on every role whose pairs the application measures in full,
+    // hold the two maths together.
+    const readings = lowest("neutral", STOCK);
     const full = Object.entries(FLOOR_ROLES).filter(([name, role]) => rolePairs(name).length === role.pairs.length);
     expect(full.map(([name]) => name)).toEqual([
       "text", "muted-text", "status-ink", "control-boundary", "focus-ring", "mark", "hairline", "chart", "status-separation",
@@ -116,6 +150,12 @@ describe("the shipped packs against the contrast floors", () => {
         expect(computed, `${name} ${mode}`).toBe(role.warning[mode]);
       }
     }
+  });
+
+  it("the action colour sits on the three names the stock values replace, and nowhere else", () => {
+    const css = readFileSync(join(__dirname, "../../../../packages/design/src/tokens.css"), "utf8");
+    const steel = css.split("\n").filter((line) => /#44657f|#8fb0cc|#0b1620/i.test(line) && /^\s*--/.test(line)).map((line) => line.trim().split(":")[0]);
+    expect([...new Set(steel)].sort()).toEqual(["--info-foreground", "--primary", "--primary-foreground", "--ring", "--sidebar-primary-foreground", "--sidebar-ring"]);
   });
 
   it("the default pack gets no warning: a theme as good as the shadcn default is under no floor", () => {

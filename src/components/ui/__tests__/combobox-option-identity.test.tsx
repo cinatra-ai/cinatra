@@ -274,10 +274,10 @@ it("maps the drawn check and six-percent tint to the palette-invariant indigo", 
   const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
     .map(rel => readFileSync(path.join(process.cwd(), rel), "utf8"))
     .join("\n")
-  // Since cinatra#5613 `:root` carries no colour: the four pack blocks each declare the indigo, all at the one value.
+  // Since cinatra#5613 `:root` carries no colour: the four pack blocks each declare the name.
+  // The two retro blocks hold the drawn indigo; the two default blocks read the action colour (cinatra#5902).
   const indigo = [...css.matchAll(/^\s*--indigo-ink:\s*([^;]+);/gm)].map(match => match[1].trim())
-  expect(indigo).toHaveLength(4)
-  expect(new Set(indigo)).toEqual(new Set(["#364e81"]))
+  expect(indigo).toEqual(["#364e81", "#364e81", "var(--primary)", "var(--primary)"])
   expect(css).toContain("--color-indigo-ink: var(--indigo-ink)")
   const { list } = open(SHARED_LABEL, "America/Santiago")
   const chosen = rows(list).find(row => row.getAttribute("data-checked") === "true")!

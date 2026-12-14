@@ -14,9 +14,10 @@ import { contrastAgainst } from "@/lib/color-contrast";
 // and a 2px page-background ring (`box-shadow: 0 0 0 2px var(--paper)`). In
 // app tokens that is `bg-destructive` (--destructive = --cinatra-red = the
 // spec's --red #a6384f, theme-invariant) with `text-attention-foreground`
-// (the :root-only ALWAYS-WHITE invariant — deliberately NOT the theme-varying
-// --destructive-foreground, and NOT --surface-strong which flips dark in dark
-// mode) and `ring-background` (--background = the spec's --paper).
+// (white in both retro blocks, deliberately NOT the theme-varying
+// --destructive-foreground; the default pack reads the raised ground there,
+// because its destructive fill changes with the mode, cinatra#5902) and
+// `ring-background` (--background = the spec's --paper).
 //
 // The treatment lives at the CALL SITE, not as a Badge variant: badge.tsx is
 // a design-registry primitive vendored byte-for-byte into companion extension
@@ -100,23 +101,22 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
   });
 });
 
-describe("`--attention-foreground` token — always white in BOTH themes (PR #2472 review)", () => {
-  it("is declared in every pack block at the one value, and never in :root (cinatra#5613)", () => {
-    // The digit on the solid red pill must NEVER flip with the theme. The
-    // token is theme-invariant by CONSTRUCTION: `:root` carries no colour, so
-    // each of the four pack blocks (retro light and dark, neutral light and
-    // dark) declares it, and every declaration is the same white. A block
-    // that declared another value would reintroduce the flip this pins against.
-    const definitions = globalsSrc.match(/^\s*--attention-foreground:\s*([^;]+);/gm) ?? [];
-    expect(definitions).toHaveLength(4);
-    const values = new Set(definitions.map((line) => line.replace(/^\s*--attention-foreground:\s*/, "").replace(/;$/, "").trim()));
-    expect([...values]).toEqual(["#ffffff"]);
+describe("`--attention-foreground` token: white in retro, the raised ground in the default pack", () => {
+  const declared = (name: string) =>
+    (globalsSrc.match(new RegExp(`^\\s*--${name}:\\s*([^;]+);`, "gm")) ?? []).map((line) =>
+      line.replace(new RegExp(`^\\s*--${name}:\\s*`), "").replace(/;$/, "").trim(),
+    );
+
+  it("is declared in every pack block and never in :root (cinatra#5613)", () => {
+    // `:root` carries no colour, so each of the four pack blocks (retro light
+    // and dark, default light and dark) declares the digit ink. Retro holds
+    // it white in both modes: its red fill does not change with the mode. The
+    // default pack reads the raised ground, as the drawing of the default look
+    // does: its destructive fill changes with the mode, and a white digit on
+    // the dark fill is 2.89:1 (cinatra#5915).
+    expect(declared("attention-foreground")).toEqual(["#ffffff", "#ffffff", "var(--surface-strong)", "var(--surface-strong)"]);
     const rootBlock = /(^|\n):root\s*\{([\s\S]*?)\n\}/.exec(globalsSrc)?.[2] ?? "";
     expect(rootBlock).not.toMatch(/--attention-foreground:/);
-  });
-
-  it("is white", () => {
-    expect(globalsSrc).toMatch(/--attention-foreground:\s*#ffffff;/);
   });
 
   it("is bound to the text-attention-foreground utility via @theme", () => {
@@ -126,34 +126,31 @@ describe("`--attention-foreground` token — always white in BOTH themes (PR #24
   });
 
   it("retro: the red fill does not change with the mode, and the white digit holds 4.5:1 on it", () => {
-    // The bell draws `bg-destructive` under the always-white digit. Retro maps
+    // The bell draws `bg-destructive` under the digit. Retro maps
     // --destructive to the brand red --cinatra-red in both of its blocks, so
     // the digit never needs to flip.
-    const fills = (globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? []).map((line) => /--destructive:\s*(.+);/.exec(line)![1]!.trim());
-    expect(fills.filter((value) => value === "var(--cinatra-red)").length).toBe(2);
-    const reds = globalsSrc.match(/^\s*--cinatra-red:\s*(.+);/gm) ?? [];
+    expect(declared("destructive").filter((value) => value === "var(--cinatra-red)").length).toBe(2);
+    const reds = declared("cinatra-red").filter((value) => !value.startsWith("var("));
     expect(reds.length).toBeGreaterThan(0);
-    for (const line of reds) {
-      expect(line).toContain("#a6384f");
-    }
+    for (const red of reds) expect(red).toBe("#a6384f");
     expect(contrastAgainst("#ffffff", "#a6384f")).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("the default pack: the fill is the shadcn destructive of each mode, and the white digit reaches what the shadcn default reaches (cinatra#5902)", () => {
-    // The default pack holds the shadcn neutral values: red 600 in light, red
-    // 400 in dark. White on them is 4.76:1 and 2.89:1, the two readings the
-    // contrast floors file takes as the warning floors of an ink on a filled
-    // status ground. The drawing of the default look gives the digit the
-    // popover ground as its ink, which is dark in dark mode; the bell follows
-    // it when the retro look leaves the component files.
-    const fills = (globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? [])
-      .map((line) => /--destructive:\s*(.+);/.exec(line)![1]!.trim())
-      .filter((value) => value !== "var(--cinatra-red)");
+  it("the default pack: no brand red, the shadcn destructive fill, and a digit that holds 4.5:1 in both modes (cinatra#5902, cinatra#5915)", () => {
+    // The default pack holds no Cinatra brand colour: `--cinatra-red` reads
+    // the destructive colour there. The fill is the shadcn destructive of
+    // each mode (red 600, red 400). The digit reads the raised ground, which
+    // reads `--popover`: white in light, neutral 900 in dark.
+    expect(declared("cinatra-red").filter((value) => value.startsWith("var("))).toEqual(["var(--destructive)", "var(--destructive)"]);
+    const fills = declared("destructive").filter((value) => value !== "var(--cinatra-red)");
     expect(fills).toEqual(["oklch(0.577 0.245 27.325)", "oklch(0.704 0.191 22.216)"]);
-    const [light, dark] = fills.map((fill) => contrastAgainst("#ffffff", fill));
-    expect(light).toBeGreaterThanOrEqual(4.5);
-    expect(dark).toBeGreaterThanOrEqual(2.89);
-    expect(dark).toBeLessThan(4.5);
+    expect(declared("surface-strong").slice(-2)).toEqual(["var(--popover)", "var(--popover)"]);
+    const inks = declared("popover").slice(-2);
+    expect(inks).toEqual(["oklch(1 0 0)", "oklch(0.205 0 0)"]);
+    expect(contrastAgainst(inks[0]!, fills[0]!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastAgainst(inks[1]!, fills[1]!)).toBeGreaterThanOrEqual(4.5);
+    // The reading a white digit has on the dark fill: the reason for the flip.
+    expect(contrastAgainst("#ffffff", fills[1]!)).toBeLessThan(4.5);
   });
 });
 

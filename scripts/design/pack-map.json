@@ -1,8 +1,8 @@
 {
-  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design source's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name. The pack's keys are the application's token names without the two dashes. Every colour, radius and shadow name of the application gets its value here: 'mapped' takes the pack key of the same name (contract.values), 'derived' is an alias the application keeps, 'kept' keeps one brand value in every pack. A 'kept' entry with inherit: true is not declared in the pack blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the two blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
+  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design source's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name, and one action colour (Steel on `primary` and `ring`, pack 0.3.0). No name holds a Cinatra brand colour, so no entry is 'kept' today. The pack's keys are the application's token names without the two dashes. Every colour, radius and shadow name of the application gets its value here: 'mapped' takes the pack key of the same name (contract.values), 'derived' is an alias the application keeps, 'kept' keeps one brand value in every pack. A 'kept' entry with inherit: true is not declared in the pack blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the two blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
   "contract": {
     "pack": "shadcn-neutral",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "values": {
       "background": {
         "light": "oklch(1 0 0)",
@@ -29,20 +29,20 @@
         "dark": "oklch(1 0 0 / 15%)"
       },
       "primary": {
-        "light": "oklch(0.205 0 0)",
-        "dark": "oklch(0.922 0 0)"
+        "light": "#44657f",
+        "dark": "#8fb0cc"
       },
       "primary-foreground": {
         "light": "oklch(0.985 0 0)",
-        "dark": "oklch(0.205 0 0)"
+        "dark": "#0b1620"
       },
       "ring": {
-        "light": "oklch(0.708 0 0)",
-        "dark": "oklch(0.556 0 0)"
+        "light": "#44657f",
+        "dark": "#8fb0cc"
       },
       "info-foreground": {
         "light": "oklch(0.985 0 0)",
-        "dark": "oklch(0.205 0 0)"
+        "dark": "#0b1620"
       },
       "success": {
         "light": "oklch(0.627 0.194 149.214)",
@@ -57,8 +57,8 @@
         "dark": "oklch(0.666 0.179 58.318)"
       },
       "warning-foreground": {
-        "light": "#ffffff",
-        "dark": "#ffffff"
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(1 0 0)"
       },
       "mustard-ink": {
         "light": "oklch(0.555 0.163 48.998)",
@@ -70,11 +70,11 @@
       },
       "sidebar-primary-foreground": {
         "light": "oklch(0.985 0 0)",
-        "dark": "oklch(0.205 0 0)"
+        "dark": "#0b1620"
       },
       "sidebar-ring": {
-        "light": "oklch(0.708 0 0)",
-        "dark": "oklch(0.556 0 0)"
+        "light": "#44657f",
+        "dark": "#8fb0cc"
       },
       "cinatra-shadow-soft": {
         "light": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
@@ -137,8 +137,8 @@
         "dark": "oklch(0.371 0 0)"
       },
       "destructive-foreground": {
-        "light": "#ffffff",
-        "dark": "#ffffff"
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(1 0 0)"
       },
       "cinatra-shadow-strong": {
         "light": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
@@ -175,6 +175,18 @@
       "logo-color": {
         "light": "oklch(0.145 0 0)",
         "dark": "oklch(0.985 0 0)"
+      },
+      "rating-star-muted": {
+        "light": "oklch(0.87 0 0)",
+        "dark": "oklch(0.371 0 0)"
+      },
+      "brand-navy": {
+        "light": "oklch(0.145 0 0)",
+        "dark": "oklch(0.145 0 0)"
+      },
+      "logo-tile": {
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(1 0 0)"
       }
     },
     "notInTheApplication": {
@@ -412,7 +424,7 @@
     "--success-foreground": {
       "kind": "derived",
       "value": {
-        "light": "#ffffff",
+        "light": "oklch(1 0 0)",
         "dark": "var(--background)"
       },
       "rule": "an alias in one mode and the pack value in the other, as the pack states it"
@@ -458,49 +470,46 @@
       "from": "logo-color"
     },
     "--cinatra-red": {
-      "kind": "kept",
-      "value": "#a6384f",
-      "rule": "brand red of the attention counter; not a pack token"
+      "kind": "derived",
+      "value": "var(--destructive)",
+      "rule": "the default pack holds no brand red; the name reads the destructive colour"
     },
     "--brand-mustard": {
-      "kind": "kept",
-      "value": "#c79545",
-      "rule": "brand chrome; the brand gold values are cinatra#5160"
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "brand chrome draws in the foreground colour in the default pack (the pack aliases it to `foreground` since 0.2.1); the retro blocks keep the brand gold"
     },
     "--indigo-ink": {
-      "kind": "kept",
-      "value": "#364e81",
-      "rule": "theme-invariant by its own rule (cinatra#3279); declared in every pack block at one value (cinatra#5613)"
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "the chosen row shows the action colour in the default pack"
     },
     "--rating-star": {
-      "kind": "kept",
-      "value": "#f5a623",
-      "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)"
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "a rating star is the foreground ink in the default pack"
     },
     "--rating-star-muted": {
-      "kind": "kept",
-      "value": "#d0cbbd",
-      "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)"
+      "kind": "mapped",
+      "from": "rating-star-muted"
     },
     "--attention-foreground": {
-      "kind": "kept",
-      "value": "#ffffff",
-      "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)"
+      "kind": "derived",
+      "value": "var(--surface-strong)",
+      "rule": "the attention digit reads the raised ground: white on the light destructive fill, dark on the dark one"
     },
     "--indigo-ink-foreground": {
-      "kind": "kept",
-      "value": "#ffffff",
-      "rule": "always white on the indigo, as the scheduling step draws a pressed half; declared in every pack block at one value (cinatra#5613)"
+      "kind": "derived",
+      "value": "var(--primary-foreground)",
+      "rule": "the ink on the chosen row is the ink on the action colour"
     },
     "--brand-navy": {
-      "kind": "kept",
-      "value": "#15213a",
-      "rule": "the retro light ink held in both palettes for the extension card's hover wash (app-extensions §IV.3, cinatra#2851); declared in every pack block at one value (cinatra#5613)"
+      "kind": "mapped",
+      "from": "brand-navy"
     },
     "--logo-tile": {
-      "kind": "kept",
-      "value": "#ffffff",
-      "rule": "the white tile a connector's brand logo sits on in both palettes (app-connectors §I, cinatra#5714); declared in every pack block at one value"
+      "kind": "mapped",
+      "from": "logo-tile"
     }
   }
 }
