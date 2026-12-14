@@ -616,11 +616,27 @@ export function setupPageFileFindings(pkg, files) {
   );
 }
 
-function exportsPatternMatch(key) {
-  const star = key.indexOf("*");
-  const base = key.slice(0, star);
-  const trailer = key.slice(star + 1);
-  return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
+/**
+ * The key of `patternKeys` (each holds exactly one `*`) that Node's package exports
+ * resolution selects for `subpath` when no exact key matches, or null. A key matches when
+ * the subpath starts with the text before its `*`, ends with the text after it and is at
+ * least as long as the key; of the matching keys Node takes the one with the longest text
+ * before the `*`, then the longest key (`PATTERN_KEY_COMPARE` in Node's `esm/resolve`; the
+ * same order `scripts/route-graph.mjs` reads: longest prefix, then longest suffix).
+ */
+function selectedPatternKey(patternKeys, subpath) {
+  let best = null;
+  for (const key of patternKeys) {
+    const star = key.indexOf("*");
+    if (!subpath.startsWith(key.slice(0, star)) || !subpath.endsWith(key.slice(star + 1)) || subpath.length < key.length) continue;
+    if (best === null) {
+      best = key;
+      continue;
+    }
+    const bestStar = best.indexOf("*");
+    if (star > bestStar || (star === bestStar && key.length > best.length)) best = key;
+  }
+  return best;
 }
 
 const RESOLVER_CONDITIONS = Object.freeze(["import", "default", "require"]);
@@ -663,6 +679,7 @@ export function setupPageExportFindings(pkg) {
   if (subpathKeys.length === 0) return [];
   if (subpathKeys.length !== keys.length) return notYet(" mixes subpath keys and condition keys");
   const items = [];
+  const patternKeys = [];
   for (const key of keys) {
     if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
       // A value that resolves to no target exports nothing (null blocks the subpath).
@@ -673,14 +690,42 @@ export function setupPageExportFindings(pkg) {
     const stars = key.split("*").length - 1;
     if (stars > 1) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
     if (stars === 1) {
-      const hit = exportsPatternMatch(key);
-      if (hit) return notYet(`: the subpath pattern ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+      patternKeys.push(key);
       continue;
     }
     if (key.endsWith("/")) {
       const hit = CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.startsWith(key));
       if (hit) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
     }
+  }
+  // Scope of this stage (cinatra#3828): the keys of `exports` that are subpath keys (no other
+  // position of `exports` holds one), asked per PAGE PATH, because only all keys together decide
+  // what Node serves at a path. For each of the three page paths: an exact key wins over every
+  // pattern (read above, as before); otherwise Node selects the best of the keys with one `*`
+  // (longest text before the `*`, then the longest key, `selectedPatternKey`). If that key's
+  // value is exactly `null`, Node blocks the path and exports nothing: no finding from it,
+  // whatever other pattern also matches (`{"./*": t, "./*-page": null}` exports no page). If it
+  // is a pattern with any other value, that is a form not read yet (as before). A pattern that
+  // Node selects for no page path (it matches none, or an exact key or a better pattern wins)
+  // gives no finding; main gave a finding for a pattern that merely could match a path an exact
+  // key or a better pattern wins, which Node never serves from that pattern. A key with more than
+  // one `*` and a folder mapping (`"./lib/"`) keep main's result (a form not read yet), so
+  // `null` on such a key is not read.
+  // `exportValueResolvesToNoTarget` is NOT used for a pattern value: it reads the pinned
+  // server-entry resolver (exact keys, one level), but a setup page is a literal
+  // `import("<pkg>/setup-page")` that the host's bundler resolves with Node's rules, and Node
+  // resolves an array of targets, a nested conditions object and the `node` condition, which the
+  // helper reads as no target. A test runs Node itself, with several keys per package.
+  // Next stage (not read yet): a selected pattern whose value Node resolves to nothing under its
+  // default conditions (false, a number, a string that does not start with "./", an empty array,
+  // an array of only null, an empty object, a conditions object without `import`, `default`,
+  // `require` or `node`); a multi-`*` key or folder mapping set to null; and the exact-key
+  // reading of an array or nested-conditions value, which follows the pinned resolver (above).
+  for (const page of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
+    if (Object.prototype.hasOwnProperty.call(value, page)) continue;
+    const selected = selectedPatternKey(patternKeys, page);
+    if (selected === null || value[selected] === null) continue;
+    return notYet(`: the subpath pattern ${JSON.stringify(selected)} could match ${JSON.stringify(page)}`);
   }
   return items.sort().map((item) =>
     finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`, item),
