@@ -598,7 +598,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
-    tokens: 6,
+    tokens: 7,
     sites: [
       {
         anchor: 'component: "CheckBox"',

@@ -90,7 +90,8 @@ async function loadCopy(drawn: boolean): Promise<{ reader: typeof Reader; render
 
 async function drawStep(drawn: boolean) {
   const { reader, renderer, translator } = await loadCopy(drawn);
-  const messages = reader.translateComponentStepToA2Ui(SID, DECLARATION, ONE_TEXT);
+  // The step is compiled against the copy's catalogue, which declares the made-up component.
+  const messages = reader.translateComponentStepToA2Ui(SID, DECLARATION, ONE_TEXT, reader.A2UI_SURFACE_CATALOGUE);
   expect(messages).not.toBeNull();
   const onAction = vi.fn();
   const view = render(createElement(renderer.A2UiSurfaceRenderer, { frames: framesOf(messages!), onAction, disabled: false }));

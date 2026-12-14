@@ -6,15 +6,22 @@
 // user pick one or several of them, with the A2UI ChoicePicker.
 // Every text on the choice surface comes from the input; this file adds none.
 // It also compiles a plain input step's schema into a form surface (cinatra#5649,
-// below), whose only texts of its own are the host's submit and check messages.
+// below), whose only texts of its own are the host's submit and check messages,
+// and holds the surface catalogue's custom part with the compiler of a step
+// that names one of its components (cinatra#5649, at the end).
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
 // grow).
 // ---------------------------------------------------------------------------
 
+import { z } from "zod";
+
 import {
+  A2UI_SURFACE_BOUNDS,
   a2uiFieldProblem,
+  refuse,
+  str,
   type A2UiCheckBounds,
   type A2UiCheckedInput,
   type A2UiCheckRule,
@@ -700,4 +707,352 @@ export function formStepAnswerProblem(schema: unknown, answer: Record<string, un
     if (problem !== null) return `${what} breaks its check: ${problem}`;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// THE SURFACE CATALOGUE'S CUSTOM PART (cinatra#5649)
+//
+// The host's own components, each a name with a strict property schema, a
+// schema of its value and its empty value. They are declared HERE only, in
+// the module the server already loads beside the form compiler: the surface
+// reader takes this part into its catalogue (its default part is the
+// reader's own property checks) and refuses a component of any other name;
+// the compiler of a step that names one (below) reads it on the server.
+// Nothing adds one at run time. A test or a check may hand the reader or the
+// compiler another catalogue object as a parameter; product code passes none.
+// ---------------------------------------------------------------------------
+
+/** A JSON value. An object's keys are the data's own, so it is the one map type here. */
+export type A2UiJsonValue = null | boolean | number | string | A2UiJsonValue[] | A2UiJsonObject;
+export type A2UiJsonObject = { [key: string]: A2UiJsonValue };
+
+type JsonObj = { [key: string]: unknown };
+const isJsonObj = (v: unknown): v is JsonObj => typeof v === "object" && v !== null && !Array.isArray(v);
+const FORBIDDEN_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * A copy of a JSON value: each value is counted against the budget before it
+ * is read, and no value past the budget is read; deeper than the surface's
+ * depth, a number that is not finite, a string above the text bound, an
+ * object that is not plain or a prototype key is a refusal (`Refusal`).
+ */
+export function a2uiBoundedJson(v: unknown, depth: number, budget: { left: number }, where = "the data model"): A2UiJsonValue {
+  if (--budget.left < 0) refuse(`${where} holds more than ${A2UI_SURFACE_BOUNDS.dataValues} values`);
+  if (depth > A2UI_SURFACE_BOUNDS.depth) refuse(`${where} is nested too deeply`);
+  if (v === null || typeof v === "boolean") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : refuse(`${where} holds a number that is not finite`);
+  if (typeof v === "string") return str(v, where === "the data model" ? "a data model string" : `a string of ${where}`, A2UI_SURFACE_BOUNDS.textLength);
+  if (Array.isArray(v)) {
+    // Each entry is at least one value: a list longer than the budget left is refused before any entry is read.
+    if (v.length > budget.left) refuse(`${where} holds more than ${A2UI_SURFACE_BOUNDS.dataValues} values`);
+    const items: A2UiJsonValue[] = [];
+    for (let i = 0; i < v.length; i++) items.push(a2uiBoundedJson(v[i], depth + 1, budget, where));
+    return items;
+  }
+  if (!isJsonObj(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) refuse(`${where} holds a value that is not JSON`);
+  const out: A2UiJsonObject = {};
+  for (const k in v) {
+    if (!Object.hasOwn(v, k)) continue;
+    if (FORBIDDEN_JSON_KEYS.has(k)) refuse(`${where} holds a prototype key`);
+    out[k] = a2uiBoundedJson(v[k], depth + 1, budget, where);
+  }
+  return out;
+}
+
+/**
+ * A custom component of the host's catalogue: its name is its key in the
+ * catalogue's `custom` part (a capital, then letters and digits).
+ *  - `properties`: its properties (all but `id`, `component` and `value`),
+ *    checked by a strict schema, which refuses a property it does not name.
+ *    They are DATA the surface carries (a label, the rows to show); the host
+ *    looks nothing up for a component.
+ *  - `value`: what a person answers with it. On the surface it is bound to the
+ *    data model (`value: { path }`), as an input's value is, and comes back in
+ *    the pressed action's `fields`. The schema checks the value the data model
+ *    holds and the value a person gives.
+ *  - `empty`: its value before a person answers (the schema accepts it).
+ *  - `answerProblem` (optional): what is wrong with answering a value the
+ *    value schema accepts, given the component's own properties (a pick that
+ *    is none of the given options), or null. It reads only its two arguments.
+ */
+export type A2UiCustomComponent = {
+  properties: z.ZodObject<z.ZodRawShape, z.core.$strict>;
+  value: z.ZodType;
+  empty: A2UiJsonValue;
+  answerProblem?: (props: A2UiJsonObject, value: A2UiJsonValue) => string | null;
+};
+
+/**
+ * The custom component `LinkSuggestionText` (cinatra#5649): a text a person
+ * writes, with links the step offers to pick from. With no link given it is a
+ * text box; with links it is a pick of one of them by its title, and the
+ * answer is the step's `linkPrefix` followed by the picked link's address.
+ * Its properties are only data the step gives it: the label, an optional
+ * description, the two placeholders, and the links as rows of a title and an
+ * address, which must be an http(s) address (no other scheme is accepted).
+ * Its value is the text. It carries no required mark: a component step whose
+ * property is required gives no surface, so nothing would check the mark.
+ */
+const LINK_SUGGESTION_TEXT = {
+  properties: z.strictObject({
+    label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+    description: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    placeholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    pickPlaceholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+    linkPrefix: z.string().max(A2UI_SURFACE_BOUNDS.idLength).optional(),
+    links: z
+      .array(
+        z.strictObject({
+          title: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+          url: z.url({ protocol: /^https?$/ }).max(A2UI_SURFACE_BOUNDS.textLength),
+        }),
+      )
+      .max(A2UI_SURFACE_BOUNDS.items),
+  }),
+  value: z.string().max(A2UI_SURFACE_BOUNDS.textLength),
+  empty: "",
+} satisfies A2UiCustomComponent;
+
+/** The properties a `LinkSuggestionText` is given, as its schema accepts them. */
+export type A2UiLinkSuggestionTextProps = z.infer<typeof LINK_SUGGESTION_TEXT.properties>;
+
+const LABELLED_VALUE_PICK_PROPERTIES = z.strictObject({
+  label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+  description: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  placeholder: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  emptyText: z.string().max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+  options: z
+    .array(
+      z.strictObject({
+        value: z.string().min(1).max(A2UI_SURFACE_BOUNDS.idLength),
+        label: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength),
+        description: z.string().min(1).max(A2UI_SURFACE_BOUNDS.textLength).optional(),
+      }),
+    )
+    .max(A2UI_SURFACE_BOUNDS.items)
+    .refine((options) => new Set(options.map((o) => o.value)).size === options.length, "two options share a value"),
+});
+
+/**
+ * The custom component `LabelledValuePick` (cinatra#5649): one value a person
+ * picks from the options the step gives it, in one closed control that opens
+ * a list; each option shows its label and, when given, its description on the
+ * same line. Its properties are only data the step gives it: the label, an
+ * optional description, the placeholder, the text shown when there is no
+ * option, and the options, each a value, a label and an optional description.
+ * Its value is the picked value, or the empty text for no pick. It may be
+ * answered only with one of the given values or with no pick. It carries no
+ * required mark: a component step whose property is required gives no
+ * surface, so nothing would check the mark.
+ */
+const LABELLED_VALUE_PICK = {
+  properties: LABELLED_VALUE_PICK_PROPERTIES,
+  value: z.string().max(A2UI_SURFACE_BOUNDS.idLength),
+  empty: "",
+  answerProblem: (props: A2UiJsonObject, value: A2UiJsonValue): string | null => {
+    const read = LABELLED_VALUE_PICK_PROPERTIES.safeParse(props);
+    if (!read.success) return "the properties are refused";
+    if (value === "") return null;
+    return read.data.options.some((o) => o.value === value) ? null : "the pick is none of the given options";
+  },
+} satisfies A2UiCustomComponent;
+
+/** The properties a `LabelledValuePick` is given, as its schema accepts them. */
+export type A2UiLabelledValuePickProps = z.infer<typeof LABELLED_VALUE_PICK_PROPERTIES>;
+
+/** The catalogue's custom part: frozen, and so is each member. */
+export const A2UI_SURFACE_CUSTOM_COMPONENTS = Object.freeze({
+  LinkSuggestionText: Object.freeze(LINK_SUGGESTION_TEXT),
+  LabelledValuePick: Object.freeze(LABELLED_VALUE_PICK),
+} satisfies Readonly<Record<string, A2UiCustomComponent>>);
+
+/**
+ * The names of the catalogue's default part (the reader's own property
+ * checks, which the reader holds equal to these by its type): no custom
+ * component may take one of them. A set of names, each a key.
+ */
+export const A2UI_DEFAULT_COMPONENT_NAMES = Object.freeze({
+  Column: true,
+  Text: true,
+  ChoicePicker: true,
+  Button: true,
+  CheckBox: true,
+  TextField: true,
+  DateTimeInput: true,
+} as const);
+
+/** Whether `name` is a name of the catalogue's default part (`A2UI_DEFAULT_COMPONENT_NAMES`). */
+const isDefaultComponentName = (name: string): boolean => Object.hasOwn(A2UI_DEFAULT_COMPONENT_NAMES, name);
+
+/**
+ * The part of a catalogue that a custom component is judged by: its id and its
+ * custom part. The reader's whole catalogue is one; product code passes none
+ * and so uses the product's (`A2UI_SURFACE_CUSTOM_CATALOGUE`).
+ */
+export type A2UiCustomCatalogue = {
+  readonly id: string;
+  readonly custom: Readonly<Record<string, A2UiCustomComponent>>;
+};
+
+/** The product's catalogue as a custom component is judged by: its id and its custom part. */
+export const A2UI_SURFACE_CUSTOM_CATALOGUE: A2UiCustomCatalogue = Object.freeze({ id: A2UI_DEFAULT_CATALOG_ID, custom: A2UI_SURFACE_CUSTOM_COMPONENTS });
+
+/** A custom component's name: a capital, then letters and digits (so it is never "custom", a key of a prototype or a path). */
+const CUSTOM_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
+
+/**
+ * The declaration of the custom component `name` in a catalogue, or undefined:
+ * an own key of the custom part, of a custom name's form, that is no default
+ * component, with a schema of its properties, a schema of its value and an
+ * empty value. A declaration without one of these is not read.
+ */
+export function customComponentOf(catalogue: A2UiCustomCatalogue, name: unknown): A2UiCustomComponent | undefined {
+  if (typeof name !== "string" || !CUSTOM_NAME.test(name)) return undefined;
+  if (isDefaultComponentName(name) || !Object.hasOwn(catalogue.custom, name)) return undefined;
+  const entry: unknown = catalogue.custom[name];
+  const isSchema = (s: unknown) => typeof s === "object" && s !== null && typeof (s as { safeParse?: unknown }).safeParse === "function";
+  if (!isJsonObj(entry) || !isSchema(entry.properties) || !isSchema(entry.value) || !Object.hasOwn(entry, "empty")) return undefined;
+  return entry as A2UiCustomComponent;
+}
+
+/** Whether a schema of a custom component accepts a value; a schema that throws accepts nothing. */
+export function a2uiSchemaAccepts(schema: z.ZodType, value: unknown): boolean {
+  try {
+    return schema.safeParse(value).success === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The keys of a custom component's message that are not its properties. */
+export const A2UI_CUSTOM_OWN_KEYS: readonly string[] = Object.freeze(["id", "component", "value"]);
+
+// ---------------------------------------------------------------------------
+// THE STEP THAT NAMES A CUSTOM COMPONENT (cinatra#5649)
+//
+// A flow step asks for one custom component of the catalogue by naming it in
+// its own metadata: `metadata.cinatra.component: { name, props }`. `name` is a
+// name of the catalogue's custom part; `props` are the component's properties,
+// given by the step as DATA (a label, the rows to show). Nothing here reads a
+// field's name or looks anything up for a component.
+//
+// Its surface is laid out as the form step's: the component's value at the
+// place of the form's first input, the property names under the form's names,
+// and the form's submit. So the submit's action is one the form step's answer
+// reader (`readFormStepAnswer`) reads.
+
+/** The component a step declares, as the compiler checked its form. */
+export type A2UiComponentStepDeclaration = { name: string; props: A2UiJsonObject };
+
+/** Component ids of a component step's surface: its one component and its submit button. */
+export const A2UI_COMPONENT_STEP_COMPONENT_ID = "component";
+export const A2UI_COMPONENT_STEP_SUBMIT_ID = "submit-btn";
+
+/**
+ * The form of a step's component declaration, or null: an object with exactly
+ * `name` (a custom name's form) and `props` (an object of bounded JSON whose
+ * keys are none of a component's own: `id`, `component`, `value`). Whether the
+ * catalogue declares the name and accepts the properties is the compiler's
+ * reading, below.
+ */
+export function readA2UiComponentStepDeclaration(raw: unknown): A2UiComponentStepDeclaration | null {
+  try {
+    if (!isJsonObj(raw)) return null;
+    for (const k in raw) if (Object.hasOwn(raw, k) && k !== "name" && k !== "props") return null;
+    const name = raw.name;
+    if (typeof name !== "string" || !CUSTOM_NAME.test(name)) return null;
+    const props = a2uiBoundedJson(raw.props, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, "the properties");
+    if (!isJsonObj(props) || A2UI_CUSTOM_OWN_KEYS.some((k) => Object.hasOwn(props, k))) return null;
+    return { name, props };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compile a step that names a custom component into its surface: createSurface
+ * + updateComponents + updateDataModel, holding that one component (its
+ * properties the step's, its value bound to the form's first input place and
+ * empty) and the form's primary submit Button. The pressed submit's action is
+ * read by `readFormStepAnswer` with the step's schema: the value answers the
+ * schema's one property.
+ *
+ * Null, so no surface, when: the declaration has another form; the catalogue
+ * declares no custom component of that name; its schema refuses the
+ * properties; the step's schema is not one the form reads with exactly one
+ * property; that property carries a constraint the form would check on its
+ * input (required, a length, the email format, a number's bounds), which this
+ * road does not check; the component's empty value is not of the kind the form answers
+ * that property with (a boolean for a yes/no property, a string, as a text
+ * field holds it, for a text or a number).
+ *
+ * The compiler emits only surfaces the surface reader reads: it keeps, in its
+ * own code, the reader's rules for what it emits (the surface id's bound, a
+ * component's count of keys, bounded JSON properties its schema accepts, an
+ * empty value its value schema accepts, a property name the data model may
+ * hold), so a step the reader would refuse as a surface gives null. The tests
+ * read every surface it emits with the reader.
+ *
+ * `catalogue`: product code passes none and compiles against the product's
+ * catalogue; a test or a check may pass another one.
+ */
+export function translateComponentStepToA2Ui(
+  surfaceId: string,
+  declaration: unknown,
+  schema: unknown,
+  catalogue: A2UiCustomCatalogue = A2UI_SURFACE_CUSTOM_CATALOGUE,
+): A2UiMessage[] | null {
+  const declared = readA2UiComponentStepDeclaration(declaration);
+  const fields = readFormStepSchema(schema);
+  const field = fields !== null && fields.length === 1 ? fields[0]! : null;
+  const component = declared === null ? undefined : customComponentOf(catalogue, declared.name);
+  if (declared === null || field === null || component === undefined) return null;
+  // No constraint is dropped, as in the form step: a constraint of the property
+  // the form would check on its input (required, a length, the email format, a
+  // number's bounds) is checked by no part of this road, so it gives no surface.
+  // A yes/no property carries none (it is always answered).
+  const constrained =
+    field.kind === "text" ? field.required || field.minLength !== null || field.maxLength !== null || field.email
+    : field.kind === "number" ? field.required || field.minimum !== null || field.maximum !== null
+    : false;
+  if (constrained) return null;
+  if (typeof component.empty !== (field.kind === "boolean" ? "boolean" : "string")) return null;
+  // The reader's rules for what this emits: the surface id and the catalogue id
+  // are bounded strings; the component's keys (its properties and its id,
+  // kind and value) are at most a list's bound; its properties are accepted by
+  // its schema; its empty value is bounded JSON its value schema accepts; the
+  // property name is a data model string.
+  if (typeof surfaceId !== "string" || surfaceId.length > A2UI_SURFACE_BOUNDS.idLength) return null;
+  if (typeof catalogue.id !== "string") return null;
+  if (Object.keys(declared.props).length + A2UI_CUSTOM_OWN_KEYS.length > A2UI_SURFACE_BOUNDS.items) return null;
+  if (!a2uiSchemaAccepts(component.properties, declared.props)) return null;
+  try {
+    if (!a2uiSchemaAccepts(component.value, a2uiBoundedJson(component.empty, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, "the value"))) return null;
+  } catch {
+    return null;
+  }
+  if (field.name.length > A2UI_SURFACE_BOUNDS.textLength) return null;
+  const label = `${A2UI_COMPONENT_STEP_SUBMIT_ID}-label`;
+  return [
+    { version: VERSION, createSurface: { surfaceId, catalogId: catalogue.id, sendDataModel: true } },
+    {
+      version: VERSION,
+      updateComponents: {
+        surfaceId,
+        components: [
+          { id: "root", component: "Column", children: [A2UI_COMPONENT_STEP_COMPONENT_ID, A2UI_COMPONENT_STEP_SUBMIT_ID] },
+          { ...declared.props, id: A2UI_COMPONENT_STEP_COMPONENT_ID, component: declared.name, value: { path: formValuePath(0) } },
+          { id: label, component: "Text", text: FORM_SUBMIT_LABEL },
+          {
+            id: A2UI_COMPONENT_STEP_SUBMIT_ID,
+            component: "Button",
+            child: label,
+            variant: "primary",
+            action: { event: { name: FORM_SUBMIT_EVENT, context: { [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH } } } },
+          },
+        ],
+      },
+    },
+    { version: VERSION, updateDataModel: { surfaceId, path: "/", value: { [FORM_NAMES_PATH.slice(1)]: [field.name], [FORM_VALUES_PATH.slice(1)]: [component.empty] } } },
+  ];
 }
