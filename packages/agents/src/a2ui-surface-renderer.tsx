@@ -4,8 +4,9 @@
 // reader accepts, the components of the surface catalogue (cinatra#5649:
 // Column, Text, ChoicePicker, Button, CheckBox, TextField, DateTimeInput), with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
-// to the catalogue's names), and reports a pressed button's action as the
-// reader resolves it.
+// to the catalogue's names; a custom component of the catalogue is drawn by
+// the drawing this map holds under its name, else the surface is not drawn),
+// and reports a pressed button's action as the reader resolves it.
 // Every text is drawn as a text node, never as markup. It is mounted by the
 // run panel for a gate's choice surface (cinatra#5785).
 //
@@ -15,15 +16,20 @@
 //
 // Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
 
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import {
   A2UI_SURFACE_BOUNDS,
+  a2uiCustomValueProblem,
   a2uiFieldProblem,
   a2uiIsDay,
+  defaultComponentCheck,
   readA2UiSurface,
   resolveA2UiAction,
+  type A2UiCatalogueComponentName,
+  type A2UiCustomNode,
   type A2UiDefaultComponentName,
   type A2UiFieldNode,
+  type A2UiJsonObject,
   type A2UiJsonValue,
   type A2UiSurfaceModel,
   type A2UiSurfaceNode,
@@ -80,6 +86,21 @@ export type A2UiSurfaceRendererProps = {
    */
   conformanceId?: string;
 };
+
+/**
+ * What the drawing of a custom component is given: the properties its schema
+ * accepted (data the surface carries), its value and a way to change it. It
+ * is given nothing of the run, the step or the surface, and fetches nothing.
+ */
+export type A2UiCustomDrawingProps = {
+  props: A2UiJsonObject;
+  value: A2UiJsonValue;
+  onValueChange: (next: A2UiJsonValue) => void;
+  disabled: boolean;
+  /** An element id of its own, unique on the page. */
+  elementId: string;
+};
+export type A2UiCustomDrawing = ComponentType<A2UiCustomDrawingProps>;
 
 /** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
 const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "ChoicePicker", "Button"]);
@@ -162,6 +183,11 @@ function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
   return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
 }
 
+function customsOf(node: A2UiSurfaceNode): A2UiCustomNode[] {
+  if (node.component === "custom") return [node];
+  return node.component === "Column" ? node.children.flatMap(customsOf) : [];
+}
+
 const TEXT_CLASS = {
   h1: "text-xl font-semibold",
   h2: "text-lg font-semibold",
@@ -198,7 +224,10 @@ type DrawContext = {
   fields: A2UiFieldNode[];
   valueOf: <F extends A2UiFieldNode>(f: F) => F["value"];
   setValue: <F extends A2UiFieldNode>(f: F, next: F["value"]) => void;
-  /** Whether some input holds a value it cannot be answered with: computed once per render, shared by every button. */
+  /** The surface's custom components, and a component's value (the person's, else the model's). */
+  customs: A2UiCustomNode[];
+  customValueOf: (c: A2UiCustomNode) => A2UiJsonValue;
+  /** Whether some input or custom component holds a value it cannot be answered with: computed once per render, shared by every button. */
   fieldsHeld: boolean;
   /** The problem of an input's value the person gave, from the same judgement; null for a value from the model. */
   shownProblem: (f: A2UiFieldNode) => string | null;
@@ -236,13 +265,31 @@ function fieldFrame(node: NodeOf<"TextField" | "DateTimeInput">, elementId: stri
   );
 }
 
+/** The names of the catalogue's custom part (none is declared yet). */
+type CustomComponentName = Exclude<A2UiCatalogueComponentName, A2UiDefaultComponentName>;
+
 /**
- * The drawing of each default component of the surface catalogue, by its
- * name: the one map from a name to its drawing. Its names are the catalogue's
- * default part (a test holds them equal), the components the reader accepts.
- * Frozen, so no module can replace or add a drawing at run time.
+ * The drawing of each component of the surface catalogue, by its name: the
+ * one map from a name to its drawing. Its names are the catalogue's default
+ * part (a test holds them equal), the components the reader accepts, and the
+ * names of its custom part, each with its drawing (a component given the
+ * properties and the value of its node; the type refuses a declared custom
+ * name without one). Frozen, so no module can replace or add a drawing at run
+ * time: a custom drawing is added HERE, beside its declaration in the catalogue.
  */
-type Drawers = { readonly [K in A2UiDefaultComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode };
+type Drawers = { readonly [K in A2UiDefaultComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode } & {
+  readonly [K in CustomComponentName]: A2UiCustomDrawing;
+};
+
+/**
+ * The drawing the map holds for a custom component's name, or undefined: an
+ * own member that is no default component's name and is a function.
+ */
+function customDrawingOf(name: string): A2UiCustomDrawing | undefined {
+  if (!Object.hasOwn(A2UI_SURFACE_DRAWERS, name) || defaultComponentCheck(name) !== undefined) return undefined;
+  const drawing: unknown = (A2UI_SURFACE_DRAWERS as Readonly<Record<string, unknown>>)[name];
+  return typeof drawing === "function" ? (drawing as A2UiCustomDrawing) : undefined;
+}
 export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   Column: (node, { model, failedRead, choiceSurface, questionRow, draw }) => {
     if (failedRead && node === model.root) {
@@ -296,13 +343,15 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </Tag>
     );
   },
-  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, fields, valueOf, fieldsHeld, choiceSurface, draw, inAlert }) => {
+  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, fields, valueOf, customs, customValueOf, fieldsHeld, choiceSurface, draw, inAlert }) => {
     // The pickers whose selection this button's action reads.
     const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
     const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
     const press = () => {
       const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));
-      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), values);
+      // A custom component's value goes back as an input's does.
+      const answered: { path: string; value: unknown }[] = [...values, ...customs.map((c) => ({ path: c.valuePath, value: customValueOf(c) }))];
+      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), answered);
       if (!result.ok) {
         refuseFrames();
         return;
@@ -447,8 +496,13 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   },
 });
 
-/** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
-const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
+/**
+ * The key of a person's input value: its surface, its component (a custom
+ * component's catalogue name, which is never a default component's) and its
+ * id, and the path it is bound to.
+ */
+const keptKey = (surfaceId: string, f: A2UiFieldNode | A2UiCustomNode): string =>
+  JSON.stringify([surfaceId, f.component === "custom" ? f.name : f.component, f.id, f.valuePath]);
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
@@ -462,8 +516,9 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // value is shown. Nothing is ever removed; an entry the count no longer
   // matches is simply not read. The run stream hook only appends to a
   // surface's frames, so the count only rises until a repeated createSurface
-  // starts the list, and the count, again.
-  const [given, setGiven] = useState<ReadonlyMap<string, { value: string | boolean; writes: number }>>(() => new Map());
+  // starts the list, and the count, again. A custom component's value is kept
+  // the same way.
+  const [given, setGiven] = useState<ReadonlyMap<string, { value: A2UiJsonValue; writes: number }>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
@@ -475,13 +530,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
   const fields = fieldsOf(model.root);
-  // The person's value of an input while it is current, else undefined.
-  const keptOf = (f: A2UiFieldNode): string | boolean | undefined => {
-    const kept = given.get(keptKey(model.surfaceId, f));
-    return kept !== undefined && kept.writes === f.writes ? kept.value : undefined;
+  // The person's value of an input or a custom component while it is current
+  // (no data model write came after it), else undefined: "no value given yet".
+  // The entry is returned, not its value, so a given null, false, 0 or empty
+  // text is told apart from none.
+  const keptOf = (n: A2UiFieldNode | A2UiCustomNode): { value: A2UiJsonValue } | undefined => {
+    const kept = given.get(keptKey(model.surfaceId, n));
+    return kept !== undefined && kept.writes === n.writes ? kept : undefined;
+  };
+  // The value the surface holds now, the one reading every place takes (the
+  // drawing, the hold of the submit, the values the pressed button sends): the
+  // person's value while it is current, else the data model's.
+  const currentOf = (n: A2UiFieldNode | A2UiCustomNode): A2UiJsonValue => {
+    const kept = keptOf(n);
+    return kept !== undefined ? kept.value : n.value;
   };
   // The key holds the component, so a kept value is always of its input's kind.
-  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => (keptOf(f) ?? f.value) as F["value"];
+  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => currentOf(f) as F["value"];
   // A disabled surface takes no value: a control that still reports one (an
   // open picker's calendar, an event on a control drawn before the surface was
   // disabled) changes nothing.
@@ -492,17 +557,32 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // Each input is judged once per render, by its own value only; every button
   // and every field reads the one result.
   const problems = new Map(fields.map((f) => [f, a2uiFieldProblem(f, valueOf(f))]));
-  const fieldsHeld = [...problems.values()].some((p) => p !== null);
   const shownProblem = (f: A2UiFieldNode): string | null => (keptOf(f) === undefined ? null : (problems.get(f) ?? null));
+
+  // A custom component: drawn only by the drawing the map holds for its name
+  // (a surface that names one without a drawing cannot be drawn), its value
+  // kept as an input's is and judged by its value schema once per render.
+  const customs = customsOf(model.root);
+  if (customs.some((c) => customDrawingOf(c.name) === undefined)) return <Unavailable />;
+  const customValueOf = (c: A2UiCustomNode): A2UiJsonValue => currentOf(c);
+  // As for an input: a disabled surface takes no value from a custom drawing either.
+  const setCustomValue = (c: A2UiCustomNode, next: A2UiJsonValue) => {
+    if (disabled) return;
+    setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, c), { value: next, writes: c.writes }));
+  };
+  // The submit is held exactly while the reader would refuse a current value:
+  // `a2uiCustomValueProblem` is the judgement the action resolver and the
+  // component step's answer reader take (kind, bounds and value schema).
+  const fieldsHeld = [...problems.values()].some((p) => p !== null) || customs.some((c) => a2uiCustomValueProblem(c, customValueOf(c)) !== null);
 
   // The failed read's layout is the choice step's own: its surface for a
   // failed read holds no input (a question, the error text, a retry), and its
-  // data says `read: "failed"`. A form with inputs whose data holds `read`
-  // never enters it, nor the choice surface's question row and its arrow.
-  const failedRead = fields.length === 0 && model.data.read === "failed";
+  // data says `read: "failed"`. A form with inputs (or custom components) whose
+  // data holds `read` never enters it, nor the choice surface's question row and its arrow.
+  const failedRead = fields.length === 0 && customs.length === 0 && model.data.read === "failed";
   // The reading of a choice surface (the translator's `read` "ok" or "failed"):
   // only its question row, detail lines and Continue take the list step's drawing.
-  const choiceSurface = fields.length === 0 && (model.data.read === "ok" || failedRead);
+  const choiceSurface = fields.length === 0 && customs.length === 0 && (model.data.read === "ok" || failedRead);
   const severalPicks = model.data.selection === "several" || pickers.some((p) => p.multiple);
 
   // The list step's question row: the declared question in bold 14px with the
@@ -522,6 +602,20 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
     // The component id is encoded and every part is joined with "/", which the
     // encoding never leaves, so no two components or options share an element id.
     const elementId = `${domId}/${encodeURIComponent(node.id)}`;
+    if (node.component === "custom") {
+      // Every custom component of the surface has a drawing (checked above).
+      const Drawing = customDrawingOf(node.name)!;
+      return (
+        <Drawing
+          key={node.id}
+          props={node.props}
+          value={customValueOf(node)}
+          onValueChange={(next) => setCustomValue(node, next)}
+          disabled={disabled}
+          elementId={elementId}
+        />
+      );
+    }
     const drawer = A2UI_SURFACE_DRAWERS[node.component] as (node: A2UiSurfaceNode, at: DrawContext) => ReactNode;
     return drawer(node, {
       model,
@@ -534,6 +628,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       fields,
       valueOf,
       setValue,
+      customs,
+      customValueOf,
       fieldsHeld,
       shownProblem,
       failedRead,
