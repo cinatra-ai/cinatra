@@ -553,31 +553,29 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // class or const function whose code resolves through the plain registry import,
 // directly or through a same-file top-level helper, every name declared once in
 // its file. Every other form is the next stage and gives no item.
-// red-first-expect: a plain relative import of an exported function component is read
-// red-first-expect: two mounts in one scope are counted
-// red-first-expect: a mount of a const arrow component that resolves through a same-file helper is read
-// red-first-expect: a mount of a const function expression component that resolves with ?.resolve is read
-// red-first-expect: a mount of a class component that mounts a same-file resolving component is read
-// red-first-expect: a specifier with the .tsx ending names that file
-// red-first-expect: a specifier that names a .ts file is read
-// red-first-expect: a mount through the @/ path is read
-// red-first-expect: a mount through a parent path is read
-// red-first-expect: the derived components are the exported declarations whose own code resolves
-// red-first-expect: a renamed scope of a mount is a re-key
-// red-first-expect: a new mount in a recorded file fails
-// red-first-expect: a base list from before the rule seeds the mounts
-// red-first-expect: a mount in a design fixture is read like any other file
-// red-first-expect: a bare import with two candidate files is read as the first in the fixed order
-// red-first-expect: an explicit import of a file whose base name has a dot is read
+// red-first-pin: a function component imported plainly through a relative path and mounted in JSX is an item
+// red-first-pin: two mounts in one scope are counted in source order
+// red-first-pin: a const arrow component that resolves through a same-file helper is derived
+// red-first-pin: a const function expression component that resolves with ?.resolve is derived
+// red-first-pin: a class component that mounts a same-file resolving component is derived
+// red-first-pin: a specifier ending in .tsx names that file
+// red-first-pin: a specifier that names a .ts file is read
+// red-first-pin: the @/ path of the src folder is read
+// red-first-pin: a parent path is read
+// red-first-pin: the derived components of a file are its exported declarations whose own code resolves
+// red-first-pin: a renamed scope of a mount inside its file is a re-key
+// red-first-pin: a new mount in a recorded file fails, the write mode refuses it
+// red-first-pin: a base list from before the rule seeds the mounts once
+// red-first-pin: a design fixture that mounts a derived component is an item like any other file
+// red-first-pin: a bare import with two candidate files resolves to the first in the fixed order
+// red-first-pin: an explicit import of a file whose base name has a dot is an item
 // red-first-pin: an explicit .js import never resolves to a double-extension file and gives no item
 // red-first-pin: an explicit .js import with only a .ts file beside it is not read and gives no item
 // red-first-pin: an import with a dotted name and no file of that name plus an extension gives no item
-// red-first-expect: a bare import with a dotted name is read like any bare import
-// red-first-expect: an import of a file of every kind the scan reads is read, explicit or bare
-// red-first-expect: a list without mounts fails closed
+// red-first-pin: a bare import with a dotted name resolves like any bare import
+// red-first-pin: an import of a file of every kind the scan reads names that file, explicit or bare
+// red-first-pin: a list without the mounts of the second rule fails closed
 // red-first-pin: the first rule's items of the made-up declaring files are unchanged
-// red-first-pin: a mount through a package subpath gives no item (next stage)
-// red-first-pin: a mount through a package whose exports is a plain string gives no item (next stage)
 // red-first-pin: a folder import that needs an index file gives no item (next stage)
 // red-first-pin: a folder import with a trailing slash beside a file of the same name gives no item
 // red-first-pin: a mount through the specifier . or .. gives no item (next stage)
@@ -587,12 +585,10 @@ export function Panel({ gate }) { const e = pickEntry(gate); return e ? <e.rende
 // red-first-pin: a parameter with the name of the import gives no item
 // red-first-pin: a local constant with the name of the import gives no item
 // red-first-pin: a catch binding with the name of the import gives no item
-// red-first-pin: a mount through a named re-export gives no item (next stage)
 // red-first-pin: a mount through a star re-export gives no item (next stage)
 // red-first-pin: a mount through a namespace import gives no item (next stage)
 // red-first-pin: a mount of a default import gives no item (next stage)
 // red-first-pin: a mount of a renamed import gives no item (next stage)
-// red-first-pin: a mount through a same-file alias gives no item (next stage)
 // red-first-pin: a mount by createElement gives no item (next stage)
 // red-first-pin: a mount of a wrapper expression gives no item (next stage)
 // red-first-pin: a mount of an overloaded declaration gives no item (next stage)
@@ -796,18 +792,6 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
     expect(derived("n.tsx", NEIGHBOURS_TEXT)).toEqual(["PretendDirect"]);
   });
 
-  it("a mount through a package subpath gives no item (next stage)", () =>
-    expectNoMount({ "src/app/pretend/page.tsx": mounting("PretendWrapper", "@pretend/kit/wrapper") }));
-
-  it("a mount through a package whose exports is a plain string gives no item (next stage)", () =>
-    expectNoMount(
-      { "src/app/pretend/str-page.tsx": mounting("PretendStrCard", "@pretend/str") },
-      {
-        "packages/pretend-str/package.json": JSON.stringify({ name: "@pretend/str", exports: "./src/card.tsx" }),
-        "packages/pretend-str/src/card.tsx": plainCard("PretendStrCard"),
-      },
-    ));
-
   it("a folder import that needs an index file gives no item (next stage)", () =>
     expectNoMount({ [CASE]: mounting("PretendDirCard", "./pretend-dir") }, { [`${KIT_SRC}/pretend-dir/index.tsx`]: plainCard("PretendDirCard") }));
 
@@ -899,8 +883,6 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
       [CASE]: `import { PretendWrapper } from "./pretend-wrapper";\nexport function Case({ f }) {\n  try {\n    return f();\n  } catch (PretendWrapper) {\n    return <PretendWrapper field={f} />;\n  }\n}\n`,
     }));
 
-  it("a mount through a named re-export gives no item (next stage)", () => expectNoMount({ [CASE]: mounting("PretendWrapper", "./index") }));
-
   it("a mount through a star re-export gives no item (next stage)", () => expectNoMount({ [CASE]: mounting("PretendWrapper", "./pretend-star") }));
 
   it("a mount through a namespace import gives no item (next stage)", () =>
@@ -911,11 +893,6 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
 
   it("a mount of a renamed import gives no item (next stage)", () =>
     expectNoMount({ [CASE]: `import { PretendWrapper as Renamed } from "./pretend-wrapper";\nexport function Case({ f }) {\n  return <Renamed field={f} />;\n}\n` }));
-
-  it("a mount through a same-file alias gives no item (next stage)", () =>
-    expectNoMount({
-      [CASE]: `import { PretendWrapper } from "./pretend-wrapper";\nexport function Case(p) {\n  const Sub = p.override ?? PretendWrapper;\n  return <Sub field={p.f} />;\n}\n`,
-    }));
 
   it("a mount by createElement gives no item (next stage)", () =>
     expectNoMount({
@@ -1141,6 +1118,289 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
     const r = run(m, root);
     expect(r.status, `a list without mounts fails closed\n${r.out}`).toBe(2);
     expect(r.out).toMatch(/no mounts object/);
+  });
+});
+
+// The fourth stage: the rule `mounts` also reads a package specifier through the
+// package's `exports` (an exact string entry), a named re-export, and a mount
+// through a same-file const alias. The list names the forms it was read in
+// (`mountForms`); a mount read in a form the base's list does not name is the
+// seed of that form on the base comparison.
+// red-first-expect: a mount through a package subpath is read
+// red-first-expect: a mount through a package whose exports is a plain string is read
+// red-first-expect: a mount through a named re-export is read
+// red-first-expect: a mount through a package entry that re-exports is read
+// red-first-expect: a chain of named re-exports is followed
+// red-first-expect: a mount through a same-file alias is read in every alias form
+// red-first-expect: an alias in a callback mounted in a render prop is read
+// red-first-expect: an alias of a package import is read
+// red-first-expect: a component that imports the registry through a package specifier is derived and its package mount read
+// red-first-expect: a mount read in a form the base's list does not name is the seed of that form
+// red-first-expect: a list without the forms the check reads fails closed
+// red-first-expect: a list that names fewer forms than the check reads fails closed
+// red-first-expect: a package.json that does not parse fails closed
+// red-first-expect: the specifier resolution reads the exact exports entry
+// red-first-pin: a package whose exports holds conditions gives no item (stated limit)
+// red-first-pin: a pattern key of exports gives no item (stated limit)
+// red-first-pin: an exports target outside its package folder gives no item
+// red-first-pin: a package with main and no exports gives no item (stated limit)
+// red-first-pin: a subpath that exports does not name gives no item
+// red-first-pin: a package name that two packages carry gives no item
+// red-first-pin: a renamed re-export gives no item (stated limit)
+// red-first-pin: a re-export in a module the scan does not read is not followed
+// red-first-pin: a let alias gives no item (stated limit)
+// red-first-pin: an alias whose name the file declares twice gives no item
+// red-first-pin: a registry call through a package specifier, a re-export or an alias is an item of the first rule
+const STR_FILES = {
+  "packages/pretend-str/package.json": JSON.stringify({ name: "@pretend/str", exports: "./src/card.tsx" }),
+  "packages/pretend-str/src/card.tsx": plainCard("PretendStrCard"),
+};
+
+/** The mount items and their forms at `rel` of the kit plus `files`. */
+function formsAt(m, files, rel = CASE) {
+  const scan = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, ...files }));
+  return { items: scan.mounts?.[rel]?.items ?? [], forms: scan.mountForms?.[rel] ?? {} };
+}
+
+/** A made-up screen that mounts PretendWrapper through `const Sub = <init>`. */
+const aliasCase = (init, from = "./pretend-wrapper") =>
+  `import { PretendWrapper } from "${from}";\nexport function Case(p) {\n  const Sub = ${init};\n  return <Sub field={p.f} />;\n}\n`;
+
+describe("the rule mounts, stage 4: package specifiers, named re-exports and same-file aliases", () => {
+  it("a package subpath that exports names is read", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/page.tsx";
+    const got = formsAt(m, { [page]: mounting("PretendWrapper", "@pretend/kit/wrapper") }, page);
+    expect(got, "a mount through a package subpath is read").toEqual({ items: ["Case:PretendWrapper#1"], forms: { "Case:PretendWrapper#1": ["package"] } });
+  });
+
+  it("a package whose exports is a plain string is read", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/str-page.tsx";
+    const got = formsAt(m, { ...STR_FILES, [page]: mounting("PretendStrCard", "@pretend/str") }, page);
+    expect(got.items, "a mount through a package whose exports is a plain string is read").toEqual(["Case:PretendStrCard#1"]);
+  });
+
+  it("a named re-export is followed to the declaring file", async () => {
+    const m = await gate();
+    const got = formsAt(m, { [CASE]: mounting("PretendWrapper", "./index") });
+    expect(got, "a mount through a named re-export is read").toEqual({ items: ["Case:PretendWrapper#1"], forms: { "Case:PretendWrapper#1": ["file", "re-export"] } });
+  });
+
+  it("a package entry that re-exports the component is read", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/entry-page.tsx";
+    const got = formsAt(m, { [page]: mounting("PretendWrapper", "@pretend/kit") }, page);
+    expect(got, "a mount through a package entry that re-exports is read").toEqual({
+      items: ["Case:PretendWrapper#1"],
+      // The package entry names its file through `exports`; its re-export names the declaring file by a relative path.
+      forms: { "Case:PretendWrapper#1": ["file", "package", "re-export"] },
+    });
+  });
+
+  it("a chain of named re-exports is followed", async () => {
+    const m = await gate();
+    const files = { [`${KIT_SRC}/pretend-outer.ts`]: `export { PretendWrapper } from "./index";\n`, [CASE]: mounting("PretendWrapper", "./pretend-outer") };
+    expect(formsAt(m, files).items, "a chain of named re-exports is followed").toEqual(["Case:PretendWrapper#1"]);
+  });
+
+  it("a mount through a same-file const alias is read: plain, ??, ||, ?: and an alias of an alias", async () => {
+    const m = await gate();
+    const inits = {
+      plain: "PretendWrapper",
+      nullish: "p.override ?? PretendWrapper",
+      or: "p.override || PretendWrapper",
+      conditional: "p.on ? PretendWrapper : p.other",
+    };
+    const files = Object.fromEntries(Object.entries(inits).map(([k, init]) => [`${KIT_SRC}/pretend-alias-${k}.tsx`, aliasCase(init)]));
+    files[`${KIT_SRC}/pretend-alias-chain.tsx`] =
+      `import { PretendWrapper } from "./pretend-wrapper";\nexport function Case(p) {\n  const Base = PretendWrapper;\n  const Sub = p.o ?? Base;\n  return <Sub field={p.f} />;\n}\n`;
+    const scan = m.scanRunStepRegistry(makeRoot({ ...KIT_FILES, ...files }));
+    const got = Object.fromEntries(Object.keys(files).map((rel) => [rel, [scan.mounts?.[rel]?.items ?? [], scan.mountForms?.[rel]?.["Case:PretendWrapper#1"] ?? []]]));
+    const want = Object.fromEntries(Object.keys(files).map((rel) => [rel, [["Case:PretendWrapper#1"], ["file", "alias"]]]));
+    expect(got, "a mount through a same-file alias is read in every alias form").toEqual(want);
+  });
+
+  it("an alias declared in a callback and mounted in a render prop is recorded at the enclosing component", async () => {
+    const m = await gate();
+    const text =
+      `import { PretendWrapper } from "./pretend-wrapper";\nexport function Case({ fields }) {\n  return <div>{fields.map((f) => {\n` +
+      `    const Sub = f.picked?.renderer ?? PretendWrapper;\n    return <Ctl key={f.name} render={() => <Sub field={f} />} />;\n  })}</div>;\n}\n`;
+    expect(formsAt(m, { [CASE]: text }).items, "an alias in a callback mounted in a render prop is read").toEqual(["Case:PretendWrapper#1"]);
+  });
+
+  it("an alias of a component imported through a package subpath is read", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/alias-page.tsx";
+    const got = formsAt(m, { [page]: aliasCase("p.override ?? PretendWrapper", "@pretend/kit/wrapper") }, page);
+    expect(got, "an alias of a package import is read").toEqual({ items: ["Case:PretendWrapper#1"], forms: { "Case:PretendWrapper#1": ["package", "alias"] } });
+  });
+
+  it("a component that imports the registry through a package specifier is derived, and its mount through a subpath is read", async () => {
+    const m = await gate();
+    const page = "src/app/pretend/reg-page.tsx";
+    const files = {
+      "packages/pretend-reg/package.json": JSON.stringify({ name: "@pretend/reg", exports: { "./card": "./src/card.tsx", "./registry": "./src/registry.ts" } }),
+      "packages/pretend-reg/src/registry.ts": `export const fieldRendererRegistry = { resolve: () => null };\n`,
+      "packages/pretend-reg/src/card.tsx":
+        `import { fieldRendererRegistry } from "@pretend/reg/registry";\nexport function PretendRegCard({ field }) {\n  return fieldRendererRegistry.resolve(field.name, field.schema, {}) ? <span /> : null;\n}\n`,
+      [page]: mounting("PretendRegCard", "@pretend/reg/card"),
+    };
+    expect(formsAt(m, files, page).items, "a component that imports the registry through a package specifier is derived and its package mount read").toEqual([
+      "Case:PretendRegCard#1",
+    ]);
+  });
+
+  it("a registry call through a package specifier, a re-export or an alias is an item of the first rule", async () => {
+    const m = await gate();
+    const call = `export function A(f) {\n  return fieldRendererRegistry.resolve(f.name, f.schema, {});\n}\n`;
+    expect(m.itemsOfSource("p.tsx", `import { fieldRendererRegistry } from "@pretend/kit/registry";\n${call}`)).toEqual(["A#1"]);
+    expect(m.itemsOfSource("r.tsx", `import { fieldRendererRegistry } from "./index";\n${call}`)).toEqual(["A#1"]);
+    expect(
+      m.itemsOfSource("a.tsx", `import { fieldRendererRegistry } from "./r";\nconst reg = fieldRendererRegistry;\nexport function A(f) {\n  return reg.resolve(f.name, f.schema, {});\n}\n`),
+    ).toEqual(["A#1"]);
+  });
+
+  it("the specifier resolution reads the exact exports entry and nothing else", async () => {
+    const m = await gate();
+    const root = makeRoot({ ...KIT_FILES, ...STR_FILES });
+    const resolve = m.resolveSpecifier ?? (() => null);
+    const got = {
+      sub: resolve("src/a.tsx", "@pretend/kit/wrapper", root),
+      entry: resolve("src/a.tsx", "@pretend/kit", root),
+      str: resolve("src/a.tsx", "@pretend/str", root),
+      strSub: resolve("src/a.tsx", "@pretend/str/card", root),
+      unnamed: resolve("src/a.tsx", "@pretend/kit/pretend-wrapper", root),
+      dotted: resolve("src/a.tsx", "@pretend/kit/../kit/wrapper", root),
+      slash: resolve("src/a.tsx", "@pretend/kit/wrapper/", root),
+    };
+    expect(got, "the specifier resolution reads the exact exports entry").toEqual({
+      sub: DECLARING,
+      entry: `${KIT_SRC}/index.ts`,
+      str: "packages/pretend-str/src/card.tsx",
+      strSub: null,
+      unnamed: null,
+      dotted: null,
+      slash: null,
+    });
+  });
+
+  it("a package whose exports holds conditions gives no item (stated limit)", () =>
+    expectNoMount(
+      { "src/app/pretend/cond-page.tsx": mounting("PretendCondCard", "@pretend/cond") },
+      {
+        "packages/pretend-cond/package.json": JSON.stringify({ name: "@pretend/cond", exports: { import: "./src/card.tsx", default: "./src/card.tsx" } }),
+        "packages/pretend-cond/src/card.tsx": plainCard("PretendCondCard"),
+      },
+    ));
+
+  it("a pattern key of exports gives no item (stated limit)", () =>
+    expectNoMount(
+      { "src/app/pretend/pat-page.tsx": mounting("PretendPatCard", "@pretend/pat/card") },
+      {
+        "packages/pretend-pat/package.json": JSON.stringify({ name: "@pretend/pat", exports: { "./*": "./src/*.tsx" } }),
+        "packages/pretend-pat/src/card.tsx": plainCard("PretendPatCard"),
+      },
+    ));
+
+  it("an exports target outside its package folder gives no item", () =>
+    expectNoMount(
+      { "src/app/pretend/out-page.tsx": mounting("PretendWrapper", "@pretend/leak/wrapper") },
+      { "packages/pretend-leak/package.json": JSON.stringify({ name: "@pretend/leak", exports: { "./wrapper": "../pretend-kit/src/pretend-wrapper.tsx" } }) },
+    ));
+
+  it("a package with main and no exports gives no item (stated limit)", () =>
+    expectNoMount(
+      { "src/app/pretend/main-page.tsx": mounting("PretendMainCard", "@pretend/main") },
+      {
+        "packages/pretend-main/package.json": JSON.stringify({ name: "@pretend/main", main: "./src/card.tsx" }),
+        "packages/pretend-main/src/card.tsx": plainCard("PretendMainCard"),
+      },
+    ));
+
+  it("a subpath that exports does not name gives no item", () =>
+    expectNoMount({ "src/app/pretend/unnamed-page.tsx": mounting("PretendWrapper", "@pretend/kit/pretend-wrapper") }));
+
+  it("a package name that two packages carry gives no item", () =>
+    expectNoMount(
+      { "src/app/pretend/twice-page.tsx": mounting("PretendWrapper", "@pretend/kit/wrapper") },
+      { "packages/pretend-kit-copy/package.json": JSON.stringify({ name: "@pretend/kit", exports: { "./wrapper": "./src/pretend-wrapper.tsx" } }) },
+    ));
+
+  it("a renamed re-export gives no item (stated limit)", () =>
+    expectNoMount({ [CASE]: mounting("PretendWrapper", "./pretend-renamed") }, { [`${KIT_SRC}/pretend-renamed.ts`]: `export { PretendArrow as PretendWrapper } from "./pretend-wrapper";\n` }));
+
+  it("a re-export in a module the scan does not read is not followed", () =>
+    expectNoMount(
+      { "src/app/pretend/outside-page.tsx": mounting("PretendWrapper", "@pretend/outside") },
+      {
+        "packages/pretend-outside/package.json": JSON.stringify({ name: "@pretend/outside", exports: { ".": "./index.ts" } }),
+        "packages/pretend-outside/index.ts": `export { PretendWrapper } from "../pretend-kit/src/pretend-wrapper";\n`,
+      },
+    ));
+
+  it("a let alias gives no item (stated limit)", () => expectNoMount({ [CASE]: aliasCase("PretendWrapper").replace("const Sub", "let Sub") }));
+
+  it("an alias whose name the file declares twice gives no item", () =>
+    expectNoMount({ [CASE]: `${aliasCase("PretendWrapper")}export function Other() {\n  const Sub = null;\n  return Sub;\n}\n` }));
+
+  it(
+    "a mount read in a form the base's list does not name is the seed of that form; a new mount in a form the base reads still fails",
+    async () => {
+      const m = await gate();
+      const root = makeRoot({ ...KIT_FILES, ".gitignore": "node_modules/\n" });
+      writeFile(join(root, m.LIST_REL), `${JSON.stringify({ note: "before stage 4", items: KIT_ITEMS, mounts: KIT_MOUNTS }, null, 2)}\n`);
+      git(root, "init", "-q");
+      const base = commitAll(root, "base read in the form file only");
+      git(root, "update-ref", "refs/remotes/origin/main", base);
+      const page = "src/app/pretend/pkg-page.tsx";
+      writeFile(join(root, page), mounting("PretendWrapper", "@pretend/kit/wrapper"));
+      writeBothRules(m, root, { ...KIT_MOUNTS, [page]: mountEntry("Case:PretendWrapper#1") });
+      commitAll(root, "a mount through a package subpath, seeded");
+      const seed = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      const seedLines = seed.guard.lines.join("\n");
+      expect(seed.guard.ok, `a mount read in a form the base's list does not name is the seed of that form\n${seedLines}`).toBe(true);
+      expect(seedLines).toContain(`[mounts] ${page}: Case:PretendWrapper#1 (read in the form package)`);
+      expect(seed.fresh).toEqual([]);
+      const extra = `${KIT_SRC}/pretend-step-e.tsx`;
+      writeFile(join(root, extra), `import { PretendArrow } from "./pretend-wrapper";\nexport function StepE() {\n  return <PretendArrow />;\n}\n`);
+      writeBothRules(m, root, { ...KIT_MOUNTS, [page]: mountEntry("Case:PretendWrapper#1"), [extra]: mountEntry("StepE:PretendArrow#1") });
+      commitAll(root, "and a new mount in the form file");
+      const pr = m.checkRecord({ repoRoot: root, env: { ...NO_BASE, ...PR } });
+      expect(pr.fresh).toEqual([]);
+      expect(pr.guard.ok, "a new mount in a form the base reads still fails").toBe(false);
+      expect(pr.guard.growth).toEqual([`[mounts] ${extra}: StepE:PretendArrow#1 (the base does not hold it)`]);
+    },
+    FIXTURE_TIMEOUT,
+  );
+
+  it("a list without the forms the check reads fails closed", async () => {
+    const m = await gate();
+    const root = makeRoot(KIT_FILES);
+    writeFile(join(root, m.LIST_REL), JSON.stringify({ note: "x", items: KIT_ITEMS, mounts: KIT_MOUNTS }));
+    const none = run(m, root);
+    expect(none.status, `a list without the forms the check reads fails closed\n${none.out}`).toBe(2);
+    expect(none.out).toMatch(/mountForms/);
+    writeBothRules(m, root);
+    expect(run(m, root).status).toBe(0);
+  });
+
+  it("a list that names fewer forms than the check reads fails closed", async () => {
+    const m = await gate();
+    const root = makeRoot(KIT_FILES);
+    writeFile(join(root, m.LIST_REL), JSON.stringify({ note: "x", items: KIT_ITEMS, mountForms: ["file"], mounts: KIT_MOUNTS }));
+    const fewer = run(m, root);
+    expect(fewer.status, `a list that names fewer forms than the check reads fails closed\n${fewer.out}`).toBe(2);
+    expect(fewer.out).toMatch(/not the forms the check reads/);
+  });
+
+  it("a package.json under packages/ that does not parse fails closed", async () => {
+    const m = await gate();
+    const root = makeRoot({ ...KIT_FILES, "packages/pretend-broken/package.json": "{ not json" });
+    writeBothRules(m, root);
+    const r = run(m, root);
+    expect(r.status, `a package.json that does not parse fails closed\n${r.out}`).toBe(2);
+    expect(r.out).toMatch(/packages\/pretend-broken\/package\.json cannot be read/);
   });
 });
 
