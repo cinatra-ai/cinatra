@@ -32,6 +32,8 @@ import { cleanup, render } from "@testing-library/react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectTrigger, SelectValue } from "@/components/ui/select";
 
+import { retroRemap } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function classesOf(el: Element): string[] {
@@ -67,13 +69,23 @@ function chrome(classes: string[]) {
 
 describe('clause: "Trigger mirrors Input chrome." / "inherits input chrome"', () => {
   it("mirrors Input's GROUND, whatever Input's ground is", () => {
-    expect(chrome(triggerClasses()).ground).toBe(chrome(inputClasses()).ground);
+    // The input is the stock shadcn file (cinatra#5902). Its retro ground is
+    // the value that the retro stylesheet gives its stock ground class, so
+    // the mirror reads that rule: if the rule moves, the trigger moves too.
+    expect(inputClasses()).toContain("bg-input/50");
+    const ground = /background-color: var\(--([a-z-]+)\);/.exec(retroRemap("input", "bg-input/50"))?.[1];
+    expect(ground).toBeTruthy();
+    expect(chrome(triggerClasses()).ground).toBe(`bg-${ground}`);
   });
 
   it("mirrors Input's CORNER, whatever Input's corner is", () => {
     // Read as a mirror rather than as "7px": if Input's corner moves, the
     // trigger has to move with it, and a literal here would not say that.
-    expect(chrome(triggerClasses()).corner).toBe(chrome(inputClasses()).corner);
+    // The retro corner of the stock input is the value of its retro rule.
+    expect(inputClasses()).toContain("rounded-2xl");
+    const corner = /border-radius: ([^;]+);/.exec(retroRemap("input", "rounded-2xl"))?.[1];
+    expect(corner).toBeTruthy();
+    expect(chrome(triggerClasses()).corner).toBe(`rounded-[${corner}]`);
   });
 
   it("mirrors Input's PADDING on both axes", () => {
