@@ -253,7 +253,8 @@ describe("what the reader refuses", () => {
   for (const [name, frames] of [
     ["no frames", []],
     ["a frame that is no object", ["x"]],
-    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "DateTimeInput", enableDate: true, value: { path: "/day" } }], { day: "" })],
+    // red-first-pin: a component this stage does not draw
+    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "Slider", value: { path: "/level" } }], { level: 1 })],
   ] as const) {
     it(`${name}: the product's line for a view that cannot be drawn, no exception`, async () => {
       const { container } = await draw(frames);
@@ -263,9 +264,16 @@ describe("what the reader refuses", () => {
 
   it("a checkbox, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
     const { container } = await draw(surfaceWith([{ id: "root", component: "CheckBox", label: "Keep the zorbel", value: { path: "/keep" } }], { keep: false }));
-    // red-first-expect: the checkbox is drawn
+    // red-first-pin: a checkbox, now a component of the catalogue
     expect(container.textContent, "the checkbox is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("checkbox", { name: "Keep the zorbel" })).toBeTruthy();
+  });
+
+  it("a date input, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
+    const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { path: "/day" } }], { day: "" }));
+    // red-first-expect: the date input is drawn
+    expect(container.textContent, "the date input is drawn").not.toBe("This view could not be rendered");
+    expect(screen.getByRole("button", { name: "Zorbel day" }).getAttribute("data-slot")).toBe("date-picker-trigger");
   });
 
   it("an action the reader cannot resolve is not reported; the surface shows the line instead", async () => {

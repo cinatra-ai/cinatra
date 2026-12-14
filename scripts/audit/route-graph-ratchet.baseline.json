@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1338,
-    "/chat": 1446,
+    "/chat": 1448,
     "/api/a2a": 1346,
     "/api/llm-bridge": 1356
   },
@@ -27,9 +27,9 @@
       "pr": 0
     },
     "/chat": {
-      "from": 1444,
-      "to": 1446,
-      "reason": "Issue 5785 (the run panel draws a paused gate's A2UI choice surface) mounts the general A2UI renderer in the run panel (packages/agents/src/agentic-run-panel.tsx). That adds exactly two core modules to this route: packages/agents/src/a2ui-surface-renderer.tsx, the renderer, and packages/agent-ui-protocol/src/a2ui-surface-reader.ts, the reader of a surface's frames it draws from. The panel needs both to draw a paused gate's choice surface and answer it with the picked rows. The route graph follows static and dynamic imports alike, so a dynamic import does not keep them off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against origin/main: +2 over the main ceiling of 1444.",
+      "from": 1446,
+      "to": 1448,
+      "reason": "Issue 5649 (the surface catalogue gains a date input): the A2UI surface renderer (packages/agents/src/a2ui-surface-renderer.tsx), which the run panel mounts on this route, draws the catalogue's DateTimeInput with the product's date picker. The date input brings exactly two core modules into the chat route: src/components/ui/calendar.tsx, the calendar and its date picker, and src/components/ui/popover.tsx, the popover the picker opens its calendar in. The owner approved a rise of two of this ceiling for the date input. The route graph follows static and dynamic imports alike, so a dynamic import does not keep them off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against its base: +2 over the base ceiling of 1446 (1446 before, 1448 with this change); /sign-in, /api/mcp, /api/a2a and /api/llm-bridge are unchanged. The earlier raise of this ceiling, from 1444 to 1446, belongs to issue 5785 (the run panel draws a paused gate's A2UI choice surface).",
       "pr": 0
     },
     "/sign-in": {
