@@ -97,18 +97,20 @@ describe("the tab strip's indigo is a token that is indigo in both themes", () =
   it("--info is the SAME indigo in light and is still a saturated colour in dark", () => {
     expect(token(LIGHT, "info")).toBe("#364e81");
     // Dark restates it rather than aliasing it away.
-    expect(token(DARK, "info")).not.toBe(token(DARK, "accent"));
+    expect(token(DARK, "info")).not.toBe(token(DARK, "primary"));
   });
 
   /**
    * THE MEASUREMENT THAT NAMED THE DEFECT, kept as a test so the reasoning
    * cannot quietly stop being true. `--primary` is NOT usable as an indigo: the
-   * dark theme aliases it to the pale slate `--accent`, which is exactly what
-   * the dark tab strip measured.
+   * dark theme states it as a pale slate, which is exactly what the dark tab
+   * strip measured. `--accent` is the hover ground, so `--primary` does not
+   * read it.
    */
-  it("--primary is NOT indigo in the dark theme — it is the pale accent", () => {
+  it("--primary is NOT indigo in the dark theme: it is a pale slate of its own", () => {
     expect(token(LIGHT, "primary")).toBe("#364e81");
-    expect(token(DARK, "primary")).toBe(token(DARK, "accent"));
+    expect(token(DARK, "primary")).toBe("oklch(0.929 0.013 255.508)");
+    expect(token(DARK, "primary")).not.toBe(token(DARK, "accent"));
     expect(token(DARK, "primary")).not.toBe(token(DARK, "info"));
   });
 });
