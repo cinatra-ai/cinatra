@@ -120,6 +120,32 @@ export type FieldRendererEntry = {
 
 class FieldRendererRegistryImpl {
   private entries: FieldRendererEntry[] = [];
+  // A screen that read the registry before a runtime binding arrived reads it
+  // again when it changes (cinatra#5849): every change moves the version, and a
+  // subscriber hears of it once per change burst, after the call that made it
+  // (never inside another component's render).
+  private version = 0;
+  private readonly listeners = new Set<() => void>();
+  private notifyQueued = false;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getVersion = (): number => this.version;
+
+  private changed(): void {
+    this.version += 1;
+    if (this.notifyQueued || this.listeners.size === 0) return;
+    this.notifyQueued = true;
+    queueMicrotask(() => {
+      this.notifyQueued = false;
+      for (const listener of [...this.listeners]) listener();
+    });
+  }
 
   register(entry: FieldRendererEntry): void {
     // Warn in development when the ID is not in @scope/package:local-id format.
@@ -133,6 +159,7 @@ class FieldRendererRegistryImpl {
     this.entries = this.entries.filter((e) => e.id !== entry.id);
     this.entries.push(entry);
     this.entries.sort((a, b) => b.priority - a.priority);
+    this.changed();
   }
 
   resolve(
@@ -152,6 +179,7 @@ class FieldRendererRegistryImpl {
 
   clear(): void {
     this.entries = [];
+    this.changed();
   }
 }
 
