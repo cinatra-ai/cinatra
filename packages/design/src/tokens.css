@@ -197,8 +197,8 @@
   --chart-4: #7a2e3a;
   --chart-5: #a6384f;
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
-     in every pack and mode, by their own rules: the drawing's indigo marks a
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). The retro pack carries these at one
+     value in both modes, by their own rules: the drawing's indigo marks a
      chosen row in both palettes (cinatra#3279), and the ink on that indigo is
      white, as the scheduling step draws a pressed half; the storefront rating
      stars mirror the public commerce chrome, not the status palette; the
@@ -211,7 +211,7 @@
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
-     hold the four blocks to one value. */
+     hold the two retro blocks to one value. */
   --indigo-ink: #364e81;
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
@@ -347,8 +347,8 @@
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
-     in every pack and mode, by their own rules: the drawing's indigo marks a
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). The retro pack carries these at one
+     value in both modes, by their own rules: the drawing's indigo marks a
      chosen row in both palettes (cinatra#3279), and the ink on that indigo is
      white, as the scheduling step draws a pressed half; the storefront rating
      stars mirror the public commerce chrome, not the status palette; the
@@ -361,7 +361,7 @@
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
-     hold the four blocks to one value. */
+     hold the two retro blocks to one value. */
   --indigo-ink: #364e81;
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
@@ -382,9 +382,9 @@
    Written from scripts/design/pack-map.json. The second selector paints a
    root with no pack or an unknown one; the third a nested light frame.
    Every colour, radius and shadow name is declared, so no retro default
-   leaks through; the names the map keeps (`--indigo-ink` and its ink, the
-   rating stars, `--attention-foreground`, `--brand-navy`, `--logo-tile`)
-   are written here at their one value.
+   leaks through. The values are the shadcn neutral theme plus ONE action
+   colour: Steel on `--primary` and `--ring` (decision 10 of the design
+   program). No other name holds a Cinatra brand colour (cinatra#5902).
    ===================================================================== */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
@@ -400,20 +400,20 @@
   --line: var(--border);
   --line-strong: oklch(0.708 0 0);
   --line-control: oklch(0.922 0 0);
-  --primary: oklch(0.205 0 0);
+  --primary: #44657f;
   --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: #44657f;
   --info: var(--primary);
   --info-foreground: oklch(0.985 0 0);
   --success: oklch(0.627 0.194 149.214);
   --destructive: oklch(0.577 0.245 27.325);
   --warning: oklch(0.666 0.179 58.318);
-  --warning-foreground: #ffffff;
+  --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.555 0.163 48.998);
   --sidebar: oklch(0.985 0 0);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar-ring: #44657f;
   --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --radius: 0.625rem;
   --r-card: 0.875rem;
@@ -441,8 +441,8 @@
   --toolbar-l3: oklch(0.97 0 0);
   --stripe-light: var(--surface-muted);
   --stripe-mid: oklch(0.708 0 0);
-  --success-foreground: #ffffff;
-  --destructive-foreground: #ffffff;
+  --success-foreground: oklch(1 0 0);
+  --destructive-foreground: oklch(1 0 0);
   --cinatra-shadow-strong: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
   --control-highlight: none;
   --selection: oklch(0 0 0 / 14%);
@@ -452,31 +452,27 @@
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --logo-color: oklch(0.145 0 0);
-  --cinatra-red: #a6384f;
+  --cinatra-red: var(--destructive);
   --brand-mustard: var(--foreground);
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
-     in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
-     white, as the scheduling step draws a pressed half; the storefront rating
-     stars mirror the public commerce chrome, not the status palette; the
-     attention digit is always white on the brand red that never flips
-     (cinatra#2460); the brand navy, the retro light ink, washes an extension
-     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
-     logo sits on a white tile in both palettes (app-connectors §I), so a
+  /* THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The
+     default pack holds no Cinatra brand colour (cinatra#5902): each of these
+     names takes a shadcn value or reads a standard name. The chosen row
+     (`--indigo-ink`) and its ink read the action colour; the rating stars are
+     the foreground ink and a neutral stop; the attention digit reads the
+     raised ground, so it is white on the light destructive fill and dark on
+     the dark one; `--brand-navy` is the dark ink on the white logo tile in
+     BOTH modes, and `--logo-tile` stays white in both modes, so a connector
      logo drawn in a fixed black stays visible on a dark page.
-     They are declared in each pack block, never in `:root`, so the core holds
-     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
-     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
-     hold the four blocks to one value. */
-  --indigo-ink: #364e81;
-  --rating-star: #f5a623;
-  --rating-star-muted: #d0cbbd;
-  --attention-foreground: #ffffff;
-  --indigo-ink-foreground: #ffffff;
-  --brand-navy: #15213a;
-  --logo-tile: #ffffff;
+     `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
+     rule. */
+  --indigo-ink: var(--primary);
+  --rating-star: var(--foreground);
+  --rating-star-muted: oklch(0.87 0 0);
+  --attention-foreground: var(--surface-strong);
+  --indigo-ink-foreground: var(--primary-foreground);
+  --brand-navy: oklch(0.145 0 0);
+  --logo-tile: oklch(1 0 0);
 }
 
 /* =====================================================================
@@ -496,20 +492,20 @@
   --line: var(--border);
   --line-strong: oklch(0.371 0 0);
   --line-control: oklch(1 0 0 / 15%);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --ring: oklch(0.556 0 0);
+  --primary: #8fb0cc;
+  --primary-foreground: #0b1620;
+  --ring: #8fb0cc;
   --info: var(--primary);
-  --info-foreground: oklch(0.205 0 0);
+  --info-foreground: #0b1620;
   --success: oklch(0.792 0.209 151.711);
   --destructive: oklch(0.704 0.191 22.216);
   --warning: oklch(0.666 0.179 58.318);
-  --warning-foreground: #ffffff;
+  --warning-foreground: oklch(1 0 0);
   --mustard-ink: oklch(0.879 0.169 91.605);
   --sidebar: oklch(0.205 0 0);
   --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: oklch(0.205 0 0);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-primary-foreground: #0b1620;
+  --sidebar-ring: #8fb0cc;
   --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --radius: 0.625rem;
   --r-card: 0.875rem;
@@ -538,7 +534,7 @@
   --stripe-light: var(--surface-muted);
   --stripe-mid: oklch(0.371 0 0);
   --success-foreground: var(--background);
-  --destructive-foreground: #ffffff;
+  --destructive-foreground: oklch(1 0 0);
   --cinatra-shadow-strong: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
   --control-highlight: none;
   --selection: oklch(1 0 0 / 18%);
@@ -548,29 +544,25 @@
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --logo-color: oklch(0.985 0 0);
-  --cinatra-red: #a6384f;
+  --cinatra-red: var(--destructive);
   --brand-mustard: var(--foreground);
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
-     in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
-     white, as the scheduling step draws a pressed half; the storefront rating
-     stars mirror the public commerce chrome, not the status palette; the
-     attention digit is always white on the brand red that never flips
-     (cinatra#2460); the brand navy, the retro light ink, washes an extension
-     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
-     logo sits on a white tile in both palettes (app-connectors §I), so a
+  /* THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The
+     default pack holds no Cinatra brand colour (cinatra#5902): each of these
+     names takes a shadcn value or reads a standard name. The chosen row
+     (`--indigo-ink`) and its ink read the action colour; the rating stars are
+     the foreground ink and a neutral stop; the attention digit reads the
+     raised ground, so it is white on the light destructive fill and dark on
+     the dark one; `--brand-navy` is the dark ink on the white logo tile in
+     BOTH modes, and `--logo-tile` stays white in both modes, so a connector
      logo drawn in a fixed black stays visible on a dark page.
-     They are declared in each pack block, never in `:root`, so the core holds
-     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
-     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
-     hold the four blocks to one value. */
-  --indigo-ink: #364e81;
-  --rating-star: #f5a623;
-  --rating-star-muted: #d0cbbd;
-  --attention-foreground: #ffffff;
-  --indigo-ink-foreground: #ffffff;
-  --brand-navy: #15213a;
-  --logo-tile: #ffffff;
+     `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
+     rule. */
+  --indigo-ink: var(--primary);
+  --rating-star: var(--foreground);
+  --rating-star-muted: oklch(0.371 0 0);
+  --attention-foreground: var(--surface-strong);
+  --indigo-ink-foreground: var(--primary-foreground);
+  --brand-navy: oklch(0.145 0 0);
+  --logo-tile: oklch(1 0 0);
 }

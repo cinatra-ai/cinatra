@@ -67,10 +67,10 @@ describe("the parked review uses the shared indigo Spinner", () => {
     const css = GLOBALS.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(css).toMatch(/--color-indigo-ink\s*:\s*var\(--indigo-ink\)/);
     // Since cinatra#5613 `:root` carries no colour: the four pack blocks each
-    // declare the indigo, all at the one value.
+    // declare the name. The two retro blocks hold the drawn indigo; the two
+    // default blocks read the action colour (cinatra#5902).
     const values = Array.from(css.matchAll(/--indigo-ink\s*:\s*([^;]+);/g), (m) => m[1]!.trim());
-    expect(values).toHaveLength(4);
-    expect(new Set(values)).toEqual(new Set(["#364e81"]));
+    expect(values).toEqual(["#364e81", "#364e81", "var(--primary)", "var(--primary)"]);
     const root = css.match(/:root\s*\{([^}]+)\}/)?.[1];
     expect(root).not.toMatch(/--indigo-ink\s*:/);
   });
