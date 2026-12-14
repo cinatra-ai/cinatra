@@ -123,8 +123,8 @@ describe("the contrast floors", () => {
     const result = validateOperatorTheme(
       candidate({
         shared: { "--radius": "14px" },
-        light: { "--primary": "#2559c9", "--ring": "#2559c9" },
-        dark: { "--primary": "#9db6ff", "--ring": "#9db6ff" },
+        light: { "--accent": "#2559c9", "--primary": "#2559c9", "--ring": "#2559c9" },
+        dark: { "--accent": "#9db6ff", "--primary": "#9db6ff", "--ring": "#9db6ff" },
       }),
     );
     expect(result.ok).toBe(true);
@@ -193,8 +193,8 @@ describe("the contrast floors", () => {
   it("checks both modes together: a dark failure refuses a write whose light half passes", () => {
     const result = validateOperatorTheme(
       candidate({
-        light: { "--primary": "#2559c9" },
-        dark: { "--primary": "#2a3550" },
+        light: { "--accent": "#2559c9", "--primary": "#2559c9" },
+        dark: { "--accent": "#2a3550", "--primary": "#2a3550" },
       }),
     );
     expect(result.ok).toBe(false);
