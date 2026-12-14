@@ -571,6 +571,9 @@ import {
   buildA2UiMidRunTranslatorResolver,
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
+// cinatra#5649: the form of a gate as catalogue fields, decided beside the
+// generic schema form's own reading of the gate.
+import { readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -2508,6 +2511,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
+        readSchemaFieldGateForm,
       ),
     );
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
