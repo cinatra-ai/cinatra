@@ -91,12 +91,18 @@ export type ChoicePickerComponent = {
 
 export type A2UiDynamicBoolean = boolean | { path: string };
 
+/**
+ * The bounds of a length or numeric check: at least one of `min` and `max`, as
+ * the catalog's schema requires (`"anyOf": [{ "required": ["min"] }, { "required": ["max"] }]`).
+ */
+export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; max: number };
+
 /** A validation function call of the basic catalog, by its name and arguments. */
 export type A2UiCheckCall =
   | { call: "required"; args: { value: unknown }; returnType?: "boolean" }
   | { call: "regex"; args: { value: A2UiDynamicString; pattern: string }; returnType?: "boolean" }
-  | { call: "length"; args: { value: A2UiDynamicString; min?: number; max?: number }; returnType?: "boolean" }
-  | { call: "numeric"; args: { value: number | { path: string }; min?: number; max?: number }; returnType?: "boolean" }
+  | { call: "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds; returnType?: "boolean" }
+  | { call: "numeric"; args: { value: number | { path: string } } & A2UiCheckBounds; returnType?: "boolean" }
   | { call: "email"; args: { value: A2UiDynamicString }; returnType?: "boolean" };
 
 /** One rule of Checkable's `checks` (the spec's CheckRule): a condition and the message shown when it fails. */

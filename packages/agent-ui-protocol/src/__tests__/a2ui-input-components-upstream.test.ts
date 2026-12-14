@@ -2,9 +2,10 @@
 // installed spec 0.9 basic catalog (cinatra#5649), as the ChoicePicker type is
 // compared in a2ui-choice-translator.test.ts: each type's own key list is the
 // schema's (less `accessibility`, left out on purpose), its required keys are
-// not optional, and its variant list is the schema's.
+// not optional, and its variant list is the schema's. The bounds of the length
+// and numeric checks are the schema's `anyOf`: a `min` or a `max` is required.
 //
-// red-first-expect: the type mirrors the installed schema
+// red-first-expect: the bounds type states the schema's anyOf
 // red-first-expect: the package entry exports the input types
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
@@ -13,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { installedUpstreamFolder } from "./upstream-spec-support";
 // Through the package entry (its `main`), not the private source: the typecheck
 // fails here when one of these names is not exported from it.
-import type { A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent, TextFieldComponent } from "../index";
+import type { A2UiCheckBounds, A2UiCheckCall, A2UiCheckRule, A2UiDynamicBoolean, CheckBoxComponent, TextFieldComponent } from "../index";
 
 type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
 
@@ -70,6 +71,27 @@ describe("the input types against the installed spec 0.9 schema", () => {
       if (props.variant?.enum) expect(body).toContain(`variant?: ${props.variant.enum.map((v) => JSON.stringify(v)).join(" | ")};`);
     });
   }
+
+  it("the bounds of the length and numeric checks are the schema's anyOf: a min or a max is required", (ctx) => {
+    const dir = path.join(need(ctx), "src", "v0_9", "schemas");
+    const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<
+      string,
+      { properties: { args: { properties: Record<string, unknown>; required: string[]; anyOf?: { required: string[] }[] } } }
+    >;
+    const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
+    for (const call of ["length", "numeric"]) {
+      const args = functions[call]!.properties.args;
+      expect(args.required, call).toEqual(["value"]);
+      const bounds = Object.keys(args.properties).filter((k) => k !== "value");
+      expect(bounds, call).toEqual(["min", "max"]);
+      // One member per alternative of the anyOf: its required bound required, the other optional.
+      const union = (args.anyOf ?? []).map((alt) => `{ ${bounds.map((b) => `${b}${alt.required.includes(b) ? "" : "?"}: number`).join("; ")} }`).join(" | ");
+      expect(union, call).toBe("{ min: number; max?: number } | { min?: number; max: number }");
+      expect(source, "the bounds type states the schema's anyOf").toContain(`export type A2UiCheckBounds = ${union};`);
+      expect(source, "the bounds type states the schema's anyOf").toContain(`call: "${call}"; args: { value: `);
+      expect(source.split("\n").find((l) => l.includes(`call: "${call}"`)), "the bounds type states the schema's anyOf").toContain("} & A2UiCheckBounds;");
+    }
+  });
 });
 
 describe("the input types through the package entry", () => {
@@ -77,9 +99,20 @@ describe("the input types through the package entry", () => {
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { main: string };
     const entry = readFileSync(fileURLToPath(new URL(`../../${pkg.main}`, import.meta.url)), "utf8");
     const fromMessages = [...entry.matchAll(/export type \{([^}]*)\} from "\.\/a2ui-messages";/g)].flatMap((m) => m[1]!.split(",").map((s) => s.trim()).filter(Boolean));
-    for (const name of ["CheckBoxComponent", "TextFieldComponent", "A2UiCheckRule", "A2UiCheckCall", "A2UiDynamicBoolean"]) {
+    for (const name of ["CheckBoxComponent", "TextFieldComponent", "A2UiCheckRule", "A2UiCheckCall", "A2UiCheckBounds", "A2UiDynamicBoolean"]) {
       expect(fromMessages, "the package entry exports the input types").toContain(name);
     }
+    // The typecheck holds the bounds rule: one bound or both type-check, neither does not.
+    const bounded: A2UiCheckCall[] = [
+      { call: "numeric", args: { value: { path: "/n" }, min: 1 } },
+      { call: "numeric", args: { value: { path: "/n" }, max: 9 } },
+      { call: "length", args: { value: { path: "/s" }, min: 1, max: 9 } },
+    ];
+    // @ts-expect-error a numeric check needs a min or a max
+    const unbounded: A2UiCheckCall = { call: "numeric", args: { value: { path: "/n" } } };
+    // @ts-expect-error a length check needs a min or a max
+    const noLength: A2UiCheckBounds = {};
+    expect([bounded.length, unbounded.call, Object.keys(noLength).length]).toEqual([3, "numeric", 0]);
     const check: A2UiCheckCall = { call: "required", args: { value: { path: "/b" } } };
     const rule: A2UiCheckRule = { condition: check, message: "Tick this." };
     const agree: A2UiDynamicBoolean = { path: "/b" };

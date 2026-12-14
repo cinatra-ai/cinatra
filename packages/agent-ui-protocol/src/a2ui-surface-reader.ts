@@ -275,7 +275,9 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
     if (name === "length" || name === "numeric") {
       const min = checkBound(args.min, name === "length", `the minimum of ${where}`);
       const max = checkBound(args.max, name === "length", `the maximum of ${where}`);
-      if ((min === null && max === null) || (min !== null && max !== null && min > max)) refuse(`${where} has no range or an empty one`);
+      // The catalog's schema requires a `min` or a `max` (its `anyOf`); the check has no meaning without one.
+      if (min === null && max === null) refuse(`${where} needs a minimum or a maximum`);
+      if (min !== null && max !== null && min > max) refuse(`${where} has an empty range`);
       return { call: name, min, max, message };
     }
     return { call: name, message };

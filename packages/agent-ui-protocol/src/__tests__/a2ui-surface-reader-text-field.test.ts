@@ -1,10 +1,15 @@
 // The text field of the catalogue's default part (cinatra#5649) as the surface
 // reader reads it, its checks, and its value as resolveA2UiAction answers it.
 // It is an input as the checkbox is: the same value binding, the same count of
-// data model writes to its path. Made-up surfaces only.
+// data model writes to its path. Made-up surfaces only. A length or numeric
+// check is read as the installed catalog's schema states it: with a `min`, a
+// `max` or both, never with neither.
 //
-// red-first-expect: is a component this stage does not read
+// red-first-expect: needs a minimum or a maximum
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { installedUpstreamFolder } from "./upstream-spec-support";
 import { A2UI_ENVELOPE_VERSION } from "../a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "../a2ui-translator";
 import type * as Reader from "../a2ui-surface-reader";
@@ -261,5 +266,60 @@ describe("the action answers the surface's text fields", () => {
     if (!action.ok) expect.fail(action.reason);
     expect(action.fields).toEqual(values);
     expect(action.context).toEqual([{ key: "first", value: "v-f0" }]);
+  });
+});
+
+describe("a length or numeric check needs a bound, as the installed catalog's schema says", () => {
+  const folder = installedUpstreamFolder(import.meta.url);
+  const need = (ctx: { skip: (note: string) => void }) => {
+    if (!folder) {
+      if (process.env.CI) expect.fail("@a2ui/web_core is not installed; CI must install it");
+      ctx.skip("@a2ui/web_core is not installed here");
+    }
+    return folder!;
+  };
+  /** The `anyOf` of a check's arguments in the installed basic catalog: the bound names each alternative requires. */
+  const anyOf = (call: string): string[][] => {
+    const catalog = JSON.parse(readFileSync(path.join(folder!, "src", "v0_9", "schemas", "catalogs", "basic", "catalog.json"), "utf8"));
+    return (catalog.functions[call].properties.args.anyOf as { required: string[] }[]).map((alt) => alt.required);
+  };
+  const cases: [string, Any][] = [
+    ["neither bound", {}],
+    ["a min only", { min: 1 }],
+    ["a max only", { max: 9 }],
+    ["a min and a max", { min: 1, max: 9 }],
+  ];
+
+  for (const call of ["length", "numeric"] as const) {
+    for (const [name, bounds] of cases) {
+      it(`${call} with ${name}: read exactly when the schema's anyOf holds`, async (ctx) => {
+        need(ctx);
+        const schemaHolds = anyOf(call).some((required) => required.every((k) => k in bounds));
+        const field = call === "numeric" ? "count" : "name";
+        const out = await read(surface((c) => (byId(c, field).checks = [{ condition: { call, args: { value: { path: `/form/${field}` }, ...bounds } }, message: "Out of range." }])));
+        expect(out.ok, name).toBe(schemaHolds);
+        if (!schemaHolds) expect(out).toEqual({ ok: false, reason: `check 0 of component ${field} needs a minimum or a maximum` });
+      });
+    }
+  }
+
+  it("a numeric check judges what is given: numeric text within its bounds passes, other text holds the submit", async () => {
+    const { a2uiFieldProblem, resolveA2UiAction } = await load();
+    const withCheck = (bounds: Any) => model((c) => (byId(c, "note").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/note" }, ...bounds } }, message: "A number from 1 to 9." }]));
+    const judge = async (bounds: Any, value: string) => {
+      const note = child(await withCheck(bounds), 1);
+      if (note?.component !== "TextField") expect.fail("no text field");
+      return a2uiFieldProblem!(note, value);
+    };
+    expect(await judge({ min: 1 }, "12")).toBeNull();
+    expect(await judge({ min: 1 }, "0")).toBe("A number from 1 to 9.");
+    expect(await judge({ max: 9 }, "-3")).toBeNull();
+    expect(await judge({ max: 9 }, "10")).toBe("A number from 1 to 9.");
+    expect(await judge({ min: 1, max: 9 }, "5")).toBeNull();
+    expect(await judge({ min: 1, max: 9 }, "five")).toBe("A number from 1 to 9.");
+    expect(await judge({ min: 1, max: 9 }, "")).toBeNull();
+    const m = await withCheck({ min: 1, max: 9 });
+    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "five" }]).ok).toBe(false);
+    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "5" }]).ok).toBe(true);
   });
 });
