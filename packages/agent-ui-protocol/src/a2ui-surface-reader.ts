@@ -464,11 +464,23 @@ const checkDateTimeInput: PropertyCheck<Extract<Checked, { component: "DateTimeI
  *    holds and the value a person gives. A step's surface starts it with the
  *    value its field's input would start with (the step's value, else the
  *    empty text for a text field); a value the schema refuses gives no surface.
+ *  - `kind`: the kind of its value: `text` (a string), `yesNo` (a boolean) or
+ *    `json` (any bounded JSON value, null included). A value of another kind
+ *    is refused before the schema reads it, so a component's values are never
+ *    wider than its kind, whatever its schema takes. A step's field is
+ *    answered only by a component of the field's kind (a text field by a
+ *    `text` one, a yes/no field by a `yesNo` one); a `json` one answers no
+ *    step.
  */
 export type A2UiCustomComponent = {
   properties: z.ZodObject<z.ZodRawShape, z.core.$strict>;
   value: z.ZodType;
+  kind: A2UiCustomValueKind;
 };
+
+/** The kinds of a custom component's value. */
+export type A2UiCustomValueKind = "text" | "yesNo" | "json";
+const CUSTOM_VALUE_KINDS: readonly string[] = ["text", "yesNo", "json"];
 
 /**
  * The catalogue: its id (every surface's createSurface names it) and its two
@@ -507,15 +519,15 @@ const CUSTOM_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
 /**
  * The declaration of the custom component `name` in a catalogue, or undefined:
  * an own key of the custom part, of a custom name's form, that is no default
- * component, with a schema of its properties and a schema of its value. A
- * declaration without one of these is not read.
+ * component, with a schema of its properties, a schema of its value and the
+ * kind of its value. A declaration without one of these is not read.
  */
 export function customComponentOf(catalogue: A2UiSurfaceCatalogue, name: unknown): A2UiCustomComponent | undefined {
   if (typeof name !== "string" || !CUSTOM_NAME.test(name)) return undefined;
   if (Object.hasOwn(catalogue.default, name) || !Object.hasOwn(catalogue.custom, name)) return undefined;
   const entry: unknown = catalogue.custom[name];
   const isSchema = (s: unknown) => typeof s === "object" && s !== null && typeof (s as { safeParse?: unknown }).safeParse === "function";
-  if (!isObj(entry) || !isSchema(entry.properties) || !isSchema(entry.value)) return undefined;
+  if (!isObj(entry) || !isSchema(entry.properties) || !isSchema(entry.value) || !CUSTOM_VALUE_KINDS.includes(entry.kind as string)) return undefined;
   return entry as A2UiCustomComponent;
 }
 
@@ -712,10 +724,19 @@ function checkCustom(c: Obj, cid: string, what: string, name: string, declared: 
   return { component: "custom", id: cid, name, props, valuePath };
 }
 
-/** A value of a custom component, as the data model holds it or a person gives it: bounded JSON its value schema accepts. */
+/**
+ * A value of a custom component, as the data model holds it or a person gives
+ * it: a value of the component's kind, bounded JSON (a text at most the
+ * reader's text bound), that its value schema accepts. This is the ONE
+ * judgement of a component's value: the reader of the data model, the action
+ * resolver, the hold of a drawn submit (`a2uiCustomValueProblem`) and the
+ * component step's answer reader all take it.
+ */
 function customValue(catalogue: A2UiSurfaceCatalogue, name: string, v: unknown, what: string): A2UiJsonValue {
   const declared = customComponentOf(catalogue, name);
   if (declared === undefined) refuse(`${what} is of a component the catalogue does not declare`);
+  if (declared.kind === "text" && typeof v !== "string") refuse(`${what} is not a text`);
+  if (declared.kind === "yesNo" && typeof v !== "boolean") refuse(`${what} is not a yes or no`);
   const value = json(v, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, what);
   if (!accepts(declared.value, value)) refuse(`${what} is not a value its schema accepts`);
   return value;
@@ -740,6 +761,8 @@ function checkComponent(c: unknown, catalogue: A2UiSurfaceCatalogue): Checked {
 /**
  * What is wrong with a value for a custom component of a model the reader
  * returned (read with the same catalogue), or null when it may be answered.
+ * A drawn submit is held exactly while this is not null: it is the judgement
+ * the action resolver and the component step's answer reader take.
  */
 export function a2uiCustomValueProblem(node: A2UiCustomNode, value: unknown, catalogue: A2UiSurfaceCatalogue = A2UI_SURFACE_CATALOGUE): string | null {
   try {
@@ -1096,7 +1119,11 @@ export function resolveA2UiAction(
       const isSelection = pickers.some((p) => p.valuePath === path);
       const picks = given.get(path);
       if (isSelection && picks === undefined) refuse("the action reads a selection that is not given");
-      const value = picks ?? fields.find((f) => f.path === path)?.value ?? resolve(model.data, path);
+      // The value the surface holds now: a selection's picks, else the
+      // answered value of the input bound there (present even when it is
+      // null, false, 0 or the empty text), else the data model's own.
+      const field = fields.find((f) => f.path === path);
+      const value = picks !== undefined ? picks : field !== undefined ? field.value : resolve(model.data, path);
       if (value === undefined) refuse("a binding of the action names no value");
       return { key, value: json(value, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }) };
     });
@@ -1168,6 +1195,10 @@ function componentStepStart(step: ComponentStep): string | boolean | null {
 function componentStepSurface(step: ComponentStep, catalogue: A2UiSurfaceCatalogue): { start: string | boolean } | null {
   const start = componentStepStart(step);
   if (start === null) return null;
+  // The component's values are of the field's kind, so it can hold no value
+  // the field is not answered with: a text field takes a `text` component, a
+  // yes/no field a `yesNo` one, and no field a `json` one.
+  if (customComponentOf(catalogue, step.component.name)?.kind !== (step.field.kind === "boolean" ? "yesNo" : "text")) return null;
   const read = readA2UiSurface(componentStepFrames(COMPONENT_STEP_READ_ID, componentStepMessages(COMPONENT_STEP_READ_ID, step, start, catalogue)), catalogue);
   return read.ok ? { start } : null;
 }
@@ -1271,8 +1302,9 @@ export function readComponentStepAnswer(
   const what = `the value of "${field.label}"`;
   if (given === undefined) return { ok: false, reason: `${what} is missing` };
   const raw = given.value;
-  if (field.kind === "boolean" && typeof raw !== "boolean") return { ok: false, reason: `${what} is not a yes or no` };
-  if (field.kind !== "boolean" && typeof raw !== "string") return { ok: false, reason: `${what} is not a text` };
+  // The one judgement of the value, the one the drawn submit's hold takes: the
+  // component's kind (the field's, as the step's reading checked), the
+  // reader's bounds and the component's value schema.
   try {
     customValue(catalogue, component.name, raw, what);
   } catch (e) {

@@ -82,12 +82,13 @@ function madeUp(r: typeof Reader): Reader.A2UiSurfaceCatalogue {
       // A person picks the id of a plinth, or none yet.
       ZorbelPick: {
         properties: z.strictObject({ heading: z.string().max(80), plinths: z.array(z.strictObject({ id: z.string().max(40), title: z.string().max(80) })).max(20) }),
+        kind: "text",
         value: z.string().max(40),
       },
       // A person answers yes or no.
-      QuillSwitch: { properties: z.strictObject({ caption: z.string().max(80) }), value: z.boolean() },
+      QuillSwitch: { properties: z.strictObject({ caption: z.string().max(80) }), kind: "yesNo", value: z.boolean() },
       // A person writes a note of any text (the reader bounds it).
-      LongNote: { properties: z.strictObject({ caption: z.string().max(80) }), value: z.string() },
+      LongNote: { properties: z.strictObject({ caption: z.string().max(80) }), kind: "text", value: z.string() },
     },
   };
 }

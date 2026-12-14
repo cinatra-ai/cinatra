@@ -530,13 +530,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
   const fields = fieldsOf(model.root);
-  // The person's value of an input while it is current, else undefined.
-  const keptOf = (f: A2UiFieldNode): A2UiJsonValue | undefined => {
-    const kept = given.get(keptKey(model.surfaceId, f));
-    return kept !== undefined && kept.writes === f.writes ? kept.value : undefined;
+  // The person's value of an input or a custom component while it is current
+  // (no data model write came after it), else undefined: "no value given yet".
+  // The entry is returned, not its value, so a given null, false, 0 or empty
+  // text is told apart from none.
+  const keptOf = (n: A2UiFieldNode | A2UiCustomNode): { value: A2UiJsonValue } | undefined => {
+    const kept = given.get(keptKey(model.surfaceId, n));
+    return kept !== undefined && kept.writes === n.writes ? kept : undefined;
+  };
+  // The value the surface holds now, the one reading every place takes (the
+  // drawing, the hold of the submit, the values the pressed button sends): the
+  // person's value while it is current, else the data model's.
+  const currentOf = (n: A2UiFieldNode | A2UiCustomNode): A2UiJsonValue => {
+    const kept = keptOf(n);
+    return kept !== undefined ? kept.value : n.value;
   };
   // The key holds the component, so a kept value is always of its input's kind.
-  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => (keptOf(f) ?? f.value) as F["value"];
+  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => currentOf(f) as F["value"];
   // A disabled surface takes no value: a control that still reports one (an
   // open picker's calendar, an event on a control drawn before the surface was
   // disabled) changes nothing.
@@ -554,15 +564,15 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // kept as an input's is and judged by its value schema once per render.
   const customs = customsOf(model.root);
   if (customs.some((c) => customDrawingOf(c.name) === undefined)) return <Unavailable />;
-  const customValueOf = (c: A2UiCustomNode): A2UiJsonValue => {
-    const kept = given.get(keptKey(model.surfaceId, c));
-    return kept !== undefined && kept.writes === c.writes ? kept.value : c.value;
-  };
+  const customValueOf = (c: A2UiCustomNode): A2UiJsonValue => currentOf(c);
   // As for an input: a disabled surface takes no value from a custom drawing either.
   const setCustomValue = (c: A2UiCustomNode, next: A2UiJsonValue) => {
     if (disabled) return;
     setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, c), { value: next, writes: c.writes }));
   };
+  // The submit is held exactly while the reader would refuse a current value:
+  // `a2uiCustomValueProblem` is the judgement the action resolver and the
+  // component step's answer reader take (kind, bounds and value schema).
   const fieldsHeld = [...problems.values()].some((p) => p !== null) || customs.some((c) => a2uiCustomValueProblem(c, customValueOf(c)) !== null);
 
   // The failed read's layout is the choice step's own: its surface for a

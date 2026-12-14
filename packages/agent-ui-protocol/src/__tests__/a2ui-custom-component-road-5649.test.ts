@@ -53,19 +53,20 @@ function madeUp(r: typeof Reader): Reader.A2UiSurfaceCatalogue {
           heading: z.string().max(80),
           plinths: z.array(z.strictObject({ id: z.string().min(1).max(40), title: z.string().max(80) })).max(20),
         }),
+        kind: "text",
         value: z.string().max(40),
       },
       // Answers with a yes or no.
-      QuillSwitch: { properties: z.strictObject({ caption: z.string().max(80) }), value: z.boolean() },
+      QuillSwitch: { properties: z.strictObject({ caption: z.string().max(80) }), kind: "yesNo", value: z.boolean() },
       // Answers with a number, which no form field is answered with.
-      TallyDial: { properties: z.strictObject({ caption: z.string().max(80) }), value: z.number() },
+      TallyDial: { properties: z.strictObject({ caption: z.string().max(80) }), kind: "json", value: z.number() },
       // Shows a link, which its schema takes only as an https address; a person answers with a note.
-      PlinthLink: { properties: z.strictObject({ href: z.string().max(200).regex(/^https:\/\//) }), value: z.string().max(40) },
+      PlinthLink: { properties: z.strictObject({ href: z.string().max(200).regex(/^https:\/\//) }), kind: "text", value: z.string().max(40) },
       // Shows a long note and answers with a text up to the reader's bound.
-      LongNote: { properties: z.strictObject({ note: z.string() }), value: z.string() },
+      LongNote: { properties: z.strictObject({ note: z.string() }), kind: "text", value: z.string() },
       // Answers only with a picked id: never the empty text.
-      StrictPick: { properties: z.strictObject({}), value: z.string().min(1) },
-    }),
+      StrictPick: { properties: z.strictObject({}), kind: "text", value: z.string().min(1) },
+    } as Record<string, Reader.A2UiCustomComponent>),
   });
 }
 
@@ -167,7 +168,8 @@ describe("the reader and a declared custom component", () => {
     delete unbound.value;
     expect(r.readA2UiSurface(surfaceOf(unbound), madeUp(r))).toEqual({ ok: false, reason: "the value of component pick is not a binding to the data model" });
     expect(r.readA2UiSurface(surfaceOf(pick(), {}), madeUp(r))).toEqual({ ok: false, reason: "the value of component pick does not resolve" });
-    expect(r.readA2UiSurface(surfaceOf(pick(), { value: 7 }), madeUp(r))).toEqual({ ok: false, reason: "the value of component pick is not a value its schema accepts" });
+    expect(r.readA2UiSurface(surfaceOf(pick(), { value: 7 }), madeUp(r))).toEqual({ ok: false, reason: "the value of component pick is not a text" });
+    expect(r.readA2UiSurface(surfaceOf(pick(), { value: "z".repeat(41) }), madeUp(r))).toEqual({ ok: false, reason: "the value of component pick is not a value its schema accepts" });
     // No input may share the place of its value.
     const shared = surfaceOf(pick());
     (shared[1].message.updateComponents.components as Any[]).push({ id: "f", component: "TextField", label: "Note", value: { path: "/value" } });
@@ -178,7 +180,7 @@ describe("the reader and a declared custom component", () => {
   it("does not read a declaration without a schema of its properties or a schema of its value", async () => {
     const { r } = await load();
     const whole = madeUp(r).custom.ZorbelPick!;
-    for (const broken of [{ ...whole, properties: null }, { ...whole, value: undefined }, { properties: whole.properties }]) {
+    for (const broken of [{ ...whole, properties: null }, { ...whole, value: undefined }, { ...whole, kind: undefined }, { properties: whole.properties }]) {
       const catalogue = { ...r.A2UI_SURFACE_CATALOGUE, custom: { ZorbelPick: broken } } as unknown as Reader.A2UiSurfaceCatalogue;
       expect(r.customComponentOf(catalogue, "ZorbelPick")).toBeUndefined();
       expect(r.readA2UiSurface(surfaceOf(pick()), catalogue)).toEqual({ ok: false, reason: "component pick is a component this stage does not read" });
@@ -196,9 +198,10 @@ describe("the reader and a declared custom component", () => {
     expect(r.resolveA2UiAction(read.model, "go", [], [{ path: "/value", value: "p-2" }], catalogue)).toEqual({ ok: true, name: "send", context: [], fields: [{ path: "/value", value: "p-2" }] });
     // Not given: the data model's own value.
     expect(r.resolveA2UiAction(read.model, "go", [], [], catalogue)).toEqual({ ok: true, name: "send", context: [], fields: [{ path: "/value", value: "" }] });
-    expect(r.resolveA2UiAction(read.model, "go", [], [{ path: "/value", value: { id: "p-2" } }], catalogue)).toEqual({ ok: false, reason: "a given value is not a value its schema accepts" });
+    expect(r.resolveA2UiAction(read.model, "go", [], [{ path: "/value", value: { id: "p-2" } }], catalogue)).toEqual({ ok: false, reason: "a given value is not a text" });
     expect(r.resolveA2UiAction(read.model, "go", [], [{ path: "/value", value: "z".repeat(41) }], catalogue)).toEqual({ ok: false, reason: "a given value is not a value its schema accepts" });
-    expect(r.a2uiCustomValueProblem((read.model.root as Any).children[0], 7, catalogue)).toBe("the value is not a value its schema accepts");
+    expect(r.a2uiCustomValueProblem((read.model.root as Any).children[0], 7, catalogue)).toBe("the value is not a text");
+    expect(r.a2uiCustomValueProblem((read.model.root as Any).children[0], "z".repeat(41), catalogue)).toBe("the value is not a value its schema accepts");
     expect(r.a2uiCustomValueProblem((read.model.root as Any).children[0], "p-1", catalogue)).toBeNull();
     // Read with the product's catalogue, the same model's component is not declared: nothing is answered.
     expect(r.resolveA2UiAction(read.model, "go", [], [{ path: "/value", value: "p-2" }])).toEqual({ ok: false, reason: "a given value is of a component the catalogue does not declare" });
@@ -283,6 +286,7 @@ describe("the builder builds a step's surface from the host's description", () =
     ["a number field and a component of number values", stepOf({ name: "TallyDial", props: { caption: "Count" } }, textField({ kind: "number" as FormStepField["kind"] }))],
     ["a text component for a yes/no field", stepOf(PICK, yesNoField())],
     ["a yes/no component for a text field", stepOf(QUILL, textField())],
+    ["a component of any JSON value for a text field", stepOf({ name: "TallyDial", props: { caption: "Count" } }, textField())],
     ["a yes/no field with no value", stepOf(QUILL, yesNoField({ seed: null }))],
     ["a text field with a number value", stepOf(PICK, textField({ seed: 5 as unknown as string }))],
     ["an unknown kind", stepOf(PICK, textField({ kind: "date" as FormStepField["kind"] }))],

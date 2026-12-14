@@ -41,8 +41,35 @@ const ZORBEL_PICK = {
     heading: z.string().max(80),
     plinths: z.array(z.strictObject({ id: z.string().min(1).max(40), title: z.string().max(80) })).max(20),
   }),
+  kind: "text" as const,
   value: z.string().max(40),
 };
+
+// A made-up component whose value schema is wider than its kind and the
+// field's: it takes a text of any length, a number, a yes or no, and null.
+const WIDE_NOTE = {
+  properties: z.strictObject({ heading: z.string().max(80) }),
+  kind: "text" as const,
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+};
+
+/** The made-up wide drawing: one button per value it gives, of its kind or not. */
+const WIDE_GIVES: [string, unknown][] = [
+  ["A text", "abc"],
+  ["The empty text", ""],
+  ["Seven", 7],
+  ["Zero", 0],
+  ["Yes", true],
+  ["Nothing", null],
+  ["Over the bound", "x".repeat(2001)],
+];
+function WideNoteDrawing({ props, onValueChange, disabled, elementId }: Renderer.A2UiCustomDrawingProps) {
+  return createElement(
+    "div",
+    { id: elementId, role: "group", "aria-label": String(props.heading) },
+    ...WIDE_GIVES.map(([label, value]) => createElement("button", { key: label, type: "button", disabled, onClick: () => onValueChange(value as never) }, label)),
+  );
+}
 
 /** The step the host reads from a gate of one optional text that names the made-up pick. */
 async function stepOf(): Promise<Translator.ComponentStep> {
@@ -98,7 +125,9 @@ async function loadCopy(drawn: boolean): Promise<{ reader: typeof Reader; render
   }
   expect(reader.translateComponentStepToA2Ui).toBeTypeOf("function");
   (reader.A2UI_SURFACE_CATALOGUE!.custom as Any).ZorbelPick = ZORBEL_PICK;
+  (reader.A2UI_SURFACE_CATALOGUE!.custom as Any).WideNote = WIDE_NOTE;
   if (drawn) (renderer.A2UI_SURFACE_DRAWERS as Any).ZorbelPick = ZorbelPickDrawing;
+  if (drawn) (renderer.A2UI_SURFACE_DRAWERS as Any).WideNote = WideNoteDrawing;
   return { reader: reader as typeof Reader, renderer: renderer as typeof Renderer, translator: translator as typeof Translator };
 }
 
@@ -200,5 +229,33 @@ describe("the renderer draws a custom component only by its drawing in the one m
     expect(onAction).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Amber plinth" }));
     expect(submit.disabled).toBe(false);
+  });
+
+  it("holds the submit exactly while the answer reader would refuse the value, for a component whose schema is wider than the field", async () => {
+    const { reader, renderer, translator } = await loadCopy(true);
+    const gatePath = "../hitl-gate-submit";
+    const g = (await import(/* @vite-ignore */ gatePath)) as typeof GateSubmit;
+    const step = g.readSchemaFieldGateComponentStep({ schema: ONE_TEXT, values: {}, reviewTaskId: "wayflow-gate-1", component: { name: "WideNote", props: { heading: "Write a note" } } });
+    expect(step, "the host reads a component step").not.toBeNull();
+    const messages = reader.translateComponentStepToA2Ui(SID, step!);
+    expect(messages).not.toBeNull();
+    const read = reader.readA2UiSurface(framesOf(messages!));
+    if (!read.ok) throw new Error(read.reason);
+    const onAction = vi.fn();
+    render(createElement(renderer.A2UiSurfaceRenderer, { frames: framesOf(messages!), onAction, disabled: false }));
+    const submit = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    const answerable: string[] = [];
+    for (const [label, value] of WIDE_GIVES) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      const action = reader.resolveA2UiAction(read.model, reader.A2UI_COMPONENT_STEP_SUBMIT_ID, [], [{ path: translator.formValuePath(0), value }]);
+      const answered = action.ok && reader.readComponentStepAnswer(step!, action).ok;
+      if (answered) answerable.push(label);
+      expect({ value: label, held: submit.disabled }).toEqual({ value: label, held: !answered });
+      onAction.mockClear();
+      fireEvent.click(submit);
+      expect(onAction.mock.calls.length, `${label}: a press sends only an answerable value`).toBe(answered ? 1 : 0);
+    }
+    // Only the texts of the field's kind within the reader's bound are answered.
+    expect(answerable).toEqual(["A text", "The empty text"]);
   });
 });
