@@ -17,8 +17,8 @@ import "server-only";
 // directory of that name, so only those paths are read. Symlinks are not read
 // (as in CI).
 //
-// Stage: the six kind role rules have no finding over the pinned extensions
-// today. The agent role rule (`checkAgentKindRoles`: an agent declares no
+// Stage: the seven kind role rules have no finding over the pinned extensions
+// today (the step screen component rule reads every kind but agent and artifact). The agent role rule (`checkAgentKindRoles`: an agent declares no
 // host-run code) has findings on pinned agents whose tool modules and renderer
 // components are moving out (#5107), so it is not run here yet.
 //

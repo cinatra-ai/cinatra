@@ -106,11 +106,22 @@ const CASES: Case[] = [
     faulty: () => madeUpPackage({ ...base(NAME, "agent"), exports: { ".": "./index.js", "./setup-page": "./setup.js" } }),
     clean: () => madeUpPackage({ ...base(NAME, "agent"), exports: { ".": "./index.js" } }),
   },
+  {
+    // cinatra#5649: a step screen component in a package of a kind the rule reads (not agent, not artifact yet).
+    rule: ROLE_RULES.stepScreenComponent,
+    faulty: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
+    clean: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
+  },
 ];
 
 describe("install road × kind role rules (cinatra#5304)", () => {
   it("covers every kind role rule CI runs", () => {
     expect(CASES.map((c) => c.rule).sort()).toEqual(Object.values(ROLE_RULES).sort());
+  });
+
+  it("the step screen component rule is a kind role rule the install road runs (cinatra#5649)", () => {
+    // red-first-expect: the rule is one of the kind role rules: expected undefined to be 'roles.step-screen-component-declared'
+    expect(ROLE_RULES.stepScreenComponent, "the rule is one of the kind role rules").toBe("roles.step-screen-component-declared");
   });
 
   for (const c of CASES) {

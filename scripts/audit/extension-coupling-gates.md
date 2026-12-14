@@ -327,13 +327,38 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `scripts/ci/extension-conformance-caller-baseline.json`.
    - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
      `src/lib/extension-install-pipeline.ts`. It refuses a package that breaks
-     one of the six kind role rules of `checkKindRoles` in
+     one of the seven kind role rules of `checkKindRoles` in
      `scripts/extensions/lib/conformance-rules.mjs` (artifact display, artifact
      claim, dashboard contribution, setup surface, setup page files, setup page
-     exports). A store directory without `package.json` is left to the
+     exports, step screen component). A store directory without `package.json`
+     is left to the
      skill-packaging verdict. It is a run-time refusal, not a CI job. It does
      not run the agent role rule or the UI imports rule yet.
-   - The six kind role rules have one copy: `checkKindRoles`. Core's CI runs
+   - The step screen component rule (`roles.step-screen-component-declared`,
+     cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
+     An agent's step is never drawn by a screen component an extension ships:
+     core draws it from the data the step emits. It reads the manifest's
+     `cinatra.fieldRenderers` array, the entries that carry a `component` (the
+     product's own test, `component !== undefined`), through the reader the
+     agent rule uses, and reports each as a finding keyed by the renderer's id
+     (`cinatra.fieldRenderers["<id>"]`); a `cinatra.fieldRenderers` that is
+     present and is not an array is a form not read yet, a finding. It reads a
+     package of every kind but two: kind `agent`, whose own rule
+     (`roles.host-run-code-declared-in-agent`) reads the same entries with
+     findings and keys unchanged, and kind `artifact`, NOT READ YET. Of the 118
+     pinned packages on 2026-12-15, 12 entries with a component exist: 3 in two
+     packages of kind agent and 9 in one package of kind artifact; no connector
+     or skill package holds one (no workflow package is pinned). The shared
+     rules have no mode that holds a package that keeps findings of a new rule
+     (the list of known findings may not grow for a rule, and core keeps no list
+     that names a package), so the artifact kind joins when those components
+     are gone (the A2UI work, cinatra#5290 and cinatra#5291) by deleting the
+     line that skips the kind. It does not read `cinatra.artifact.ui` (the
+     views of an artifact), a flow's reference to a component, or a file. Core's
+     own rule of cinatra#5289 (`stepRendererComponents` in
+     `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
+     recorded items are gone.
+   - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
      either lock file or to the root `package.json` starts. Their core-only
