@@ -36,7 +36,7 @@
     "button": {
       "source": "e0955d0d6fce129d99ec9ef237af6ab1dc104b1915a63d7fc7b1939a6b7017e8",
       "body": "a92c79af2f0e585772cc810d4d1eebe5a556e4faac5bfaae905c27b15d12d2e2",
-      "state": "differs"
+      "state": "same"
     },
     "calendar": {
       "source": "9fc6c0d12f36b70a6103599d4a98ef5fe3f9ae2646b3155b4d18f0d152a66d7e",
@@ -166,7 +166,7 @@
     "spinner": {
       "source": "494f71fd2733709d0e43be44e3353d9df215b370137af0195251cbdfdcc9e17b",
       "body": "c37d685a869c48558bc0df7996e7d229fa751a9a9c29c93a8d4b838d4f4917df",
-      "state": "differs"
+      "state": "same"
     },
     "switch": {
       "source": "fecd27181972b28b93f495548ae7fea141c466cdca3b0dd61da251c1514de4ad",

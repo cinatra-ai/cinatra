@@ -1838,7 +1838,7 @@ function ChatWidget({
                   const ok = await ownRef.current?.submit();
                   setStatus(ok ? "saved" : "idle");
                 }}
-                className="h-auto rounded-lg px-3 py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
+                className="h-auto rounded-lg px-[0.75rem] py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
               >
                 Save
               </Button>
@@ -1965,7 +1965,7 @@ function UserMessageBubble({
             }
           }}
           style={{ boxShadow: "none" }}
-          className="min-h-0 w-full resize-none border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
+          className="min-h-0 w-full resize-none! border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
           rows={1}
         />
         <div className="mt-3 flex justify-end gap-2">
@@ -1973,7 +1973,7 @@ function UserMessageBubble({
             type="button"
             variant="ghost"
             onClick={() => { setEditing(false); setDraft(message.content); }}
-            className="h-auto rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
+            className="h-auto rounded-lg px-[0.75rem] py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
           >
             Cancel
           </Button>
@@ -1985,7 +1985,7 @@ function UserMessageBubble({
                 onEdit(message.id, draft);
               }
             }}
-            className="h-auto rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/80"
+            className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
           >
             Send
           </Button>
@@ -3241,7 +3241,7 @@ export function ChatMessagesView({
                             type="button"
                             onClick={() => onActivateResource(resourceType, resourceId)}
                             disabled={hasActiveStream}
-                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/80 disabled:opacity-50"
+                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/[0.8] disabled:opacity-50"
                           >
                             {manifest.wizard.confirmation.buttonLabel}
                           </Button>

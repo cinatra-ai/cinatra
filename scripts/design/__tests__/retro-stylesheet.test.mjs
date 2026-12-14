@@ -1,6 +1,6 @@
 // The retro stylesheet (cinatra#5902, decision B): the form of its rules.
 // The pictures of `/design-fixtures` hold the result; this file holds the method.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -37,8 +37,86 @@ function rules(body) {
   }));
 }
 
+/** The parts of a selector list: split at the commas outside every bracket. */
+function splitTop(selector) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let at = 0; at < selector.length; at += 1) {
+    if (selector[at] === "(") depth += 1;
+    else if (selector[at] === ")") depth -= 1;
+    else if (selector[at] === "," && depth === 0) {
+      parts.push(selector.slice(from, at).trim());
+      from = at + 1;
+    }
+  }
+  parts.push(selector.slice(from).trim());
+  return parts;
+}
+
 const LAYERS = layers(CSS);
-const REMAP = /^:where\(((?:\[data-theme="retro"\] \[data-slot="[a-z-]+"\](?:, )?)+)\)\.((?:[a-z0-9-]|\\[:/.])+)((?::[a-z-]+(?:\([^)]*\))?)*)$/;
+// A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
+// by one descendant (the icon of a button). A key is the retro scope, then a
+// slot or the marker class of a component, then an optional `:is()` / `:not()`
+// condition on that element.
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?)*)( svg:not\(\[class\*="size-"\]\))?$`);
+
+/** The component file and the JSX name that a key of a REMAP rule stands for. */
+const COMPONENTS = {
+  '[data-slot="input"]': { file: "input", tag: "Input" },
+  '[data-slot="textarea"]': { file: "textarea", tag: "Textarea" },
+  '[data-slot="skeleton"]': { file: "skeleton", tag: "Skeleton" },
+  ".group\\/button": { file: "button", tag: "Button" },
+};
+
+/** The components, sizes and variants that one REMAP rule is for. */
+function targetsOf(keys) {
+  return keys.split(/, (?=\[data-theme)/).map((key) => {
+    const name = /\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(\[data-slot="[a-z-]+"\]|\.group\\\/[a-z-]+)/.exec(key)[1];
+    const component = COMPONENTS[name];
+    if (!component) throw new Error(`no component is known for the key ${name}`);
+    return {
+      ...component,
+      sizes: [...key.matchAll(/\[data-size="([a-z-]+)"\]/g)].map((size) => size[1]),
+      variants: [...key.matchAll(/\[data-variant="([a-z-]+)"\]/g)].map((variant) => variant[1]),
+    };
+  });
+}
+
+/** Each production `.tsx` file under the two source roots. */
+function sourceFiles(dir = REPO_ROOT, rel = "") {
+  const found = [];
+  for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const path = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (!rel && !["src", "packages"].includes(entry.name)) continue;
+      if (["node_modules", "__tests__", ".next", "dist"].includes(entry.name)) continue;
+      found.push(...sourceFiles(dir, path));
+    } else if (entry.name.endsWith(".tsx") && !/\.(test|spec)\.tsx$/.test(entry.name)) {
+      found.push(path);
+    }
+  }
+  return found;
+}
+
+/** The opening tags of one component in a source text. */
+function openingTags(source, tag) {
+  const tags = [];
+  const open = new RegExp(`<${tag}\\b`, "g");
+  let match;
+  while ((match = open.exec(source))) {
+    let depth = 0;
+    let at = open.lastIndex;
+    for (; at < source.length; at += 1) {
+      if (source[at] === "{") depth += 1;
+      else if (source[at] === "}") depth -= 1;
+      else if (source[at] === ">" && depth === 0 && source[at - 1] !== "=") break;
+    }
+    tags.push(source.slice(match.index, at));
+  }
+  return tags;
+}
 
 describe("the retro stylesheet", () => {
   it("holds rules in the components layer and the utilities layer only", () => {
@@ -50,8 +128,8 @@ describe("the retro stylesheet", () => {
   it("matches under the retro pack only", () => {
     for (const layer of LAYERS) {
       for (const rule of rules(layer.body)) {
-        for (const part of rule.selector.split(/,\s*(?![^()]*\))/)) {
-          expect(part, `${part} matches outside the retro pack`).toMatch(/^(:where\()?\[data-theme="retro"\] \[data-slot="/);
+        for (const part of splitTop(rule.selector)) {
+          expect(part, `${part} matches outside the retro pack`).toMatch(/^(:where\()?\[data-theme="retro"\] (\[data-slot="|\.group\\\/)/);
         }
       }
     }
@@ -68,21 +146,57 @@ describe("the retro stylesheet", () => {
   it("a REMAP rule names a class that the stock component holds", () => {
     const remap = rules(LAYERS.find((layer) => layer.name === "utilities").body);
     for (const rule of remap) {
-      const [, slots, escaped] = REMAP.exec(rule.selector);
-      const stockClass = escaped.replace(/\\/g, "");
-      for (const slot of slots.matchAll(/\[data-slot="([a-z-]+)"\]/g)) {
-        const source = read(`src/components/ui/${slot[1]}.tsx`);
+      const [, keys, escaped] = REMAP.exec(rule.selector);
+      const stockClass = escaped.replace(/\\(.)/g, "$1");
+      for (const target of targetsOf(keys)) {
+        const source = read(`src/components/ui/${target.file}.tsx`);
         const classes = [...source.matchAll(/"([^"]*)"/g)].flatMap((text) => text[1].split(/\s+/));
-        expect(classes, `${slot[1]}.tsx does not hold ${stockClass}`).toContain(stockClass);
+        expect(classes, `${target.file}.tsx does not hold ${stockClass}`).toContain(stockClass);
       }
     }
+  });
+
+  it("no call site sets a class that a REMAP rule gives a retro value", () => {
+    // A call site that sets the same class as the stock class keeps that
+    // class, so the REMAP rule would also change the call site's value under
+    // the retro pack. Such a call site writes the value in the bracket form
+    // (`px-[0.75rem]`), which the rule does not match, or drops the class.
+    const remap = rules(LAYERS.find((layer) => layer.name === "utilities").body);
+    const wanted = [];
+    for (const rule of remap) {
+      const [, keys, escaped] = REMAP.exec(rule.selector);
+      for (const target of targetsOf(keys)) wanted.push({ ...target, stockClass: escaped.replace(/\\(.)/g, "$1") });
+    }
+    const found = [];
+    for (const file of sourceFiles()) {
+      if (file.startsWith("src/components/ui/")) continue;
+      const source = read(file);
+      for (const tag of new Set(wanted.map((rule) => rule.tag))) {
+        if (!source.includes(`<${tag}`)) continue;
+        for (const text of openingTags(source, tag)) {
+          const className = /className=(?:"([^"]*)"|\{((?:[^{}]|\{[^{}]*\})*)\})/.exec(text);
+          if (!className) continue;
+          const tokens = new Set((className[1] ?? className[2]).split(/[\s"'`]+/));
+          const size = /\bsize="([a-z-]+)"/.exec(text)?.[1] ?? (/\bsize=\{/.test(text) ? null : "default");
+          const variant = /\bvariant="([a-z-]+)"/.exec(text)?.[1] ?? (/\bvariant=\{/.test(text) ? null : "default");
+          for (const rule of wanted) {
+            if (rule.tag !== tag || !tokens.has(rule.stockClass)) continue;
+            if (rule.sizes.length > 0 && size !== null && !rule.sizes.includes(size)) continue;
+            if (rule.variants.length > 0 && variant !== null && !rule.variants.includes(variant)) continue;
+            found.push(`${file}: <${tag}> sets ${rule.stockClass}`);
+          }
+        }
+      }
+    }
+    expect([...new Set(found)]).toEqual([]);
   });
 
   it("an ADDITIVE rule holds no class, so every utility wins against it", () => {
     const additive = rules(LAYERS.find((layer) => layer.name === "components").body);
     expect(additive.length).toBeGreaterThan(0);
     for (const rule of additive) {
-      expect(rule.selector).not.toMatch(/\.[a-z]/);
+      // The marker class of a component (`group/button`) is a key, not a utility.
+      expect(rule.selector.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
       expect(rule.selector).not.toContain(":where(");
     }
   });

@@ -922,7 +922,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         className={cn(
           "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
           (pending ? !!onStop : canSubmit && !disabled)
-            ? "bg-primary text-primary-foreground hover:bg-primary/80 cursor-pointer"
+            ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
             : "cursor-not-allowed bg-surface-muted text-muted-foreground",
         )}
       >

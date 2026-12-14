@@ -1022,7 +1022,7 @@ export function AppShell({
                         disabled={llmProviderPending}
                         onClick={() => void handleSwitchProvider(id)}
                         className={cn(
-                          "flex-1 rounded-control border px-3 py-2 text-sm font-medium transition",
+                          "flex-1 rounded-control border px-[0.75rem] py-2 text-sm font-medium transition",
                           defaultLlmProvider === id
                             ? "border-foreground bg-foreground text-background"
                             : "border-line bg-surface-muted text-foreground hover:bg-surface-strong",

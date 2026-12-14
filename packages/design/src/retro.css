@@ -44,6 +44,17 @@
     background-color: var(--primary);
     color: var(--primary-foreground);
   }
+
+  /* Button: the display face. The class `group/button` marks each element
+     that takes the button classes, with or without the button slot. */
+  [data-theme="retro"] .group\/button {
+    font-family: var(--font-display);
+  }
+
+  /* Spinner: the primary stroke. */
+  [data-theme="retro"] [data-slot="spinner"] {
+    color: var(--primary);
+  }
 }
 
 @layer utilities {
@@ -81,5 +92,86 @@
   /* Textarea: retro keeps the browser's resize handle. */
   :where([data-theme="retro"] [data-slot="textarea"]).resize-none {
     resize: both;
+  }
+
+  /* Button: the retro corner. The small sizes have their own corner, and the
+     large corner again inside a button group. */
+  :where([data-theme="retro"] .group\/button).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], .h-6:not([data-size]), .size-6:not([data-size]))).rounded-2xl {
+    border-radius: min(var(--radius-md), 10px);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], [data-size="icon-sm"], .h-7:not([data-size]), .size-7:not([data-size]))).rounded-2xl {
+    border-radius: min(var(--radius-md), 12px);
+  }
+  :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] .group\/button).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Button, default variant: the strong stroke; only a link fades on hover. */
+  :where([data-theme="retro"] .group\/button:is([data-variant="default"], .bg-primary:not([data-variant]))).border-transparent {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] .group\/button:not(a)).hover\:bg-primary\/80:hover {
+    background-color: var(--primary);
+  }
+
+  /* Button, outline variant in dark mode: the control border and fill. */
+  :where([data-theme="retro"] .group\/button).border-border:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] .group\/button).dark\:bg-transparent:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] .group\/button).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+
+  /* Button, secondary variant: the hover fade. */
+  :where([data-theme="retro"] .group\/button).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover {
+    background-color: color-mix(in oklab, var(--secondary) 80%, transparent);
+  }
+
+  /* Button sizes: the retro padding, with and without an icon. */
+  :where([data-theme="retro"] .group\/button:is([data-size="default"], [data-size="sm"], .h-8:not([data-size]), .h-7:not([data-size]))).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="lg"], .h-9:not([data-size]))).px-4 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="xs"], .h-6:not([data-size]))).px-2\.5 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-2\.5:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-2:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-end\]\:pr-3:has([data-icon="inline-end"]) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-2\.5:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-2:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] .group\/button).has-data-\[icon\=inline-start\]\:pl-3:has([data-icon="inline-start"]) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+
+  /* Button, small size: the smaller text and icon. */
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).text-sm {
+    font-size: 0.8rem;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
   }
 }

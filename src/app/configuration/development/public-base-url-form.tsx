@@ -133,7 +133,7 @@ export function PublicBaseUrlForm({
                       e.preventDefault();
                       pickTailscale();
                     }}
-                    className="flex h-auto w-full items-center justify-start gap-2 rounded-none border-0 px-3 py-2 text-left text-sm font-normal whitespace-normal hover:bg-surface-muted"
+                    className="flex h-auto w-full items-center justify-start gap-2 rounded-none border-0 px-[0.75rem] py-2 text-left text-sm font-normal whitespace-normal hover:bg-surface-muted"
                   >
                     <TailscaleLogo className="h-4 w-4 shrink-0 text-muted-foreground" />
                     <span className="font-mono text-xs">

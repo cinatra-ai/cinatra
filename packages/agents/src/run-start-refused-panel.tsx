@@ -42,7 +42,7 @@ export function RunStartRefusedPanel({ agentName, missing, requirementsHref, age
             </p>
             <div className="flex items-center gap-2.5">
               {requirementsHref ? (
-                <Button asChild size="sm" className="px-3 text-xs">
+                <Button asChild size="sm" className="px-[0.75rem] text-xs">
                   <Link href={requirementsHref} data-action="view-requirements -> agent-listing-open">View requirements</Link>
                 </Button>
               ) : null}

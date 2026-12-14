@@ -105,7 +105,6 @@ describe("no control ground is still tinted from the boundary token", () => {
     "src/components/ui/radio-group.tsx",
     "src/components/ui/switch.tsx",
     "src/components/ui/input-otp.tsx",
-    "src/components/ui/button.tsx",
     "src/components/ui/command.tsx",
     "packages/sdk-ui/src/ui/input.tsx",
     "packages/sdk-ui/src/ui/checkbox.tsx",
@@ -123,6 +122,17 @@ describe("no control ground is still tinted from the boundary token", () => {
   // The input and the textarea are the stock shadcn files (cinatra#5902). Their
   // stock ground is `bg-input/50`, which the default pack draws. The retro
   // stylesheet gives the retro ground for that class, from the fill token.
+  it("src/components/ui/button.tsx is stock, and the retro stylesheet tints the dark outline button from --input-fill", () => {
+    const source = read("src/components/ui/button.tsx");
+    expect(source).toContain("dark:bg-transparent dark:hover:bg-input/30");
+    const retro = read("packages/design/src/retro.css");
+    const ground = /\.group\\\/button\)\.dark\\:bg-transparent:is\(\.dark \*, \[data-mode="dark"\] \*\) \{([^}]*)\}/.exec(retro);
+    const hover = /\.group\\\/button\)\.dark\\:hover\\:bg-input\\\/30:is\(\.dark \*, \[data-mode="dark"\] \*\):hover \{([^}]*)\}/.exec(retro);
+    expect(ground?.[1]).toContain("var(--input-fill) 30%");
+    expect(hover?.[1]).toContain("var(--input-fill) 50%");
+    expect(`${ground?.[1]}${hover?.[1]}`).not.toMatch(/var\(--input\)/);
+  });
+
   for (const file of ["src/components/ui/input.tsx", "src/components/ui/textarea.tsx"]) {
     it(`${file} is stock, and the retro stylesheet tints its ground from --input-fill`, () => {
       expect(read(file)).toMatch(/\bbg-input\/50\b/);

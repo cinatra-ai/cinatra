@@ -26,21 +26,40 @@ export const RETRO_DARK = ':is(.dark *, [data-mode="dark"] *)';
  * ":disabled", RETRO_DARK, or both in the order the stylesheet writes them.
  */
 export function retroRemap(slot: string, stockClass: string, state = ""): string {
-  const wanted = `.${stockClass.replace(/[:/.]/g, "\\$&")}${state}`;
+  return retroRemapOn(`[data-slot="${slot}"]`, stockClass, state);
+}
+
+/** The key of the button rules: the marker class that each button element holds. */
+export const BUTTON_KEY = ".group\\/button";
+
+/**
+ * The same for a key that is not a plain slot. `key` is the selector part
+ * after the retro scope, with its condition: BUTTON_KEY, or
+ * `${BUTTON_KEY}:not(a)`.
+ */
+export function retroRemapOn(key: string, stockClass: string, state = ""): string {
+  const wanted = `.${stockClass.replace(/[^a-zA-Z0-9_-]/g, "\\$&")}${state}`;
+  const opening = `:where([data-theme="retro"] ${key})`;
   for (const rule of RULES) {
-    if (!rule.selector.startsWith(":where(")) continue;
-    const close = rule.selector.indexOf(")");
-    const slots = rule.selector.slice(":where(".length, close);
-    if (slots.includes(`[data-theme="retro"] [data-slot="${slot}"]`) && rule.selector.slice(close + 1) === wanted) {
+    if (rule.selector === `${opening}${wanted}`) return rule.declarations;
+    // A rule for several slots lists them inside one `:where()`.
+    if (!rule.selector.startsWith(":where(") || !rule.selector.endsWith(wanted)) continue;
+    const keys = rule.selector.slice(":where(".length, rule.selector.length - wanted.length - 1).split(/, (?=\[data-theme)/);
+    if (rule.selector[rule.selector.length - wanted.length - 1] === ")" && keys.includes(`[data-theme="retro"] ${key}`)) {
       return rule.declarations;
     }
   }
-  throw new Error(`retro.css holds no REMAP rule for ${wanted} on the slot ${slot}`);
+  throw new Error(`retro.css holds no REMAP rule for ${wanted} on ${key}`);
 }
 
 /** The declarations of every ADDITIVE rule for one slot (`pseudo` as "::selection", or ""). */
 export function retroAdditive(slot: string, pseudo = ""): string {
-  const wanted = `[data-theme="retro"] [data-slot="${slot}"]${pseudo}`;
+  return retroAdditiveOn(`[data-slot="${slot}"]${pseudo}`);
+}
+
+/** The same for a key that is not a plain slot (BUTTON_KEY). */
+export function retroAdditiveOn(key: string): string {
+  const wanted = `[data-theme="retro"] ${key}`;
   return RULES.filter((rule) => rule.selector.split(/,\s*/).includes(wanted))
     .map((rule) => rule.declarations)
     .join(" ");

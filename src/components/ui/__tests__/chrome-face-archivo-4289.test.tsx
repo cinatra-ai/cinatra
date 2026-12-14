@@ -18,6 +18,10 @@ import { cleanup, render } from "@testing-library/react";
 
 import { StatusPill } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
+
+// The button is the stock shadcn file (cinatra#5902). Its retro face is a rule
+// of the retro stylesheet on the marker class that each button element holds.
+import { BUTTON_KEY, retroAdditiveOn } from "./retro-stylesheet-rules";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 
 afterEach(cleanup);
@@ -33,7 +37,8 @@ describe("cinatra#4289: chrome primitives take the drawing's Archivo face", () =
   it("sets the Button in the display face (Archivo)", () => {
     const { getByRole } = render(<Button>Save</Button>);
     const cls = getByRole("button").className;
-    expect(cls).toContain("font-display");
+    expect(cls).toContain("group/button");
+    expect(retroAdditiveOn(BUTTON_KEY)).toBe("font-family: var(--font-display);");
     expect(cls).not.toContain("font-mono");
   });
 
