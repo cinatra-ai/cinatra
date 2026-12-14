@@ -1547,15 +1547,18 @@ export function AgenticRunPanel({
     [performGateSubmit, gateValidity],
   );
 
-  // THE GATE'S CHOICE SURFACE (cinatra#5785). A paused gate that publishes an
-  // A2UI choice surface is drawn by the shared mount (`GateSurfaceMount`, in
-  // the step card's module), which reads the answer from the pressed action; it goes
-  // through the same submit core as every other gate.
+  // THE GATE'S SURFACE (cinatra#5785, cinatra#5649). A paused gate that
+  // publishes an A2UI choice surface, or a plain input step's form surface, is
+  // drawn by the shared mount (`GateSurfaceMount`, in the step card's module),
+  // which reads the answer from the pressed action; it goes through the same
+  // submit core as every other gate.
   const surfaceGate = effectiveHitlContext
     ? {
         reviewTaskId: effectiveHitlContext.reviewTaskId,
         xRenderer: effectiveHitlContext.xRenderer,
         fieldName: effectiveHitlContext.fieldName,
+        inputSchema: effectiveHitlContext.inputSchema,
+        currentValues: effectiveHitlContext.currentValues,
       }
     : null;
   const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
@@ -1567,6 +1570,7 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
+        payloadFieldName: send.payloadFieldName,
         trackApproving: true,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,

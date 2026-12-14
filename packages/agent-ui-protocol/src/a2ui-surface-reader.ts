@@ -146,7 +146,8 @@ export type A2UiTextFieldVariant = (typeof TEXT_FIELD_VARIANTS)[number];
  * A check of a text field, as the catalog's validation functions declare it
  * (Checkable `checks`, each `{ condition: { call, args }, message }`), read
  * only where its `value` argument is the field's own value binding. An empty
- * value is judged by `required` only; the other checks judge a value that is
+ * value is judged by `required` only (which also refuses a value blank once
+ * trimmed); the other checks judge a value that is
  * given. Each check is linear in the value: a publisher's pattern (the `regex`
  * check, the TextField's `validationRegexp`) is not read in this stage, so a
  * surface that carries one cannot be shown. A field holds at most
@@ -675,7 +676,9 @@ function brokenCheck(f: A2UiFieldNode, v: string | boolean): string | null {
   if (typeof v !== "string" || !("checks" in f)) return null;
   for (const c of f.checks) {
     if (c.call === "required") {
-      if (v === "") return c.message;
+      // Blank once trimmed is no answer, as the product's forms judge it (a
+      // required box of spaces is held, not sent).
+      if (v.trim() === "") return c.message;
     } else if (v !== "") {
       if (c.call === "email" && !EMAIL.test(v)) return c.message;
       if (c.call === "length" && ((c.min !== null && v.length < c.min) || (c.max !== null && v.length > c.max))) return c.message;

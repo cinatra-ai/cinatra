@@ -8,8 +8,7 @@
 // same fields. The adapter publishes the surface where the host's reader gives
 // a step's form. Made-up fields only.
 //
-// red-first-expect: a plain input step compiles to a form surface
-// red-first-expect: the adapter publishes the form surface of a plain step
+// red-first-expect: a required value blank once trimmed is held by the reader's check
 // red-first-pin: not for another renderer, a step the reader gives no form or an adapter built without a reader
 import { describe, expect, it, vi } from "vitest";
 import { readA2UiFrame, type A2UiMessage } from "../a2ui-messages";
@@ -207,9 +206,9 @@ describe("the submit's answer", () => {
     expect(answer).toEqual({ zorbel: "plinth", keep: false });
   });
 
-  it("holds a required value left blank: empty by the reader's check, blank once trimmed by the answer reading", async () => {
+  it("holds a required value left blank, empty or blank once trimmed, by the reader's check", async () => {
     expect((await submit(FORM, [])).refused).toBe("a value breaks a check of its input");
-    expect((await submit(FORM, [{ path: "/values/0", value: "   " }])).refused).toBe('the value of "Zorbel name" is required');
+    expect((await submit(FORM, [{ path: "/values/0", value: "   " }])).refused, "a required value blank once trimmed is held by the reader's check").toBe("a value breaks a check of its input");
   });
 
   it("refuses, with its reason, an answer the surface could not have sent", async () => {
@@ -250,7 +249,7 @@ describe("the submit's answer", () => {
     for (const [result, reason] of refusals) expect(result).toEqual({ ok: false, reason });
   });
 
-  it("agrees with the reader on every value, but for a required text blank once trimmed", async () => {
+  it("agrees with the reader on every value, a required text blank once trimmed included", async () => {
     const t = await load();
     const s = step([
       field("code", "shortText", { label: "Code", required: true }),
@@ -268,7 +267,8 @@ describe("the submit's answer", () => {
       [true, false, "true", 0, null],
       ["", "x\ny", "x\ty", "x\ry", "x\u0001", "\u0085", "Z".repeat(2000), "Z".repeat(2001)],
     ];
-    const differs = new Set(["0 \" \"", "0 \"  \"", "2 \" \"", "2 \"\\n\"", "2 \" \\t\\n\""]);
+    // No value is taken by one and refused by the other.
+    const differs = new Set<string>();
     let compared = 0;
     for (const [i, list] of candidates.entries()) {
       for (const candidate of list) {

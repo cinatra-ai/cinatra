@@ -19,7 +19,6 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
-  A2UI_SURFACE_BOUNDS,
   a2uiFieldProblem,
   a2uiIsDay,
   readA2UiSurface,
@@ -390,11 +389,13 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     // The problem describes the control, which states that it is required (the
     // label's mark is kept out of the accessible name) and that it is invalid.
     const problem = shownProblem(node);
+    // No maxLength: a text typed or pasted past the reader's bound is kept as
+    // given, so it is never cut silently; the reader's problem with it is shown
+    // under the field and holds the submit, as the answer would be refused.
     const shared = {
       id: elementId,
       value: valueOf(node),
       disabled,
-      maxLength: A2UI_SURFACE_BOUNDS.textLength,
       className: "border-line",
       "aria-required": node.required || undefined,
       "aria-invalid": problem !== null || undefined,
