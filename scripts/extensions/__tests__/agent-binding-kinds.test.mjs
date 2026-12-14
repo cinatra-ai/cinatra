@@ -121,6 +121,24 @@ describe("validateFieldRendererDeclarations", () => {
     }
   });
 
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "keeps a kind named like an inherited property (%s) as an unknown kind, unchanged",
+    (kind) => {
+      const r = validateFieldRendererDeclarations(PKG, [{ ...VALID, kind }], { keepUnknownKind: true });
+      expect(r.errors).toEqual([]);
+      expect(r.entries.map((e) => e.kind)).toEqual([kind]);
+      expect(r.warnings).toHaveLength(1);
+    },
+  );
+
+  it("an unknown kind refused by a later check is only refused, never also kept (cinatra#5849)", () => {
+    // red-first-expect: to match /priority must be an integer/
+    const r = validateFieldRendererDeclarations(PKG, [{ ...VALID, kind: "made-up-kind", priority: 0 }], { keepUnknownKind: true });
+    expect(r.entries).toEqual([]);
+    expect(r.errors.join("\n")).toMatch(/priority must be an integer/);
+    expect(r.warnings).toEqual([]);
+  });
+
   it("validates entries independently (one bad entry does not drop the good one)", () => {
     const { entries, errors } = validateFieldRendererDeclarations(PKG, [
       VALID,

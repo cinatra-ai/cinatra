@@ -251,6 +251,13 @@ export function knownFieldRendererKinds(): readonly string[] {
   return Object.keys(RENDERER_KIND_TABLE).sort();
 }
 
+// A kind's table entry, by OWN key only (cinatra#5849): an installed package's
+// kind is any string, and one named like an inherited property ("constructor",
+// "__proto__", "toString") must read as unknown, not as Object's member.
+function kindEntryOf(kind: string): (typeof RENDERER_KIND_TABLE)[string] | undefined {
+  return Object.prototype.hasOwnProperty.call(RENDERER_KIND_TABLE, kind) ? RENDERER_KIND_TABLE[kind] : undefined;
+}
+
 function xRendererOf(schema: Record<string, unknown>): string {
   const xr = (schema as { ["x-renderer"]?: unknown })["x-renderer"];
   return typeof xr === "string" ? xr : "";
@@ -261,7 +268,7 @@ function xRendererOf(schema: Record<string, unknown>): string {
 // posture of the retired hand map is preserved. Kinds with a custom factory
 // (gmail-sender) own their extra logic; the ID set is still injected.
 function conditionFor(id: string, kind: string): FieldRendererCondition {
-  const kindEntry = RENDERER_KIND_TABLE[kind];
+  const kindEntry = kindEntryOf(kind);
   const matchIds = [id, ...(kindEntry?.bareAliases ?? [])];
   if (kindEntry?.makeCondition) return kindEntry.makeCondition(matchIds);
   return (_fieldName, schema) => matchIds.includes(xRendererOf(schema));
@@ -333,7 +340,7 @@ export function registerFieldRendererBindings(
         drawsOwnSubmit: true,
         // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
         // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
-        holdsContinueUntilPicked: RENDERER_KIND_TABLE[b.kind]?.holdsContinueUntilPicked === true,
+        holdsContinueUntilPicked: kindEntryOf(b.kind)?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
       });
       continue;
@@ -342,10 +349,10 @@ export function registerFieldRendererBindings(
     // is drawn like a step with no renderer of its own: the plain schema form,
     // which is credential-safe and draws its own Continue, so the step stays
     // answerable. An id with no binding at all is not registered here.
-    const knownEntry = RENDERER_KIND_TABLE[b.kind];
+    const knownEntry = kindEntryOf(b.kind);
     if (!knownEntry) {
       console.warn(
-        `[field-renderers] unknown renderer kind "${b.kind}" for ${b.id} — drawn by the plain schema form`,
+        `[field-renderers] unknown renderer kind ${JSON.stringify(b.kind)} for ${b.id} — drawn by the plain schema form`,
       );
     }
     const kindEntry: (typeof RENDERER_KIND_TABLE)[string] =

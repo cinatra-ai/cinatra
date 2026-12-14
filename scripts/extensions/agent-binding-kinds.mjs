@@ -119,13 +119,16 @@ export function validateFieldRendererDeclarations(packageName, raw, { keepUnknow
       errors.push(`${where}: id must match @scope/package:local-id (got ${JSON.stringify(id)})`);
       return;
     }
+    // Set only for a kept unknown kind; its warning is written once the entry
+    // has passed every other check (an entry refused later says only that).
+    let unknownKindMessage;
     if (typeof kind !== "string" || !KNOWN_FIELD_RENDERER_KINDS.includes(kind)) {
       const message = `${where}: unknown kind ${JSON.stringify(kind)} (known: ${KNOWN_FIELD_RENDERER_KINDS.join(", ")})`;
       if (!keepUnknownKind || typeof kind !== "string" || kind === "") {
         errors.push(message);
         return;
       }
-      warnings.push(`${message}; kept, drawn by the plain schema form`);
+      unknownKindMessage = message;
     }
     if (!Number.isInteger(priority) || priority < 1 || priority > 100) {
       errors.push(`${where}: priority must be an integer 1..100 (got ${JSON.stringify(priority)})`);
@@ -203,6 +206,7 @@ export function validateFieldRendererDeclarations(packageName, raw, { keepUnknow
         ...(propsApiVersion !== undefined ? { propsApiVersion } : {}),
       };
     }
+    if (unknownKindMessage !== undefined) warnings.push(`${unknownKindMessage}; kept, drawn by the plain schema form`);
     entries.push({
       id,
       kind,

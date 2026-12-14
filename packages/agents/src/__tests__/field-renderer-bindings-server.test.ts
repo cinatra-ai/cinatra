@@ -85,7 +85,12 @@ describe("collectInstalledFieldRendererBindings", () => {
     // The bad id is skipped; the unknown kind is kept for the plain form (cinatra#5849).
     expect(entries.map((e) => e.id)).toEqual(["@s/bad-agent:fine", "@s/bad-agent:ok"]);
     expect(entries.find((e) => e.id === "@s/bad-agent:ok")?.kind).toBe("no-such-kind");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown kind "no-such-kind"'));
+    // Each warning is its own assertion: the skipped invalid declaration…
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/skipped invalid declaration: .*cinatra\.fieldRenderers\[0\]: id must match/),
+    );
+    // …and the kept unknown kind.
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unknown kind "no-such-kind".*kept/));
     warn.mockRestore();
   });
 

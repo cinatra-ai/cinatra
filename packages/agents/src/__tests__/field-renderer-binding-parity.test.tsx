@@ -551,6 +551,20 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     expect(classifyMidRunHitl(id)).toBe(true);
   });
 
+  // cinatra#5849, review 1: a kind named like an inherited property is an
+  // unknown kind too, never Object's member read as a table entry.
+  it.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
+    "a binding of the kind %s is drawn by the plain form, not by an inherited member",
+    (kind) => {
+      // red-first-expect: expected undefined to be [Function SchemaOnlyFloorRenderer]
+      const id = `@example-org/proto-agent:${kind.replace(/_/g, "u")}-step`;
+      expect(() => registerFieldRendererBindings([{ id, kind, priority: 70 }])).not.toThrow();
+      const entry = resolveWith(id);
+      expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+      expect(entry).toMatchObject({ drawsOwnSubmit: true, credentialSafe: true });
+    },
+  );
+
   it("registers a runtime binding idempotently and draws an unknown kind by the plain form, with a warning", () => {
     // red-first-expect: expected undefined to be [Function SchemaOnlyFloorRenderer]
     registerFieldRendererBindings([

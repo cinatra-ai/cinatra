@@ -550,9 +550,17 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
 
   // A mid-run gate also draws the gate's own Continue after the form's, as for
   // every kind drawn by the plain form today; the last Continue resumes.
-  it.each([true, false])("draws the plain form and a Continue that resumes the run (midRunHitl %s)", async (midRunHitl) => {
+  // Also for a kind named like an inherited property (review 1).
+  it.each([
+    ["made-up-kind", true],
+    ["made-up-kind", false],
+    ["constructor", false],
+    ["__proto__", false],
+    ["toString", false],
+    ["hasOwnProperty", false],
+  ] as const)("draws the plain form and a Continue that resumes the run (kind %s, midRunHitl %s)", async (kind, midRunHitl) => {
     // red-first-expect: to have a length of
-    registerFieldRendererBindings([{ id: MADE_UP_ID, kind: "made-up-kind", priority: 90, midRunHitl }]);
+    registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
     await mount(gateOn(MADE_UP_ID));
     await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));
     expect(fieldById("note")).not.toBeNull();
