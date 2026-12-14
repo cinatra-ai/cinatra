@@ -8,8 +8,10 @@
 // to the catalogue's names; a custom component of the catalogue is drawn by
 // the drawing this map holds under its name, else the surface is not drawn),
 // and reports a pressed button's action as the reader resolves it.
-// Every text is drawn as a text node, never as markup. It is mounted by the
-// run panel for a gate's choice surface (cinatra#5785).
+// Every text is drawn as a text node, never as markup. It is mounted for a
+// gate's choice surface (cinatra#5785) through `GateSurfaceMount` of the step
+// card's module (`agent-hitl-screen-card.tsx`), the one mount a screen that
+// shows a run's paused step uses (today the chat run card).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -593,8 +595,9 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // value is shown. Nothing is ever removed; an entry the count no longer
   // matches is simply not read. The run stream hook only appends to a
   // surface's frames, so the count only rises until a repeated createSurface
-  // starts the list, and the count, again. A custom component's value is kept
-  // the same way.
+  // starts the list, and the count, again; `GateSurfaceMount` draws each
+  // creation as a new instance, so a value given before it is not kept. A
+  // custom component's value is kept the same way.
   const [given, setGiven] = useState<ReadonlyMap<string, { value: A2UiJsonValue; writes: number }>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
