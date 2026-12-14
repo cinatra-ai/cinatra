@@ -459,7 +459,8 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
 }
 
 function OverrideRow({ row, onRemove }: { row: AppearanceRow; onRemove: () => void }) {
-  const stateLabel = row.state === "refused" ? "Refused" : row.state === "ok" ? "Passes" : "No check";
+  const stateLabel =
+    row.state === "refused" ? "Refused" : row.state === "warning" ? "Warning" : row.state === "ok" ? "Passes" : "No check";
   return (
     <TableRow data-state={row.state} data-token={row.token}>
       <TableCell className="font-mono text-xs">{row.token}</TableCell>
@@ -485,7 +486,17 @@ function OverrideRow({ row, onRemove }: { row: AppearanceRow; onRemove: () => vo
           </ul>
         ) : null}
       </TableCell>
-      <TableCell className={row.state === "refused" ? "text-destructive" : row.state === "ok" ? "text-success" : "text-muted-foreground"}>
+      <TableCell
+        className={
+          row.state === "refused"
+            ? "text-destructive"
+            : row.state === "warning"
+              ? "text-mustard-ink"
+              : row.state === "ok"
+                ? "text-success"
+                : "text-muted-foreground"
+        }
+      >
         {stateLabel}
       </TableCell>
       <TableCell>

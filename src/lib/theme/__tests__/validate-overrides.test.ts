@@ -4,23 +4,23 @@
  *   pnpm exec vitest run src/lib/theme/__tests__/validate-overrides.test.ts
  *
  * One test per rule: the pinned names, the token kinds, the value notations,
- * the three contrast floors, the status separation, both modes together, the
- * refusal message, expert mode, and the branding slot.
+ * the floors of the floors file (an error floor refuses, a warning floor
+ * warns), both modes together, the refusal message, the pairs each shipped
+ * pack has under a floor, expert mode, and the branding slot.
  */
 import { describe, expect, it } from "vitest";
 
 import { emptyOperatorTheme } from "../operator-theme";
 import { PINNED_TOKEN_NAMES, RAW_TOKEN_NAMES, tokenKind } from "../theme-pack-values";
 import {
-  FOCUS_RING_PAIRS,
-  NON_TEXT_PAIRS,
-  STATUS_SEPARATION_FLOOR,
-  STATUS_TOKENS,
+  FLOOR_ROLES,
   TEXT_CONTRAST_FLOOR,
-  TEXT_PAIRS,
   measureOperatorTheme,
+  rolePairs,
+  ruleOfRole,
   validateOperatorTheme,
   valueProblem,
+  type Measurement,
   type Refusal,
 } from "../validate-overrides";
 
@@ -118,19 +118,66 @@ describe("the value notations", () => {
   });
 });
 
+/** `mode role ink on ground reading`, the reading to two decimals as the design document prints it. */
+const line = (m: Measurement) => `${m.mode} ${m.role} ${m.token} on ${m.against} ${m.measured.toFixed(2)}`;
+
+describe("the floors file", () => {
+  it("gives an error floor to the two body text roles only: WCAG AA, 4.5:1", () => {
+    const withError = Object.entries(FLOOR_ROLES).filter(([, role]) => role.error !== null).map(([name]) => name);
+    expect(withError).toEqual(["text", "muted-text"]);
+    expect(FLOOR_ROLES.text.error).toBe(4.5);
+    expect(FLOOR_ROLES["muted-text"].error).toBe(4.5);
+    expect(TEXT_CONTRAST_FLOOR).toBe(4.5);
+    for (const role of Object.values(FLOOR_ROLES)) {
+      expect(role.warning.light).toBeGreaterThan(0);
+      expect(role.warning.dark).toBeGreaterThan(0);
+    }
+  });
+
+  it("measures every pair of every role whose two keys the application declares", () => {
+    const counts = Object.fromEntries(Object.keys(FLOOR_ROLES).map((role) => [role, rolePairs(role).length]));
+    // The faint ink, `accent-text`, `destructive-text` and the soft grounds are
+    // not tokens of the application today, so those pairs are left out by name.
+    expect(counts).toEqual({
+      text: 12,
+      "muted-text": 4,
+      "faint-text": 0,
+      "status-ink": 7,
+      "status-text": 0,
+      "control-boundary": 3,
+      "focus-ring": 3,
+      mark: 3,
+      hairline: 4,
+      chart: 5,
+      "status-separation": 6,
+    });
+    expect(rolePairs("control-boundary")).toEqual([
+      ["--line-control", "--background"],
+      ["--line-control", "--surface"],
+      ["--line-control", "--surface-strong"],
+    ]);
+    expect(ruleOfRole("text")).toBe("text-contrast");
+    expect(ruleOfRole("status-ink")).toBe("text-contrast");
+    expect(ruleOfRole("hairline")).toBe("non-text-contrast");
+    expect(ruleOfRole("focus-ring")).toBe("focus-ring");
+    expect(ruleOfRole("status-separation")).toBe("status-separation");
+  });
+});
+
 describe("the contrast floors", () => {
-  it("accepts a well-formed diff that clears every floor in both modes", () => {
+  it("accepts a well-formed diff that clears every floor in both modes, with no warning", () => {
     const result = validateOperatorTheme(
       candidate({
         shared: { "--radius": "14px" },
-        light: { "--accent": "#2559c9", "--primary": "#2559c9", "--ring": "#2559c9" },
-        dark: { "--accent": "#9db6ff", "--primary": "#9db6ff", "--ring": "#9db6ff" },
+        light: { "--primary": "#2559c9", "--ring": "#2559c9" },
+        dark: { "--primary": "#9db6ff", "--ring": "#9db6ff" },
       }),
     );
     expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual([]);
     expect(result.value?.overrides.light["--primary"]).toBe("#2559c9");
     expect(result.measurements.some((m) => m.affected && m.token === "--primary")).toBe(true);
-    expect(result.measurements.filter((m) => m.affected).every((m) => m.ok)).toBe(true);
+    expect(result.measurements.filter((m) => m.affected).every((m) => m.level === "pass")).toBe(true);
   });
 
   it("refuses a text ink under 4.5:1 and names the token, the measured value and the floor", () => {
@@ -153,56 +200,84 @@ describe("the contrast floors", () => {
     expect(result.refusals.map((r) => `${r.token}/${r.against}`)).toContain("--foreground/--background");
   });
 
-  it("refuses a control boundary under 3:1 on its grounds", () => {
-    const result = validateOperatorTheme(candidate({ light: { "--line-control": "#d0d0cc" } }));
+  it("refuses text on the hover ground under 4.5:1: the pair is part of the body text role", () => {
+    const result = validateOperatorTheme(candidate({ light: { "--accent": "#2559c9" } }));
     expect(result.ok).toBe(false);
-    const refusal = result.refusals.find((r) => r.rule === "non-text-contrast" && r.token === "--line-control");
-    expect(refusal).toBeDefined();
-    expect(refusal!.floor).toBe(3);
+    expect(result.refusals).toEqual([
+      expect.objectContaining({ rule: "text-contrast", token: "--accent-foreground", against: "--accent-soft", mode: "light", floor: 4.5 }),
+    ]);
   });
 
-  it("refuses a focus ring under 3:1 on the grounds a control sits on", () => {
+  it("stores a control boundary under the shadcn default and warns about it: only body text refuses", () => {
+    // 3:1 was the refusal floor before cinatra#5874. The shadcn default reaches 1.26:1.
+    const stored = validateOperatorTheme(candidate({ light: { "--line-control": "#d0d0cc" } }));
+    expect(stored.ok).toBe(true);
+    expect(stored.warnings).toEqual([]);
+    const reading = stored.measurements.find((m) => m.mode === "light" && m.token === "--line-control" && m.against === "--background")!;
+    expect(reading.measured).toBeLessThan(3);
+    expect(reading.level).toBe("pass");
+    // Nearly the page ground: under what the shadcn default reaches.
+    const warned = validateOperatorTheme(candidate({ light: { "--line-control": "#ecece6" } }));
+    expect(warned.ok).toBe(true);
+    expect(warned.refusals).toEqual([]);
+    expect(warned.warnings.map((w) => `${w.role} ${w.mode} ${w.token} on ${w.against}`)).toEqual([
+      "control-boundary light --line-control on --background",
+      "control-boundary light --line-control on --surface",
+      "control-boundary light --line-control on --surface-strong",
+    ]);
+    expect(warned.warnings[0].floor).toBe(FLOOR_ROLES["control-boundary"].warning.light);
+    expect(warned.warnings[0].message).toMatch(
+      /^--line-control on --background in light reaches 1\.\d\d:1, the shadcn-neutral default reaches 1\.25:1$/,
+    );
+    const m = warned.measurements.find((x) => x.mode === "light" && x.token === "--line-control" && x.against === "--background")!;
+    expect(m).toEqual(expect.objectContaining({ level: "warning", ok: true, affected: true, floor: 1.25, warningFloor: 1.25 }));
+  });
+
+  it("warns about a focus ring under the shadcn default on the grounds a control sits on", () => {
     const result = validateOperatorTheme(candidate({ light: { "--ring": "#e3e8ee" } }));
-    expect(result.ok).toBe(false);
-    const refusal = result.refusals.find((r) => r.rule === "focus-ring");
-    expect(refusal).toBeDefined();
-    expect(refusal!.against).toMatch(/--background|--surface|--sidebar/);
+    expect(result.ok).toBe(true);
+    expect(result.warnings.length).toBe(3);
+    for (const warning of result.warnings) {
+      expect(warning.role).toBe("focus-ring");
+      expect(warning.against).toMatch(/--background|--surface|--sidebar/);
+      expect(warning.floor).toBe(FLOOR_ROLES["focus-ring"].warning.light);
+    }
   });
 
   it("composites a translucent value over its ground before it measures", () => {
     // 40% white over the dark page is the pack's own dark boundary (3.72:1).
     const pass = validateOperatorTheme(candidate({ dark: { "--line-control": "oklch(1 0 0 / 40%)" } }));
     expect(pass.ok).toBe(true);
-    // 10% white is the hairline, far under the floor.
-    const fail = validateOperatorTheme(candidate({ dark: { "--line-control": "oklch(1 0 0 / 10%)" } }));
-    expect(fail.ok).toBe(false);
-    expect(fail.refusals[0].measured).toBeLessThan(2);
+    expect(pass.warnings).toEqual([]);
+    // 10% white is the hairline: under the dark warning floor of the boundary.
+    const low = validateOperatorTheme(candidate({ dark: { "--line-control": "oklch(1 0 0 / 10%)" } }));
+    expect(low.ok).toBe(true);
+    expect(low.warnings.length).toBe(3);
+    expect(low.warnings[0].measured).toBeLessThan(FLOOR_ROLES["control-boundary"].warning.dark);
   });
 
-  it("keeps the status colours apart: a warning that drifts toward the red is refused", () => {
+  it("keeps the status colours apart: a warning that drifts onto the red gets a warning", () => {
     const result = validateOperatorTheme(candidate({ light: { "--warning": "#a6384f", "--warning-foreground": "#ffffff" } }));
-    expect(result.ok).toBe(false);
-    const refusal = result.refusals.find((r) => r.rule === "status-separation");
-    expect(refusal).toBeDefined();
-    expect(refusal!.floor).toBe(STATUS_SEPARATION_FLOOR);
-    expect(refusal!.measured).toBeLessThan(STATUS_SEPARATION_FLOOR);
-    expect([refusal!.token, refusal!.against].sort()).toEqual(["--destructive", "--warning"]);
-    expect(refusal!.message).toContain("CIEDE2000");
+    expect(result.ok).toBe(true);
+    const warning = result.warnings.find((w) => w.role === "status-separation");
+    expect(warning).toBeDefined();
+    expect(warning!.rule).toBe("status-separation");
+    expect(warning!.floor).toBe(FLOOR_ROLES["status-separation"].warning.light);
+    expect(warning!.measured).toBeLessThan(warning!.floor);
+    expect([warning!.token, warning!.against].sort()).toEqual(["--destructive", "--warning"]);
+    expect(warning!.message).toContain("CIEDE2000");
   });
 
   it("checks both modes together: a dark failure refuses a write whose light half passes", () => {
     const result = validateOperatorTheme(
-      candidate({
-        light: { "--accent": "#2559c9", "--primary": "#2559c9" },
-        dark: { "--accent": "#2a3550", "--primary": "#2a3550" },
-      }),
+      candidate({ light: { "--muted-foreground": "#4a5568" }, dark: { "--muted-foreground": "#4a5568" } }),
     );
     expect(result.ok).toBe(false);
-    expect(result.refusals.every((r) => r.mode === "dark")).toBe(true);
-    expect(result.refusals.some((r) => r.token === "--primary-foreground" || r.token === "--primary")).toBe(true);
+    expect(result.refusals.length).toBe(4);
+    expect(result.refusals.every((r) => r.mode === "dark" && r.token === "--muted-foreground")).toBe(true);
   });
 
-  it("returns every refusal, not only the first", () => {
+  it("returns every refusal, not only the first, and the warnings beside them", () => {
     const result = validateOperatorTheme(
       candidate({ light: { "--muted-foreground": "#c0c0c0", "--ring": "#eeeeee", "--not-here": "#000" } }),
     );
@@ -210,71 +285,79 @@ describe("the contrast floors", () => {
     expect(result.refusals).toHaveLength(1);
     const measured = validateOperatorTheme(candidate({ light: { "--muted-foreground": "#c0c0c0", "--ring": "#eeeeee" } }));
     expect(measured.refusals.length).toBeGreaterThan(2);
-    expect(new Set(measured.refusals.map((r) => r.token))).toEqual(new Set(["--muted-foreground", "--ring"]));
+    expect(new Set(measured.refusals.map((r) => r.token))).toEqual(new Set(["--muted-foreground"]));
+    expect(new Set(measured.warnings.map((w) => w.token))).toEqual(new Set(["--ring"]));
   });
 
-  it("refuses a value that cannot be measured when the diff touches a pair", () => {
+  it("measures a value in oklch notation on the pair the diff touches", () => {
     const result = validateOperatorTheme(candidate({ light: { "--primary": "oklch(0.5 0.1 260)", "--primary-foreground": "oklch(1 0 0)" } }));
-    // Measurable, so the pair is measured; here it passes or fails on its merits.
     expect(result.measurements.some((m) => m.token === "--primary-foreground" && m.affected)).toBe(true);
   });
 });
 
-describe("the retro pack against its own floors", () => {
-  it("passes every listed pair in light and in dark and raises no refusal (the three dark status inks were fixed by cinatra#5190)", () => {
-    const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme("retro"));
+// THE PAIRS EACH SHIPPED PACK HAS UNDER A FLOOR. The design source measures
+// every pack on the same pairs and prints these lists ("Where each pack
+// sits"); the lists here are the same ones, less the pairs with a key the
+// application does not declare. The readings agree to two decimals, which
+// holds the application's maths and the design source's maths together.
+describe("the retro pack against the floors", () => {
+  it("is under no error floor, and under a warning floor on three pairs in dark", () => {
+    const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
-    const failing = measurements.filter((m) => !m.ok).map((m) => `${m.mode} ${m.token} on ${m.against}`).sort();
-    expect(failing).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(measurements.filter((m) => m.level === "error")).toEqual([]);
+    expect(measurements.filter((m) => m.level === "warning").map(line).sort()).toEqual([
+      "dark hairline --line on --background 1.23",
+      "dark mark --destructive on --background 3.17",
+      "dark muted-text --muted-foreground on --surface-strong 6.75",
+    ]);
+    // The three dark status inks stay over 4.5:1 (cinatra#5190).
     for (const token of ["--success-foreground", "--warning-foreground", "--info-foreground"]) {
       const m = measurements.find((x) => x.mode === "dark" && x.token === token);
       expect(m, `dark ${token}`).toBeDefined();
       expect(m!.measured, `dark ${token} on ${m!.against}`).toBeGreaterThanOrEqual(4.5);
     }
     expect(measurements.every((m) => !m.affected)).toBe(true);
-    // The pair lists themselves.
-    expect(TEXT_PAIRS.length).toBeGreaterThan(20);
-    expect(NON_TEXT_PAIRS.length).toBe(6);
-    expect(FOCUS_RING_PAIRS.length).toBe(3);
-    expect(STATUS_TOKENS).toEqual(["--success", "--warning", "--destructive", "--primary"]);
+    expect(measurements.length).toBe(94);
   });
 
-  it("holds an operator who touches a pack-failing pair to the floor", () => {
-    const result = validateOperatorTheme(candidate({ dark: { "--success": "oklch(0.6 0.2 145)" } }));
-    expect(result.ok).toBe(false);
-    expect(result.refusals[0]).toEqual(
-      expect.objectContaining({ rule: "text-contrast", token: "--success-foreground", against: "--success", mode: "dark" }),
+  it("gives an operator who writes a pair the pack has under a warning floor that warning, and stores the value", () => {
+    // The pack's own dark hairline, written as an override.
+    const result = validateOperatorTheme(candidate({ dark: { "--line": "oklch(1 0 0 / 10%)" } }));
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({ role: "hairline", token: "--line", against: "--background", mode: "dark", floor: 1.25 }),
     );
   });
 });
 
-describe("the neutral pack against its own floors (cinatra#4728)", () => {
-  it("passes every text pair in both modes; the open owner points stay measured and raise no refusal", () => {
-    const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme("neutral"));
+describe("the neutral pack against the floors (cinatra#4728)", () => {
+  it("is under no error floor, and under a warning floor on seven pairs", () => {
+    const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("neutral"));
     expect(refusals).toEqual([]);
-    const failing = measurements.filter((m) => !m.ok).map((m) => `${m.mode} ${m.rule} ${m.token} on ${m.against}`).sort();
-    // The light floors are corrected in the pack (muted text, the strong line).
-    // Open for the owners, and kept honest here: the dark control boundary
-    // (line-strong 1.6:1) and the warning/destructive separation (about 12 on
-    // the CIEDE2000 scale). The filled destructive is the light bad in both
-    // modes, so the separation is the same in dark.
-    expect(failing).toEqual([
-      "dark non-text-contrast --line-control on --background",
-      "dark non-text-contrast --line-control on --surface",
-      "dark non-text-contrast --line-control on --surface-strong",
-      "dark status-separation --warning on --destructive",
-      "light status-separation --warning on --destructive",
+    expect(warnings).toEqual([]);
+    expect(measurements.filter((m) => m.level === "error")).toEqual([]);
+    expect(measurements.filter((m) => m.level === "warning").map(line).sort()).toEqual([
+      "dark mark --destructive on --background 3.67",
+      "dark status-separation --warning on --destructive 11.96",
+      "light hairline --line on --background 1.19",
+      "light hairline --line on --surface 1.19",
+      "light hairline --sidebar-border on --sidebar 1.19",
+      "light muted-text --muted-foreground on --sidebar 4.52",
+      "light status-separation --warning on --destructive 11.96",
     ]);
     expect(measurements.filter((m) => m.rule === "text-contrast").every((m) => m.ok)).toBe(true);
   });
 
-  it("the light muted ink and the light control boundary meet their floors on every ground", () => {
+  it("the light muted ink meets its error floor on every ground; the control boundary stays over the shadcn default", () => {
     const { measurements } = measureOperatorTheme(emptyOperatorTheme("neutral"));
-    const light = (token: string) => measurements.filter((m) => m.mode === "light" && m.token === token);
-    expect(light("--muted-foreground").length).toBeGreaterThan(0);
-    for (const m of light("--muted-foreground")) expect(m.measured, `muted on ${m.against}`).toBeGreaterThanOrEqual(4.5);
-    expect(light("--line-control").length).toBeGreaterThan(0);
-    for (const m of light("--line-control")) expect(m.measured, `line-control on ${m.against}`).toBeGreaterThanOrEqual(3);
+    const of = (mode: string, token: string) => measurements.filter((m) => m.mode === mode && m.token === token);
+    expect(of("light", "--muted-foreground").length).toBeGreaterThan(0);
+    for (const m of of("light", "--muted-foreground")) expect(m.measured, `muted on ${m.against}`).toBeGreaterThanOrEqual(4.5);
+    for (const mode of ["light", "dark"]) {
+      expect(of(mode, "--line-control").length).toBe(3);
+      for (const m of of(mode, "--line-control")) expect(m.level, `${mode} line-control on ${m.against}`).toBe("pass");
+    }
   });
 
   it("measures an override against the pack the set names", () => {

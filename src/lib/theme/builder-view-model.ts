@@ -25,7 +25,7 @@ import {
 } from "./derive-palette";
 import type { OperatorThemeSet } from "./operator-theme";
 import { packValues, resolveTokenValue } from "./theme-pack-values";
-import type { Measurement, Refusal } from "./validate-overrides";
+import type { Measurement, MeasurementLevel, Refusal, Warning } from "./validate-overrides";
 
 /** What the preview route answers: a derived or a checked candidate, never stored. */
 export type PreviewResponse = {
@@ -33,6 +33,8 @@ export type PreviewResponse = {
   set: OperatorThemeSet | null;
   measurements: Measurement[];
   refusals: Refusal[];
+  /** Readings under what the shadcn default reaches, on the pairs a checked candidate touches. Never a refusal. */
+  warnings?: Warning[];
   adjustments?: Adjustment[];
   problems?: InputProblem[];
   inputs?: BrandInputs;
@@ -97,36 +99,55 @@ export function previewVariables(set: OperatorThemeSet, mode: Mode): Record<stri
   return out;
 }
 
-export type PairReading = { measured: number; ok: boolean; affected: boolean };
+export type PairReading = {
+  measured: number;
+  /** The floor a refusal is decided on; for a role that never refuses, the warning floor of the mode. */
+  floor: number;
+  /** The warning floor of the mode: what the shadcn default reaches. */
+  warningFloor: number;
+  level: MeasurementLevel;
+  /** False only under an error floor. */
+  ok: boolean;
+  affected: boolean;
+};
 
 export type PairRow = {
   key: string;
   rule: Measurement["rule"];
+  /** The role of the floors file. */
+  role: string;
   label: string;
   token: string;
   against: string;
-  floor: number;
   light?: PairReading;
   dark?: PairReading;
-  /** Both modes pass. */
+  /** No mode is under an error floor. */
   ok: boolean;
+  /** The worst level of the two modes. */
+  level: MeasurementLevel;
   /** The candidate touches the pair in at least one mode. */
   affected: boolean;
 };
 
-const RULE_ORDER: Measurement["rule"][] = ["text-contrast", "non-text-contrast", "focus-ring", "status-separation"];
+const LEVEL_ORDER: readonly MeasurementLevel[] = ["pass", "warning", "error"];
 
-export function ruleLabel(rule: Measurement["rule"]): string {
-  switch (rule) {
-    case "text-contrast":
-      return "text";
-    case "non-text-contrast":
-      return "boundary";
-    case "focus-ring":
-      return "focus ring";
-    case "status-separation":
-      return "apart";
-  }
+const ROLE_LABELS: Readonly<Record<string, string>> = {
+  text: "text",
+  "muted-text": "muted text",
+  "faint-text": "faint text",
+  "status-ink": "ink on a fill",
+  "status-text": "status text",
+  "control-boundary": "boundary",
+  "focus-ring": "focus ring",
+  mark: "mark",
+  hairline: "hairline",
+  chart: "chart",
+  "status-separation": "apart",
+};
+
+/** The short name of a role in the pair table; a role the file adds later shows its own name. */
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role;
 }
 
 /** `6.30:1` for a contrast, `42.8` for a CIEDE2000 distance; `no reading` when a mode has none. */
@@ -135,33 +156,49 @@ export function formatReading(reading: PairReading | undefined, rule: Measuremen
   return rule === "status-separation" ? reading.measured.toFixed(1) : `${reading.measured.toFixed(2)}:1`;
 }
 
-export function formatFloor(row: Pick<PairRow, "rule" | "floor">): string {
-  return row.rule === "status-separation" ? `${row.floor}` : `${row.floor}:1`;
+/** The floor of the row: one value when both modes share it, else the value of each mode. */
+export function formatFloor(row: Pick<PairRow, "rule" | "light" | "dark">): string {
+  const one = (floor: number) => (row.rule === "status-separation" ? `${floor}` : `${floor}:1`);
+  const light = row.light?.floor;
+  const dark = row.dark?.floor;
+  if (light === undefined && dark === undefined) return "no floor";
+  if (light === undefined || dark === undefined || light === dark) return one((light ?? dark) as number);
+  return `${one(light)} light, ${one(dark)} dark`;
 }
 
-/** One row per pair, both modes side by side; rule groups in the contract's order, tokens sorted within. */
+/** What the row says about its state. A warning never refuses a save. */
+export function formatLevel(level: MeasurementLevel): string {
+  if (level === "error") return "Under the floor";
+  return level === "warning" ? "Under the shadcn default" : "Passes";
+}
+
+/** One row per pair, both modes side by side; the roles in the order of the floors file, tokens sorted within. */
 export function pairRows(measurements: readonly Measurement[]): PairRow[] {
   const rows = new Map<string, PairRow>();
+  const roleOrder: string[] = [];
   for (const m of measurements) {
-    const key = `${m.rule}|${m.token}|${m.against}`;
+    if (!roleOrder.includes(m.role)) roleOrder.push(m.role);
+    const key = `${m.role}|${m.token}|${m.against}`;
     const row = rows.get(key) ?? {
       key,
       rule: m.rule,
-      label: ruleLabel(m.rule),
+      role: m.role,
+      label: roleLabel(m.role),
       token: m.token,
       against: m.against,
-      floor: m.floor,
       ok: true,
+      level: "pass" as MeasurementLevel,
       affected: false,
     };
-    row[m.mode] = { measured: m.measured, ok: m.ok, affected: m.affected };
+    row[m.mode] = { measured: m.measured, floor: m.floor, warningFloor: m.warningFloor, level: m.level, ok: m.ok, affected: m.affected };
     row.ok = row.ok && m.ok;
+    if (LEVEL_ORDER.indexOf(m.level) > LEVEL_ORDER.indexOf(row.level)) row.level = m.level;
     row.affected = row.affected || m.affected;
     rows.set(key, row);
   }
   return [...rows.values()].sort((a, b) => {
-    const rule = RULE_ORDER.indexOf(a.rule) - RULE_ORDER.indexOf(b.rule);
-    if (rule !== 0) return rule;
+    const role = roleOrder.indexOf(a.role) - roleOrder.indexOf(b.role);
+    if (role !== 0) return role;
     return a.token.localeCompare(b.token) || a.against.localeCompare(b.against);
   });
 }
@@ -169,10 +206,13 @@ export function pairRows(measurements: readonly Measurement[]): PairRow[] {
 /** The count line of the drawing: "All 74 checks pass in light and dark." or "3 of 74 checks fail." */
 export function checksSummary(measurements: readonly Measurement[]): string {
   const total = measurements.length;
-  const failing = measurements.filter((m) => !m.ok).length;
+  const failing = measurements.filter((m) => m.level === "error").length;
+  const warned = measurements.filter((m) => m.level === "warning").length;
   if (total === 0) return "No check has run yet.";
-  if (failing === 0) return `All ${total} checks pass in light and dark.`;
-  return `${failing} of ${total} checks fail.`;
+  const warning = warned === 0 ? "" : ` ${warned} ${warned === 1 ? "is" : "are"} under the shadcn default; that does not stop a save.`;
+  if (failing > 0) return `${failing} of ${total} checks fail.${warning}`;
+  if (warned > 0) return `No check of ${total} fails.${warning}`;
+  return `All ${total} checks pass in light and dark.`;
 }
 
 /** The brand input a token belongs to; `pack` for a token no input drives. */

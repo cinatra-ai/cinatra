@@ -9,16 +9,20 @@
 //   - a colour token takes a parsed colour (hex, rgb(a), oklch); a radius token
 //     takes a length; the type scale is never settable; a Tailwind binding
 //     name is never settable (the raw token it binds is);
-//   - text inks reach 4.5:1 on every ground they sit on; control boundaries
-//     and the focus ring reach 3:1; the status colours stay at least 20 apart
-//     on the CIEDE2000 scale, each composited over the page ground;
+//   - the roles, the pairs and the floors come from ONE file, a copy of the
+//     design source's contrast floors (scripts/design/baselines/contrast-floors.json,
+//     cinatra#5874); this file writes no floor of its own;
+//   - a write is refused only under an ERROR floor: WCAG AA, 4.5:1, on the two
+//     body text roles (`text` and `muted-text`);
+//   - every role has a WARNING floor per mode, the value the shadcn default
+//     reaches. A reading under it is a warning for the operator, never a
+//     refusal, so a theme as good as the shadcn default gets no warning;
 //   - both modes are checked together: one failing pair in either mode
 //     refuses the save.
 //
 // EXPERT MODE is not a bypass. It admits more tokens (the shadows) and runs
-// the same floors. The pairs below are written in the application's token
-// names; the contract states them in the neutral pack's names, and the
-// mapping is this file's one assumption (see PAIR NOTES).
+// the same floors. The floors file states the pairs in key names; the
+// application's token is the key with `--` in front (see PAIR NOTES).
 
 import {
   compositeOver,
@@ -27,6 +31,7 @@ import {
   type Rgba,
 } from "@/lib/color-contrast";
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
+import contrastFloors from "../../../scripts/design/baselines/contrast-floors.json";
 import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { deltaE2000 } from "./color-difference";
 import {
@@ -41,6 +46,7 @@ import {
 } from "./operator-theme";
 import {
   PINNED_TOKEN_NAMES,
+  RAW_TOKEN_NAMES,
   packValues,
   resolveTokenValue,
   tokenKind,
@@ -51,74 +57,86 @@ import {
 // Floors and pairs
 // ---------------------------------------------------------------------------
 
-export const TEXT_CONTRAST_FLOOR = 4.5;
+export type FloorKind = "contrast" | "difference";
+
+export type FloorRole = {
+  label: string;
+  /** `contrast`: the WCAG ratio of the pair. `difference`: CIEDE2000, each colour over the page. */
+  kind: FloorKind;
+  /** `[ink, ground]` in key names; the token is the key with `--` in front. */
+  pairs: readonly (readonly [string, string])[];
+  /** The floor a write is refused under. null: the role never refuses. */
+  error: number | null;
+  /** The floor a reading gets a warning under: what the shadcn default reaches in the mode. */
+  warning: Readonly<Record<Mode, number>>;
+};
+
+/** The roles of the floors file, in the file's order. */
+export const FLOOR_ROLES = contrastFloors.roles as unknown as Readonly<Record<string, FloorRole>>;
+
+/** The pack the warning floors are measured on. */
+export const FLOOR_REFERENCE: string = contrastFloors.meta.reference;
+
+function errorFloorOf(role: string): number {
+  const floor = FLOOR_ROLES[role]?.error;
+  if (typeof floor !== "number") throw new Error(`the contrast floors file has no error floor for the role ${role}`);
+  return floor;
+}
+
+/** WCAG AA for body text: the error floor of the `text` role, the only kind of floor that refuses a write. */
+export const TEXT_CONTRAST_FLOOR = errorFloorOf("text");
+
+// THE BUILDER'S TARGETS. The palette derivation (derive-palette.ts) moves a
+// brand colour until it reaches these three. The validator does not refuse
+// under them: its floors are the ones of the file.
 export const NON_TEXT_CONTRAST_FLOOR = 3;
 export const FOCUS_RING_CONTRAST_FLOOR = 3;
 export const STATUS_SEPARATION_FLOOR = 20;
 
 export type ContrastRule = "text-contrast" | "non-text-contrast" | "focus-ring";
+export type MeasurementRule = ContrastRule | "status-separation";
 
 /** `[ink, ground]`: the ink is read on the ground. */
 export type TokenPair = readonly [ink: string, ground: string];
 
-// PAIR NOTES. The contract names the pairs as (ink, bg), (muted, panel),
-// (accent-ink, accent), (ok, ok-soft) and so on. Both packs (cinatra#4728) use
-// the application's names, so one list serves both: the text ink is
-// `--foreground`, the grounds are `--background`, `--surface`, `--surface-strong`,
-// `--surface-muted`, `--toolbar` and `--sidebar`; the muted ink is
-// `--muted-foreground`; every filled status colour carries its own `*-foreground`.
-// A pair the retro pack itself does not reach as a non-text mark is NOT listed
-// (`--warning` and `--success` are tints on the page ground, `--mustard-ink`
-// reads on `--warning`). A pair a pack fails today stays listed: in retro, three
-// text pairs in dark (`--success-foreground`, `--warning-foreground` and
-// `--info-foreground` on their fills, 2.4 to 2.9:1, cinatra#5190); in neutral,
-// the dark control boundary and the warning/destructive separation. A pair is
-// refused only when the diff touches one of its tokens, so the pack's own defect
-// does not block an unrelated override, and an operator who touches those tokens
-// must clear the floor. `validate-overrides.test.ts` pins the exact set of
-// pack-failing pairs for each pack.
-export const TEXT_PAIRS: readonly TokenPair[] = [
-  ["--foreground", "--background"],
-  ["--foreground", "--surface"],
-  ["--foreground", "--surface-strong"],
-  ["--foreground", "--surface-muted"],
-  ["--foreground", "--toolbar"],
-  ["--foreground", "--sidebar"],
-  ["--muted-foreground", "--background"],
-  ["--muted-foreground", "--surface"],
-  ["--muted-foreground", "--surface-strong"],
-  ["--muted-foreground", "--sidebar"],
-  ["--card-foreground", "--card"],
-  ["--popover-foreground", "--popover"],
-  ["--secondary-foreground", "--secondary"],
-  ["--primary-foreground", "--primary"],
-  ["--destructive-foreground", "--destructive"],
-  ["--success-foreground", "--success"],
-  ["--warning-foreground", "--warning"],
-  ["--info-foreground", "--info"],
-  ["--attention-foreground", "--cinatra-red"],
-  ["--sidebar-foreground", "--sidebar"],
-  ["--sidebar-accent-foreground", "--sidebar-accent"],
-  ["--sidebar-primary-foreground", "--sidebar-primary"],
-];
+// The family a role is shown in. A role the file adds later is shown by its kind.
+const ROLE_RULES: Readonly<Record<string, MeasurementRule>> = {
+  text: "text-contrast",
+  "muted-text": "text-contrast",
+  "faint-text": "text-contrast",
+  "status-ink": "text-contrast",
+  "status-text": "text-contrast",
+  "control-boundary": "non-text-contrast",
+  mark: "non-text-contrast",
+  hairline: "non-text-contrast",
+  chart: "non-text-contrast",
+  "focus-ring": "focus-ring",
+  "status-separation": "status-separation",
+};
 
-export const NON_TEXT_PAIRS: readonly TokenPair[] = [
-  ["--line-control", "--background"],
-  ["--line-control", "--surface"],
-  ["--line-control", "--surface-strong"],
-  ["--primary", "--background"],
-  ["--primary", "--surface"],
-  ["--destructive", "--background"],
-];
+export function ruleOfRole(role: string): MeasurementRule {
+  if (FLOOR_ROLES[role]?.kind === "difference") return "status-separation";
+  return ROLE_RULES[role] ?? "non-text-contrast";
+}
 
-export const FOCUS_RING_PAIRS: readonly TokenPair[] = [
-  ["--ring", "--background"],
-  ["--ring", "--surface"],
-  ["--ring", "--sidebar"],
-];
+// PAIR NOTES. The file names the pairs in key names (`foreground` on
+// `background`, `line-control` on `surface`); both packs use the application's
+// names, so one list serves both. A pair with a key the application does not
+// declare is left out BY NAME, not by a list here: today those are the faint
+// ink, `accent-text`, `destructive-text` and the soft grounds. The day the
+// token source declares a key, its pairs are measured. A pair is refused or
+// warned about only when the diff touches one of its tokens, so a reading the
+// pack itself has does not block an unrelated override.
+// `validate-overrides.test.ts` pins the pairs each shipped pack has under a
+// floor; `pack-contrast-ratchet.test.ts` pins the lowest reading of every role
+// of every pack as a ratchet.
 
-/** The colours that must stay apart, each composited over `--background`. */
-export const STATUS_TOKENS: readonly string[] = ["--success", "--warning", "--destructive", "--primary"];
+/** The pairs of one role in token names. */
+export function rolePairs(role: string): TokenPair[] {
+  return (FLOOR_ROLES[role]?.pairs ?? [])
+    .map(([ink, ground]): TokenPair => [`--${ink}`, `--${ground}`])
+    .filter(([ink, ground]) => RAW_TOKEN_NAMES.has(ink) && RAW_TOKEN_NAMES.has(ground));
+}
 
 /** The ground every translucent ground is itself composited over. */
 const PAGE_GROUND = "--background";
@@ -152,22 +170,46 @@ export type Refusal = {
   message: string;
 };
 
+/** `error`: under the error floor. `warning`: under what the shadcn default reaches. */
+export type MeasurementLevel = "pass" | "warning" | "error";
+
 export type Measurement = {
-  rule: ContrastRule | "status-separation";
+  rule: MeasurementRule;
+  /** The role of the floors file the pair belongs to. */
+  role: string;
   mode: Mode;
   token: string;
   against: string;
   /** The ratio (contrast) or the distance (CIEDE2000). */
   measured: number;
+  /** The floor a refusal is decided on; for a role that never refuses, the warning floor of the mode. */
   floor: number;
+  /** The warning floor of the mode: what the shadcn default reaches. */
+  warningFloor: number;
+  level: MeasurementLevel;
+  /** False only under an error floor: the reading refuses a write that touches the pair. */
   ok: boolean;
   /** The pair touches a token the diff names (directly or through an alias). */
   affected: boolean;
 };
 
+/** A reading under a warning floor on a pair the diff touches. Shown to the operator; never refuses. */
+export type Warning = {
+  rule: MeasurementRule;
+  role: string;
+  /** For a pair: the ink. */
+  token: string;
+  against: string;
+  mode: Mode;
+  /** Absent when the pair has no reading (a value that is not a measurable colour). */
+  measured?: number;
+  floor: number;
+  message: string;
+};
+
 export type ValidationResult =
-  | { ok: true; value: OperatorThemeSet; measurements: Measurement[]; refusals: [] }
-  | { ok: false; value: null; measurements: Measurement[]; refusals: Refusal[] };
+  | { ok: true; value: OperatorThemeSet; measurements: Measurement[]; refusals: []; warnings: Warning[] }
+  | { ok: false; value: null; measurements: Measurement[]; refusals: Refusal[]; warnings: Warning[] };
 
 export type ValidateOptions = {
   /** Expert mode admits the shadow tokens. The floors are the same. */
@@ -343,92 +385,82 @@ function painted(resolved: Resolved, token: string, groundToken: string | null):
   return ground ? compositeOver(own, ground) : null;
 }
 
-function measurePairs(
-  mode: Mode,
-  resolved: Resolved,
-  pairs: readonly TokenPair[],
-  rule: ContrastRule,
-  floor: number,
-  measurements: Measurement[],
-  refusals: Refusal[],
-): void {
-  for (const [ink, ground] of pairs) {
-    const groundRgb = painted(resolved, ground, PAGE_GROUND);
-    const inkRgb = groundRgb ? (() => {
-      const own = resolved.colour(ink);
-      return own ? compositeOver(own, groundRgb) : null;
-    })() : null;
+type Findings = { measurements: Measurement[]; refusals: Refusal[]; warnings: Warning[] };
+
+/** The reading of one pair, or the token that has no measurable colour. */
+function readPair(resolved: Resolved, kind: FloorKind, ink: string, ground: string): { measured: number } | { unreadable: string } {
+  if (kind === "difference") {
+    const a = painted(resolved, ink, PAGE_GROUND);
+    const b = painted(resolved, ground, PAGE_GROUND);
+    if (!a || !b) return { unreadable: !a ? ink : ground };
+    return { measured: deltaE2000(a, b) };
+  }
+  const groundRgb = painted(resolved, ground, PAGE_GROUND);
+  const own = resolved.colour(ink);
+  if (!groundRgb || !own) return { unreadable: own ? ground : ink };
+  return { measured: contrastRatio(compositeOver(own, groundRgb), groundRgb) };
+}
+
+function describeReading(kind: FloorKind, ink: string, ground: string, mode: Mode, measured: number): string {
+  return kind === "difference"
+    ? `${ink} and ${ground} in ${mode} are ${measured.toFixed(1)} apart on the CIEDE2000 scale`
+    : `${ink} on ${ground} in ${mode} reaches ${measured.toFixed(2)}:1`;
+}
+
+const describeFloor = (kind: FloorKind, floor: number): string => (kind === "difference" ? `${floor}` : `${floor}:1`);
+
+function measureRole(mode: Mode, resolved: Resolved, name: string, role: FloorRole, out: Findings): void {
+  const rule = ruleOfRole(name);
+  const warningFloor = role.warning[mode];
+  const floor = role.error ?? warningFloor;
+  for (const [ink, ground] of rolePairs(name)) {
     const affected = resolved.affected(ink) || resolved.affected(ground);
-    if (!inkRgb || !groundRgb) {
+    const reading = readPair(resolved, role.kind, ink, ground);
+    if ("unreadable" in reading) {
       // A value this helper cannot read (`color-mix()`, a dangling alias).
-      if (affected) {
-        const which = resolved.colour(ink) ? ground : ink;
-        refusals.push({
-          rule, token: ink, against: ground, mode,
-          message: `${ink} on ${ground} in ${mode}: ${which} does not resolve to a measurable colour`,
-        });
+      if (!affected) continue;
+      const message = `${ink} ${role.kind === "difference" ? "and" : "on"} ${ground} in ${mode}: ${reading.unreadable} does not resolve to a measurable colour`;
+      if (role.error !== null) {
+        out.refusals.push({ rule, token: ink, against: ground, mode, message });
+      } else {
+        out.warnings.push({ rule, role: name, token: ink, against: ground, mode, floor: warningFloor, message });
       }
       continue;
     }
-    const measured = contrastRatio(inkRgb, groundRgb);
-    const ok = measured >= floor;
-    measurements.push({ rule, mode, token: ink, against: ground, measured, floor, ok, affected });
-    if (!ok && affected) {
-      refusals.push({
+    const { measured } = reading;
+    const level: MeasurementLevel =
+      role.error !== null && measured < role.error ? "error" : measured < warningFloor ? "warning" : "pass";
+    out.measurements.push({
+      rule, role: name, mode, token: ink, against: ground, measured, floor, warningFloor, level, ok: level !== "error", affected,
+    });
+    if (!affected || level === "pass") continue;
+    const reads = describeReading(role.kind, ink, ground, mode, measured);
+    if (level === "error") {
+      out.refusals.push({
         rule, token: ink, against: ground, mode, measured, floor,
-        message: `${ink} on ${ground} in ${mode} reaches ${measured.toFixed(2)}:1, the floor is ${floor}:1`,
+        message: `${reads}, the floor is ${describeFloor(role.kind, floor)}`,
+      });
+    } else {
+      out.warnings.push({
+        rule, role: name, token: ink, against: ground, mode, measured, floor: warningFloor,
+        message: `${reads}, the ${FLOOR_REFERENCE} default reaches ${describeFloor(role.kind, warningFloor)}`,
       });
     }
   }
 }
 
-function measureStatusSeparation(
-  mode: Mode,
-  resolved: Resolved,
-  measurements: Measurement[],
-  refusals: Refusal[],
-): void {
-  const colours = STATUS_TOKENS.map((token) => [token, painted(resolved, token, PAGE_GROUND)] as const);
-  for (let i = 0; i < colours.length; i += 1) {
-    for (let j = i + 1; j < colours.length; j += 1) {
-      const [a, ca] = colours[i];
-      const [b, cb] = colours[j];
-      const affected = resolved.affected(a) || resolved.affected(b);
-      if (!ca || !cb) {
-        if (affected) {
-          refusals.push({ rule: "status-separation", token: a, against: b, mode, message: `${!ca ? a : b} in ${mode} does not resolve to a measurable colour` });
-        }
-        continue;
-      }
-      const measured = deltaE2000(ca, cb);
-      const ok = measured >= STATUS_SEPARATION_FLOOR;
-      measurements.push({ rule: "status-separation", mode, token: a, against: b, measured, floor: STATUS_SEPARATION_FLOOR, ok, affected });
-      if (!ok && affected) {
-        refusals.push({
-          rule: "status-separation", token: a, against: b, mode, measured, floor: STATUS_SEPARATION_FLOOR,
-          message: `${a} and ${b} in ${mode} are ${measured.toFixed(1)} apart on the CIEDE2000 scale, the floor is ${STATUS_SEPARATION_FLOOR}`,
-        });
-      }
-    }
-  }
-}
-
 /**
- * Every pair and set of one validated set, both modes. A refusal is raised only
- * for a failing pair the diff touches; a pair the pack fails on its own is
- * reported in `measurements` with `ok: false` and `affected: false`.
+ * Every pair of every role of one validated set, both modes. A refusal or a
+ * warning is raised only for a pair the diff touches; a reading the pack has
+ * on its own is reported in `measurements` with its `level` and `affected: false`.
  */
-export function measureOperatorTheme(set: OperatorThemeSet): { measurements: Measurement[]; refusals: Refusal[] } {
-  const measurements: Measurement[] = [];
-  const refusals: Refusal[] = [];
+export function measureOperatorTheme(set: OperatorThemeSet): Findings {
+  const out: Findings = { measurements: [], refusals: [], warnings: [] };
   for (const mode of MODES_FOR_VALIDATION) {
     const resolved = resolveMode(set, mode);
-    measurePairs(mode, resolved, TEXT_PAIRS, "text-contrast", TEXT_CONTRAST_FLOOR, measurements, refusals);
-    measurePairs(mode, resolved, NON_TEXT_PAIRS, "non-text-contrast", NON_TEXT_CONTRAST_FLOOR, measurements, refusals);
-    measurePairs(mode, resolved, FOCUS_RING_PAIRS, "focus-ring", FOCUS_RING_CONTRAST_FLOOR, measurements, refusals);
-    measureStatusSeparation(mode, resolved, measurements, refusals);
+    for (const [name, role] of Object.entries(FLOOR_ROLES)) measureRole(mode, resolved, name, role, out);
   }
-  return { measurements, refusals };
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -438,14 +470,17 @@ export function measureOperatorTheme(set: OperatorThemeSet): { measurements: Mea
 /**
  * Validate one candidate operator theme. The result carries the parsed set on
  * success, or every refusal (never only the first) on failure, plus the
- * measurements of every pair for the admin screen.
+ * warnings and the measurements of every pair for the admin screen.
  */
 export function validateOperatorTheme(input: unknown, options: ValidateOptions = {}): ValidationResult {
   const refusals: Refusal[] = [];
   const allowed = options.expert ? EXPERT_KINDS : STANDARD_KINDS;
 
   if (!isRecord(input)) {
-    return { ok: false, value: null, measurements: [], refusals: [{ rule: "shape", token: "set", message: "the override set must be an object" }] };
+    return {
+      ok: false, value: null, measurements: [], warnings: [],
+      refusals: [{ rule: "shape", token: "set", message: "the override set must be an object" }],
+    };
   }
 
   let pack: ThemePack = DEFAULT_THEME_PACK;
@@ -510,13 +545,13 @@ export function validateOperatorTheme(input: unknown, options: ValidateOptions =
   // Only well-formed values reach the measurement: a bad value would make a
   // pair unmeasurable and report the wrong reason.
   if (refusals.length > 0) {
-    return { ok: false, value: null, measurements: [], refusals };
+    return { ok: false, value: null, measurements: [], refusals, warnings: [] };
   }
 
   const candidate: OperatorThemeSet = { pack, overrides, branding };
   const measured = measureOperatorTheme(candidate);
   if (measured.refusals.length > 0) {
-    return { ok: false, value: null, measurements: measured.measurements, refusals: measured.refusals };
+    return { ok: false, value: null, measurements: measured.measurements, refusals: measured.refusals, warnings: measured.warnings };
   }
-  return { ok: true, value: candidate, measurements: measured.measurements, refusals: [] };
+  return { ok: true, value: candidate, measurements: measured.measurements, refusals: [], warnings: measured.warnings };
 }
