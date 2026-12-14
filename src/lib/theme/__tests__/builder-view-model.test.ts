@@ -31,7 +31,7 @@ describe("previewVariables", () => {
       expect(dark[token], `${token} dark`).toBeDefined();
     }
     expect(light["--primary"]).toBe("#2559c9");
-    expect(dark["--primary"]).toBe(derived.set.overrides.dark["--accent"]);
+    expect(dark["--primary"]).toBe(derived.set.overrides.dark["--primary"]);
     // `--card` is not read by the strip, `--surface` is; no `var()` leaks through.
     for (const value of [...Object.values(light), ...Object.values(dark)]) {
       expect(value.startsWith("var(")).toBe(false);

@@ -53,16 +53,15 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent": "#73a2ff",
           "--accent-soft": "#192846",
           "--chart-1": "#73a2ff",
+          "--primary": "#73a2ff",
           "--sidebar-accent": "#172442",
           "--sidebar-primary": "#73a2ff",
           "--sidebar-primary-foreground": "#0f172b",
           "--sidebar-ring": "#73a2ff",
         },
         "light": {
-          "--accent": "#2559c9",
           "--accent-soft": "#dce8ff",
           "--chart-1": "#2559c9",
           "--primary": "#2559c9",
@@ -79,9 +78,9 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent": "#f59e0b",
           "--accent-soft": "#3b2301",
           "--chart-1": "#f59e0b",
+          "--primary": "#f59e0b",
           "--sidebar-accent": "#2c241b",
           "--sidebar-primary": "#f59e0b",
           "--sidebar-primary-foreground": "#0f172b",
@@ -90,7 +89,6 @@ describe("derivePalette: three brand inputs, pinned", () => {
           "--warning-foreground": "#ffffff",
         },
         "light": {
-          "--accent": "#a66900",
           "--accent-soft": "#fae4cc",
           "--chart-1": "#a66900",
           "--primary": "#a66900",
@@ -136,16 +134,15 @@ describe("derivePalette: three brand inputs, pinned", () => {
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
         "dark": {
-          "--accent": "#a0a5af",
           "--accent-soft": "#252931",
           "--chart-1": "#a0a5af",
+          "--primary": "#a0a5af",
           "--sidebar-accent": "#1e2535",
           "--sidebar-primary": "#a0a5af",
           "--sidebar-primary-foreground": "#0f172b",
           "--sidebar-ring": "#a0a5af",
         },
         "light": {
-          "--accent": "#71767f",
           "--accent-soft": "#e2e8f2",
           "--chart-1": "#71767f",
           "--primary": "#71767f",
@@ -233,20 +230,20 @@ describe("derivePalette: the rules", () => {
     expect(adjustment?.reason).toMatch(/white text on it reaches 1\.\d\d:1, the floor is 4\.5:1/);
     expect(adjustment?.field).toBe("accent");
     // In dark the bright accent stays as given: dark text reads on it.
-    expect(result.set.overrides.dark["--accent"]).toBe("#ffff00");
+    expect(result.set.overrides.dark["--primary"]).toBe("#ffff00");
   });
 
   it("lifts a dark accent to the dark lightness on its hue and writes the pack's dark ink", () => {
     const result = derivePalette({ accent: "#15213a" }, "retro");
     expect(result.refusals).toEqual([]);
-    const dark = srgbToOklch(rgb(result.set.overrides.dark["--accent"]));
+    const dark = srgbToOklch(rgb(result.set.overrides.dark["--primary"]));
     expect(dark.l).toBeGreaterThanOrEqual(DARK_ACCENT_LIGHTNESS - 0.01);
     expect(hueDistance(dark.h, srgbToOklch(rgb("#15213a")).h)).toBeLessThan(3);
     // The pack's dark primary ink reads on the lifted accent.
     const ink = rgb(effective(result.set, "--primary-foreground", "dark"));
-    expect(contrastRatio(ink, rgb(result.set.overrides.dark["--accent"]))).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
+    expect(contrastRatio(ink, rgb(result.set.overrides.dark["--primary"]))).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
     // Light keeps the input: it already carries white text.
-    expect(result.set.overrides.light["--accent"]).toBe("#15213a");
+    expect(result.set.overrides.light["--primary"]).toBe("#15213a");
     expect(result.adjustments).toEqual([]);
   });
 
@@ -286,9 +283,9 @@ describe("derivePalette: the rules", () => {
     // Light: `--primary-foreground` is white in the pack and white is the derived ink.
     const result = derivePalette(COBALT, "retro");
     expect(result.set.overrides.light["--primary-foreground"]).toBeUndefined();
-    // Dark: `--primary` aliases `--accent`, so writing `--accent` is enough.
-    expect(result.set.overrides.dark["--primary"]).toBeUndefined();
-    expect(effective(result.set, "--primary", "dark")).toBe(result.set.overrides.dark["--accent"]);
+    // Dark: `--ring` aliases `--primary`, so writing `--primary` is enough.
+    expect(result.set.overrides.dark["--ring"]).toBeUndefined();
+    expect(effective(result.set, "--ring", "dark")).toBe(result.set.overrides.dark["--primary"]);
     // Radius step 2 is the pack's own set; only `--radius` is written, because
     // the pack states it as 0.5rem in light and 0.625rem in dark.
     expect(derivePalette({ ...COBALT, radiusStep: 2 }, "retro").set.overrides.shared).toEqual({ "--radius": "0.5rem" });

@@ -54,39 +54,53 @@ export const MODES_FOR_VALIDATION: readonly Mode[] = ["light", "dark"];
  * Version 2: `--muted` is the muted ground, as in shadcn, and the muted ink is
  * `--muted-foreground`. A record with no version is older: there `--muted` was
  * the muted ink, and `--muted-foreground` read it.
+ *
+ * Version 3: `--accent` is the hover ground, as in shadcn, and the brand colour
+ * is `--primary`. In an older record `--accent` was the brand colour, and
+ * `--primary` read it where the pack stated no value of its own.
  */
-export const TOKEN_NAMES_VERSION = 2;
+export const TOKEN_NAMES_VERSION = 3;
 
-const LEGACY_MUTED_INK = "--muted";
-const MUTED_INK = "--muted-foreground";
+/** One renamed role: the name an older record used, and the name that holds the role now. */
+type RenamedToken = { since: number; from: string; to: string };
+
+const RENAMED_TOKENS: readonly RenamedToken[] = [
+  { since: 2, from: "--muted", to: "--muted-foreground" },
+  { since: 3, from: "--accent", to: "--primary" },
+];
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * A stored record in the current token names. A record that carries
- * `tokenNames: 2` (or later) is returned as it is. In an older record a
- * `--muted` value was the muted ink, so it moves to `--muted-foreground`.
- * The old cascade holds: a `--muted-foreground` the record already names, in
- * that scope or in `shared`, wins over the moved value, as it did when
- * `--muted-foreground` read `--muted` only where nothing set it.
+ * A stored record in the current token names. A record that carries the
+ * current `tokenNames` is returned as it is. In an older record the value
+ * under an old name moves to the name that holds the role now.
+ * The old cascade holds: a value the record already names for the new name, in
+ * that scope or in `shared`, wins over the moved value, as it did when the
+ * new name read the old one only where nothing set it.
  */
 export function withCurrentTokenNames(raw: unknown): unknown {
   if (!isPlainRecord(raw)) return raw;
-  if (typeof raw.tokenNames === "number" && raw.tokenNames >= TOKEN_NAMES_VERSION) return raw;
+  const version = typeof raw.tokenNames === "number" ? raw.tokenNames : 1;
+  if (version >= TOKEN_NAMES_VERSION) return raw;
   if (!isPlainRecord(raw.overrides)) return raw;
-  const scopes = raw.overrides;
-  const sharedInk = isPlainRecord(scopes.shared) ? scopes.shared[MUTED_INK] : undefined;
-  const next: Record<string, unknown> = { ...scopes };
-  for (const scope of OVERRIDE_SCOPES) {
-    const values = scopes[scope];
-    if (!isPlainRecord(values) || !(LEGACY_MUTED_INK in values)) continue;
-    const { [LEGACY_MUTED_INK]: ink, ...rest } = values;
-    const alreadySet = MUTED_INK in rest || (scope !== "shared" && sharedInk !== undefined);
-    next[scope] = alreadySet ? rest : { ...rest, [MUTED_INK]: ink };
+  let scopes: Record<string, unknown> = raw.overrides;
+  for (const { since, from, to } of RENAMED_TOKENS) {
+    if (version >= since) continue;
+    const shared = isPlainRecord(scopes.shared) ? scopes.shared[to] : undefined;
+    const next: Record<string, unknown> = { ...scopes };
+    for (const scope of OVERRIDE_SCOPES) {
+      const values = scopes[scope];
+      if (!isPlainRecord(values) || !(from in values)) continue;
+      const { [from]: moved, ...rest } = values;
+      const alreadySet = to in rest || (scope !== "shared" && shared !== undefined);
+      next[scope] = alreadySet ? rest : { ...rest, [to]: moved };
+    }
+    scopes = next;
   }
-  return { ...raw, overrides: next };
+  return { ...raw, overrides: scopes };
 }
 
 export function emptyOperatorTheme(pack: ThemePack = DEFAULT_THEME_PACK): OperatorThemeSet {

@@ -140,7 +140,7 @@ export function parseBrandInputs(raw: unknown): ParsedBrandInputs {
 // The tokens each input drives
 // ---------------------------------------------------------------------------
 
-/** Written from the accent, both modes. */
+/** Driven by the accent, both modes. `--accent`, the hover ground, is not written: it reads `--accent-soft`. */
 export const ACCENT_TOKENS: readonly string[] = [
   "--accent",
   "--primary",
@@ -376,7 +376,6 @@ function deriveAccentLike(
 function deriveAccent(ctx: ModeContext, inputs: BrandInputs): void {
   const { fill, ink } = deriveAccentLike(ctx, "accent", "--primary", inputs.accent, RING_GROUNDS);
   const accent = srgbToOklch(parseCssColor(fill) as Rgba);
-  write(ctx, "--accent", fill);
   write(ctx, "--primary", fill);
   write(ctx, "--primary-foreground", ink);
   write(ctx, "--ring", fill);
@@ -397,7 +396,7 @@ function deriveSidebarSelection(ctx: ModeContext, inputs: BrandInputs): void {
     write(ctx, "--chart-2", fill);
     return;
   }
-  // The pack may state these as aliases (`var(--accent)`); write the resolved hex.
+  // The pack may state these as aliases (`var(--primary)`); write the resolved hex.
   const fill = toHex(paintedOrThrow(ctx, "--primary"));
   const ink = toHex(paintedOrThrow(ctx, "--primary-foreground"));
   write(ctx, "--sidebar-primary", fill);

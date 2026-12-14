@@ -123,8 +123,8 @@ export const WORDMARK_COLOR = ${q(hex("--brand-mustard"))} as const;
 export const CINATRA_THEME = {
   background: ${q(hex("--background"))},
   foreground: ${q(hex("--foreground"))},
-  /** Canonical desaturated indigo. Matches \`--accent\` / \`--primary\`. */
-  accent: ${q(hex("--accent"))},
+  /** Canonical desaturated indigo. Matches \`--primary\`. */
+  accent: ${q(hex("--primary"))},
   /** Ratified literal: hand-tuned darker indigo for hover (no CSS token). */
   accentHover: ${q(RATIFIED.accentHover)},
   accentForeground: ${q(hex("--primary-foreground"))},
