@@ -539,9 +539,9 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
-    tokens: 4,
+    tokens: 6,
     mentions:
-      "the display style literal of the mirrored upstream choice component type, and the mirrored upstream CheckBox message type (its name, its kind literal and the comment above it); no checkbox is drawn here",
+      "the display style literal of the mirrored upstream choice component type, and the mirrored upstream CheckBox message type (its name, its kind literal and the comment above it); and, in the value check of an input moved here unchanged from the surface reader, the kind literal of a CheckBox input in the type of what the check reads and the comment saying a CheckBox's value is a boolean; no checkbox is drawn here",
     sites: [],
   },
   {
@@ -552,7 +552,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
-    tokens: 13,
+    tokens: 12,
     sites: [
       {
         anchor: 'component: "CheckBox"',
@@ -598,7 +598,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
-    tokens: 5,
+    tokens: 6,
     sites: [
       {
         anchor: 'component: "CheckBox"',
@@ -607,6 +607,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         effect: "none",
         reading:
           "the kind of a CheckBox component message the form step compiler writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'kind === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the catalogue's CheckBox component compared with a component's kind, to tell a step's form surface from its other surfaces: a comparison of a name, it draws nothing",
         tagIncludes: [],
         fileIncludes: [],
       },

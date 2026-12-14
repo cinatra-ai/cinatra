@@ -176,6 +176,8 @@ import {
 // resolvePublishDestination must be called before publishAgentPackageFromGitDir.
 import { resolvePublishDestination, PublishDestinationNotConfiguredError } from "@cinatra-ai/extensions/destination-resolver";
 import { updateAgentTemplateOrigin } from "../store";
+import { readDurableHitlGateForContinue } from "../agent-run-hitl-prompts";
+import { publishedFormResumeTextProblem } from "../hitl-gate-submit";
 // cinatra#2616 — the agent_templates package-name identity claim.
 import {
   claimOfAuthorizedTemplate,
@@ -2171,6 +2173,11 @@ async function handleAgentBuilderRunResume(
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
       const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a form step's answer is checked as on the approve road, before the claim.
+      const formGate = await (async () => readDurableHitlGateForContinue(run.id, `wayflow-${run.a2aTaskId}`))().catch(() => "unreadable" as const);
+      const formSurface = await (async () => (await import("@cinatra-ai/agent-ui-protocol/server")).readRunGateSurfaceFrames(run.id, `wayflow-${run.a2aTaskId}`))().catch(() => "unreadable" as const);
+      const formProblem = publishedFormResumeTextProblem(formGate, formSurface, userResponse);
+      if (formProblem !== null) return { error: `Cannot resume run ${runId}: ${formProblem}` };
 
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
       // cinatra#3745: the fence is bound to the gate read here (its a2a task and

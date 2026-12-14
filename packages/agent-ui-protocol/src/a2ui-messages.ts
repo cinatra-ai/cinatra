@@ -282,3 +282,173 @@ export function a2uiSerialisedBytes(text: string, stopAbove: number): number {
   }
   return bytes;
 }
+
+// ---------------------------------------------------------------------------
+// The value check of an input (cinatra#5649): what the catalogue's checks of
+// an input mean for one value, judged against the input's already read
+// checks. Moved here unchanged from the surface reader, so that the form step
+// compiler's server check of an answer judges by the same function the screen
+// holds its submit on, without reading frames: frames are read into a surface
+// in the surface reader only. The reader uses it and re-exports what its
+// importers use.
+// ---------------------------------------------------------------------------
+
+/** The bounds of a surface; one past any of them cannot be shown. */
+export const A2UI_SURFACE_BOUNDS = {
+  frames: 64,
+  /** Distinct component ids of the surface, and components of one message. */
+  components: 256,
+  /** Children of one Column, options of one ChoicePicker, keys of one action context, picks of one selection. */
+  items: 200,
+  /** The deepest component (the root is at 0) and the deepest data value (the model is at 0). */
+  depth: 16,
+  /** Values (objects, arrays and leaves) of one data model. */
+  dataValues: 5000,
+  /** Characters of a drawn text and of a data model string. */
+  textLength: 2000,
+  /** Characters of an id, an option value, a pick, an action name or a context key. */
+  idLength: 128,
+  /** Characters of a binding path. */
+  pathLength: 256,
+  /** Checks of one input: each value is judged against at most this many. */
+  checks: 8,
+} as const;
+
+export class Refusal extends Error {}
+export function refuse(reason: string): never {
+  throw new Refusal(reason);
+}
+
+export function str(v: unknown, what: string, max: number): string {
+  if (typeof v !== "string" || v.length > max) refuse(`${what} is not a string of at most ${max} characters`);
+  return v;
+}
+
+// The catalog's TextField also has "obscured" (a password field). It is not
+// read: a secret is never asked through a surface, so the reader refuses it.
+export const TEXT_FIELD_VARIANTS = ["shortText", "longText", "number"] as const;
+export type A2UiTextFieldVariant = (typeof TEXT_FIELD_VARIANTS)[number];
+
+/**
+ * A check of a text field, as the catalog's validation functions declare it
+ * (Checkable `checks`, each `{ condition: { call, args }, message }`), read
+ * only where its `value` argument is the field's own value binding. An empty
+ * value is judged by `required` only; the other checks judge a value that is
+ * given. Each check is linear in the value: a publisher's pattern (the `regex`
+ * check, the TextField's `validationRegexp`) is not read in this stage, so a
+ * surface that carries one cannot be shown. A field holds at most
+ * `A2UI_SURFACE_BOUNDS.checks` of them. A date input reads `required` only.
+ */
+export type A2UiFieldCheck =
+  | { call: "required"; message: string }
+  | { call: "length"; min: number | null; max: number | null; message: string }
+  | { call: "numeric"; min: number | null; max: number | null; message: string }
+  | { call: "email"; message: string };
+
+/** What the value check reads of an input: its kind, label, variant, checks and date range (an input of the reader's model has them). */
+export type A2UiCheckedInput =
+  | { component: "CheckBox"; label: string }
+  | { component: "TextField"; label: string; variant: A2UiTextFieldVariant; checks: A2UiFieldCheck[] }
+  | { component: "DateTimeInput"; label: string; min: string | null; max: string | null; checks: A2UiFieldCheck[] };
+
+/**
+ * A day written `YYYY-MM-DD` (the date of ISO 8601, no time and no zone) that
+ * is on the calendar, in a year from 1000 to 9999: the years the product's
+ * calendar names with four digits, so every day read here can be picked in it.
+ * One pass, no Date object.
+ */
+export function isDay(s: string): boolean {
+  const m = /^([1-9]\d{3})-(\d{2})-(\d{2})$/.exec(s);
+  if (m === null) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
+}
+
+/** A number written out, as a number text field holds it. Each character has one place it can match, so a value is read in linear time. */
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+/** The basic catalog's own `email` check: a generic address syntax. */
+const EMAIL = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+/** The email check's expression, for the test that derives its shortest address from it. */
+export const A2UI_EMAIL_EXPRESSION = EMAIL;
+
+/**
+ * Whether a text holds a character its field would show differently from the
+ * value it submits: a one-line input drops a line break, a text area turns a
+ * carriage return into a line break, and other control characters are not
+ * shown at all. A long text keeps its line breaks and tabs.
+ */
+function holdsUnshown(s: string, longText: boolean): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (longText && (code === 9 || code === 10)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
+ * A value of an input, as the data model holds it or a person gives it: a
+ * boolean for a CheckBox (checked or not, which its box shows as it is); a
+ * string for a TextField, within the text bound, without a character its field
+ * does not show as it is, and for its number variant empty or a number written
+ * out; for a DateTimeInput, empty or a day written `YYYY-MM-DD` (the format its
+ * answer takes). Anything else is refused. Linear in the value.
+ */
+export function fieldValue(f: { component: A2UiCheckedInput["component"]; variant?: A2UiTextFieldVariant }, v: unknown, what: string): string | boolean {
+  if (f.component === "DateTimeInput") {
+    const s = str(v, what, A2UI_SURFACE_BOUNDS.idLength);
+    if (s !== "" && !isDay(s)) refuse(`${what} is not a date written as YYYY-MM-DD`);
+    return s;
+  }
+  if (f.component === "TextField") {
+    const s = str(v, what, A2UI_SURFACE_BOUNDS.textLength);
+    if (holdsUnshown(s, f.variant === "longText")) refuse(`${what} holds a character its field does not show`);
+    if (f.variant === "number" && s !== "" && !NUMBER.test(s)) refuse(`${what} is not a number`);
+    return s;
+  }
+  if (typeof v !== "boolean") refuse(`${what} is not a boolean`);
+  return v;
+}
+
+/**
+ * The message of the first check a well-formed value of an input breaks, or
+ * null: at most `checks` checks, each linear in the value; then, for a date
+ * given, its range (two comparisons of days, which `YYYY-MM-DD` orders as text).
+ */
+export function brokenCheck(f: A2UiCheckedInput, v: string | boolean): string | null {
+  // Only the inputs that hold text carry checks (a text field and a date input).
+  if (typeof v !== "string" || !("checks" in f)) return null;
+  for (const c of f.checks) {
+    if (c.call === "required") {
+      if (v === "") return c.message;
+    } else if (v !== "") {
+      if (c.call === "email" && !EMAIL.test(v)) return c.message;
+      if (c.call === "length" && ((c.min !== null && v.length < c.min) || (c.max !== null && v.length > c.max))) return c.message;
+      if (c.call === "numeric" && (!NUMBER.test(v) || (c.min !== null && Number(v) < c.min) || (c.max !== null && Number(v) > c.max))) return c.message;
+    }
+  }
+  if (f.component === "DateTimeInput" && v !== "") {
+    if (f.min !== null && v < f.min) return `Pick a date on or after ${f.min}.`;
+    if (f.max !== null && v > f.max) return `Pick a date on or before ${f.max}.`;
+  }
+  return null;
+}
+
+/**
+ * What is wrong with a value for an input of a model the reader returned: a
+ * reason naming the input by its label when the value is not one of the
+ * input's kind, the message of the first of its checks it breaks, or null
+ * when it may be answered. It reads the input and the value only, and its work
+ * is bounded by the text bound times the check bound. The renderer judges each
+ * input with it once per render and holds its submit on it; resolveA2UiAction
+ * refuses such a value.
+ */
+export function a2uiFieldProblem(field: A2UiCheckedInput, value: unknown): string | null {
+  try {
+    return brokenCheck(field, fieldValue(field, value, field.label === "" ? "the value" : field.label));
+  } catch (e) {
+    return e instanceof Refusal ? e.message : "the value could not be read";
+  }
+}

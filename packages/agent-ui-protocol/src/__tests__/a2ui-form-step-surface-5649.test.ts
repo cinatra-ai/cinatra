@@ -4,10 +4,26 @@
 // field kind, or a constraint the catalogue cannot check, gives no surface. The
 // surface reader accepts every surface the compiler emits, and the submit's
 // answer has the schema's shape. The adapter publishes the surface for a plain
-// step of a run only. Made-up schemas only.
+// step of a run only. The server's check of an answer
+// (`formStepAnswerProblem`) judges it by the checks the form writes into the
+// surface. Made-up schemas only.
 //
-// red-first-expect: a plain input step compiles to a form surface
-// red-first-expect: the adapter publishes the form surface of a plain step
+// red-first-expect: formStepAnswerProblem is not a function
+// red-first-pin: each field kind becomes its catalogue input
+// red-first-pin: a description longer than a line makes a long text
+// red-first-pin: one bound alone gives its check alone
+// red-first-pin: a host note on the step about its values
+// red-first-pin: the most fields a form draws
+// red-first-pin: the edges the reader allows compile
+// red-first-pin: every surface the compiler emits is read by the reader
+// red-first-pin: a schema that is no object schema with fields
+// red-first-pin: one field of another kind keeps the whole step off the form
+// red-first-pin: is each answered property under its name
+// red-first-pin: leaves a blank text and an empty number out
+// red-first-pin: the reader holds a value that breaks the schema's checks
+// red-first-pin: is null for another action
+// red-first-pin: keeps a property named __proto__
+// red-first-pin: for a plain step of a run, in order
 // red-first-pin: not for a setup question, another renderer or a schema that gives no form
 import { describe, expect, it } from "vitest";
 import { readA2UiFrame, type A2UiMessage } from "../a2ui-messages";
@@ -288,6 +304,50 @@ describe("the submit's answer", () => {
     const answer = t.readFormStepAnswer!(schema, action as never)!;
     expect(Object.hasOwn(answer, "__proto__")).toBe(true);
     expect(Object.getPrototypeOf(answer)).toBe(Object.prototype);
+  });
+});
+
+describe("the server's check of an answer reads the form's checks", () => {
+  const SCHEMA = {
+    type: "object",
+    properties: {
+      zorbel: { type: "string", title: "Zorbel name", minLength: 2, maxLength: 12 },
+      mail: { type: "string", title: "Quill mail", format: "email", maxLength: 120 },
+      weight: { type: "number", title: "Plinth weight", minimum: 1, maximum: 9 },
+      keep: { type: "boolean", title: "Keep the plinth" },
+      story: { type: "string", title: "Plinth story", format: "multiline" },
+    },
+    required: ["zorbel", "weight"],
+  };
+
+  it("refuses an answer that breaks a check, and takes one that keeps them", async () => {
+    const t = await load();
+    const problem = (answer: Record<string, unknown>) => t.formStepAnswerProblem!(SCHEMA, answer);
+    expect(problem({ zorbel: "plinth", weight: 2 })).toBeNull();
+    expect(problem({ zorbel: "plinth", weight: 9, mail: "quill@example.org", keep: false, story: "a\nb", other: 1 })).toBeNull();
+    // The catalogue's `required`: given unless absent, null or empty; spaces are given.
+    expect(problem({ zorbel: "   ", weight: 2 })).toBeNull();
+    expect(problem({ weight: 2 })).toBe('the answer to "Zorbel name" breaks its check: Required');
+    expect(problem({ zorbel: "", weight: 2 })).toBe('the answer to "Zorbel name" breaks its check: Required');
+    expect(problem({ zorbel: "plinth" })).toBe('the answer to "Plinth weight" breaks its check: Required');
+    expect(problem({ zorbel: "p", weight: 2 })).toBe('the answer to "Zorbel name" breaks its check: Enter 2 to 12 characters.');
+    expect(problem({ zorbel: "a much too long plinth", weight: 2 })).toBe('the answer to "Zorbel name" breaks its check: Enter 2 to 12 characters.');
+    expect(problem({ zorbel: "pl\nth", weight: 2 })).toMatch(/^the answer to "Zorbel name" breaks its check: .*does not show/);
+    expect(problem({ zorbel: 7, weight: 2 })).toBe('the answer to "Zorbel name" is not a text');
+    expect(problem({ zorbel: "plinth", weight: 12 })).toBe('the answer to "Plinth weight" breaks its check: Enter a number from 1 to 9.');
+    expect(problem({ zorbel: "plinth", weight: 0.5 })).toBe('the answer to "Plinth weight" breaks its check: Enter a number from 1 to 9.');
+    expect(problem({ zorbel: "plinth", weight: "2" })).toBe('the answer to "Plinth weight" is not a number');
+    expect(problem({ zorbel: "plinth", weight: Number.NaN })).toBe('the answer to "Plinth weight" is not a number');
+    expect(problem({ zorbel: "plinth", weight: 2, mail: "not an address" })).toBe('the answer to "Quill mail" breaks its check: Enter a valid email address.');
+    expect(problem({ zorbel: "plinth", weight: 2, keep: "yes" })).toBe('the answer to "Keep the plinth" is not a yes or no');
+    // A text with no maxLength is held to the surface's text bound, as its input holds it.
+    expect(problem({ zorbel: "plinth", weight: 2, story: "S".repeat(2000) })).toBeNull();
+    expect(problem({ zorbel: "plinth", weight: 2, story: "S".repeat(2001) })).toMatch(/^the answer to "Plinth story" breaks its check: .*at most 2000 characters/);
+  });
+
+  it("reads nothing for a schema that gives no form", async () => {
+    const t = await load();
+    expect(t.formStepAnswerProblem!({ type: "object", properties: { when: { type: "string", format: "date" } }, required: ["when"] }, {})).toBeNull();
   });
 });
 

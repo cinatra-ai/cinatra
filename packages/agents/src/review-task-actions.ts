@@ -38,7 +38,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
-import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { publishedFormAnswerProblem, readWayflowSubmittedValues } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -966,6 +966,21 @@ export async function approveReviewTaskInternal(
       );
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
+
+    // THE ANSWER OF A FORM STEP IS CHECKED HERE (cinatra#5649). A step that
+    // published a form surface (the run's frame log, read as the step card
+    // reads it) goes on only with an answer of the shape and within the bounds
+    // that surface was compiled with from the gate stored for this pause,
+    // whichever screen sent it: the person's browser is not trusted. Checked
+    // before the claim, so a refused answer changes nothing and the person can
+    // answer again. A step that published no form surface is not checked here,
+    // as before. agent_run_resume (MCP) runs the same check.
+    const formGate = await (async () => readDurableHitlGateForContinue(run.id, reviewTaskId))().catch(() => "unreadable" as const);
+    const formSurface = await (async () => (await import("@cinatra-ai/agent-ui-protocol/server")).readRunGateSurfaceFrames(run.id, reviewTaskId))().catch(() => "unreadable" as const);
+    const formProblem = publishedFormAnswerProblem(formGate, formSurface, values);
+    if (formProblem !== null) {
+      throw new Error(`WayFlow approval rejected: gate ${taskId} on run ${run.id}: ${formProblem}`);
+    }
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).

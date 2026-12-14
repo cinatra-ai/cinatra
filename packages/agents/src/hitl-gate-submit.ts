@@ -17,6 +17,7 @@
  */
 
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import { formStepAnswerProblem, isA2UiFormSurface, readFormStepAnswer, readFormStepSchema } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
@@ -1230,4 +1231,153 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
   const { userResponse: _u, ...rest } = valuesObj;
   void _u;
   return Object.keys(rest).length > 0 ? rest : null;
+}
+
+// ---------------------------------------------------------------------------
+// The form surface of a plain input step (cinatra#5649)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a step's schema is drawn as a form surface: the form draws it whole
+ * (`readFormStepSchema`) AND the schema form's own reading answers exactly
+ * the same fields in the same order (`readSchemaFieldGate`), so the surface's
+ * answer is the one the schema form sends. Any other schema keeps the schema
+ * form, and its answer is not checked by `formGateAnswerProblem`.
+ */
+export function gateSchemaTakesFormSurface(schema: unknown): boolean {
+  const form = readFormStepSchema(schema);
+  const reading = readSchemaFieldGate(schema);
+  if (form === null || reading.kind !== "fields" || reading.fields.length !== form.length) return false;
+  return form.every((field, i) => reading.fields[i] === field.name);
+}
+
+/**
+ * The approval of a form surface's submit: the answer read from the pressed
+ * action (`readFormStepAnswer`: each answered property under its name, a
+ * blank text or number left out, a box as the boolean it shows), sent through
+ * `buildSchemaFieldGatePayload` as the schema form sends the same answer for
+ * the same schema. Null when the schema takes no form surface or the action is
+ * not its form's submit; nothing is then sent.
+ */
+export function buildFormSurfaceGatePayload(args: {
+  schema: unknown;
+  action: { name: string; context: Record<string, unknown>; fields?: Record<string, unknown> };
+  now?: string;
+}): Record<string, unknown> | null {
+  if (!gateSchemaTakesFormSurface(args.schema)) return null;
+  const answer = readFormStepAnswer(args.schema, {
+    name: args.action.name,
+    context: Object.entries(args.action.context).map(([key, value]) => ({ key, value })),
+    fields: Object.entries(args.action.fields ?? {}).map(([path, value]) => ({ path, value })),
+  });
+  if (answer === null) return null;
+  try {
+    return buildSchemaFieldGatePayload({ schema: args.schema, next: answer, now: args.now });
+  } catch {
+    return null;
+  }
+}
+
+/** A declared field's answer, with what `buildSchemaFieldGatePayload` leaves out (absent, null, a blank text) read as none. */
+function answeredValue(obj: Record<string, unknown>, name: string): unknown {
+  const v = ownValue(obj, name);
+  return v === null || (typeof v === "string" && v.trim() === "") ? undefined : v;
+}
+
+/**
+ * What is wrong with an approval of a step whose schema takes a form surface,
+ * read on the server before the run goes on, or null; null for any other
+ * schema. The browser that sent it is not trusted:
+ *  - each declared field's answer, under its own key, keeps the constraints
+ *    the form's checks state (`formStepAnswerProblem`);
+ *  - the resume text the flow receives (`userResponse`), when there is one,
+ *    carries exactly those answers: one declared text field's answer as
+ *    given, or a JSON object whose declared fields equal them, as
+ *    `buildSchemaFieldGatePayload` builds it. Any other text is refused.
+ */
+export function formGateAnswerProblem(schema: unknown, values: unknown): string | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null || !gateSchemaTakesFormSurface(schema)) return null;
+  const valuesObj = isPlainSchemaObject(values) ? values : {};
+  const problem = formStepAnswerProblem(schema, valuesObj);
+  if (problem !== null) return problem;
+  const resumeText = ownValue(valuesObj, "userResponse");
+  if (resumeText === undefined) return null;
+  if (typeof resumeText !== "string") return "the answer is not of the shape the step asks for";
+  if (resumeText.trim().length === 0) return null;
+  if (fields.some((f) => f.kind === "text" && answeredValue(valuesObj, f.name) === resumeText)) return null;
+  let sent: unknown;
+  try {
+    sent = JSON.parse(resumeText);
+  } catch {
+    sent = undefined;
+  }
+  if (isPlainSchemaObject(sent) && fields.every((f) => answeredValue(sent as Record<string, unknown>, f.name) === answeredValue(valuesObj, f.name))) {
+    return null;
+  }
+  return "the answer is not of the shape the step asks for";
+}
+
+/** A road's read of a paused step's stored gate: the gate, none stored (null), or a read that failed. */
+export type StoredGateRead = { inputSchema: unknown } | null | "unreadable";
+
+/** A road's read of a paused step's published surface (the run's frame log): its frames, none (null), or a read that failed. */
+export type PublishedSurfaceRead = { frames: unknown } | null | "unreadable";
+
+/**
+ * The server's check of an approval of a paused step, shared by every road
+ * that resumes a paused WayFlow step with a person's answer (the approve of a
+ * review task and agent_run_resume): an answer is untrusted whichever road
+ * brings it. Each road reads the pause's stored gate and its published surface
+ * itself and calls this before it claims the pause.
+ *
+ * The answer to a form surface is judged by the checks that surface was
+ * compiled with: when the step published a form surface (`isA2UiFormSurface`),
+ * its answer is judged against the step's stored schema
+ * (`formGateAnswerProblem`). A step that published none (its own screen, a
+ * setup question, a schema the form does not draw whole, a frame above the
+ * byte bound) is not judged here. It fails closed: a form surface with no
+ * stored gate to judge by is refused, and so is an answer whose surface cannot
+ * be read while the stored schema takes a form surface.
+ */
+export function publishedFormAnswerProblem(gate: StoredGateRead, surface: PublishedSurfaceRead, values: unknown): string | null {
+  if (surface === "unreadable") {
+    return gate !== null && gate !== "unreadable" && gateSchemaTakesFormSurface(gate.inputSchema)
+      ? "the step's form cannot be read to check the answer; try again"
+      : null;
+  }
+  if (surface === null || !isA2UiFormSurface(surface.frames)) return null;
+  if (gate === null || gate === "unreadable") return "the step's question cannot be read to check the answer; try again";
+  return formGateAnswerProblem(gate.inputSchema, values);
+}
+
+/**
+ * The same check for agent_run_resume, which carries the resume text only.
+ * The answer is read from it as the screens build it (each field under its
+ * name, and the resume text as `userResponse`): for a step of one text field
+ * the text itself is that field's answer, otherwise it is a JSON object of
+ * the answered fields. The approval note is no answer.
+ */
+export function publishedFormResumeTextProblem(gate: StoredGateRead, surface: PublishedSurfaceRead, userResponse: unknown): string | null {
+  if (gate === null || gate === "unreadable" || !gateSchemaTakesFormSurface(gate.inputSchema)) {
+    return publishedFormAnswerProblem(gate, surface, {});
+  }
+  const values: Record<string, unknown> = {};
+  const setOwn = (k: string, value: unknown) => Object.defineProperty(values, k, { value, enumerable: true, writable: true, configurable: true });
+  if (typeof userResponse === "string") {
+    const fields = readFormStepSchema(gate.inputSchema) ?? [];
+    if (fields.length === 1 && fields[0]!.kind === "text") {
+      setOwn(fields[0]!.name, userResponse);
+    } else {
+      let sent: unknown;
+      try {
+        sent = JSON.parse(userResponse);
+      } catch {
+        sent = undefined;
+      }
+      if (isPlainSchemaObject(sent)) for (const key of Object.keys(sent)) setOwn(key, sent[key]);
+    }
+    setOwn("userResponse", userResponse);
+  }
+  return publishedFormAnswerProblem(gate, surface, values);
 }

@@ -149,11 +149,14 @@ import {
   type A2UiSurfaceAction,
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
+  buildFormSurfaceGatePayload,
   choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
+  gateSchemaTakesFormSurface,
   hitlGateIdentityKey,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -167,6 +170,7 @@ import {
 } from "./hitl-gate-submit";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
+import { isA2UiFormSurface } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -1473,14 +1477,16 @@ export function AgentHitlScreenCard({
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
-    // A STEP PUBLISHED AS A CHOICE SURFACE IS DRAWN AS IT (cinatra#5649), by
-    // the shared mount the chat run card uses; the surface's own button is the
-    // send, through this card's one submit core, with the payload the run
-    // card's surface send builds. A step without one keeps the drawing below.
+    // A STEP PUBLISHED AS A CHOICE OR A FORM SURFACE IS DRAWN AS IT
+    // (cinatra#5649), by the shared mount the chat run card uses; the surface's
+    // own button is the send, through this card's one submit core, with the
+    // payload the run card's surface send builds. A step without one keeps the
+    // drawing below.
     const surfaceGate = {
       reviewTaskId: gate.reviewTaskId,
       xRenderer: gate.xRenderer,
       fieldName: gate.fieldName,
+      inputSchema: gate.inputSchema,
     };
     // Only where there is a session: the surface's send is the cookie door's.
     const gateSurface = cookieSession
@@ -1597,8 +1603,9 @@ export function AgentHitlScreenCard({
 // ---------------------------------------------------------------------------
 // THE GATE'S SURFACE: ONE MOUNT FOR EVERY SCREEN THAT DRAWS A PAUSED STEP
 // (cinatra#5649). A paused step that publishes a choice surface (cinatra#5785)
-// is drawn by the surface renderer (`a2ui-surface-renderer.tsx`), and the
-// surface's own button is the step's send. The choice of the surface, the
+// or a form surface is drawn by the surface renderer
+// (`a2ui-surface-renderer.tsx`), and the surface's own button is the step's
+// send. The choice of the surface, the
 // answer read from the pressed action and the region it is drawn in are this
 // one copy; each screen hands in only its own send core (the chat run card's
 // is its gate submit core). A step without such a surface is not drawn here
@@ -1610,17 +1617,21 @@ export type GateSurfaceGate = {
   reviewTaskId: string;
   xRenderer: string;
   fieldName?: string | null;
+  /** The step's schema, as the screen holds it: a form surface draws only a step whose schema takes it. */
+  inputSchema?: unknown;
 };
 
 /** The surface a paused step is drawn as. */
-export type GateSurface = { kind: "choice"; frames: unknown };
+export type GateSurface = { kind: "choice" | "form"; frames: unknown };
 
 /**
  * The surface of the paused step, from the run's surfaces by surface id (the
- * run stream's `a2uiSurfaces`), or undefined. Only a choice surface takes the
- * step over: the same id also carries the surfaces of other steps (a form, a
- * table, an output's review), and those steps keep their own screen and
- * Continue.
+ * run stream's `a2uiSurfaces`), or undefined. A choice surface takes the step
+ * over; a form surface takes over only a plain input step of a run (drawn by
+ * the generic schema form, not a setup question) whose schema takes the form
+ * (`gateSchemaTakesFormSurface`). The same id also carries the surfaces of
+ * other steps (a table, an output's review), and those steps keep their own
+ * screen and Continue.
  */
 export function selectGateSurface(args: {
   runId: string;
@@ -1632,7 +1643,9 @@ export function selectGateSurface(args: {
   const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
   if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
   const frames = surfaces[surfaceId];
-  return isA2UiChoiceSurface(frames) ? { kind: "choice", frames } : undefined;
+  if (isA2UiChoiceSurface(frames)) return { kind: "choice", frames };
+  const plainStep = gate.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID && !isSetupGateTaskId(gate.reviewTaskId);
+  return plainStep && isA2UiFormSurface(frames) && gateSchemaTakesFormSurface(gate.inputSchema) ? { kind: "form", frames } : undefined;
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
@@ -1645,6 +1658,12 @@ export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmen
  * no selection and nothing is sent. "refused": the selection cannot be read;
  * nothing is sent and the line for a view that cannot be drawn takes the
  * surface's place.
+ *
+ * A form answers with the approval the generic schema form sends for the same
+ * input (`buildFormSurfaceGatePayload`, from the step's schema); the form has
+ * one button, its submit, and an action that is not that submit, or that does
+ * not answer the step's schema, is "refused". It sends no attachment, so a
+ * success leaves pending attachments as they are.
  */
 export function gateSurfaceAnswer(args: {
   surface: GateSurface["kind"];
@@ -1653,6 +1672,10 @@ export function gateSurfaceAnswer(args: {
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
 }): GateSurfaceSend | "refused" | null {
   const { action, gate } = args;
+  if (args.surface === "form") {
+    const payload = buildFormSurfaceGatePayload({ schema: gate.inputSchema, action });
+    return payload === null ? "refused" : { payload, clearAttachmentsOnSuccess: false };
+  }
   if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
   const answer = choiceGateAnswerFromAction(action);
   if (answer === null) return "refused";

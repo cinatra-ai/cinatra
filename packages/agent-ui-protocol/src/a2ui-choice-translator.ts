@@ -13,14 +13,17 @@
 // grow).
 // ---------------------------------------------------------------------------
 
-import type {
-  A2UiCheckBounds,
-  A2UiCheckRule,
-  A2UiMessage,
-  CheckBoxComponent,
-  ChoicePickerComponent,
-  ComponentDefinition,
-  TextFieldComponent,
+import {
+  a2uiFieldProblem,
+  type A2UiCheckBounds,
+  type A2UiCheckedInput,
+  type A2UiCheckRule,
+  type A2UiFieldCheck,
+  type A2UiMessage,
+  type CheckBoxComponent,
+  type ChoicePickerComponent,
+  type ComponentDefinition,
+  type TextFieldComponent,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
@@ -304,7 +307,8 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
 // anything else (another type, an enum, a pattern, a date or another format, a
 // whole number, a default, a hint the form does not read) gives no form: the
 // step keeps the host's generic schema form. No constraint is dropped: a
-// constraint the catalogue cannot check means no form.
+// constraint the catalogue cannot check means no form. The server checks an
+// answer of such a step against the same checks (`formStepAnswerProblem`).
 // ---------------------------------------------------------------------------
 
 /** Data-model place of the inputs' values, one per property, in the schema's order. */
@@ -453,12 +457,11 @@ function checkBounds(min: number | null, max: number | null): A2UiCheckBounds | 
   return null;
 }
 
-/** The checks of a text or number input: each a constraint the schema states, in a form the surface reader checks. */
-function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
-  const value = { path };
-  const out: A2UiCheckRule[] = [];
+/** The checks of a text or number input, each a constraint the schema states, as the value check of an input reads them. */
+function formFieldChecks(field: FormStepField): A2UiFieldCheck[] {
+  const out: A2UiFieldCheck[] = [];
   if (field.kind === "boolean") return out;
-  if (field.required) out.push({ condition: { call: "required", args: { value } }, message: FORM_TEXT.required });
+  if (field.required) out.push({ call: "required", message: FORM_TEXT.required });
   if (field.kind === "text") {
     const { minLength: min, maxLength: max } = field;
     const bounds = checkBounds(min, max);
@@ -467,9 +470,9 @@ function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
         min !== null && max !== null ? `Enter ${min} to ${max} characters.`
         : min !== null ? `Enter at least ${min} characters.`
         : `Enter at most ${max} characters.`;
-      out.push({ condition: { call: "length", args: { value, ...bounds } }, message });
+      out.push({ call: "length", min, max, message });
     }
-    if (field.email) out.push({ condition: { call: "email", args: { value } }, message: FORM_TEXT.email });
+    if (field.email) out.push({ call: "email", message: FORM_TEXT.email });
   } else {
     const { minimum: min, maximum: max } = field;
     const bounds = checkBounds(min, max);
@@ -478,11 +481,31 @@ function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
         min !== null && max !== null ? `Enter a number from ${min} to ${max}.`
         : min !== null ? `Enter a number of at least ${min}.`
         : `Enter a number of at most ${max}.`;
-      out.push({ condition: { call: "numeric", args: { value, ...bounds } }, message });
+      out.push({ call: "numeric", min, max, message });
     }
   }
   return out;
 }
+
+/** The same checks written into the surface, on the input's own value binding: the form the surface reader reads back. */
+function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
+  const value = { path };
+  const out: A2UiCheckRule[] = [];
+  for (const c of formFieldChecks(field)) {
+    if (c.call === "length" || c.call === "numeric") {
+      // formFieldChecks writes a length or numeric check only with a bound.
+      const bounds = checkBounds(c.min, c.max);
+      if (bounds !== null) out.push({ condition: { call: c.call, args: { value, ...bounds } }, message: c.message });
+    } else {
+      out.push({ condition: { call: c.call, args: { value } }, message: c.message });
+    }
+  }
+  return out;
+}
+
+/** The TextField variant of a text or number field. */
+const formTextVariant = (field: FormStepField): "shortText" | "longText" | "number" =>
+  field.kind === "number" ? "number" : field.kind === "text" && field.long ? "longText" : "shortText";
 
 /**
  * Compile a plain input step's schema into its form surface: createSurface +
@@ -528,7 +551,7 @@ export function translateFormStepToA2Ui(surfaceId: string, schema: unknown): A2U
         component: "TextField",
         label: field.label,
         value: { path },
-        variant: field.kind === "number" ? "number" : field.long ? "longText" : "shortText",
+        variant: formTextVariant(field),
       };
       const checks = formChecks(field, path);
       components.push(checks.length > 0 ? { ...input, checks } : input);
@@ -555,6 +578,40 @@ export function translateFormStepToA2Ui(surfaceId: string, schema: unknown): A2U
     },
     { version: VERSION, updateDataModel: { surfaceId, path: "/", value: dataModel } },
   ];
+}
+
+/** Whether a component is of a kind the form surface above is made of: its layout, texts and button, and the form's inputs. */
+const isFormSurfaceComponent = (kind: string): boolean =>
+  kind === "Column" || kind === "Text" || kind === "Button" || kind === "TextField" || kind === "CheckBox";
+
+/**
+ * Whether the frames of a step's surface (each `{ message }`, as the run stream
+ * and the run's frame log hand them out) are a form surface as the compiler
+ * above publishes it: every component it defines is one of the form's kinds,
+ * and its latest whole data model holds the form's lists of `names` and
+ * `values` and no `rows` (so it is no choice surface). The screens draw such a
+ * surface, and the server judges an answer to it by the same checks.
+ */
+export function isA2UiFormSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  let components = 0;
+  for (const frame of frames) {
+    const message = isPlain(frame) && isPlain(frame.message) ? frame.message : null;
+    if (message === null) return false;
+    const update = isPlain(message.updateComponents) ? message.updateComponents : null;
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const kind = isPlain(c) ? c.component : undefined;
+        if (typeof kind !== "string" || !isFormSurfaceComponent(kind)) return false;
+        components += 1;
+      }
+    }
+    const model = isPlain(message.updateDataModel) ? message.updateDataModel : null;
+    if (model !== null && (model.path === undefined || model.path === "/")) data = isPlain(model.value) ? model.value : null;
+  }
+  return components > 0 && data !== null && Array.isArray(data.names) && Array.isArray(data.values) && !Object.hasOwn(data, "rows");
 }
 
 /**
@@ -598,4 +655,49 @@ export function readFormStepAnswer(
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(answer)) Object.defineProperty(out, key, { value: answer[key], enumerable: true, writable: true, configurable: true });
   return out;
+}
+
+/**
+ * What is wrong with an answer to a plain input step whose schema compiles to
+ * a form, or null (also for a schema that gives no form), for a server that
+ * does not trust the screen that sent the answer. It judges by the rule the
+ * browser judges by: each declared property's answer, under its own key, is
+ * held as its input holds it (a text as given, a number as its decimal text,
+ * an absent or null value as the empty text) and judged by
+ * `a2uiFieldProblem`, the function the screen holds its submit on, against
+ * the input's kind, variant and checks as this compiler writes them into the
+ * surface (no frames are read here). So a required value is one that is not
+ * absent, null or empty (the catalogue's `required`: a text of spaces only is
+ * given), a length is counted as the surface counts it, and an email address
+ * is one the catalogue's check takes. A value of another kind than the form
+ * sends (a text for a number, a text for a yes/no) is refused. A yes/no is a
+ * boolean or left out: its input carries no check (the form always sends
+ * one; the catalogue's `required` is never broken by a box). Keys the schema
+ * does not declare are not read.
+ */
+export function formStepAnswerProblem(schema: unknown, answer: Record<string, unknown>): string | null {
+  const fields = readFormStepSchema(schema);
+  if (fields === null) return null;
+  for (const field of fields) {
+    const v = ownOf(answer, field.name);
+    const what = `the answer to "${field.label}"`;
+    if (field.kind === "boolean") {
+      if (v !== undefined && v !== null && typeof v !== "boolean") return `${what} is not a yes or no`;
+      continue;
+    }
+    const input: A2UiCheckedInput = { component: "TextField", label: field.label, variant: formTextVariant(field), checks: formFieldChecks(field) };
+    let held: string;
+    if (v === undefined || v === null) {
+      held = "";
+    } else if (field.kind === "number") {
+      if (typeof v !== "number" || !Number.isFinite(v)) return `${what} is not a number`;
+      held = String(v);
+    } else {
+      if (typeof v !== "string") return `${what} is not a text`;
+      held = v;
+    }
+    const problem = a2uiFieldProblem(input, held);
+    if (problem !== null) return `${what} breaks its check: ${problem}`;
+  }
+  return null;
 }

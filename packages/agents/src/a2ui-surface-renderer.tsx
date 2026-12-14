@@ -9,9 +9,10 @@
 // the drawing this map holds under its name, else the surface is not drawn),
 // and reports a pressed button's action as the reader resolves it.
 // Every text is drawn as a text node, never as markup. It is mounted for a
-// gate's choice surface (cinatra#5785) through `GateSurfaceMount` of the step
-// card's module (`agent-hitl-screen-card.tsx`), the one mount a screen that
-// shows a run's paused step uses (today the chat run card).
+// gate's choice surface (cinatra#5785) and a plain input step's form surface
+// (cinatra#5649) through `GateSurfaceMount` of the step card's module
+// (`agent-hitl-screen-card.tsx`), the one mount a screen that shows a run's
+// paused step uses (the chat run card and the step card).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
