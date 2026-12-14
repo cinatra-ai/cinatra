@@ -83,16 +83,29 @@ export type ChoicePickerComponent = {
 // validation functions of the catalog (required, regex, length, numeric,
 // email), which are mirrored below by their argument names. The mirror is the
 // message shape only: the surface reader reads no check on a checkbox.
+//
+// TextField is mirrored the same way. The mirror holds what the catalog
+// declares (its `validationRegexp` and the `regex` check included); the
+// surface reader refuses a publisher's pattern and the `obscured` variant.
 // ---------------------------------------------------------------------------
 
 export type A2UiDynamicBoolean = boolean | { path: string };
+
+/**
+ * The bounds of a length or numeric check: at least one of `min` and `max`, as
+ * the catalog's schema requires (`"anyOf": [{ "required": ["min"] }, { "required": ["max"] }]`).
+ * For `length` each bound is also an integer of at least 0 (`"type": "integer",
+ * "minimum": 0`), which this type cannot say; the surface reader refuses any
+ * other. For `numeric` a bound is any number (`"type": "number"`).
+ */
+export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; max: number };
 
 /** A validation function call of the basic catalog, by its name and arguments. */
 export type A2UiCheckCall =
   | { call: "required"; args: { value: unknown }; returnType?: "boolean" }
   | { call: "regex"; args: { value: A2UiDynamicString; pattern: string }; returnType?: "boolean" }
-  | { call: "length"; args: { value: A2UiDynamicString; min?: number; max?: number }; returnType?: "boolean" }
-  | { call: "numeric"; args: { value: number | { path: string }; min?: number; max?: number }; returnType?: "boolean" }
+  | { call: "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds; returnType?: "boolean" }
+  | { call: "numeric"; args: { value: number | { path: string } } & A2UiCheckBounds; returnType?: "boolean" }
   | { call: "email"; args: { value: A2UiDynamicString }; returnType?: "boolean" };
 
 /** One rule of Checkable's `checks` (the spec's CheckRule): a condition and the message shown when it fails. */
@@ -103,6 +116,18 @@ export type CheckBoxComponent = {
   component: "CheckBox";
   label: A2UiDynamicString;
   value: A2UiDynamicBoolean;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type TextFieldComponent = {
+  id: string;
+  component: "TextField";
+  label: A2UiDynamicString;
+  value?: A2UiDynamicString;
+  variant?: "longText" | "number" | "shortText" | "obscured";
+  validationRegexp?: string;
   checks?: A2UiCheckRule[];
   /** Relative weight inside a Row or Column (CatalogComponentCommon). */
   weight?: number;

@@ -50,9 +50,11 @@ export type {
   ChoicePickerOption,
   ChoicePickerComponent,
   A2UiDynamicBoolean,
+  A2UiCheckBounds,
   A2UiCheckCall,
   A2UiCheckRule,
   CheckBoxComponent,
+  TextFieldComponent,
 } from "./a2ui-messages";
 
 export {

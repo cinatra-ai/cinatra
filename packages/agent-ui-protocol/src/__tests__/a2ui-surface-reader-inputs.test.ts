@@ -109,8 +109,7 @@ const malformed: [string, (c: Any[], d: Any) => void][] = [
   ["a value that does not resolve", (_c, d) => delete d.form.agree],
   ["a checkbox holding no boolean", (_c, d) => (d.form.agree = "yes")],
   ["a checkbox holding null", (_c, d) => (d.form.agree = null)],
-  // A text field and a date input are not read in this stage.
-  ["a text field", (c) => (byId(c, "root").children.push("name"), c.push({ id: "name", component: "TextField", label: "Name", value: { path: "/other" } }))],
+  // A date input is not read in this stage.
   ["a date input", (c) => (byId(c, "root").children.push("day"), c.push({ id: "day", component: "DateTimeInput", enableDate: true, value: { path: "/other" } }))],
   // Value places
   ["two inputs on one value", (c) => (byId(c, "copy").value = { path: "/form/agree" })],
@@ -127,12 +126,11 @@ describe("each malformed input yields cannot be shown and no exception", () => {
     });
   }
 
-  it("an unknown property and a text field are refused with their own reasons", async () => {
+  it("an unknown property is refused with its own reason; a text field beside the checkboxes is read", async () => {
     expect(await read(surface((c) => (byId(c, "agree").extra = 1)))).toEqual({ ok: false, reason: "component agree has a property this stage does not read" });
-    expect(await read(surface((c) => c.push({ id: "name", component: "TextField", label: "Name", value: { path: "/other" } })))).toEqual({
-      ok: false,
-      reason: "component name is a component this stage does not read",
-    });
+    const out = await read(surface((c) => (byId(c, "root").children.push("name"), c.push({ id: "name", component: "TextField", label: "Name", value: { path: "/other" } }))));
+    if (!out.ok) expect.fail(out.reason);
+    expect(out.model.root.component === "Column" && out.model.root.children.map((n) => n.component)).toEqual(["CheckBox", "CheckBox", "Button", "TextField"]);
   });
 
   it("a button whose child is an input, or a container holding one, is refused: a button holds text only", async () => {

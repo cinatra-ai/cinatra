@@ -21,7 +21,7 @@ describe("the renderer and the catalogue", () => {
     const { A2UI_SURFACE_DRAWERS } = await load();
     expect(A2UI_SURFACE_DRAWERS, "the renderer draws the catalogue's components").toBeDefined();
     const names = Object.keys(A2UI_SURFACE_CATALOGUE?.default ?? {});
-    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox"]);
+    expect(names, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField"]);
     expect(Object.keys(A2UI_SURFACE_DRAWERS!).sort(), "the renderer draws the catalogue's components").toEqual([...names].sort());
     for (const name of names) expect(typeof (A2UI_SURFACE_DRAWERS as Record<string, unknown>)[name], name).toBe("function");
   });

@@ -2,7 +2,7 @@
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
-// Column, Text, ChoicePicker, Button, CheckBox), with the product's primitives, one
+// Column, Text, ChoicePicker, Button, CheckBox, TextField), with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
@@ -17,6 +17,7 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
+  A2UI_SURFACE_BOUNDS,
   a2uiFieldProblem,
   readA2UiSurface,
   resolveA2UiAction,
@@ -30,9 +31,11 @@ import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { StatusPill } from "@/components/ui/status-pill";
+import { Textarea } from "@/components/ui/textarea";
 
 /** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
 export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
@@ -153,7 +156,7 @@ function pickersOf(node: A2UiSurfaceNode): Picker[] {
 
 // A button's child is a Text (the reader refuses any other), so this walk never enters a button.
 function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
-  if (node.component === "CheckBox") return [node];
+  if (node.component === "CheckBox" || node.component === "TextField") return [node];
   return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
 }
 
@@ -191,10 +194,12 @@ type DrawContext = {
   pick: (p: Picker, next: string[]) => void;
   /** The surface's inputs; an input's value (the person's, else the model's); a change of it. */
   fields: A2UiFieldNode[];
-  valueOf: (f: A2UiFieldNode) => boolean;
-  setValue: (f: A2UiFieldNode, next: boolean) => void;
+  valueOf: <F extends A2UiFieldNode>(f: F) => F["value"];
+  setValue: <F extends A2UiFieldNode>(f: F, next: F["value"]) => void;
   /** Whether some input holds a value it cannot be answered with: computed once per render, shared by every button. */
   fieldsHeld: boolean;
+  /** The problem of an input's value the person gave, from the same judgement; null for a value from the model. */
+  shownProblem: (f: A2UiFieldNode) => string | null;
   failedRead: boolean;
   choiceSurface: boolean;
   questionRow: (question: NodeOf<"Text">) => ReactNode;
@@ -353,24 +358,62 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </Label>
     </div>
   ),
+  TextField: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
+    // The schema form's field: the label (" *" when required, else "(optional)",
+    // both kept out of the accessible name, which aria-required states), the
+    // control, then the problem of a value the person gave, in the destructive
+    // ink, which describes the control.
+    const problem = shownProblem(node);
+    const problemId = `${elementId}/problem`;
+    const shared = {
+      id: elementId,
+      value: valueOf(node),
+      disabled,
+      maxLength: A2UI_SURFACE_BOUNDS.textLength,
+      className: "border-line",
+      "aria-required": node.required || undefined,
+      "aria-invalid": problem !== null || undefined,
+      "aria-describedby": problem === null ? undefined : problemId,
+    };
+    return (
+      <div key={node.id} className="flex flex-col gap-2" data-a2ui-field="">
+        <Label htmlFor={elementId} className="text-foreground">
+          {node.label}
+          {node.required ? <span aria-hidden="true"> *</span> : <span aria-hidden="true" className="ml-1 font-normal text-muted-foreground">(optional)</span>}
+        </Label>
+        {node.variant === "longText" ? (
+          <Textarea {...shared} rows={4} onChange={(e) => setValue(node, e.target.value)} />
+        ) : (
+          // A number is a text input with a numeric keyboard: it shows every value the reader's number check accepts as it is.
+          <Input {...shared} type="text" inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
+        )}
+        {problem === null ? null : (
+          <p id={problemId} className="text-xs text-destructive">
+            {problem}
+          </p>
+        )}
+      </div>
+    );
+  },
 });
 
-/** The key of a person's checkbox value: its surface, its component and the path it is bound to. */
-const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.id, f.valuePath]);
+/** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
+const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
   const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
-  // The person's checkbox values (keptKey), each with the reader's count of
-  // data model writes to its path when it was given. A value is shown and
-  // answered only while that count is the reader's count now: once the data
-  // model writes the path again, the model's value is shown. Nothing is ever
-  // removed; an entry the count no longer matches is simply not read. The run
-  // stream hook only appends to a surface's frames, so the count only rises
-  // until a repeated createSurface starts the list, and the count, again.
-  const [checked, setChecked] = useState<ReadonlyMap<string, { value: boolean; writes: number }>>(() => new Map());
+  // The person's input values (keptKey), a checkbox's and a text field's
+  // alike, each with the reader's count of data model writes to its path when
+  // it was given. A value is shown and answered only while that count is the
+  // reader's count now: once the data model writes the path again, the model's
+  // value is shown. Nothing is ever removed; an entry the count no longer
+  // matches is simply not read. The run stream hook only appends to a
+  // surface's frames, so the count only rises until a repeated createSurface
+  // starts the list, and the count, again.
+  const [given, setGiven] = useState<ReadonlyMap<string, { value: string | boolean; writes: number }>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
@@ -382,13 +425,19 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
   const fields = fieldsOf(model.root);
-  const valueOf = (f: A2UiFieldNode): boolean => {
-    const kept = checked.get(keptKey(model.surfaceId, f));
-    return kept !== undefined && kept.writes === f.writes ? kept.value : f.value;
+  // The person's value of an input while it is current, else undefined.
+  const keptOf = (f: A2UiFieldNode): string | boolean | undefined => {
+    const kept = given.get(keptKey(model.surfaceId, f));
+    return kept !== undefined && kept.writes === f.writes ? kept.value : undefined;
   };
-  const setValue = (f: A2UiFieldNode, next: boolean) => setChecked((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
-  // Each input is judged once per render; every button reads the one result.
-  const fieldsHeld = fields.some((f) => a2uiFieldProblem(f, valueOf(f)) !== null);
+  // The key holds the component, so a kept value is always of its input's kind.
+  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => (keptOf(f) ?? f.value) as F["value"];
+  const setValue = <F extends A2UiFieldNode>(f: F, next: F["value"]) => setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
+  // Each input is judged once per render, by its own value only; every button
+  // and every field reads the one result.
+  const problems = new Map(fields.map((f) => [f, a2uiFieldProblem(f, valueOf(f))]));
+  const fieldsHeld = [...problems.values()].some((p) => p !== null);
+  const shownProblem = (f: A2UiFieldNode): string | null => (keptOf(f) === undefined ? null : (problems.get(f) ?? null));
 
   // The failed read's layout is the choice step's own: its surface for a
   // failed read holds no input (a question, the error text, a retry), and its
@@ -430,6 +479,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       valueOf,
       setValue,
       fieldsHeld,
+      shownProblem,
       failedRead,
       choiceSurface,
       questionRow,
