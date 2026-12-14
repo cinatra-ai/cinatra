@@ -86,6 +86,11 @@ const COMPONENTS = {
   '[data-slot="card-header"]': { file: "card", tags: ["CardHeader"] },
   '[data-slot="card-title"]': { file: "card", tags: ["CardTitle"] },
   '[data-slot="card-footer"]': { file: "card", tags: ["CardFooter"] },
+  '[data-slot="empty"]': { file: "empty", tags: ["Empty"] },
+  '[data-slot="empty-icon"]': { file: "empty", tags: ["EmptyMedia"] },
+  '[data-slot="empty-title"]': { file: "empty", tags: ["EmptyTitle"] },
+  '[data-slot="empty-description"]': { file: "empty", tags: ["EmptyDescription"] },
+  '[data-slot="empty-content"]': { file: "empty", tags: ["EmptyContent"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },

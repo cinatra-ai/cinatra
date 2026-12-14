@@ -81,7 +81,7 @@
     "empty": {
       "source": "df3711e509e2d0916c6f8f1f94b83a1d8c2718cdf22deab77624a662cc357964",
       "body": "d5928e54b27f553da695d3c76468b73722651857b2cf5534d1216cb05df5d539",
-      "state": "differs"
+      "state": "same"
     },
     "field": {
       "source": "3eb159fced426e61f6e9ac2e7d1d4231756338922a4dd1c866eb88a3059b4fb9",

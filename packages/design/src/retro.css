@@ -77,6 +77,13 @@
     padding-block: var(--card-spacing);
   }
 
+  /* Empty state, icon: the dashed circle. */
+  [data-theme="retro"] [data-slot="empty-icon"][data-variant="icon"] {
+    border-style: dashed;
+    border-width: 2px;
+    border-color: var(--line-strong);
+  }
+
   /* Toggle: the muted text at rest, the primary text when it is pressed. The
      class `group/toggle` marks a toggle and each item of a toggle group. */
   [data-theme="retro"] .group\/toggle {
@@ -256,6 +263,36 @@
   /* Card title: the tight line of the stock text size. */
   :where([data-theme="retro"] [data-slot="card-title"]).text-base {
     line-height: var(--tw-leading, var(--leading-snug));
+  }
+
+  /* Empty state: the retro corner and the smaller padding. A call site that
+     sets the padding of one axis (`py-12`) keeps it. */
+  :where([data-theme="retro"] [data-slot="empty"]).rounded-3xl {
+    border-radius: var(--radius-xl);
+  }
+  :where([data-theme="retro"] [data-slot="empty"]:not([class*=" px-"])).p-12 {
+    padding-inline: calc(var(--spacing) * 6);
+  }
+  :where([data-theme="retro"] [data-slot="empty"]:not([class*=" py-"])).p-12 {
+    padding-block: calc(var(--spacing) * 6);
+  }
+  /* Empty state, icon: a circle with no ground. */
+  :where([data-theme="retro"] [data-slot="empty-icon"]).rounded-xl {
+    border-radius: calc(infinity * 1px);
+  }
+  :where([data-theme="retro"] [data-slot="empty-icon"]).bg-muted {
+    background-color: transparent;
+  }
+  /* Empty state: the 14px headline over the 12px helper, the tighter content. */
+  :where([data-theme="retro"] [data-slot="empty-title"]).text-lg {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--text-sm--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="empty-description"]).text-sm\/relaxed {
+    font-size: var(--text-xs);
+  }
+  :where([data-theme="retro"] [data-slot="empty-content"]).gap-4 {
+    gap: calc(var(--spacing) * 2.5);
   }
 
   /* STATE rules. They come after each REMAP rule. */
