@@ -737,4 +737,22 @@ describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5
     await waitFor(() => expect(document.body.textContent ?? "").toMatch(/no renderer configured/));
     expect(continues()).toHaveLength(0);
   });
+
+  // Core no longer keeps these two kinds (cinatra#5849). An older publish pack
+  // installed at runtime still declares one, mid-run as it shipped: its step
+  // is drawn by the plain form as before, and the run resumes.
+  it.each(["linkedin-draft-review", "wordpress-draft-confirm"])(
+    "an older pack's step of the removed kind %s keeps the plain form and resumes",
+    async (kind) => {
+      // red-first-pin: the removed kind linkedin-draft-review keeps the plain form
+      // red-first-pin: the removed kind wordpress-draft-confirm keeps the plain form
+      registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl: true }]);
+      await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
+      await waitFor(() => expect(continues()).toHaveLength(2));
+      expect(document.getElementById("field-note")).not.toBeNull();
+      expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+      fireEvent.click(continues().at(-1)!);
+      await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    },
+  );
 });

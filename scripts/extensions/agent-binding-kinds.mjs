@@ -30,13 +30,11 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "final-list-review",
   "follow-up-cadence",
   "gmail-sender",
-  "linkedin-draft-review",
   "list-picker",
   "scrape-schema-review",
   "send-confirmation",
   "test-delivery-input",
   "wayflow-setup-form",
-  "wordpress-draft-confirm",
 ]);
 
 export const KNOWN_A2UI_TRANSLATOR_KINDS = Object.freeze([

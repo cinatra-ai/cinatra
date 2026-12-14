@@ -33,13 +33,11 @@
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "final-list-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "follow-up-cadence", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "gmail-sender", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "linkedin-draft-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "list-picker", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "scrape-schema-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "send-confirmation", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "test-delivery-input", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wordpress-draft-confirm", "issue": "cinatra#5849" }
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" }
   ],
   "propertyKeyed": [
     {
