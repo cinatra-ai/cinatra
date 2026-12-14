@@ -460,7 +460,8 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject, written: 
       if (raw === undefined) refuse(`the value of ${what} does not resolve`);
       const value = fieldValue(raw, `the value of ${what}`);
       const writes = written.filter((w) => writesPath(w, c.valuePath)).length;
-      out = { component: "CheckBox", id: cid, label: text(c.label, data, `the label of ${what}`), valuePath: c.valuePath, value, writes };
+      // The checked component holds exactly its kind, id, label and value path; the label is resolved here.
+      out = { ...c, label: text(c.label, data, `the label of ${what}`), value, writes };
     } else {
       const options = c.options.map((o, i) => {
         const detailPath = "path" in o.label && o.label.path.endsWith("/title") ? `${o.label.path.slice(0, -"title".length)}detail` : null;
