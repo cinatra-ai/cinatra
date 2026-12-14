@@ -411,9 +411,27 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   },
   // The product's date picker: its calendar in a popover, opened from a button
   // in the input's chrome. A picked day is `YYYY-MM-DD`, the format the reader
-  // reads and the submit answers.
-  DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) =>
-    fieldFrame(node, elementId, shownProblem(node), <DatePicker id={elementId} className="border-line" value={valueOf(node)} disabled={disabled} onValueChange={(day) => setValue(node, day)} />),
+  // reads and the submit answers. The picker only ever gives a day, so an
+  // optional date input that holds one draws a Clear beside it, which gives the
+  // empty value back; a required one has none (empty is no answer for it).
+  DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
+    const day = valueOf(node);
+    return fieldFrame(
+      node,
+      elementId,
+      shownProblem(node),
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <DatePicker id={elementId} className="border-line" value={day} disabled={disabled} onValueChange={(next) => setValue(node, next)} />
+        </div>
+        {node.required || day === "" ? null : (
+          <Button type="button" variant={BUTTON_VARIANT.default} size="sm" disabled={disabled} aria-label={`Clear ${node.label}`} onClick={() => setValue(node, "")}>
+            Clear
+          </Button>
+        )}
+      </div>,
+    );
+  },
 });
 
 /** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
@@ -451,7 +469,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   };
   // The key holds the component, so a kept value is always of its input's kind.
   const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => (keptOf(f) ?? f.value) as F["value"];
-  const setValue = <F extends A2UiFieldNode>(f: F, next: F["value"]) => setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
+  // A disabled surface takes no value: a control that still reports one (an
+  // open picker's calendar, an event on a control drawn before the surface was
+  // disabled) changes nothing.
+  const setValue = <F extends A2UiFieldNode>(f: F, next: F["value"]) => {
+    if (disabled) return;
+    setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
+  };
   // Each input is judged once per render, by its own value only; every button
   // and every field reads the one result.
   const problems = new Map(fields.map((f) => [f, a2uiFieldProblem(f, valueOf(f))]));

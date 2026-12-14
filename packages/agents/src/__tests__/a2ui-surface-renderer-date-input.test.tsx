@@ -12,6 +12,7 @@
 //
 // red-first-expect: This view could not be rendered
 // red-first-pin: a malformed date in the model draws the product's line
+// red-first-pin: a box ticked once the surface is disabled
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -55,21 +56,30 @@ async function renderer() {
   return A2UiSurfaceRenderer as ComponentType<Renderer.A2UiSurfaceRendererProps>;
 }
 
-/** Draws `frames`; `append(...more)` appends frames, ONE render per frame, as the run stream hook does. */
+/**
+ * Draws `frames`; `append(...more)` appends frames, ONE render per frame, as
+ * the run stream hook does; `setDisabled(d)` draws the same frames again with
+ * the surface disabled or enabled, as the run panel does once a step is sent.
+ */
 async function draw(frames: Any[], disabled = false) {
   const Component = await renderer();
   const onAction = vi.fn();
   let now = frames;
-  const view = render(createElement(Component, { frames: now, onAction, disabled }));
+  let off = disabled;
+  const view = render(createElement(Component, { frames: now, onAction, disabled: off }));
   // The renderer draws the surface, not the product's line for a view that cannot be drawn.
   expect(view.container.textContent).not.toBe("This view could not be rendered");
   const append = (...more: Any[]) => {
     for (const f of more) {
       now = [...now, f];
-      view.rerender(createElement(Component, { frames: now, onAction, disabled }));
+      view.rerender(createElement(Component, { frames: now, onAction, disabled: off }));
     }
   };
-  return { onAction, append };
+  const setDisabled = (d: boolean) => {
+    off = d;
+    view.rerender(createElement(Component, { frames: now, onAction, disabled: off }));
+  };
+  return { onAction, append, setDisabled };
 }
 
 const trigger = () => screen.getByRole("button", { name: "Zorbel day" });
@@ -194,5 +204,105 @@ describe("a picked day is kept as every input's value is", () => {
     expect(trigger().textContent).toBe("May 1, 2026");
     send();
     expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-05-01" } });
+  });
+});
+
+const REQUIRED_DAY = { checks: [{ condition: { call: "required", args: { value: { path: "/form/day" } } }, message: "Pick a day." }] };
+const clearButton = () => screen.queryByRole("button", { name: "Clear Zorbel day" });
+
+describe("an optional date can be cleared", () => {
+  it("an optional date that holds a day draws Clear, named with its label; Clear gives the empty value back and the submit answers it", async () => {
+    const { onAction } = await draw(framesOf());
+    const clear = clearButton();
+    expect(clear, "an optional date holding a day can be cleared").not.toBeNull();
+    expect(clear!.textContent).toBe("Clear");
+    expect(clear!.getAttribute("type")).toBe("button");
+    fireEvent.click(clear!);
+    expect(trigger().textContent).toBe("Pick a date");
+    // Nothing left to clear.
+    expect(clearButton()).toBeNull();
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "" } });
+  });
+
+  it("a cleared date is kept as a pick is: a components-only refresh keeps it, a data update that writes the path shows the model's day", async () => {
+    const { onAction, append } = await draw(framesOf());
+    fireEvent.click(clearButton()!);
+    append(comps(components()));
+    expect(trigger().textContent).toBe("Pick a date");
+    append(data(formData("2026-05-01")));
+    expect(trigger().textContent).toBe("May 1, 2026");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-05-01" } });
+  });
+
+  it("an empty optional date and a required date draw no Clear", async () => {
+    await draw(framesOf(formData("")));
+    expect(clearButton()).toBeNull();
+    cleanup();
+    await draw(framesOf(formData(), components(REQUIRED_DAY)));
+    expect(trigger().textContent).toBe("March 4, 2026");
+    expect(clearButton()).toBeNull();
+  });
+});
+
+describe("a surface disabled after it was drawn takes no value", () => {
+  it("a day picked in a calendar opened before the surface was disabled is not stored, and the answer is unchanged", async () => {
+    const { onAction, setDisabled } = await draw(framesOf());
+    const day = await open("2026-03-20");
+    setDisabled(true);
+    fireEvent.click(day);
+    expect(trigger().textContent, "a disabled surface takes no value").toBe("March 4, 2026");
+    setDisabled(false);
+    expect(trigger().textContent, "a disabled surface takes no value").toBe("March 4, 2026");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-03-04" } });
+  });
+
+  it("a Clear pressed once the surface is disabled is not stored, and the answer is unchanged", async () => {
+    const { onAction, setDisabled } = await draw(framesOf());
+    const clear = clearButton()!;
+    setDisabled(true);
+    expect(clear.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(clear);
+    setDisabled(false);
+    expect(trigger().textContent, "a disabled surface takes no value").toBe("March 4, 2026");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-03-04" } });
+  });
+
+  // A form of a text field and a checkbox only, the inputs of the catalogue before the date input.
+  const others = (): Any[] => [
+    create(),
+    comps([
+      { id: "root", component: "Column", children: ["name", "keep", "go"] },
+      { id: "name", component: "TextField", label: "Zorbel name", value: { path: "/form/name" } },
+      { id: "keep", component: "CheckBox", label: "Keep the plinth", value: { path: "/form/keep" } },
+      { id: "go", component: "Button", child: "go-label", variant: "primary", action: { event: { name: "send", context: {} } } },
+      { id: "go-label", component: "Text", text: "Send" },
+    ]),
+    data({ form: { name: "Model", keep: false } }),
+  ];
+
+  it("text typed once the surface is disabled is not stored, and the answer is unchanged", async () => {
+    const { onAction, setDisabled } = await draw(others());
+    const name = screen.getByRole("textbox", { name: "Zorbel name" }) as HTMLInputElement;
+    setDisabled(true);
+    fireEvent.change(name, { target: { value: "Typed" } });
+    setDisabled(false);
+    expect(name.value, "a disabled surface takes no value").toBe("Model");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "Model", "/form/keep": false } });
+  });
+
+  it("a box ticked once the surface is disabled is not stored, and the answer is unchanged", async () => {
+    const { onAction, setDisabled } = await draw(others());
+    const keep = screen.getByRole("checkbox", { name: "Keep the plinth" });
+    setDisabled(true);
+    fireEvent.click(keep);
+    setDisabled(false);
+    expect(keep.getAttribute("aria-checked"), "a disabled surface takes no value").toBe("false");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "Model", "/form/keep": false } });
   });
 });
