@@ -2,8 +2,9 @@
 //
 // The renderer draws the catalogue's checkbox (cinatra#5649) with the
 // product's primitive, named by its label, disabled while the step is
-// submitted; the submit reports the checkboxes' values. A kept value or pick
-// follows its binding; the failed read's layout is the choice step's own; each
+// submitted; the submit reports the checkboxes' values. A rebinding discards
+// a kept value or pick, a data update keeps it; the failed read's
+// layout is the choice step's own; each
 // input is judged once per render. Made-up surfaces only.
 //
 // red-first-expect: This view could not be rendered
@@ -97,7 +98,7 @@ describe("the checkbox is drawn with the product's primitive, named by its label
   });
 });
 
-describe("a kept value follows its binding", () => {
+describe("an update that binds a component elsewhere and later back finds the model's value", () => {
   it("a value given for /a is removed when an update binds the box to /b: back on /a it shows and submits the model's value", async () => {
     const data = { form: { keep: false, other: false, copy: true } };
     const { onAction, rerender } = await draw(framesOf(data, components("/form/keep")));
@@ -191,6 +192,71 @@ describe("kept values end whenever the surface becomes unavailable, or another s
     expect(isChecked("Keep the plinth")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+});
+
+describe("a rebinding discards what a person changed on that component; a data update keeps it", () => {
+  // The frames of one surface with several component updates in ONE array, as a coalesced or replayed delivery hands them over.
+  const framesWith = (updates: Any[][], data: Any[]) => [
+    frame("createSurface", { catalogId: "cinatra-default" }),
+    ...updates.map((comps) => frame("updateComponents", { components: comps })),
+    ...data.map((value) => frame("updateDataModel", { path: "/", value })),
+  ];
+  const boxData = { form: { keep: false, other: false, copy: true } };
+  const pickerComps = (path: string): Any[] => [
+    { id: "root", component: "Column", children: ["pick", "go"] },
+    { id: "pick", component: "ChoicePicker", label: "Zorbels", variant: "multipleSelection", options: [{ label: "Zorbel A", value: "a" }, { label: "Zorbel B", value: "b" }], value: { path } },
+    { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { picked: { path } } } } },
+    { id: "go-label", component: "Text", text: "Send" },
+  ];
+
+  it("a checkbox: /a, then /b and back to /a delivered together in one render, shows and submits the model's value", async () => {
+    const { onAction, rerender } = await draw(framesWith([components("/form/keep")], [boxData]));
+    fireEvent.click(box("Keep the plinth"));
+    expect(isChecked("Keep the plinth")).toBe(true);
+    rerender(framesWith([components("/form/keep"), components("/form/other"), components("/form/keep")], [boxData]));
+    expect(isChecked("Keep the plinth")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+
+  it("a picker: /first, then /second and back to /first delivered together in one render, shows and submits the model's selection", async () => {
+    const data = { first: [], second: ["b"] };
+    const { onAction, rerender } = await draw(framesWith([pickerComps("/first")], [data]));
+    fireEvent.click(box("Zorbel A"));
+    expect(isChecked("Zorbel A")).toBe(true);
+    rerender(framesWith([pickerComps("/first"), pickerComps("/second"), pickerComps("/first")], [data]));
+    expect(isChecked("Zorbel A")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: { picked: [] } });
+  });
+
+  it("the same frames read again keep the value: nothing the person saw changed", async () => {
+    const { rerender } = await draw(framesWith([components()], [boxData]));
+    fireEvent.click(box("Keep the plinth"));
+    rerender(framesWith([components()], [boxData]));
+    expect(isChecked("Keep the plinth")).toBe(true);
+  });
+
+  it("a surface deleted and re-created with the same id in one delivery discards the kept value", async () => {
+    const first = framesWith([components()], [boxData]);
+    const { onAction, container, rerender } = await draw(first);
+    fireEvent.click(box("Keep the plinth"));
+    rerender([...first, frame("deleteSurface", {}), ...first]);
+    expect(container.textContent).toBe("This view could not be rendered");
+    rerender(first);
+    expect(isChecked("Keep the plinth")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+
+  it("a data-only update keeps the pick", async () => {
+    const { onAction, rerender } = await draw(framesWith([pickerComps("/first")], [{ first: [], second: [] }]));
+    fireEvent.click(box("Zorbel A"));
+    rerender(framesWith([pickerComps("/first")], [{ first: [], second: [] }, { first: [], second: ["b"] }]));
+    expect(isChecked("Zorbel A")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: { picked: ["a"] } });
   });
 });
 

@@ -145,6 +145,13 @@ type Checked =
   | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] }
   | { component: "CheckBox"; id: string; label: Dyn; valuePath: string };
 
+/** The data model path a component's value is bound to; null for one without a bound value. */
+function bindingOf(c: Checked): string | null {
+  if (c.component === "CheckBox") return c.valuePath;
+  if (c.component === "ChoicePicker") return Array.isArray(c.value) ? null : c.value.path;
+  return null;
+}
+
 /** The property check of a component: its message object `c` (its id `cid` already checked) in, its checked shape out. */
 type PropertyCheck<C extends Checked = Checked> = (c: Obj, cid: string, what: string) => C;
 
@@ -298,7 +305,23 @@ export type A2UiSurfaceNode =
 /** An input of a surface: a component whose value a person gives, bound to the data model. */
 export type A2UiFieldNode = Extract<A2UiSurfaceNode, { component: "CheckBox" }>;
 
-export type A2UiSurfaceModel = { surfaceId: string; root: A2UiSurfaceNode; data: A2UiJsonObject };
+export type A2UiSurfaceModel = {
+  surfaceId: string;
+  root: A2UiSurfaceNode;
+  data: A2UiJsonObject;
+  /**
+   * Per component id, its value binding: the final path, and how often the
+   * binding changed while the frames were applied, message by message. The
+   * count rises each time a definition takes an id that was absent, held
+   * another kind of component, or bound its value to another path. A rebinding
+   * and back raises it twice although the final path is equal; a definition
+   * with the same binding (new options, say) and a data model update leave it
+   * alone. The same frames give the same bindings.
+   */
+  bindings: ReadonlyMap<string, A2UiBinding>;
+};
+/** One component's value binding on a read surface; see `A2UiSurfaceModel.bindings`. */
+export type A2UiBinding = { changes: number; path: string | null };
 export type A2UiSurfaceRead = { ok: true; model: A2UiSurfaceModel } | { ok: false; reason: string };
 export type A2UiActionRead =
   | {
@@ -481,6 +504,7 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
     let surfaceId = "";
     const components = new Map<string, Checked>();
     let data: A2UiJsonObject = {};
+    const bindings = new Map<string, A2UiBinding>();
     for (const [i, frame] of frames.entries()) {
       const what = `frame ${i}`;
       if (!isObj(frame) || !isObj(frame.message)) refuse(`${what} has no message object`);
@@ -507,6 +531,10 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
         for (const c of list(raw, `the components of ${what}`, A2UI_SURFACE_BOUNDS.components).map(checkComponent)) {
           if (seen.has(c.id)) refuse(`${what} repeats a component id`);
           seen.add(c.id);
+          const before = components.get(c.id);
+          const path = bindingOf(c);
+          const changed = before === undefined || before.component !== c.component || bindingOf(before) !== path;
+          bindings.set(c.id, { changes: (bindings.get(c.id)?.changes ?? 0) + (changed ? 1 : 0), path });
           components.set(c.id, c);
         }
         if (components.size > A2UI_SURFACE_BOUNDS.components) refuse(`the surface has more than ${A2UI_SURFACE_BOUNDS.components} components`);
@@ -519,7 +547,7 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
         data = value;
       } else refuse(`${what} deletes the surface`);
     }
-    return { ok: true, model: { surfaceId, root: build(components, data), data } };
+    return { ok: true, model: { surfaceId, root: build(components, data), data, bindings } };
   } catch (e) {
     return { ok: false, reason: e instanceof Refusal ? e.message : "the surface could not be read" };
   }

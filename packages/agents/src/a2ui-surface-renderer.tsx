@@ -20,6 +20,7 @@ import {
   a2uiFieldProblem,
   readA2UiSurface,
   resolveA2UiAction,
+  type A2UiBinding,
   type A2UiDefaultComponentName,
   type A2UiFieldNode,
   type A2UiJsonValue,
@@ -364,25 +365,37 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   ),
 });
 
-/** What a person changed on one surface: picks and checkbox values, each with the binding it was made for. */
+/**
+ * What a person changed on one surface: picks per picker id and checkbox
+ * values per checkbox id, each with the reader's binding of its component
+ * when it was made. An entry holds only while the surface id and that
+ * binding (its count of changes and its path) are unchanged.
+ */
 type Kept = {
   surfaceId: string | null;
-  picks: ReadonlyMap<string, { path: string | null; picks: string[] }>;
-  checked: ReadonlyMap<string, { path: string; value: boolean }>;
+  picks: ReadonlyMap<string, { binding: A2UiBinding | undefined; picks: string[] }>;
+  checked: ReadonlyMap<string, { binding: A2UiBinding | undefined; value: boolean }>;
 };
 const NO_KEPT: Kept = Object.freeze({ surfaceId: null, picks: new Map(), checked: new Map() });
 
+/** The entries of a kept map whose component this model has not rebound since. */
+const unrebound = <T extends { binding: A2UiBinding | undefined }>(entries: ReadonlyMap<string, T>, model: A2UiSurfaceModel) =>
+  new Map(
+    [...entries].filter(([id, e]) => {
+      const now = model.bindings.get(id);
+      return now !== undefined && e.binding !== undefined && now.changes === e.binding.changes && now.path === e.binding.path;
+    }),
+  );
+
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
-  // The person's picks per picker id and values per input id, each with the
-  // binding it was made for, all for one surface; until a first change, the
-  // model's. Maps, so that an id such as `constructor` or `__proto__` reads
-  // nothing inherited.
+  // What the person changed; until a first change, the model's. Maps, so that
+  // an id such as `constructor` or `__proto__` reads nothing inherited.
   const [kept, setKept] = useState<Kept>(NO_KEPT);
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
-  // The one way kept state ends: every path to the unavailable line, and a new surface, calls it.
+  // The one way all kept state ends: every path to the unavailable line, and another surface, calls it.
   const clearKept = () => setKept(NO_KEPT);
 
   if (!read.ok || (refusedFrames !== undefined && refusedFrames === frames)) {
@@ -393,43 +406,38 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const model = read.model;
   const pickers = pickersOf(model.root);
   const fields = fieldsOf(model.root);
-  if (kept.surfaceId !== null && kept.surfaceId !== model.surfaceId) {
-    // Another surface: nothing kept for the earlier one carries over.
-    clearKept();
-  } else {
-    // A kept pick or value is REMOVED (not only ignored) once the surface no
-    // longer holds its component under the same binding: an update that binds
-    // an id elsewhere and later back finds the model's value.
-    const pickerPath = new Map(pickers.map((p) => [p.id, p.valuePath]));
-    const fieldPath = new Map(fields.map((f) => [f.id, f.valuePath]));
-    if ([...kept.picks].some(([id, e]) => pickerPath.get(id) !== e.path) || [...kept.checked].some(([id, e]) => fieldPath.get(id) !== e.path)) {
-      setKept((prev) => ({
-        surfaceId: prev.surfaceId,
-        picks: new Map([...prev.picks].filter(([id, e]) => pickerPath.get(id) === e.path)),
-        checked: new Map([...prev.checked].filter(([id, e]) => fieldPath.get(id) === e.path)),
-      }));
-    }
+  // Another surface discards everything kept. A component the reader counts
+  // as rebound (another path, another kind, or absent and back, however many
+  // updates arrived together) loses what was kept for it: removed, not only
+  // ignored. A data model update, or a definition with the same binding, keeps it.
+  const sameSurface = kept.surfaceId === null || kept.surfaceId === model.surfaceId;
+  const picks: Kept["picks"] = sameSurface ? unrebound(kept.picks, model) : NO_KEPT.picks;
+  const checked: Kept["checked"] = sameSurface ? unrebound(kept.checked, model) : NO_KEPT.checked;
+  if (!sameSurface) clearKept();
+  else if (picks.size !== kept.picks.size || checked.size !== kept.checked.size) {
+    setKept((prev) => ({ surfaceId: prev.surfaceId, picks: unrebound(prev.picks, model), checked: unrebound(prev.checked, model) }));
   }
-  const { picks, checked } = kept.surfaceId === model.surfaceId ? kept : NO_KEPT;
   // Each picker's selection is read once per render, against a set of its
   // options: picks no longer among the options (the rows changed) are dropped.
   const selection = new Map(
     pickers.map((p) => {
-      const kept = picks.get(p.id);
       const options = new Set(p.options.map((o) => o.value));
-      return [p.id, (kept !== undefined && kept.path === p.valuePath ? kept.picks : p.selected).filter((v) => options.has(v))] as const;
+      return [p.id, (picks.get(p.id)?.picks ?? p.selected).filter((v) => options.has(v))] as const;
     }),
   );
   const selectionOf = (p: Picker): readonly string[] => selection.get(p.id) ?? [];
+  // A change is made under this model: it starts from what still holds under it.
+  const change = (edit: (from: Pick<Kept, "picks" | "checked">) => Pick<Kept, "picks" | "checked">) =>
+    setKept((prev) => {
+      const same = prev.surfaceId === null || prev.surfaceId === model.surfaceId;
+      return { surfaceId: model.surfaceId, ...edit(same ? { picks: unrebound(prev.picks, model), checked: unrebound(prev.checked, model) } : NO_KEPT) };
+    });
   const pick = (p: Picker, next: string[]) =>
-    setKept((prev) => ({ surfaceId: model.surfaceId, picks: new Map(prev.picks).set(p.id, { path: p.valuePath, picks: next }), checked: prev.checked }));
+    change((from) => ({ picks: new Map(from.picks).set(p.id, { binding: model.bindings.get(p.id), picks: next }), checked: from.checked }));
   const pickerAt = new Map(pickers.flatMap((p) => (p.valuePath === null ? [] : [[p.valuePath, p] as const])));
-  const valueOf = (f: A2UiFieldNode): unknown => {
-    const kept = checked.get(f.id);
-    return kept !== undefined && kept.path === f.valuePath ? kept.value : f.value;
-  };
+  const valueOf = (f: A2UiFieldNode): unknown => checked.get(f.id)?.value ?? f.value;
   const setValue = (f: A2UiFieldNode, next: boolean) =>
-    setKept((prev) => ({ surfaceId: model.surfaceId, picks: prev.picks, checked: new Map(prev.checked).set(f.id, { path: f.valuePath, value: next }) }));
+    change((from) => ({ picks: from.picks, checked: new Map(from.checked).set(f.id, { binding: model.bindings.get(f.id), value: next }) }));
   // Each input is judged once per render; every button reads the one result.
   const fieldsHeld = fields.some((f) => a2uiFieldProblem(f, valueOf(f)) !== null);
 

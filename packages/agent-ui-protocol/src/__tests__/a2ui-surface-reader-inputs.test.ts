@@ -57,6 +57,43 @@ describe("a well-formed surface of checkboxes", () => {
   });
 });
 
+describe("the read surface counts each component's binding changes, message by message", () => {
+  const bindingsOf = async (frames: unknown) => {
+    const out = await read(frames);
+    if (!out.ok) expect.fail(out.reason);
+    return Object.fromEntries([...out.model.bindings].map(([id, b]) => [id, b.changes]));
+  };
+  const update = (edit: (c: Any[]) => void = () => {}) => {
+    const c = baseComponents();
+    edit(c);
+    return frame("updateComponents", { components: c });
+  };
+  const rebind = (path: string) => update((c) => (byId(c, "agree").value = { path }));
+  const [create, , data] = surface();
+
+  it("a first definition counts once; the same binding again, a new label or a data update leaves the count", async () => {
+    const counts = await bindingsOf([create, update(), update(), update((c) => (byId(c, "agree").label = "Keep the zorbel")), data, data]);
+    expect(counts).toEqual({ root: 1, agree: 1, copy: 1, go: 1, "go-label": 1 });
+  });
+
+  it("a rebinding and back delivered together raises the count twice although the final path is equal", async () => {
+    const counts = await bindingsOf([create, update(), rebind("/form/other"), rebind("/form/agree"), data]);
+    expect(counts.agree).toBe(3);
+    expect(counts.copy).toBe(1);
+    const out = await read([create, update(), rebind("/form/other"), rebind("/form/agree"), data]);
+    if (!out.ok) expect.fail(out.reason);
+    expect(out.model.bindings.get("agree")).toEqual({ changes: 3, path: "/form/agree" });
+    expect(out.model.bindings.get("go")).toEqual({ changes: 1, path: null });
+  });
+
+  it("another kind under the same id, and back, counts as a change each time", async () => {
+    const asText = update((c) => c.splice(c.indexOf(byId(c, "copy")), 1, { id: "copy", component: "Text", text: "No copy" }));
+    const counts = await bindingsOf([create, update(), asText, update(), data]);
+    expect(counts.copy).toBe(3);
+    expect(counts.agree).toBe(1);
+  });
+});
+
 const B = { textLength: 2000 };
 
 const malformed: [string, (c: Any[], d: Any) => void][] = [
