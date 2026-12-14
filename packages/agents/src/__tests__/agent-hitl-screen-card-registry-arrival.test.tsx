@@ -61,4 +61,27 @@ describe("the step card and a runtime binding that arrives after it is drawn", (
     await waitFor(() => expect(document.getElementById("field-answer")).not.toBeNull());
     expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
   });
+
+  // cinatra#5849: a kind core does not know is drawn by the plain schema form,
+  // also when its binding arrives after the card is drawn.
+  it("a card drawn before a runtime binding of a made-up kind registers draws the plain form with its Continue after it", async () => {
+    // red-first-expect: expected null not to be null
+    render(
+      <LifecycleCardSurfaceProvider host="chat_thread">
+        <AgentHitlScreenCard runId="run-5849" wireRef="task-5849" />
+      </LifecycleCardSurfaceProvider>,
+    );
+    await waitFor(() =>
+      expect(document.body.textContent ?? "").toMatch(/no renderer configured/),
+    );
+    act(() => {
+      registerFieldRendererBindings([{ id: LATE_ID, kind: "made-up-kind", priority: 90, midRunHitl: true }]);
+    });
+    await waitFor(() => expect(document.getElementById("field-answer")).not.toBeNull());
+    expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+    const continues = Array.from(document.querySelectorAll("button")).filter((b) =>
+      /Continue/.test(b.textContent ?? ""),
+    );
+    expect(continues.length).toBeGreaterThan(0);
+  });
 });
