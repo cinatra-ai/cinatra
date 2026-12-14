@@ -41,6 +41,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+import { retroRadiusPx } from "./compiled-radius";
+
 afterEach(cleanup);
 
 function renderDialog() {
@@ -179,12 +181,9 @@ beforeAll(async () => {
 function radiusPx(element: HTMLElement, palette: "cinatra" | "dark") {
   const matching = radiusRules.filter((rule) => element.matches(rule.selector));
   expect(matching).toHaveLength(1);
-  const value = matching[0].value.replace("var(--radius)", `${paletteRadius[palette]}px`);
-  if (value === "0") return 0;
-  if (/^[\d.]+px$/.test(value)) return Number.parseFloat(value);
-  const calc = value.match(/^calc\(([\d.]+)px - ([\d.]+)px\)$/);
-  if (!calc) throw new Error(`Unsupported compiled radius: ${value}`);
-  return Number(calc[1]) - Number(calc[2]);
+  // The theme holds a stock term and a retro term for each step
+  // (cinatra#5927); the palettes of this file are the retro palettes.
+  return retroRadiusPx(matching[0].value, paletteRadius[palette]);
 }
 
 function renderCornerDialog(className?: string) {
