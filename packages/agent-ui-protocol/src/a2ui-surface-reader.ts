@@ -388,6 +388,15 @@ function isDay(s: string): boolean {
   return days !== undefined && day >= 1 && day <= days;
 }
 
+/**
+ * The reader's own rule for a day: true only for a value a date input reads
+ * as a day. A renderer keeps a day a person gives only if this holds, so it
+ * never holds a date the reader would refuse to read back.
+ */
+export function a2uiIsDay(value: unknown): value is string {
+  return typeof value === "string" && isDay(value);
+}
+
 /** The earliest or the latest day of a date input: absent is none; a literal must be a day now, a binding is resolved and checked in build(). */
 function dayBound(v: unknown, what: string): Dyn | null {
   if (v === undefined) return null;

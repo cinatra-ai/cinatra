@@ -19,6 +19,7 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import {
   A2UI_SURFACE_BOUNDS,
   a2uiFieldProblem,
+  a2uiIsDay,
   readA2UiSurface,
   resolveA2UiAction,
   type A2UiDefaultComponentName,
@@ -414,6 +415,10 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   // reads and the submit answers. The picker only ever gives a day, so an
   // optional date input that holds one draws a Clear beside it, which gives the
   // empty value back; a required one has none (empty is no answer for it).
+  // The picker names no earliest or latest day and moves past the years the
+  // reader reads, so the renderer keeps only what the picker gives that the
+  // reader reads as a day; anything else leaves the value as it was. A day
+  // outside the input's own range is kept and shown as the input's problem.
   DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
     const day = valueOf(node);
     return fieldFrame(
@@ -422,7 +427,15 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       shownProblem(node),
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <DatePicker id={elementId} className="border-line" value={day} disabled={disabled} onValueChange={(next) => setValue(node, next)} />
+          <DatePicker
+            id={elementId}
+            className="border-line"
+            value={day}
+            disabled={disabled}
+            onValueChange={(next: unknown) => {
+              if (a2uiIsDay(next)) setValue(node, next);
+            }}
+          />
         </div>
         {node.required || day === "" ? null : (
           <Button type="button" variant={BUTTON_VARIANT.default} size="sm" disabled={disabled} aria-label={`Clear ${node.label}`} onClick={() => setValue(node, "")}>

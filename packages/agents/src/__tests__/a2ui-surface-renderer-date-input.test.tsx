@@ -236,6 +236,21 @@ describe("an optional date can be cleared", () => {
     expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-05-01" } });
   });
 
+  it("a day picked after a data update that arrived while the calendar was open is the person's answer", async () => {
+    const { onAction, append } = await draw(framesOf());
+    await open();
+    append(data(formData("2026-03-10")));
+    const day = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(`[data-slot="calendar-day"][data-day="2026-03-20"]`);
+      if (found === null) throw new Error("no day 2026-03-20 in the calendar");
+      return found;
+    });
+    fireEvent.click(day);
+    expect(trigger().textContent).toBe("March 20, 2026");
+    send();
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/name": "", "/form/day": "2026-03-20" } });
+  });
+
   it("an empty optional date and a required date draw no Clear", async () => {
     await draw(framesOf(formData("")));
     expect(clearButton()).toBeNull();
