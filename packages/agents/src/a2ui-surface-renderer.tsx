@@ -2,7 +2,7 @@
 
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts, the components of the surface catalogue (cinatra#5649:
-// Column, Text, ChoicePicker, Button), with the product's primitives, one
+// Column, Text, ChoicePicker, Button, CheckBox), with the product's primitives, one
 // drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
 // to the catalogue's names), and reports a pressed button's action as the
 // reader resolves it.
@@ -17,10 +17,11 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import {
-  A2UI_SURFACE_CATALOGUE,
+  a2uiFieldProblem,
   readA2UiSurface,
   resolveA2UiAction,
   type A2UiDefaultComponentName,
+  type A2UiFieldNode,
   type A2UiJsonValue,
   type A2UiSurfaceModel,
   type A2UiSurfaceNode,
@@ -53,7 +54,12 @@ export const A2UI_FAILED_READ_CONTINUE_TEXT = "Continue";
 export const A2UI_CHOICE_WAITING_ONE_TEXT = "Awaiting your pick";
 export const A2UI_CHOICE_WAITING_SEVERAL_TEXT = "Awaiting your picks";
 
-export type A2UiSurfaceAction = { name: string; context: Record<string, A2UiJsonValue> };
+export type A2UiSurfaceAction = {
+  name: string;
+  context: Record<string, A2UiJsonValue>;
+  /** The surface's inputs by their value path, as answered; only where the surface has an input. */
+  fields?: Record<string, A2UiJsonValue>;
+};
 
 export type A2UiSurfaceRendererProps = {
   /** The unchecked frames of one surface, in order (the run stream hook's `a2uiSurfaces[id]`). */
@@ -70,11 +76,8 @@ export type A2UiSurfaceRendererProps = {
   conformanceId?: string;
 };
 
-/**
- * The components the renderer draws: the names of the catalogue's default
- * part, the same names the reader accepts (it reads no custom component yet).
- */
-const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set(Object.keys(A2UI_SURFACE_CATALOGUE.default));
+/** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
+const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "ChoicePicker", "Button"]);
 
 function plainObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -148,6 +151,12 @@ function pickersOf(node: A2UiSurfaceNode): Picker[] {
   return node.component === "Button" ? pickersOf(node.child) : [];
 }
 
+// A button's child is a Text (the reader refuses any other), so this walk never enters a button.
+function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
+  if (node.component === "CheckBox") return [node];
+  return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
+}
+
 const TEXT_CLASS = {
   h1: "text-xl font-semibold",
   h2: "text-lg font-semibold",
@@ -180,6 +189,12 @@ type DrawContext = {
   pickers: Picker[];
   selectionOf: (p: Picker) => string[];
   pick: (p: Picker, next: string[]) => void;
+  /** The surface's inputs; an input's value (the person's, else the model's); a change of it. */
+  fields: A2UiFieldNode[];
+  valueOf: (f: A2UiFieldNode) => boolean;
+  setValue: (f: A2UiFieldNode, next: boolean) => void;
+  /** Whether some input holds a value it cannot be answered with: computed once per render, shared by every button. */
+  fieldsHeld: boolean;
   failedRead: boolean;
   choiceSurface: boolean;
   questionRow: (question: NodeOf<"Text">) => ReactNode;
@@ -250,20 +265,23 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </Tag>
     );
   },
-  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, choiceSurface, draw, inAlert }) => {
+  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, fields, valueOf, fieldsHeld, choiceSurface, draw, inAlert }) => {
     // The pickers whose selection this button's action reads.
     const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
     const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
     const press = () => {
-      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })));
+      const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));
+      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), values);
       if (!result.ok) {
         refuseFrames();
         return;
       }
-      onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
+      const context = Object.fromEntries(result.context.map((e) => [e.key, e.value]));
+      onAction(result.fields.length === 0 ? { name: result.name, context } : { name: result.name, context, fields: Object.fromEntries(result.fields.map((f) => [f.path, f.value])) });
     };
     const control = (
-      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+      // Held while a picker is below its minimum or an input holds a value it cannot be answered with.
+      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short || fieldsHeld} onClick={press}>
         {draw(node.child, true)}
         {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
       </Button>
@@ -326,13 +344,33 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </div>
     );
   },
+  CheckBox: (node, { elementId, disabled, valueOf, setValue }) => (
+    // The schema form's box row: the box, then its label beside it.
+    <div key={node.id} className="flex items-start gap-3" data-a2ui-field="">
+      <Checkbox id={elementId} checked={valueOf(node)} disabled={disabled} onCheckedChange={(on) => setValue(node, on === true)} />
+      <Label htmlFor={elementId} className="text-foreground">
+        {node.label}
+      </Label>
+    </div>
+  ),
 });
+
+/** The key of a person's checkbox value: its surface, its component and the path it is bound to. */
+const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.id, f.valuePath]);
 
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
   const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  // The person's checkbox values (keptKey), each with the reader's count of
+  // data model writes to its path when it was given. A value is shown and
+  // answered only while that count is the reader's count now: once the data
+  // model writes the path again, the model's value is shown. Nothing is ever
+  // removed; an entry the count no longer matches is simply not read. The run
+  // stream hook only appends to a surface's frames, so the count only rises
+  // until a repeated createSurface starts the list, and the count, again.
+  const [checked, setChecked] = useState<ReadonlyMap<string, { value: boolean; writes: number }>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
@@ -343,11 +381,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // Picks no longer among the options (the rows changed) are dropped.
   const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
+  const fields = fieldsOf(model.root);
+  const valueOf = (f: A2UiFieldNode): boolean => {
+    const kept = checked.get(keptKey(model.surfaceId, f));
+    return kept !== undefined && kept.writes === f.writes ? kept.value : f.value;
+  };
+  const setValue = (f: A2UiFieldNode, next: boolean) => setChecked((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
+  // Each input is judged once per render; every button reads the one result.
+  const fieldsHeld = fields.some((f) => a2uiFieldProblem(f, valueOf(f)) !== null);
 
-  const failedRead = model.data.read === "failed";
+  // The failed read's layout is the choice step's own: its surface for a
+  // failed read holds no input (a question, the error text, a retry), and its
+  // data says `read: "failed"`. A form with inputs whose data holds `read`
+  // never enters it, nor the choice surface's question row and its arrow.
+  const failedRead = fields.length === 0 && model.data.read === "failed";
   // The reading of a choice surface (the translator's `read` "ok" or "failed"):
   // only its question row, detail lines and Continue take the list step's drawing.
-  const choiceSurface = model.data.read === "ok" || failedRead;
+  const choiceSurface = fields.length === 0 && (model.data.read === "ok" || failedRead);
   const severalPicks = model.data.selection === "several" || pickers.some((p) => p.multiple);
 
   // The list step's question row: the declared question in bold 14px with the
@@ -376,6 +426,10 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       pickers,
       selectionOf,
       pick,
+      fields,
+      valueOf,
+      setValue,
+      fieldsHeld,
       failedRead,
       choiceSurface,
       questionRow,

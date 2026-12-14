@@ -232,13 +232,15 @@ describe("an action that cannot be resolved is refused, never thrown", () => {
     expect(typeof resolveA2UiAction).toBe("function");
     const read = readA2UiSurface!(surface());
     if (!read.ok) expect.fail(read.reason);
-    expect(resolveA2UiAction!(read.model, "submit", [{ path: "/selected", selected: ["b"] }])).toEqual({
+    // red-first-expect: the action also answers the surface's inputs
+    expect(resolveA2UiAction!(read.model, "submit", [{ path: "/selected", selected: ["b"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "go",
       context: [
         { key: "selected", value: ["b"] },
         { key: "rows", value: baseData().rows },
       ],
+      fields: [],
     });
   });
 });
