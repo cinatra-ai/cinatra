@@ -370,8 +370,28 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agents/src/a2ui-surface-renderer.tsx",
-    tokens: 3,
+    tokens: 7,
     sites: [
+      {
+        anchor: 'node.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the catalogue's CheckBox component compared with a surface node's kind, to list the surface's inputs: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "checked={valueOf(node)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "the box of a CheckBox component on an A2UI surface: a tick only sets the renderer's local value for it, and the surface's button sends every box's value with its action",
+        tagIncludes: ["onCheckedChange={(on) => setValue(node, on === true)}"],
+        fileIncludes: ["const press = () => {", "onClick={press}", "const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));"],
+      },
       {
         anchor: "checked={selected.includes(o.value)}",
         tag: "Checkbox",
@@ -519,9 +539,62 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
-    tokens: 1,
-    mentions: "the display style literal of the mirrored upstream choice component type; no checkbox is drawn here",
+    tokens: 4,
+    mentions:
+      "the display style literal of the mirrored upstream choice component type, and the mirrored upstream CheckBox message type (its name, its kind literal and the comment above it); no checkbox is drawn here",
     sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/index.ts",
+    tokens: 1,
+    mentions: "the type-only export of the mirrored CheckBox message type from the package entry; no checkbox is drawn here",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
+    tokens: 13,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of the checked shape the surface reader's CheckBox property check returns: a name in a plain object, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "CheckBox: checkCheckBox",
+        tag: "checkCheckBox",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the CheckBox entry of the surface catalogue: its property check, a function that checks a component message and returns its checked shape, so it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'c.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a checked component's kind while the reader builds the surface model: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'n.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a model node's kind, to find the inputs an action answers: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
   },
 
   // ---- inputs whose type the scan cannot read (rule 3: unresolved), read by hand -------------------------------------

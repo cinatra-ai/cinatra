@@ -39,13 +39,17 @@ const SMALLEST: Record<string, () => unknown[]> = {
   ChoicePicker: () => surfaceOf([{ id: "p", component: "ChoicePicker", options: [{ label: "Zorbel", value: "z" }], value: [] }]),
   Button: () =>
     surfaceOf([{ id: "b", component: "Button", child: "b-label", action: { event: { name: "go" } } }], [{ id: "b-label", component: "Text", text: "Go" }]),
+  CheckBox: () => surfaceOf([{ id: "k", component: "CheckBox", label: "Zorbel", value: { path: "/k" } }], [], { k: false }),
 };
 
+/** The default part of the catalogue: the four of the choice surface, then the checkbox (cinatra#5649). */
+const DEFAULT_NAMES = ["Column", "Text", "ChoicePicker", "Button", "CheckBox"];
+
 describe("the catalogue module", () => {
-  it("lists exactly the four default components and no custom one", async () => {
+  it("lists exactly the five default components and no custom one", async () => {
     const { catalogue } = await load();
-    expect(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS, "the catalogue names its components").toEqual(["Column", "Text", "ChoicePicker", "Button"]);
-    expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.default ?? {})).toEqual(["Column", "Text", "ChoicePicker", "Button"]);
+    expect(catalogue.A2UI_SURFACE_CATALOGUE_COMPONENTS, "the catalogue names its components").toEqual(DEFAULT_NAMES);
+    expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.default ?? {})).toEqual(DEFAULT_NAMES);
     expect(Object.keys(catalogue.A2UI_SURFACE_CATALOGUE?.custom ?? { missing: true })).toEqual([]);
   });
 
@@ -57,8 +61,8 @@ describe("the catalogue module", () => {
   it("gives a property check for each default component and none for any other value", async () => {
     const { catalogue } = await load();
     expect(typeof catalogue.defaultComponentCheck, "the catalogue names its components").toBe("function");
-    for (const name of ["Column", "Text", "ChoicePicker", "Button"]) expect(typeof catalogue.defaultComponentCheck!(name)).toBe("function");
-    for (const other of ["TextField", "__proto__", "constructor", "toString", "", 7, null, undefined]) expect(catalogue.defaultComponentCheck!(other)).toBeUndefined();
+    for (const name of DEFAULT_NAMES) expect(typeof catalogue.defaultComponentCheck!(name), name).toBe("function");
+    for (const other of ["TextField", "Slider", "__proto__", "constructor", "toString", "", 7, null, undefined]) expect(catalogue.defaultComponentCheck!(other)).toBeUndefined();
   });
 
   it("is served through the reader's public entry", async () => {
@@ -149,7 +153,7 @@ describe("the reader reads the catalogue", () => {
 
   it("the reader refuses a component that is not in the catalogue", async () => {
     const { reader } = await load();
-    for (const component of ["TextField", "DateTimeInput", "__proto__", "constructor", "toString", "column", 7, null]) {
+    for (const component of ["TextField", "Slider", "DateTimeInput", "__proto__", "constructor", "toString", "column", 7, null]) {
       const read = reader.readA2UiSurface!(surfaceOf([{ id: "x", component }]));
       expect(read, String(component)).toEqual({ ok: false, reason: "component x is a component this stage does not read" });
     }

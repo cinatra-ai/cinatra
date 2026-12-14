@@ -161,7 +161,6 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     expect(screen.getByRole("button", { name: "Again" }).querySelector("svg")).toBeNull();
   });
 
-  // red-first-expect: expected [ 'min-w-0', 'flex-1' ] to include 'basis-56'
   it("the failed read's alert wraps: the message keeps a 14rem line, so a narrow alert puts Try again under it", async () => {
     await draw(framesOf({ ...base, read: "failed" }));
     const content = screen.getByRole("alert").querySelector("[data-slot=alert-description]");
@@ -254,13 +253,20 @@ describe("what the reader refuses", () => {
   for (const [name, frames] of [
     ["no frames", []],
     ["a frame that is no object", ["x"]],
-    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "TextField", label: "x" }], {})],
+    ["a component this stage does not draw", surfaceWith([{ id: "root", component: "DateTimeInput", enableDate: true, value: { path: "/day" } }], { day: "" })],
   ] as const) {
     it(`${name}: the product's line for a view that cannot be drawn, no exception`, async () => {
       const { container } = await draw(frames);
       expect(container.textContent).toBe("This view could not be rendered");
     });
   }
+
+  it("a checkbox, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
+    const { container } = await draw(surfaceWith([{ id: "root", component: "CheckBox", label: "Keep the zorbel", value: { path: "/keep" } }], { keep: false }));
+    // red-first-expect: the checkbox is drawn
+    expect(container.textContent, "the checkbox is drawn").not.toBe("This view could not be rendered");
+    expect(screen.getByRole("checkbox", { name: "Keep the zorbel" })).toBeTruthy();
+  });
 
   it("an action the reader cannot resolve is not reported; the surface shows the line instead", async () => {
     const frames = surfaceWith(
