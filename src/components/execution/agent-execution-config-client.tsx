@@ -205,7 +205,6 @@ export function AgentExecutionConfigClient({
               </Label>
               <Textarea
                 id={`execution-env-${manager}`}
-                data-slot={`execution-env-${manager}`}
                 rows={3}
                 spellCheck={false}
                 readOnly={!editable}

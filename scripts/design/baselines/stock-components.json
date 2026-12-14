@@ -101,7 +101,7 @@
     "input": {
       "source": "81e7f0a93fa8543cc21699ffa0b4c48b8d640c2ba9b0fa4380fcf97c7baec132",
       "body": "c6dc36dd86767062709d78a13798f5c054fd96bc009d198e855367ee190f58c7",
-      "state": "differs"
+      "state": "same"
     },
     "label": {
       "source": "344bde38b8531615dbf8e14af3895517c24d8ef6ce56ddeda7e2e6fe4b5d0c00",
@@ -156,7 +156,7 @@
     "skeleton": {
       "source": "e8939f7b3224376e077e427152e5bf6834511f6d6dbaa20b19ce3cfa7971e216",
       "body": "a0f7c2f30c4bd8835334b28e25061494ae6505d337ff59f32dc5442cef945f55",
-      "state": "differs"
+      "state": "same"
     },
     "sonner": {
       "source": "d5178ce4c7834d3f46d261698395b498b8f45fef29975585df7e26cb43aa3cc7",
@@ -186,7 +186,7 @@
     "textarea": {
       "source": "0e88eb30a23efc04af6fdc545ed775e5ef6d85ada9e9430720ee47b1555c75e8",
       "body": "530edc12cb6fc6487dd1f17308c49c40cb731ee30dc9f1f7e13e19aa1eea6d87",
-      "state": "differs"
+      "state": "same"
     },
     "toggle-group": {
       "source": "fd68bb0f9f9503ff03632ba4b2bf371b09aff6e618d8a7eefcbe2052c994a583",

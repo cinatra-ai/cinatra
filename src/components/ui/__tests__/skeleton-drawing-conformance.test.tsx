@@ -12,6 +12,8 @@
 //    overlay when a skeleton would do."
 //
 // The drawing also gives both example bars an explicit 4px corner.
+// The component is the stock shadcn file (cinatra#5902): the 4px corner is the
+// rule of the retro stylesheet for the stock class `rounded-2xl`.
 // Native CSS compilation checks the recipe; the separate browser case reads
 // the final cascade in both palettes.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -23,6 +25,8 @@ import { dirname, resolve } from "node:path";
 import { compile } from "tailwindcss";
 
 import { Skeleton } from "@/components/ui/skeleton";
+
+import { retroRemap } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -134,14 +138,22 @@ function radiusPx(element: HTMLElement, palette: "cinatra" | "dark") {
 
 describe("specs/app-components.html#Skeleton: the default bars have 4px corners", () => {
   for (const palette of ["cinatra", "dark"] as const) {
-    it(`resolves the default corner to 4px in ${palette}`, () => {
-      expect(radiusPx(renderSkeleton(), palette)).toBe(4);
-    });
     it(`keeps explicit caller corner overrides in ${palette}`, () => {
-      expect(radiusPx(renderSkeleton("rounded-none"), palette)).toBe(0);
-      expect(radiusPx(renderSkeleton("rounded-lg h-4 w-40"), palette)).toBe(paletteRadius[palette]);
+      // A caller's corner class replaces the stock class (tailwind-merge), so
+      // the retro rule no longer matches and the caller's corner holds.
+      const square = renderSkeleton("rounded-none");
+      expect(square.className).not.toContain("rounded-2xl");
+      expect(radiusPx(square, palette)).toBe(0);
+      const large = renderSkeleton("rounded-lg h-4 w-40");
+      expect(large.className).not.toContain("rounded-2xl");
+      expect(radiusPx(large, palette)).toBe(paletteRadius[palette]);
     });
   }
+  it("resolves the default corner to 4px under the retro pack", () => {
+    // One rule for both retro palettes: it names no mode.
+    expect(renderSkeleton().className).toContain("rounded-2xl");
+    expect(retroRemap("skeleton", "rounded-2xl")).toBe("border-radius: 4px;");
+  });
   it("distinguishes the old palette-dependent medium radius", () => {
     const probe = document.createElement("div");
     probe.className = "rounded-md";

@@ -16,6 +16,7 @@
    katex import above takes the same road). */
 @import "../../packages/design/src/tokens.css";
 @import "../../packages/design/src/theme.css";
+@import "../../packages/design/src/retro.css";
 
 /* The `dark:` variant reads the MODE axis (cinatra#4727): `data-mode="dark"`
    on the root, written by the theme provider. The application no longer sets

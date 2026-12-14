@@ -99,8 +99,6 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
 
 describe("no control ground is still tinted from the boundary token", () => {
   const FILL_CALLERS = [
-    "src/components/ui/input.tsx",
-    "src/components/ui/textarea.tsx",
     "src/components/ui/select.tsx",
     "src/components/ui/input-group.tsx",
     "src/components/ui/checkbox.tsx",
@@ -119,6 +117,24 @@ describe("no control ground is still tinted from the boundary token", () => {
       const source = read(file);
       expect(source).not.toMatch(/\bbg-input\//);
       expect(source).toMatch(/\bbg-input-fill\//);
+    });
+  }
+
+  // The input and the textarea are the stock shadcn files (cinatra#5902). Their
+  // stock ground is `bg-input/50`, which the default pack draws. The retro
+  // stylesheet gives the retro ground for that class, from the fill token.
+  for (const file of ["src/components/ui/input.tsx", "src/components/ui/textarea.tsx"]) {
+    it(`${file} is stock, and the retro stylesheet tints its ground from --input-fill`, () => {
+      expect(read(file)).toMatch(/\bbg-input\/50\b/);
+      const slot = file.endsWith("input.tsx") ? "input" : "textarea";
+      const retro = read("packages/design/src/retro.css");
+      const rules = [...retro.matchAll(/:where\(([^)]*)\)\.bg-input\\\/50([^{]*)\{([^}]*)\}/g)];
+      const mine = rules.filter((rule) => rule[1].includes(`[data-slot="${slot}"]`));
+      expect(mine.length).toBeGreaterThanOrEqual(4);
+      for (const rule of mine) {
+        expect(rule[3]).not.toMatch(/var\(--input\)/);
+        expect(rule[3]).toMatch(/var\(--(surface-strong|input-fill)\)/);
+      }
     });
   }
 });

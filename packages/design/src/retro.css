@@ -1,0 +1,85 @@
+/* Cinatra Design: the retro stylesheet (cinatra#5902, decision B).
+ *
+ * The component files under `src/components/ui` are the stock shadcn files of
+ * the style Rhea. They draw the default theme. This file draws the retro
+ * shapes on the same components, and only where the retro pack is set.
+ *
+ * Two kinds of rules:
+ *
+ * A REMAP rule gives the retro value of one stock class. It matches the slot
+ * together with that class, in the utilities layer, at the specificity of one
+ * class (`:where()` holds the rest at zero). It comes after the Tailwind
+ * utilities, so it wins against the stock class. A state utility
+ * (`focus-visible:`, `aria-invalid:`, `disabled:`) has a higher specificity
+ * and still wins. A call site that sets its own class removes the stock class
+ * (tailwind-merge), so the rule does not match and the call site wins.
+ *
+ * Limit of a REMAP rule: a call site that sets the same class as the stock
+ * class keeps that class, so the rule still matches. A component whose call
+ * sites do that (the label: `text-sm`) cannot take a REMAP rule for that class.
+ *
+ * An ADDITIVE rule gives what retro has and stock does not. It sits in the
+ * components layer, below every utility.
+ *
+ * `scripts/design/__tests__/retro-stylesheet.test.mjs` holds the form of the
+ * rules; the pictures of `/design-fixtures` hold the result.
+ */
+
+@layer components {
+  /* Input, textarea: the soft shadow of a retro field (the `shadow-xs` value
+     of the Tailwind theme), the regular weight. */
+  [data-theme="retro"] [data-slot="input"],
+  [data-theme="retro"] [data-slot="textarea"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* The input of an input group is the same component under the slot
+     `input-group-control`; the group draws its ground, border and shadow. */
+  [data-theme="retro"] [data-slot="input"],
+  [data-theme="retro"] [data-slot="input-group-control"]:is(input) {
+    font-weight: 400;
+  }
+  [data-theme="retro"] [data-slot="input"]::selection,
+  [data-theme="retro"] [data-slot="input-group-control"]:is(input)::selection {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+  }
+}
+
+@layer utilities {
+  /* Skeleton: a 4px corner. */
+  :where([data-theme="retro"] [data-slot="skeleton"]).rounded-2xl {
+    border-radius: 4px;
+  }
+
+  /* Input, textarea: a 7px corner, a visible border, the raised ground. */
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:disabled {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:disabled:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Textarea: retro keeps the browser's resize handle. */
+  :where([data-theme="retro"] [data-slot="textarea"]).resize-none {
+    resize: both;
+  }
+}
