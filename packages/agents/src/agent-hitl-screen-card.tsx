@@ -110,6 +110,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -688,6 +689,20 @@ function gateRendererDrawsOwnSubmit(runId: string, gate: AgentHitlScreenGate): b
   return resolveHitlGateEntry(runId, gate)?.drawsOwnSubmit === true;
 }
 
+/** The field-renderer registry's version, as a React value (cinatra#5849). A
+ *  runtime-installed package's bindings are registered after the first paint
+ *  by the run panel that fetched them; in a conversation this card is drawn
+ *  beside that panel, not inside it. A reader that keeps a registry
+ *  resolution lists this value among its inputs, so it resolves again when
+ *  the registry changes, wherever the registration came from. */
+export function useFieldRendererRegistryVersion(): number {
+  return useSyncExternalStore(
+    fieldRendererRegistry.subscribe,
+    fieldRendererRegistry.getVersion,
+    fieldRendererRegistry.getVersion,
+  );
+}
+
 /** The registry entry this gate resolves to, or null — resolved the way
  *  `AgentHitlScreenFields` resolves it, so the card's decisions and the region's
  *  rendering can never disagree about which component is in question. */
@@ -763,6 +778,8 @@ export function AgentHitlScreenFields({
   /** The gate identity a registration is tagged with. */
   gateKey?: string;
 }): ReactElement {
+  // Drawn again when the registry changes, so the entry below is current.
+  useFieldRendererRegistryVersion();
   const { isMidRun, isGroupedSetup } = classifyHitlGate(gate);
   const hint = presentationHintOf(gate);
   const fieldSchema: Record<string, unknown> = {
@@ -1077,6 +1094,9 @@ export function AgentHitlScreenCard({
   const host = useLifecycleCardHost();
   const auth = useLifecycleCardAuth();
   const cookieSession = useCookieSessionSurface();
+  // The body below keeps its registry reads; a runtime binding registered
+  // after they ran (by a run panel beside this card) changes this value.
+  const registryVersion = useFieldRendererRegistryVersion();
   const answeredRegister = useAnsweredHitlQuestionRegister();
   const rendererContext = useFieldRendererContext(runId, cookieSession);
   const present = host !== null;
@@ -1449,6 +1469,8 @@ export function AgentHitlScreenCard({
   );
 
   const body = useMemo<ReactNode>(() => {
+    // Every registry read below is redone when the registry changes.
+    void registryVersion;
     if (hostSuppliesScreen) return screen;
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
@@ -1531,6 +1553,7 @@ export function AgentHitlScreenCard({
     stageSetupAnswer,
     rendererFloored,
     setRendererFloored,
+    registryVersion,
   ]);
 
   // Nothing before an authorized read, and NO DOM AT ALL for `none` — the
