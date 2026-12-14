@@ -173,13 +173,14 @@
   }
 }
 
-/* Outline buttons (button or asChild link) — white instead of page background */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"],
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+/* Outline buttons (button or asChild link) — white instead of page background.
+   The retro pack only (cinatra#5927): the default pack draws the stock button. */
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
   background: var(--surface-strong);
 }
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
   background: var(--surface-muted);
 }
 
@@ -194,14 +195,18 @@
 /* Inputs — white surface, remove inner highlight.
    Inputs/textareas inside an InputGroup are excluded; the InputGroup wrapper
    owns one continuous surface across the addon and the input instead. */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) select,
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="input-group"],
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
+/* The input and the textarea are the stock components (cinatra#5927): the
+   rule above holds them in the retro pack only, and the default pack draws
+   their stock ground and ring. The select and the input group follow when
+   their components are the stock files. */
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
@@ -657,9 +662,9 @@ body {
   max-width: 1400px;
 }
 
-input:not([data-slot="input-group-control"]),
+:where([data-theme="retro"]) input:not([data-slot="input-group-control"]),
 select,
-textarea:not([data-slot="input-group-control"]) {
+:where([data-theme="retro"]) textarea:not([data-slot="input-group-control"]) {
   box-shadow: var(--control-highlight);
 }
 
