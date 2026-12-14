@@ -5,6 +5,7 @@
 // the manifest generator and the SDK's export contract. Fixture packages carry
 // made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -54,6 +55,38 @@ const VALUE_SHAPES = [
   [{ import: [null, "./a.js"], default: null }, false],
   [1, false],
   [true, false],
+];
+
+// Every value shape the rule can see for a PATTERN key (`"./skills-*": <value>`), with what Node's package exports
+// resolution really does for `<pkg>/skills-settings-page` (the setup pages are literal `import("<pkg>/...")` that
+// the host's bundler resolves with Node's rules; the pinned `resolveExportsSubpath` reads exact keys of a server entry
+// only and is not the loader of a page). `expected` is read from Node 22 by the test below: `import()` and `require()`.
+// `skipped` is what the rule does: only null is skipped. A shape Node resolves to nothing but the rule does not skip
+// (false, a number, a string without "./", [], [null], {}, a types-only object) is the next stage, listed in the rule's
+// comment. Rows: [label, value, node, skipped].
+const NO = { import: false, require: false };
+const BOTH = { import: true, require: true };
+const PATTERN_VALUE_SHAPES = [
+  ["null", null, NO, true],
+  ["false", false, NO, false],
+  ["true", true, NO, false],
+  ["number 1", 1, NO, false],
+  ["string target", "./a.dat", BOTH, false],
+  ["string that is not a ./ target", "a.dat", NO, false],
+  ["array [target]", ["./a.dat"], BOTH, false],
+  ["array [null, target]", [null, "./a.dat"], BOTH, false],
+  ["array [null]", [null], NO, false],
+  ["array []", [], NO, false],
+  ["empty object", {}, NO, false],
+  ["{ import: null, default: target }", { import: null, default: "./a.dat" }, { import: false, require: true }, false],
+  ["{ import: target }", { import: "./a.dat" }, { import: true, require: false }, false],
+  ["{ default: target }", { default: "./a.dat" }, BOTH, false],
+  ["{ require: target }", { require: "./a.dat" }, { import: false, require: true }, false],
+  ["{ node: target }", { node: "./a.dat" }, BOTH, false],
+  ["{ types: target }", { types: "./a.dat" }, NO, false],
+  ["{ import: { default: target } }", { import: { default: "./a.dat" } }, { import: true, require: false }, false],
+  ["{ import: [null, target], default: null }", { import: [null, "./a.dat"], default: null }, { import: true, require: false }, false],
+  ["{ import: a string that is not a ./ target, default: target }", { import: "a.dat", default: "./a.dat" }, { import: false, require: true }, false],
 ];
 
 const pkgOf = (kind, extra = {}) => ({
@@ -185,24 +218,59 @@ describe("rule: only a connector has setup page exports (every decision of core'
     }
     expect(setupPageExportFindings(pkgOf(kind, { exports: { "./skills-*": "./x.js" } }))[0].detail).toMatch(/the subpath pattern "\.\/skills-\*" could match "\.\/skills-settings-page", a form not read yet/);
   });
-  it.each(OTHER_KINDS)("a %s: a pattern key whose value resolves to no target exports nothing and is no finding, whatever page path it could match", (kind) => {
-    for (const [value] of VALUE_SHAPES.filter(([, t]) => !t)) {
-      for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*", "./*", "./set*", "./*-page", "./*page", "./settings-*", "./setup-*"]) {
-        // red-first-expect: ./skills-* null: expected [ 'exports' ] to deeply equal []
-        expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([]);
-      }
+  it.each(OTHER_KINDS)("a %s: a pattern key whose value is null exports nothing and is no finding, whatever page path it could match", (kind) => {
+    for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*", "./*", "./set*", "./*-page", "./*page", "./settings-*", "./setup-*"]) {
+      // red-first-expect: ./skills-* null: expected [ 'exports' ] to deeply equal []
+      expect(items(kind, { ".": "./i.js", [key]: null }), `${key} null`).toEqual([]);
+    }
+  });
+  it("a pattern key: the table of value shapes agrees with Node, the rule skips null only, and every other shape stays a form not read yet", () => {
+    const names = PATTERN_VALUE_SHAPES.map((_, i) => `p${i}`);
+    const dir = mkdtempSync(join(tmpdir(), "conformance-pattern-values-"));
+    try {
+      PATTERN_VALUE_SHAPES.forEach(([, value], i) => {
+        mkdirSync(join(dir, "node_modules", names[i]), { recursive: true });
+        writeFileSync(join(dir, "node_modules", names[i], "package.json"), JSON.stringify({ name: names[i], exports: { "./skills-*": value } }));
+        writeFileSync(join(dir, "node_modules", names[i], "a.dat"), "");
+      });
+      // Node itself: import() (an unknown file extension error means the specifier resolved) and require.resolve.
+      const child = [
+        'import { createRequire } from "node:module";',
+        "const require = createRequire(process.cwd() + '/x.js');",
+        "const out = {};",
+        "for (const n of JSON.parse(process.argv[1])) {",
+        "  let esm, cjs;",
+        "  try { await import(n + '/skills-settings-page'); esm = true; } catch (e) { esm = e.code === 'ERR_UNKNOWN_FILE_EXTENSION'; }",
+        "  try { require.resolve(n + '/skills-settings-page'); cjs = true; } catch { cjs = false; }",
+        "  out[n] = { import: esm, require: cjs };",
+        "}",
+        "console.log(JSON.stringify(out));",
+      ].join("\n");
+      const node = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", child, JSON.stringify(names)], { cwd: dir, encoding: "utf8" }));
+      PATTERN_VALUE_SHAPES.forEach(([label, value, expected, skipped], i) => {
+        expect(node[names[i]], `Node, ${label}`).toEqual(expected);
+        for (const kind of OTHER_KINDS) {
+          const got = items(kind, { ".": "./i.js", "./skills-*": value });
+          // red-first-expect: the rule, agent, null: expected [ 'exports' ] to deeply equal []
+          expect(got,`the rule, ${kind}, ${label}`).toEqual(skipped ? [] : ["exports"]);
+        }
+        // The rule never skips what Node resolves, through import() or require().
+        if (skipped) expect(expected, `a skipped value that Node resolves, ${label}`).toEqual({ import: false, require: false });
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
   it.each(OTHER_KINDS)("a %s: a null pattern key beside a real page export leaves the real finding, whatever the key order", (kind) => {
     // red-first-expect: a null pattern beside a real page export: expected [ 'exports' ] to deeply equal [ 'exports["./setup-page"]' ]
     expect(items(kind, { "./skills-*": null, "./setup-page": "./a.js" }), "a null pattern beside a real page export").toEqual(['exports["./setup-page"]']);
     expect(items(kind, { "./setup-page": "./a.js", "./*-page": null }), "a null pattern after a real page export").toEqual(['exports["./setup-page"]']);
-    expect(items(kind, { "./*": null, "./skills-settings-page": { import: "./a.js" }, "./set*": [] }), "two null patterns around a real page export").toEqual(['exports["./skills-settings-page"]']);
+    expect(items(kind, { "./*": null, "./skills-settings-page": { import: "./a.js" }, "./set*": null }), "two null patterns around a real page export").toEqual(['exports["./skills-settings-page"]']);
   });
   // red-first-pin: a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding
   it("a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding", () => {
     for (const kind of OTHER_KINDS) {
-      for (const target of ["./x.js", { import: "./x.js" }, { default: "./x.js" }]) {
+      for (const target of ["./x.js", { import: "./x.js" }, { default: "./x.js" }, ["./x.js"], [null, "./x.js"], { node: "./x.js" }, { import: { default: "./x.js" } }]) {
         expect(items(kind, { "./skills-*": null, "./*-page": target }), `${kind} ${JSON.stringify(target)}`).toEqual(["exports"]);
         expect(items(kind, { "./*-page": target, "./skills-*": null }), `${kind} ${JSON.stringify(target)} first`).toEqual(["exports"]);
       }
