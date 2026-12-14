@@ -277,13 +277,24 @@ function checkBound(v: unknown, whole: boolean, what: string): number | null {
  *     pattern;
  *   - the call's `value` is a binding to the field's own value path, never a
  *     literal or another path: the same reason;
- *   - a `min` above the `max` is refused: no value could pass, so the submit
- *     would be held for good; so is a length `min` above the text bound, and
- *     a required field whose length or numeric checks together leave no value.
+ *   - every field the reader accepts can be answered: no check set is read
+ *     that leaves a required field without a value that passes it, as such a
+ *     field would hold its submit for good. Built so that the bounds alone
+ *     decide it:
+ *       - a field carries at most one kind of format check: `numeric` is read
+ *         only on the number variant, `email` only on a short text;
+ *       - the number variant reads only `required` and `numeric` checks (a
+ *         length bound beside a numeric range is not decided by bounds);
+ *       - a `min` above the `max` of one check, and a length `min` above the
+ *         text bound, are refused on any field;
+ *       - on a required field, the numeric checks together leave a number; the
+ *         length checks together leave a length from 1 (from the shortest
+ *         address the email check reads, beside it) to the text bound.
+ *     An optional field can always be answered empty.
  * An empty value is judged by `required` only (A2UiFieldCheck): an optional
  * field left empty is not answered, so its other checks have nothing to judge.
  */
-function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldCheck[] {
+function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant, what: string): A2UiFieldCheck[] {
   if (v === undefined) return [];
   const checks = list(v, `the checks of ${what}`, A2UI_SURFACE_BOUNDS.checks).map((rule, i): A2UiFieldCheck => {
     const where = `check ${i} of ${what}`;
@@ -300,6 +311,10 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
     if (!isObj(args)) refuse(`${where} has no arguments`);
     onlyKeys(args, CHECK_ARGS[name], where);
     if (binding(args.value, `the value of ${where}`) !== valuePath) refuse(`${where} does not read the value of its input`);
+    // Every field the reader accepts can be answered: each check kind on the variant it is decided for.
+    if (name === "numeric" && kind !== "number") refuse(`${where} is a numeric check, read only on a number field`);
+    if (name === "email" && kind !== "shortText") refuse(`${where} is an email check, read only on a short text`);
+    if (name === "length" && kind === "number") refuse(`${where} is a length check, not read on a number field`);
     if (name === "length" || name === "numeric") {
       const min = checkBound(args.min, name === "length", `the minimum of ${where}`);
       const max = checkBound(args.max, name === "length", `the maximum of ${where}`);
@@ -312,10 +327,11 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
     }
     return { call: name, message };
   });
-  // A required field needs a value of 1 to `textLength` characters that every
-  // length check allows, and a number that every numeric check allows; where
-  // the bounds alone leave none, no answer could be given and the submit would
-  // be held for good. (An optional field can always be answered empty.)
+  // Every field the reader accepts can be answered: a required field needs a
+  // value that passes every check. With the kinds above, the bounds decide it:
+  // a number every numeric check allows, or a length every length check allows
+  // from 1 character (from the shortest address, beside an email check) to
+  // `textLength`. An optional field can always be answered empty.
   if (checks.some((c) => c.call === "required")) {
     const range = (call: "length" | "numeric", lo: number, hi: number) => {
       for (const c of checks) {
@@ -325,7 +341,8 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
       }
       return lo <= hi;
     };
-    if (!range("length", 1, A2UI_SURFACE_BOUNDS.textLength) || !range("numeric", -Infinity, Infinity)) refuse(`the checks of ${what} leave no value it could be answered with`);
+    const shortest = checks.some((c) => c.call === "email") ? EMAIL_SHORTEST : 1;
+    if (!range("length", shortest, A2UI_SURFACE_BOUNDS.textLength) || !range("numeric", -Infinity, Infinity)) refuse(`the checks of ${what} leave no value it could be answered with`);
   }
   return checks;
 }
@@ -345,14 +362,9 @@ const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>
   onlyKeys(c, ["id", "component", "label", "value", "variant", "checks"], what);
   if (c.variant === "obscured") refuse(`${what} asks for a secret, which is never asked through a surface`);
   const valuePath = valueBinding(c.value, what);
-  return {
-    component: "TextField",
-    id: cid,
-    label: dyn(c.label, `the label of ${what}`),
-    variant: variant(TEXT_FIELD_VARIANTS, c.variant, "shortText", what),
-    valuePath,
-    checks: fieldChecks(c.checks, valuePath, what),
-  };
+  const label = dyn(c.label, `the label of ${what}`);
+  const kind = variant(TEXT_FIELD_VARIANTS, c.variant, "shortText", what);
+  return { component: "TextField", id: cid, label, variant: kind, valuePath, checks: fieldChecks(c.checks, valuePath, kind, what) };
 };
 
 /**
@@ -529,6 +541,10 @@ function text(d: Dyn, data: A2UiJsonObject, what: string): string {
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 /** The basic catalog's own `email` check: a generic address syntax. */
 const EMAIL = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+/** The email check's expression, for the test that derives its shortest address from it. */
+export const A2UI_EMAIL_EXPRESSION = EMAIL;
+/** The length of the shortest address EMAIL accepts ("a@b.cd"); a test derives it from the expression. */
+const EMAIL_SHORTEST = 6;
 
 /**
  * Whether a text holds a character its field would show differently from the

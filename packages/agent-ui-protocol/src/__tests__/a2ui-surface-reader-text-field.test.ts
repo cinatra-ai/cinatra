@@ -6,8 +6,8 @@
 // where the reader is stricter, the test names the reason.
 //
 // red-first-pin: the bounds of a length or numeric check are the schema's type and minimum
-// red-first-expect: has a minimum no value within the text bound of 2000 can meet
 // red-first-expect: leave no value it could be answered with
+// red-first-expect: is a numeric check, read only on a number field
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -315,22 +315,24 @@ describe("a length or numeric check needs a bound, as the installed catalog's sc
 
   it("a numeric check judges what is given: numeric text within its bounds passes, other text holds the submit", async () => {
     const { a2uiFieldProblem, resolveA2UiAction } = await load();
-    const withCheck = (bounds: Any) => model((c) => (byId(c, "note").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/note" }, ...bounds } }, message: "A number from 1 to 9." }]));
+    // A numeric check is read on the number variant only (every field the reader accepts can be answered).
+    const withCheck = (bounds: Any) => model((c) => (byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, ...bounds } }, message: "A number from 1 to 9." }]));
     const judge = async (bounds: Any, value: string) => {
-      const note = child(await withCheck(bounds), 1);
-      if (note?.component !== "TextField") expect.fail("no text field");
-      return a2uiFieldProblem!(note, value);
+      const count = child(await withCheck(bounds), 2);
+      if (count?.component !== "TextField") expect.fail("no text field");
+      return a2uiFieldProblem!(count, value);
     };
     expect(await judge({ min: 1 }, "12")).toBeNull();
     expect(await judge({ min: 1 }, "0")).toBe("A number from 1 to 9.");
     expect(await judge({ max: 9 }, "-3")).toBeNull();
     expect(await judge({ max: 9 }, "10")).toBe("A number from 1 to 9.");
     expect(await judge({ min: 1, max: 9 }, "5")).toBeNull();
-    expect(await judge({ min: 1, max: 9 }, "five")).toBe("A number from 1 to 9.");
+    expect(await judge({ min: 1, max: 9 }, "five")).toBe("Zorbel count is not a number");
     expect(await judge({ min: 1, max: 9 }, "")).toBeNull();
     const m = await withCheck({ min: 1, max: 9 });
-    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "five" }]).ok).toBe(false);
-    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "5" }]).ok).toBe(true);
+    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "five" }])).toEqual({ ok: false, reason: "a given value is not a number" });
+    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "12" }])).toEqual({ ok: false, reason: "a value breaks a check of its input" });
+    expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/count", value: "5" }]).ok).toBe(true);
   });
 });
 
@@ -476,38 +478,42 @@ describe("the text field and its checks follow the installed catalog's schema ru
 });
 
 describe("a line end never passes a number or email check: without the m flag, `$` matches only at the very end of the value", () => {
-  // A long text keeps a line break, so a value with one reaches its checks.
-  const cases: [string, Any, string][] = [
-    ["numeric", { min: 0 }, "5"],
-    ["email", {}, "user@example.com"],
+  // Each check on the one variant it is read on (a number field, a short text);
+  // neither keeps a line break, so a line end is refused before the check, and a
+  // line separator (no control character) reaches the expression and fails it.
+  const UNSHOWN = "a given value holds a character its field does not show";
+  const cases: [string, string, number, string, string, (c: Any[]) => void][] = [
+    ["numeric", "count", 2, "5", "Zorbel count is not a number", (c) => (byId(c, "count").checks = [{ condition: { call: "numeric", args: { value: { path: "/form/count" }, min: 0 } }, message: "Not so." }])],
+    ["email", "name", 0, "user@example.com", "Not so.", (c) => byId(c, "name").checks.push({ condition: { call: "email", args: { value: { path: "/form/name" } } }, message: "Not so." })],
   ];
-  for (const [call, bounds, good] of cases) {
-    it(`a long text with a ${call} check: "${good}" passes; with a line feed after or before it, or a line separator after it, the check refuses it and holds the submit`, async () => {
+  for (const [call, id, at, good, separated, edit] of cases) {
+    it(`a ${call} check: "${good}" passes; with a line feed, a carriage return and line feed, or a line separator, it holds the submit`, async () => {
       const { a2uiFieldProblem, resolveA2UiAction } = await load();
-      const m = await model((c) => (byId(c, "note").checks = [{ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: "Not so." }]));
-      const note = child(m, 1);
-      if (note?.component !== "TextField" || note.variant !== "longText") expect.fail("no long text field");
-      const answer = (value: string) => resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value }]);
-      expect(a2uiFieldProblem!(note, good)).toBeNull();
+      const m = await model(edit);
+      const field = child(m, at);
+      if (field?.component !== "TextField") expect.fail("no text field");
+      const label = field.label;
+      const answer = (value: string) => resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: id === "name" ? value : "Z" }, ...(id === "name" ? [] : [{ path: `/form/${id}`, value }])]);
+      expect(a2uiFieldProblem!(field, good)).toBeNull();
       expect(answer(good).ok).toBe(true);
-      for (const value of [`${good}\n`, `\n${good}`, `${good} `]) {
-        expect(a2uiFieldProblem!(note, value), JSON.stringify(value)).toBe("Not so.");
-        expect(answer(value), JSON.stringify(value)).toEqual({ ok: false, reason: "a value breaks a check of its input" });
+      const separator = ` `;
+      expect(separator).toBe(" ");
+      for (const value of [`${good}\n`, `\n${good}`, `${good}\r\n`]) {
+        expect(a2uiFieldProblem!(field, value), JSON.stringify(value)).toBe(`${label} holds a character its field does not show`);
+        expect(answer(value), JSON.stringify(value)).toEqual({ ok: false, reason: UNSHOWN });
       }
-    });
-
-    it(`a long text with a ${call} check: "${good}" with a carriage return and line feed after it is refused before the check, as a character its field does not show`, async () => {
-      const { a2uiFieldProblem, resolveA2UiAction } = await load();
-      const m = await model((c) => (byId(c, "note").checks = [{ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: "Not so." }]));
-      const note = child(m, 1);
-      if (note?.component !== "TextField") expect.fail("no text field");
-      expect(a2uiFieldProblem!(note, `${good}\r\n`)).toBe("Plinth note holds a character its field does not show");
-      expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: `${good}\r\n` }])).toEqual({
-        ok: false,
-        reason: "a given value holds a character its field does not show",
-      });
+      const value = `${good}${separator}`;
+      expect(a2uiFieldProblem!(field, value)).toBe(separated);
+      expect(answer(value)).toEqual({ ok: false, reason: call === "numeric" ? "a given value is not a number" : "a value breaks a check of its input" });
     });
   }
+
+  it("the email expression's end anchor matches only at the very end: no line end passes it", async () => {
+    const { A2UI_EMAIL_EXPRESSION: email } = await load();
+    expect(email?.flags).toBe("");
+    for (const v of ["user@example.com\n", "\nuser@example.com", "user@example.com\r\n", "user@example.com "]) expect(email!.test(v), JSON.stringify(v)).toBe(false);
+    expect(email!.test("user@example.com")).toBe(true);
+  });
 });
 
 describe("a field no value could answer is refused: every button would stay disabled for good", () => {
@@ -541,5 +547,94 @@ describe("a field no value could answer is refused: every button would stay disa
   it("an optional field with such checks is read: it can be answered empty", async () => {
     expect((await read(surface((c) => (byId(c, "note").checks = [length("/form/note", { min: 5 }), length("/form/note", { max: 3 })])))).ok).toBe(true);
     expect((await read(surface((c) => (byId(c, "count").checks = [numeric("/form/count", { min: 5 }), numeric("/form/count", { max: 3 })])))).ok).toBe(true);
+  });
+});
+
+describe("every field the reader accepts can be answered", () => {
+  const check = (call: string, bounds: Any = {}): Any => ({ condition: { call, args: { value: { path: "/form/note" }, ...bounds } }, message: `Not a ${call}.` });
+  /** The surface with the "note" field set to `variant` and `checks` (its value path /form/note, its value empty). */
+  const noteAs = (variant: string, checks: Any[]) => surface((c) => Object.assign(byId(c, "note"), { variant, checks }));
+  const refusedAt = (i: number, fault: string) => ({ ok: false, reason: `check ${i} of component note ${fault}` });
+  /** The shortest length a pattern of character classes, escapes and literals can match, each with an optional +, *, ? or {n,} quantifier. */
+  const shortestMatch = (source: string) => {
+    const body = source.replace(/^\^/, "").replace(/\$$/, "");
+    let total = 0;
+    let rest = body;
+    const token = /^(\[(?:\\.|[^\]\\])*\]|\\.|[^[\\(){}+*?|])(\+|\*|\?|\{(\d+)(?:,\d*)?\})?/;
+    while (rest !== "") {
+      const t = token.exec(rest);
+      if (t === null) throw new Error(`a part this test does not read: ${rest}`);
+      total += t[2] === undefined || t[2] === "+" ? 1 : t[3] !== undefined ? Number(t[3]) : 0;
+      rest = rest.slice(t[0].length);
+    }
+    return total;
+  };
+
+  it("a field carries at most one format check, each on the variant it is decided for: numeric on a number field, email on a short text, no length check on a number field", async () => {
+    for (const variant of ["shortText", "longText"]) expect(await read(noteAs(variant, [check("numeric", { min: 0 })])), variant).toEqual(refusedAt(0, "is a numeric check, read only on a number field"));
+    for (const variant of ["longText", "number"]) expect(await read(noteAs(variant, [check("email")])), variant).toEqual(refusedAt(0, "is an email check, read only on a short text"));
+    expect(await read(noteAs("number", [check("length", { max: 9 })]))).toEqual(refusedAt(0, "is a length check, not read on a number field"));
+    // The review's case: a required short text with a numeric and an email check.
+    expect(await read(noteAs("shortText", [check("required"), check("numeric", { min: 0 }), check("email")]))).toEqual(refusedAt(1, "is a numeric check, read only on a number field"));
+    for (const variant of ["shortText", "longText", "number"]) expect((await read(noteAs(variant, [check("numeric", { min: 0 }), check("email")]))).ok, variant).toBe(false);
+    expect((await read(noteAs("number", [check("required"), check("numeric", { min: 0 })]))).ok).toBe(true);
+    expect((await read(noteAs("shortText", [check("required"), check("email"), check("length", { max: 40 })]))).ok).toBe(true);
+  });
+
+  it("an email check beside length checks on a required field needs a length from the shortest address the email expression accepts, derived from it", async () => {
+    const { A2UI_EMAIL_EXPRESSION: email, a2uiFieldProblem } = await load();
+    const shortest = shortestMatch(email!.source);
+    const address = `${"a".repeat(shortest - 5)}@b.cd`;
+    expect(address).toHaveLength(shortest);
+    expect(email!.test(address)).toBe(true);
+    expect(email!.test(address.slice(1))).toBe(false);
+    const at = (max: number) => noteAs("shortText", [check("required"), check("email"), check("length", { max })]);
+    expect(await read(at(shortest - 1))).toEqual({ ok: false, reason: "the checks of component note leave no value it could be answered with" });
+    const out = await read(at(shortest));
+    if (!out.ok) expect.fail(out.reason);
+    const note = child(out.model, 1);
+    if (note?.component !== "TextField") expect.fail("no text field");
+    expect(a2uiFieldProblem!(note, address)).toBeNull();
+  });
+
+  it("the class is closed: for every variant and every set of check kinds, with edge bounds, the reader refuses the surface or a witness value passes every check of the accepted field", async () => {
+    const { A2UI_EMAIL_EXPRESSION: email, a2uiFieldProblem } = await load();
+    const shortest = shortestMatch(email!.source);
+    const lengths: Any[][] = [[{ min: 0 }], [{ max: 0 }], [{ min: 1, max: 1 }], [{ min: 5 }], [{ max: 5 }], [{ min: 6 }], [{ max: 6 }], [{ min: B.textLength }], [{ max: B.textLength }], [{ min: B.textLength + 1 }], [{ min: 5 }, { max: 3 }], [{ min: 3 }, { max: 3 }]];
+    const numbers: Any[][] = [[{ min: 0 }], [{ max: -1 }], [{ min: -1.5, max: -1.5 }], [{ min: 1e6 }], [{ min: 5 }, { max: 3 }], [{ min: 0.1 }, { max: 0.1 }]];
+    /** A value for an accepted field, built from its checks only (in this test, never in the reader). */
+    const witness = (f: Extract<Reader.A2UiFieldNode, { component: "TextField" }>) => {
+      if (!f.required) return "";
+      const bounds = (call: "length" | "numeric") => f.checks.flatMap((c) => (c.call === call ? [c] : []));
+      if (f.variant === "number") {
+        const lo = Math.max(...bounds("numeric").map((c) => c.min ?? -Infinity), -Infinity);
+        const hi = Math.min(...bounds("numeric").map((c) => c.max ?? Infinity), Infinity);
+        return String(Number.isFinite(lo) ? lo : Number.isFinite(hi) ? hi : 0);
+      }
+      const isEmail = f.checks.some((c) => c.call === "email");
+      const n = Math.max(isEmail ? shortest : 1, ...bounds("length").map((c) => c.min ?? 0));
+      return isEmail ? `${"a".repeat(n - 5)}@b.cd` : "x".repeat(n);
+    };
+    const answeredRequired: Record<string, number> = {};
+    for (const variant of ["shortText", "longText", "number"]) {
+      for (let set = 0; set < 16; set++) {
+        const has = (bit: number) => (set & bit) !== 0;
+        for (const ls of has(2) ? lengths : [[]]) {
+          for (const ns of has(4) ? numbers : [[]]) {
+            const checks = [...(has(1) ? [check("required")] : []), ...ls.map((b) => check("length", b)), ...ns.map((b) => check("numeric", b)), ...(has(8) ? [check("email")] : [])];
+            const label = `${variant} ${JSON.stringify(checks.map((c) => [c.condition.call, c.condition.args.min, c.condition.args.max]))}`;
+            const out = await read(noteAs(variant, checks));
+            if (!out.ok) continue;
+            const note = child(out.model, 1);
+            if (note?.component !== "TextField") expect.fail(`no text field: ${label}`);
+            const value = witness(note);
+            expect(a2uiFieldProblem!(note, value), `a witness passes every check of an accepted field: ${label} with ${JSON.stringify(value)}`).toBeNull();
+            if (note.required && value !== "") answeredRequired[variant] = (answeredRequired[variant] ?? 0) + 1;
+          }
+        }
+      }
+    }
+    // Not vacuous: on every variant, required fields with checks are accepted and answered by a non-empty witness.
+    for (const variant of ["shortText", "longText", "number"]) expect(answeredRequired[variant] ?? 0, variant).toBeGreaterThan(1);
   });
 });
