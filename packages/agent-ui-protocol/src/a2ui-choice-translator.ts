@@ -1098,6 +1098,27 @@ export function readA2UiComponentStepDeclaration(raw: unknown): A2UiComponentSte
 }
 
 /**
+ * Why a step's component declaration gives no surface of its component, or
+ * null when its form, name and properties do (`translateComponentStepToA2Ui`
+ * still needs the step's schema to take it): the declaration is not of the
+ * form `{ name, props }` with properties of bounded JSON; the catalogue
+ * declares no custom component of that name; the component would have more
+ * keys than a list's bound; its schema refuses the properties (a property of
+ * the wrong kind). The reason of a step whose properties come from its inputs.
+ */
+export function a2uiComponentStepDeclarationProblem(declaration: unknown, catalogue: A2UiCustomCatalogue = A2UI_SURFACE_CUSTOM_CATALOGUE): string | null {
+  const declared = readA2UiComponentStepDeclaration(declaration);
+  if (declared === null) return "the declaration is not a name and properties of bounded JSON";
+  const component = customComponentOf(catalogue, declared.name);
+  if (component === undefined) return `the catalogue declares no custom component "${declared.name}"`;
+  if (Object.keys(declared.props).length + A2UI_CUSTOM_OWN_KEYS.length > A2UI_SURFACE_BOUNDS.items) {
+    return `the component has more than ${A2UI_SURFACE_BOUNDS.items} keys`;
+  }
+  if (!a2uiSchemaAccepts(component.properties, declared.props)) return `the properties are not ones the schema of "${declared.name}" accepts`;
+  return null;
+}
+
+/**
  * Compile a step that names a custom component into its surface: createSurface
  * + updateComponents + updateDataModel, holding that one component (its
  * properties the step's, its value bound to the form's first input place and
@@ -1133,6 +1154,7 @@ export function translateComponentStepToA2Ui(
   const declared = readA2UiComponentStepDeclaration(declaration);
   const fields = readFormStepSchema(schema);
   const field = fields !== null && fields.length === 1 ? fields[0]! : null;
+  if (a2uiComponentStepDeclarationProblem(declaration, catalogue) !== null) return null;
   const component = declared === null ? undefined : customComponentOf(catalogue, declared.name);
   if (declared === null || field === null || component === undefined) return null;
   // No constraint is dropped, as in the form step: a constraint of the property
@@ -1152,8 +1174,6 @@ export function translateComponentStepToA2Ui(
   // property name is a data model string.
   if (typeof surfaceId !== "string" || surfaceId.length > A2UI_SURFACE_BOUNDS.idLength) return null;
   if (typeof catalogue.id !== "string") return null;
-  if (Object.keys(declared.props).length + A2UI_CUSTOM_OWN_KEYS.length > A2UI_SURFACE_BOUNDS.items) return null;
-  if (!a2uiSchemaAccepts(component.properties, declared.props)) return null;
   try {
     if (!a2uiSchemaAccepts(component.value, a2uiBoundedJson(component.empty, 0, { left: A2UI_SURFACE_BOUNDS.dataValues }, "the value"))) return null;
   } catch {

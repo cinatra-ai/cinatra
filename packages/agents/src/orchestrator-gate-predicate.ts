@@ -203,8 +203,16 @@ export function readPausedStepChoice(
 // only this form; whether the catalogue declares the name and accepts the
 // properties is judged where the surface is published (the A2UI adapter), and
 // a step it refuses keeps the generic form, as before.
+// `propsFrom` maps a property name to one of the step's own declared inputs
+// (its title), as a choice's `rowsFrom` does: the property's value is that
+// input's value in the gate's own signed message. A property is static or from
+// an input, never both (the compiler refuses both).
 export const componentDeclarationSchema = z
-  .object({ name: z.string().min(1), props: z.record(z.string(), z.unknown()) })
+  .object({
+    name: z.string().min(1),
+    props: z.record(z.string(), z.unknown()),
+    propsFrom: z.record(z.string().min(1), z.string().min(1)).optional(),
+  })
   .strict();
 
 export type CompiledComponentDeclaration = z.infer<typeof componentDeclarationSchema>;
@@ -220,4 +228,61 @@ export function readPausedStepComponent(steps: unknown, stepNumber: number | nul
   if (step?.component === undefined) return undefined;
   const stored = componentDeclarationSchema.safeParse(step.component);
   return stored.success ? stored.data : undefined;
+}
+
+/**
+ * cinatra#5649: the component the paused step asks for, with each property its
+ * `propsFrom` names set to the value of that input in the gate's own message,
+ * read as a choice's rows are: only from the message the runtime signed as this
+ * step's node (its `pauseNode`), parsed whole as one JSON object that has the
+ * input as an own key. Undefined, so the step keeps its form, when: the step
+ * declares none; a property is both static and from an input; the step has no
+ * node stamp or the pause is not signed with it; the message is no JSON
+ * object; or an input is not in it (`readPausedStepComponentProps` gives the
+ * reason). Whether the catalogue accepts the values (an input of the wrong
+ * kind), and their bounds, are judged where the surface is compiled, as for
+ * static properties (`a2uiComponentStepDeclarationProblem`). A step without
+ * `propsFrom` gives its declaration as stored.
+ */
+export function resolvePausedStepComponent(
+  steps: unknown,
+  stepNumber: number | null,
+  pause: { signedNode: string | null; messageText: string | undefined },
+): { name: string; props: Record<string, unknown> } | undefined {
+  const read = readPausedStepComponentProps(steps, stepNumber, pause);
+  return read !== undefined && "component" in read ? read.component : undefined;
+}
+
+/**
+ * cinatra#5649: `resolvePausedStepComponent` with the reason a step that
+ * declares a component keeps its form: its component with every property
+ * filled, or the first reason it cannot be; undefined for a step that declares
+ * none.
+ */
+export function readPausedStepComponentProps(
+  steps: unknown,
+  stepNumber: number | null,
+  pause: { signedNode: string | null; messageText: string | undefined },
+): { component: { name: string; props: Record<string, unknown> } } | { reason: string } | undefined {
+  const declared = readPausedStepComponent(steps, stepNumber);
+  if (declared === undefined) return undefined;
+  if (declared.propsFrom === undefined) return { component: declared };
+  const from = Object.entries(declared.propsFrom);
+  const both = from.find(([prop]) => Object.hasOwn(declared.props, prop));
+  if (both !== undefined) return { reason: `the property "${both[0]}" is both static and from an input` };
+  const step = (steps as Array<{ stepNumber?: unknown; pauseNode?: unknown } | null>).find((s) => s?.stepNumber === stepNumber);
+  const node = step?.pauseNode;
+  if (typeof node !== "string" || node === "") return { reason: "the step has no node stamp" };
+  if (pause.signedNode !== node) return { reason: "the pause is not signed as the step's node" };
+  let message: unknown;
+  try {
+    message = pause.messageText === undefined ? undefined : JSON.parse(pause.messageText);
+  } catch {
+    message = undefined;
+  }
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return { reason: "the gate's message is no JSON object" };
+  const gateMessage = message as Record<string, unknown>;
+  const missing = from.find(([, input]) => !Object.hasOwn(gateMessage, input));
+  if (missing !== undefined) return { reason: `the input "${missing[1]}" of the property "${missing[0]}" is not in the gate's message` };
+  return { component: { name: declared.name, props: Object.fromEntries([...Object.entries(declared.props), ...from.map(([prop, input]) => [prop, gateMessage[input]])]) } };
 }
