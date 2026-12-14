@@ -364,34 +364,53 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
   ),
 });
 
+/** What a person changed on one surface: picks and checkbox values, each with the binding it was made for. */
+type Kept = {
+  surfaceId: string | null;
+  picks: ReadonlyMap<string, { path: string | null; picks: string[] }>;
+  checked: ReadonlyMap<string, { path: string; value: boolean }>;
+};
+const NO_KEPT: Kept = Object.freeze({ surfaceId: null, picks: new Map(), checked: new Map() });
+
 export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id and values per input id, each with the
-  // binding it was made for; until a first change, the model's. A Map, so that
-  // an id such as `constructor` or `__proto__` reads nothing inherited.
-  const [picks, setPicks] = useState<ReadonlyMap<string, { path: string | null; picks: string[] }>>(() => new Map());
-  const [checked, setChecked] = useState<ReadonlyMap<string, { path: string; value: boolean }>>(() => new Map());
+  // binding it was made for, all for one surface; until a first change, the
+  // model's. Maps, so that an id such as `constructor` or `__proto__` reads
+  // nothing inherited.
+  const [kept, setKept] = useState<Kept>(NO_KEPT);
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
+  // The one way kept state ends: every path to the unavailable line, and a new surface, calls it.
+  const clearKept = () => setKept(NO_KEPT);
 
-  // A kept pick or value is REMOVED (not only ignored) once the surface no
-  // longer holds its component under the same binding, a refused surface
-  // included: an update that binds an id elsewhere and later back finds the
-  // model's value, never the one given for the earlier binding.
-  const pickers = read.ok ? pickersOf(read.model.root) : [];
-  const fields = read.ok ? fieldsOf(read.model.root) : [];
-  const pickerPath = new Map(pickers.map((p) => [p.id, p.valuePath]));
-  const fieldPath = new Map(fields.map((f) => [f.id, f.valuePath]));
-  if ([...picks].some(([id, e]) => pickerPath.get(id) !== e.path)) {
-    setPicks((prev) => new Map([...prev].filter(([id, e]) => pickerPath.get(id) === e.path)));
+  if (!read.ok || (refusedFrames !== undefined && refusedFrames === frames)) {
+    // A refused surface (a deleteSurface message included) or a refused action.
+    if (kept !== NO_KEPT) clearKept();
+    return <Unavailable />;
   }
-  if ([...checked].some(([id, e]) => fieldPath.get(id) !== e.path)) {
-    setChecked((prev) => new Map([...prev].filter(([id, e]) => fieldPath.get(id) === e.path)));
-  }
-
-  if (!read.ok || (refusedFrames !== undefined && refusedFrames === frames)) return <Unavailable />;
   const model = read.model;
+  const pickers = pickersOf(model.root);
+  const fields = fieldsOf(model.root);
+  if (kept.surfaceId !== null && kept.surfaceId !== model.surfaceId) {
+    // Another surface: nothing kept for the earlier one carries over.
+    clearKept();
+  } else {
+    // A kept pick or value is REMOVED (not only ignored) once the surface no
+    // longer holds its component under the same binding: an update that binds
+    // an id elsewhere and later back finds the model's value.
+    const pickerPath = new Map(pickers.map((p) => [p.id, p.valuePath]));
+    const fieldPath = new Map(fields.map((f) => [f.id, f.valuePath]));
+    if ([...kept.picks].some(([id, e]) => pickerPath.get(id) !== e.path) || [...kept.checked].some(([id, e]) => fieldPath.get(id) !== e.path)) {
+      setKept((prev) => ({
+        surfaceId: prev.surfaceId,
+        picks: new Map([...prev.picks].filter(([id, e]) => pickerPath.get(id) === e.path)),
+        checked: new Map([...prev.checked].filter(([id, e]) => fieldPath.get(id) === e.path)),
+      }));
+    }
+  }
+  const { picks, checked } = kept.surfaceId === model.surfaceId ? kept : NO_KEPT;
   // Each picker's selection is read once per render, against a set of its
   // options: picks no longer among the options (the rows changed) are dropped.
   const selection = new Map(
@@ -402,13 +421,15 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
     }),
   );
   const selectionOf = (p: Picker): readonly string[] => selection.get(p.id) ?? [];
-  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, { path: p.valuePath, picks: next }));
+  const pick = (p: Picker, next: string[]) =>
+    setKept((prev) => ({ surfaceId: model.surfaceId, picks: new Map(prev.picks).set(p.id, { path: p.valuePath, picks: next }), checked: prev.checked }));
   const pickerAt = new Map(pickers.flatMap((p) => (p.valuePath === null ? [] : [[p.valuePath, p] as const])));
   const valueOf = (f: A2UiFieldNode): unknown => {
     const kept = checked.get(f.id);
     return kept !== undefined && kept.path === f.valuePath ? kept.value : f.value;
   };
-  const setValue = (f: A2UiFieldNode, next: boolean) => setChecked((prev) => new Map(prev).set(f.id, { path: f.valuePath, value: next }));
+  const setValue = (f: A2UiFieldNode, next: boolean) =>
+    setKept((prev) => ({ surfaceId: model.surfaceId, picks: prev.picks, checked: new Map(prev.checked).set(f.id, { path: f.valuePath, value: next }) }));
   // Each input is judged once per render; every button reads the one result.
   const fieldsHeld = fields.some((f) => a2uiFieldProblem(f, valueOf(f)) !== null);
 
@@ -446,7 +467,10 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       model,
       disabled,
       onAction,
-      refuseFrames: () => setRefusedFrames(frames),
+      refuseFrames: () => {
+        clearKept();
+        setRefusedFrames(frames);
+      },
       pickerAt,
       selectionOf,
       pick,

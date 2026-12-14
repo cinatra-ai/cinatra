@@ -132,6 +132,68 @@ describe("a kept value follows its binding", () => {
   });
 });
 
+describe("kept values end whenever the surface becomes unavailable, or another surface is drawn", () => {
+  const withContext = (context: Any, comps: Any[] = components()) => comps.map((c) => (c.id === "go" ? { ...c, action: { event: { name: "send", context } } } : c));
+
+  it("check, press with a context path that names nothing, then frames with the path and the model's value: the box shows and submits the model's value", async () => {
+    const Component = await renderer();
+    const onAction = vi.fn();
+    const props = (frames: unknown) => ({ frames, onAction, disabled: false });
+    const view = render(createElement(Component, props(framesOf({ form: { keep: false, copy: true } }, withContext({ gone: { path: "/missing" } })))));
+    fireEvent.click(box("Keep the plinth"));
+    expect(isChecked("Keep the plinth")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(view.container.textContent).toBe("This view could not be rendered");
+    view.rerender(createElement(Component, props(framesOf({ form: { keep: false, copy: true }, missing: "here" }, withContext({ gone: { path: "/missing" } })))));
+    expect(isChecked("Keep the plinth")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: { gone: "here" }, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+
+  it("the same for a picker: its picks are removed by the refused action", async () => {
+    const Component = await renderer();
+    const onAction = vi.fn();
+    const pickerFrames = (data: Any) =>
+      framesOf(data, [
+        { id: "root", component: "Column", children: ["pick", "go"] },
+        { id: "pick", component: "ChoicePicker", label: "Zorbels", variant: "multipleSelection", options: [{ label: "Zorbel A", value: "a" }, { label: "Zorbel B", value: "b" }], value: { path: "/sel" } },
+        { id: "go", component: "Button", child: "go-label", action: { event: { name: "send", context: { picked: { path: "/sel" }, gone: { path: "/missing" } } } } },
+        { id: "go-label", component: "Text", text: "Send" },
+      ]);
+    const view = render(createElement(Component, { frames: pickerFrames({ sel: [] }), onAction, disabled: false }));
+    fireEvent.click(box("Zorbel A"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(view.container.textContent).toBe("This view could not be rendered");
+    view.rerender(createElement(Component, { frames: pickerFrames({ sel: [], missing: "here" }), onAction, disabled: false }));
+    expect(isChecked("Zorbel A")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: { picked: [], gone: "here" } });
+  });
+
+  it("a refused surface in between (a deleteSurface message) removes the kept value", async () => {
+    const { onAction, rerender } = await draw(framesOf());
+    fireEvent.click(box("Keep the plinth"));
+    rerender([...framesOf(), frame("deleteSurface", {})]);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    rerender(framesOf());
+    expect(isChecked("Keep the plinth")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+
+  it("another surface with the same ids and bindings starts from its own model", async () => {
+    const { onAction, rerender } = await draw(framesOf());
+    fireEvent.click(box("Keep the plinth"));
+    const other = framesOf().map((f) => ({ ...f, surfaceId: "run-4:other", message: { version: "v0.9", [f.kind]: { ...f.message[f.kind], surfaceId: "run-4:other" } } }));
+    rerender(other);
+    expect(isChecked("Keep the plinth")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "send", context: {}, fields: { "/form/keep": false, "/form/copy": true } });
+  });
+});
+
 describe("the failed read's layout is the choice step's own", () => {
   it("a checkbox form whose data holds read: failed keeps its fields: no alert, no Continue, no waiting pill", async () => {
     const { onAction } = await draw(framesOf({ form: { keep: false, copy: true }, read: "failed", rows: [], selection: "several" }));
