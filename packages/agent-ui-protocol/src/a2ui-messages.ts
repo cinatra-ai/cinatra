@@ -87,6 +87,10 @@ export type ChoicePickerComponent = {
 // TextField is mirrored the same way. The mirror holds what the catalog
 // declares (its `validationRegexp` and the `regex` check included); the
 // surface reader refuses a publisher's pattern and the `obscured` variant.
+//
+// DateTimeInput is mirrored the same way. The mirror holds what the catalog
+// declares (a time, and a label that may be absent); the surface reader reads
+// a date only (`enableDate` true, no time) and requires the label.
 // ---------------------------------------------------------------------------
 
 export type A2UiDynamicBoolean = boolean | { path: string };
@@ -128,6 +132,21 @@ export type TextFieldComponent = {
   value?: A2UiDynamicString;
   variant?: "longText" | "number" | "shortText" | "obscured";
   validationRegexp?: string;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type DateTimeInputComponent = {
+  id: string;
+  component: "DateTimeInput";
+  /** An ISO 8601 date and/or time; an empty string while it is not set. */
+  value: A2UiDynamicString;
+  enableDate?: boolean;
+  enableTime?: boolean;
+  min?: A2UiDynamicString;
+  max?: A2UiDynamicString;
+  label?: A2UiDynamicString;
   checks?: A2UiCheckRule[];
   /** Relative weight inside a Row or Column (CatalogComponentCommon). */
   weight?: number;

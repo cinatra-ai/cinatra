@@ -55,6 +55,7 @@ export type {
   A2UiCheckRule,
   CheckBoxComponent,
   TextFieldComponent,
+  DateTimeInputComponent,
 } from "./a2ui-messages";
 
 export {

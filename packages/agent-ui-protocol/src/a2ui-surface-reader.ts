@@ -7,7 +7,7 @@
 // component updates (a later definition of an id replaces the earlier one) and
 // data model updates. This stage accepts what core's choice translator emits
 // and nothing more: the default components of the catalogue declared below
-// (Column, Text, ChoicePicker, Button, CheckBox and TextField)
+// (Column, Text, ChoicePicker, Button, CheckBox, TextField and DateTimeInput)
 // with only the properties their checks read, data model updates of the whole
 // model (path "/"), and action contexts of bindings. Anything else makes the
 // whole surface "cannot be shown", never a partial model.
@@ -150,7 +150,7 @@ export type A2UiTextFieldVariant = (typeof TEXT_FIELD_VARIANTS)[number];
  * given. Each check is linear in the value: a publisher's pattern (the `regex`
  * check, the TextField's `validationRegexp`) is not read in this stage, so a
  * surface that carries one cannot be shown. A field holds at most
- * `A2UI_SURFACE_BOUNDS.checks` of them.
+ * `A2UI_SURFACE_BOUNDS.checks` of them. A date input reads `required` only.
  */
 export type A2UiFieldCheck =
   | { call: "required"; message: string }
@@ -173,7 +173,8 @@ type Checked =
   | { component: "ChoicePicker"; id: string; label: Dyn | null; multiple: boolean; options: { label: Dyn; value: string }[]; value: string[] | { path: string } }
   | { component: "Button"; id: string; child: string; variant: A2UiButtonVariant; name: string; context: { key: string; path: string }[] }
   | { component: "CheckBox"; id: string; label: Dyn; valuePath: string }
-  | { component: "TextField"; id: string; label: Dyn; variant: A2UiTextFieldVariant; valuePath: string; checks: A2UiFieldCheck[] };
+  | { component: "TextField"; id: string; label: Dyn; variant: A2UiTextFieldVariant; valuePath: string; checks: A2UiFieldCheck[] }
+  | { component: "DateTimeInput"; id: string; label: Dyn; valuePath: string; min: Dyn | null; max: Dyn | null; checks: A2UiFieldCheck[] };
 
 /** The property check of a component: its message object `c` (its id `cid` already checked) in, its checked shape out. */
 type PropertyCheck<C extends Checked = Checked> = (c: Obj, cid: string, what: string) => C;
@@ -293,8 +294,12 @@ function checkBound(v: unknown, whole: boolean, what: string): number | null {
  *     An optional field can always be answered empty.
  * An empty value is judged by `required` only (A2UiFieldCheck): an optional
  * field left empty is not answered, so its other checks have nothing to judge.
+ *
+ * A date input (`kind` "date") is read the same way and carries `required`
+ * only: the other checks judge text. Its range is its own `min` and `max`,
+ * which build() resolves and checks.
  */
-function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant, what: string): A2UiFieldCheck[] {
+function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant | "date", what: string): A2UiFieldCheck[] {
   if (v === undefined) return [];
   const checks = list(v, `the checks of ${what}`, A2UI_SURFACE_BOUNDS.checks).map((rule, i): A2UiFieldCheck => {
     const where = `check ${i} of ${what}`;
@@ -312,6 +317,7 @@ function fieldChecks(v: unknown, valuePath: string, kind: A2UiTextFieldVariant, 
     onlyKeys(args, CHECK_ARGS[name], where);
     if (binding(args.value, `the value of ${where}`) !== valuePath) refuse(`${where} does not read the value of its input`);
     // Every field the reader accepts can be answered: each check kind on the variant it is decided for.
+    if (kind === "date" && name !== "required") refuse(`${where} is not read on a date input, which carries the required check only`);
     if (name === "numeric" && kind !== "number") refuse(`${where} is a numeric check, read only on a number field`);
     if (name === "email" && kind !== "shortText") refuse(`${where} is an email check, read only on a short text`);
     if (name === "length" && kind === "number") refuse(`${where} is a length check, not read on a number field`);
@@ -368,6 +374,63 @@ const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>
 };
 
 /**
+ * A day written `YYYY-MM-DD` (the date of ISO 8601, no time and no zone) that
+ * is on the calendar, in a year from 1000 to 9999: the years the product's
+ * calendar names with four digits, so every day read here can be picked in it.
+ * One pass, no Date object.
+ */
+function isDay(s: string): boolean {
+  const m = /^([1-9]\d{3})-(\d{2})-(\d{2})$/.exec(s);
+  if (m === null) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
+}
+
+/**
+ * The reader's own rule for a day: true only for a value a date input reads
+ * as a day. A renderer keeps a day a person gives only if this holds, so it
+ * never holds a date the reader would refuse to read back.
+ */
+export function a2uiIsDay(value: unknown): value is string {
+  return typeof value === "string" && isDay(value);
+}
+
+/** The earliest or the latest day of a date input: absent is none; a literal must be a day now, a binding is resolved and checked in build(). */
+function dayBound(v: unknown, what: string): Dyn | null {
+  if (v === undefined) return null;
+  const d = dyn(v, what);
+  if ("literal" in d && !isDay(d.literal)) refuse(`${what} is not a date written as YYYY-MM-DD`);
+  return d;
+}
+
+// The catalog's DateTimeInput, read for a date only in this stage: it must
+// enable the date and may not enable the time, so its value, its minimum and
+// its maximum are days written `YYYY-MM-DD`. It is named by its label (which
+// the catalog makes optional and this stage requires, as every input's), and
+// it may carry the `required` check only: the other checks read text. Every
+// date input the reader accepts can be answered: a required one needs a day
+// from its minimum to its maximum, so an empty range is refused on any date
+// input. A literal bound is checked to be a day here; build() resolves a bound
+// one against the data model the frames hold and refuses the empty range.
+const checkDateTimeInput: PropertyCheck<Extract<Checked, { component: "DateTimeInput" }>> = (c, cid, what) => {
+  onlyKeys(c, ["id", "component", "label", "value", "enableDate", "enableTime", "min", "max", "checks"], what);
+  if (c.enableDate !== true) refuse(`${what} does not ask for a date`);
+  if (c.enableTime !== undefined && c.enableTime !== false) refuse(`${what} asks for a time, which this stage does not read`);
+  const valuePath = valueBinding(c.value, what);
+  return {
+    component: "DateTimeInput",
+    id: cid,
+    label: dyn(c.label, `the label of ${what}`),
+    valuePath,
+    min: dayBound(c.min, `the minimum of ${what}`),
+    max: dayBound(c.max, `the maximum of ${what}`),
+    checks: fieldChecks(c.checks, valuePath, "date", what),
+  };
+};
+
+/**
  * A custom component of the host's catalogue: its name is its key in the
  * catalogue's `custom` part, and its properties (all but `id` and `component`)
  * are checked by a strict schema, which refuses a property it does not name.
@@ -388,6 +451,7 @@ export const A2UI_SURFACE_CATALOGUE = Object.freeze({
     Button: checkButton,
     CheckBox: checkCheckBox,
     TextField: checkTextField,
+    DateTimeInput: checkDateTimeInput,
   } satisfies { [K in Checked["component"]]: PropertyCheck<Extract<Checked, { component: K }>> }),
   custom: Object.freeze({} satisfies Readonly<Record<string, A2UiCustomComponent>>),
 } as const);
@@ -471,10 +535,26 @@ export type A2UiSurfaceNode =
       checks: A2UiFieldCheck[];
       /** As for every input: the applied data model updates of the frames that wrote `valuePath`. */
       writes: number;
+    }
+  | {
+      component: "DateTimeInput";
+      id: string;
+      label: string;
+      valuePath: string;
+      /** The data model's value at `valuePath`: empty, or a day written `YYYY-MM-DD`. */
+      value: string;
+      /** The earliest and the latest day that may be answered (`YYYY-MM-DD`), each resolved; null for none. */
+      min: string | null;
+      max: string | null;
+      /** Whether a `required` check is declared (the only check a date input carries). */
+      required: boolean;
+      checks: A2UiFieldCheck[];
+      /** As for every input: the applied data model updates of the frames that wrote `valuePath`. */
+      writes: number;
     };
 
 /** An input of a surface: a component whose value a person gives, bound to the data model. */
-export type A2UiFieldNode = Extract<A2UiSurfaceNode, { component: "CheckBox" | "TextField" }>;
+export type A2UiFieldNode = Extract<A2UiSurfaceNode, { component: "CheckBox" | "TextField" | "DateTimeInput" }>;
 
 export type A2UiSurfaceModel = { surfaceId: string; root: A2UiSurfaceNode; data: A2UiJsonObject };
 export type A2UiSurfaceRead = { ok: true; model: A2UiSurfaceModel } | { ok: false; reason: string };
@@ -566,9 +646,15 @@ function holdsUnshown(s: string, longText: boolean): boolean {
  * boolean for a CheckBox (checked or not, which its box shows as it is); a
  * string for a TextField, within the text bound, without a character its field
  * does not show as it is, and for its number variant empty or a number written
- * out. Anything else is refused. Linear in the value.
+ * out; for a DateTimeInput, empty or a day written `YYYY-MM-DD` (the format its
+ * answer takes). Anything else is refused. Linear in the value.
  */
 function fieldValue(f: { component: A2UiFieldNode["component"]; variant?: A2UiTextFieldVariant }, v: unknown, what: string): string | boolean {
+  if (f.component === "DateTimeInput") {
+    const s = str(v, what, A2UI_SURFACE_BOUNDS.idLength);
+    if (s !== "" && !isDay(s)) refuse(`${what} is not a date written as YYYY-MM-DD`);
+    return s;
+  }
   if (f.component === "TextField") {
     const s = str(v, what, A2UI_SURFACE_BOUNDS.textLength);
     if (holdsUnshown(s, f.variant === "longText")) refuse(`${what} holds a character its field does not show`);
@@ -579,9 +665,14 @@ function fieldValue(f: { component: A2UiFieldNode["component"]; variant?: A2UiTe
   return v;
 }
 
-/** The message of the first check a well-formed value of an input breaks, or null: at most `checks` checks, each linear in the value. */
+/**
+ * The message of the first check a well-formed value of an input breaks, or
+ * null: at most `checks` checks, each linear in the value; then, for a date
+ * given, its range (two comparisons of days, which `YYYY-MM-DD` orders as text).
+ */
 function brokenCheck(f: A2UiFieldNode, v: string | boolean): string | null {
-  if (f.component !== "TextField" || typeof v !== "string") return null;
+  // Only the inputs that hold text carry checks (a text field and a date input).
+  if (typeof v !== "string" || !("checks" in f)) return null;
   for (const c of f.checks) {
     if (c.call === "required") {
       if (v === "") return c.message;
@@ -590,6 +681,10 @@ function brokenCheck(f: A2UiFieldNode, v: string | boolean): string | null {
       if (c.call === "length" && ((c.min !== null && v.length < c.min) || (c.max !== null && v.length > c.max))) return c.message;
       if (c.call === "numeric" && (!NUMBER.test(v) || (c.min !== null && Number(v) < c.min) || (c.max !== null && Number(v) > c.max))) return c.message;
     }
+  }
+  if (f.component === "DateTimeInput" && v !== "") {
+    if (f.min !== null && v < f.min) return `Pick a date on or after ${f.min}.`;
+    if (f.max !== null && v > f.max) return `Pick a date on or before ${f.max}.`;
   }
   return null;
 }
@@ -664,7 +759,7 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject, written: 
       if (components.get(c.child)?.component !== "Text") refuse(`the child of ${what} is not a Text`);
       contextPaths.push(...c.context.map((e) => e.path));
       out = { component: "Button", id: cid, variant: c.variant, child: node(c.child, depth + 1, null), action: { name: c.name, context: c.context } };
-    } else if (c.component === "CheckBox" || c.component === "TextField") {
+    } else if (c.component === "CheckBox" || c.component === "TextField" || c.component === "DateTimeInput") {
       // An input: its value is read from the data model where it is bound, and
       // no other input or picker may share that place. Every input counts the
       // writes to its path the same way.
@@ -675,8 +770,19 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject, written: 
       const value = fieldValue(c, raw, `the value of ${what}`);
       const writes = written.filter((w) => writesPath(w, c.valuePath)).length;
       // The checked component holds exactly its kind, id, label and value path
-      // (a text field also its variant and checks); the label is resolved here.
-      if (c.component === "TextField") {
+      // (a text field also its variant and checks, a date input its range and
+      // checks); the label, and a date input's range, are resolved here.
+      if (c.component === "DateTimeInput") {
+        const day = (d: Dyn | null, where: string): string | null => {
+          if (d === null) return null;
+          const s = text(d, data, where);
+          if (!isDay(s)) refuse(`${where} is not a date written as YYYY-MM-DD`);
+          return s;
+        };
+        const [min, max] = [day(c.min, `the minimum of ${what}`), day(c.max, `the maximum of ${what}`)];
+        if (min !== null && max !== null && min > max) refuse(`the range of ${what} is empty`);
+        out = { ...c, label: text(c.label, data, `the label of ${what}`), min, max, value: value as string, required: c.checks.some((k) => k.call === "required"), writes };
+      } else if (c.component === "TextField") {
         out = { ...c, label: text(c.label, data, `the label of ${what}`), value: value as string, required: c.checks.some((k) => k.call === "required"), writes };
       } else {
         out = { ...c, label: text(c.label, data, `the label of ${what}`), value: value as boolean, writes };
@@ -783,7 +889,7 @@ function findNodes(node: A2UiSurfaceNode): A2UiSurfaceNode[] {
  * that names no value, an unknown button, or a pick that breaks a rule is a
  * refusal with a reason; it never throws.
  *
- * The inputs of the surface (CheckBox, TextField) are answered in `fields`:
+ * The inputs of the surface (CheckBox, TextField, DateTimeInput) are answered in `fields`:
  * each with the value given for its value path in `values`, else the data
  * model's own. A value given for no input, given twice, not of the input's
  * kind, or breaking one of its checks is a refusal. A binding of the action to
@@ -799,7 +905,7 @@ export function resolveA2UiAction(
     const nodes = findNodes(model.root);
     const button = nodes.find((n) => n.component === "Button" && n.id === buttonId);
     if (button?.component !== "Button") refuse("the model has no such button");
-    const inputs = nodes.filter((n): n is A2UiFieldNode => n.component === "CheckBox" || n.component === "TextField");
+    const inputs = nodes.filter((n): n is A2UiFieldNode => n.component === "CheckBox" || n.component === "TextField" || n.component === "DateTimeInput");
     const typed = new Map<string, string | boolean>();
     // One value per input at most, and a surface holds at most `components`
     // inputs: the same bound, so a surface that can be shown can always answer.
