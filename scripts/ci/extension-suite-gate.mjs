@@ -110,11 +110,18 @@
 //     `false`, as the YAML boolean or the expression (the job never runs); a comparison of
 //     `github.event_name` with a single-quoted string (`==` or `!=`, either way round, compared
 //     without regard to case), and such comparisons joined by `&&` and `||` when EVERY part is one
-//     (evaluated for `pull_request` and for `push`; no parentheses, no negation). Not read, so the
+//     (evaluated for `pull_request` and for `push`; no parentheses, no negation). The lexical rules
+//     are GitHub's: the keywords `true` and `false`, the context name and the compared strings are
+//     read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`); white space is free around the
+//     operators and inside `${{ }}`; an operator inside a quoted string is no operator
+//     (`github.event_name == 'a||b'` compares with the string `a||b`). The YAML reader is the `yaml`
+//     package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`, `False` and `FALSE` come out as
+//     booleans, `no`, `off`, `n` and every quoted spelling as strings. Not read, so the
 //     job counts as it did before this was read (it runs, the rule never fails work on a form it does
-//     not understand): any other context (`github.ref`, `github.actor`, `vars.*`, `needs.*`), `!`,
-//     parentheses, a function (`always()`, `contains()`, `success()`), a literal mixed with a
-//     comparison, text around `${{ }}`, a number, an empty `if:`. These are the next stage;
+//     not understand): any other context (`github.ref`, `github.actor`, `vars.*`, `needs.*`), an
+//     indexed context (`github['event_name']`), `!`, parentheses, a function (`always()`,
+//     `contains()`, `success()`), a literal mixed with a comparison, a string with an escaped quote
+//     (`'it''s'`), text around `${{ }}`, a number, an empty `if:`. These are the next stage;
 //   - the workflow's own `on:` is read already (below): a caller workflow that runs only on
 //     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
 //     default branch has no caller job in the sense of this rule (`no-caller`);
@@ -1310,12 +1317,31 @@ export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too
 export const CALLER_JOB_EVENTS = Object.freeze(["pull_request", "push"]);
 
 // One comparison of the event name with a string, either way round: `github.event_name == 'push'`,
-// `'push' != github.event_name`. GitHub's expressions take single-quoted strings only, and compare
-// strings without regard to case.
+// `'push' != github.event_name`. GitHub's expressions take single-quoted strings only, compare
+// strings without regard to case, and name contexts without regard to case (`GITHUB.EVENT_NAME`);
+// white space around the operator is free.
 const EVENT_COMPARE_RES = [
-  { re: /^github\.event_name\s*(==|!=)\s*'([^']*)'$/, op: 1, lit: 2 },
-  { re: /^'([^']*)'\s*(==|!=)\s*github\.event_name$/, op: 2, lit: 1 },
+  { re: /^github\.event_name\s*(==|!=)\s*'([^']*)'$/i, op: 1, lit: 2 },
+  { re: /^'([^']*)'\s*(==|!=)\s*github\.event_name$/i, op: 2, lit: 1 },
 ];
+
+// `text` split at each `op` that stands outside a single-quoted string (GitHub writes a quote inside
+// a string as two quotes, which this reads as the string closing and opening again).
+function splitOutsideQuotes(text, op) {
+  const parts = [];
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "'") quoted = !quoted;
+    else if (!quoted && text.startsWith(op, i)) {
+      parts.push(text.slice(start, i));
+      start = i + op.length;
+      i = start - 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
 
 function eventComparison(part) {
   for (const { re, op, lit } of EVENT_COMPARE_RES) {
@@ -1334,9 +1360,16 @@ function eventComparison(part) {
  *   - a comparison of `github.event_name` with a single-quoted string (`==` or `!=`, either way
  *     round), and such comparisons joined by `&&` and `||` (`&&` binds tighter, no parentheses, no
  *     negation), when EVERY part is such a comparison: evaluated once per event.
+ * Lexical rules, as GitHub's expressions read them: the keywords `true` and `false`, the context
+ * name `github.event_name` and the compared strings are read in any case; white space is free around
+ * the operators and inside `${{ }}`; an operator inside a quoted string is no operator.
+ * The YAML reader of this gate (the `yaml` package, YAML 1.2 core schema) gives the boolean for
+ * `true`, `True`, `TRUE`, `false`, `False` and `FALSE`, as written or not; `no`, `off`, `n`, `yes`,
+ * `on` and quoted spellings are strings. A string other than the forms above is not read.
  * Not read: anything else (another context such as `github.ref` or `github.actor`, `!`, parentheses,
  * a function such as `always()`, `contains()` or `success()`, `needs.*`, `vars.*`, a literal mixed
- * with a comparison, text around `${{ }}`, a number, a null).
+ * with a comparison, text around `${{ }}`, a number, a null, an indexed context such as
+ * `github['event_name']`).
  */
 export function callerJobIfRuns(value) {
   const both = () => ({ pull_request: true, push: true });
@@ -1347,9 +1380,10 @@ export function callerJobIfRuns(value) {
   const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(expr);
   if (wrapped) expr = wrapped[1].trim();
   if (expr.includes("${{")) return null;
-  if (expr === "true") return both();
-  if (expr === "false") return { pull_request: false, push: false };
-  const groups = expr.split("||").map((g) => g.split("&&").map(eventComparison));
+  const keyword = expr.toLowerCase();
+  if (keyword === "true") return both();
+  if (keyword === "false") return { pull_request: false, push: false };
+  const groups = splitOutsideQuotes(expr, "||").map((g) => splitOutsideQuotes(g, "&&").map(eventComparison));
   if (groups.some((g) => g.some((c) => c === null))) return null;
   const holds = (event) => groups.some((g) => g.every((c) => (c.literal === event) === c.equal));
   return Object.fromEntries(CALLER_JOB_EVENTS.map((e) => [e, holds(e)]));

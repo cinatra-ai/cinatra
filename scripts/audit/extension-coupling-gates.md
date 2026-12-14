@@ -328,10 +328,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the expression; never runs), and a comparison of `github.event_name`
      with a single-quoted string (`==` or `!=`, either way round), alone or
      joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. Any other form (another context,
-     `!`, parentheses, a function, `needs.*`, a literal mixed with a
-     comparison) is not read and counts as it did before: the job runs
-     (next stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     for `pull_request` and for `push`. The lexical rules are GitHub's: the
+     keywords `true` and `false`, the context name and the compared strings
+     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
+     white space is free around the operators and inside `${{ }}`; an
+     operator inside a quoted string is no operator. The YAML reader is the
+     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
+     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
+     quoted spelling are strings. Any other form (another context, an indexed
+     context such as `github['event_name']`, `!`, parentheses, a function,
+     `needs.*`, a literal mixed with a comparison, a string with an escaped
+     quote) is not read and counts as it did before: the job runs (next
+     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
      schedule) is read already: it has no caller (`no-caller`). `needs` and a
      matrix are not read. One pack that gains a gap while another loses one

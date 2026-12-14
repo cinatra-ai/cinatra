@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 // Reached by name through the namespace, so that a gate without a function fails an assertion
 // in each case and not at the import.
@@ -622,6 +623,85 @@ describe("the caller rule reads a caller job's `if`", () => {
     for (const on of ["on:\n  workflow_dispatch:\n", "on:\n  schedule:\n    - cron: '0 3 * * 1'\n", "on:\n  pull_request:\n", "on:\n  push:\n    branches: [main]\n"]) {
       const r = judgeIt([pack("lever-agent", "agent", [callerText({ on })])]);
       expect(r.packs[0].gaps, on).toEqual(["no-caller"]);
+    }
+  });
+});
+
+// The lexical rules of the `if` reader are GitHub's (cinatra#3828): the keywords true and false, the
+// context name and the compared strings in any case, white space free around operators and inside
+// `${{ }}`, an operator inside a quoted string is no operator. Each row: the YAML text of the `if`,
+// what GitHub reads (does the job run for a pull request, does it run for a push), and the rule's
+// reading follows from it: a job that does not run for both is `not-enforcing`.
+describe("the caller rule's reading of an `if` follows GitHub's lexical rules", () => {
+  const T = true;
+  const F = false;
+  const READ = [
+    ["the YAML boolean FALSE", "if: FALSE", F, F],
+    ["the YAML boolean False", "if: False", F, F],
+    ["the string FALSE", 'if: "FALSE"', F, F],
+    ["the string False", 'if: "False"', F, F],
+    ["the string false padded with spaces", 'if: "  false  "', F, F],
+    ["the expression ${{ FALSE }}", "if: ${{ FALSE }}", F, F],
+    ["the quoted expression ${{ FALSE }}", 'if: "${{ FALSE }}"', F, F],
+    ["the expression ${{false}} without spaces", "if: ${{false}}", F, F],
+    ["the expression ${{   False   }} with wide spaces", "if: ${{   False   }}", F, F],
+    ["a folded block scalar of false", "if: >-\n      false", F, F],
+    ["a literal block scalar of False", "if: |\n      False", F, F],
+    ["the YAML boolean TRUE", "if: TRUE", T, T],
+    ["the string TRUE", 'if: "TRUE"', T, T],
+    ["the expression ${{ TRUE }}", "if: ${{ TRUE }}", T, T],
+    ["GITHUB.EVENT_NAME in capitals", "if: GITHUB.EVENT_NAME == 'push'", F, T],
+    ["GitHub.Event_Name in mixed case", "if: GitHub.Event_Name != 'schedule'", T, T],
+    ["the string on the left in capitals", `if: "'PULL_REQUEST' == GITHUB.event_name"`, T, F],
+    ["a compared string of another case", "if: github.event_name == 'Pull_Request'", T, F],
+    ["no space around ==", "if: github.event_name=='push'", F, T],
+    ["wide space around !=", "if: github.event_name   !=   'push'", T, F],
+    ["no space around ||", "if: github.event_name=='push'||github.event_name=='pull_request'", T, T],
+    ["no space around &&", "if: github.event_name!='push'&&github.event_name!='pull_request'", F, F],
+    ["wide space inside the braces of a comparison", "if: ${{   github.event_name == 'push'   }}", F, T],
+    ["|| inside a quoted string is no operator", "if: github.event_name == 'a||b'", F, F],
+    ["&& inside a quoted string is no operator", "if: github.event_name == 'a&&b' || github.event_name == 'push'", F, T],
+    ["|| inside a quoted string, compared the other way round", `if: "'a||b' != github.event_name"`, T, T],
+  ];
+  it("each form of the table is read as GitHub reads it: a job that does not run for both events is not enforcing", () => {
+    for (const [label, ifLine, pullRequest, push] of READ) {
+      const runs = pullRequest && push;
+      const r = ifVerdict(ifLine);
+      // red-first-expect: the YAML boolean FALSE: expected [] to deeply equal [ 'caller-gap not-enforcing' ]
+      expect(lines(r), label).toEqual(runs ? [] : ["caller-gap not-enforcing"]);
+      expect(r.packs[0].gaps, label).toEqual(runs ? [] : ["not-enforcing"]);
+      const left = [pullRequest ? null : "pull_request", push ? null : "push"].filter(Boolean).join(" and ");
+      expect(r.packs[0].reason, label).toBe(runs ? undefined : `its job has an \`if:\` that does not hold for ${left}, so the job is skipped`);
+    }
+  });
+
+  // The forms GitHub reads that this rule does not: the job counts as running (next stage), or GitHub
+  // refuses the workflow (no, off and n are no expression) and there is nothing to judge.
+  const UNREAD_BUT_VALID_OR_REFUSED = [
+    ["no, which the YAML reader gives as a string and GitHub refuses", "if: no"],
+    ["off, a string for the YAML reader that GitHub refuses", "if: off"],
+    ["the quoted string n, which GitHub refuses", 'if: "n"'],
+    ["an indexed context, which GitHub reads as the event name", "if: github['event_name'] == 'push'"],
+    ["a compared string with an escaped quote", "if: github.event_name == 'it''s'"],
+  ];
+  // red-first-pin: the forms GitHub reads that this rule does not count as running, and a refused spelling is not judged
+  it("the forms GitHub reads that this rule does not count as running, and a refused spelling is not judged", () => {
+    for (const [label, ifLine] of UNREAD_BUT_VALID_OR_REFUSED) {
+      const r = ifVerdict(ifLine);
+      expect(r.findings, label).toEqual([]);
+      expect(r.packs[0].gaps, label).toEqual([]);
+    }
+  });
+
+  // red-first-pin: the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others
+  it("the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others", () => {
+    const read = (text) => parseYaml(`if: ${text}\n`, { logLevel: "error" }).if;
+    for (const [text, value] of [
+      ["false", false], ["False", false], ["FALSE", false], ["true", true], ["True", true], ["TRUE", true],
+      ["no", "no"], ["No", "No"], ["NO", "NO"], ["off", "off"], ["Off", "Off"], ["n", "n"], ["yes", "yes"], ["on", "on"],
+      ['"false"', "false"], ['"FALSE"', "FALSE"], ["'False'", "False"], ['"no"', "no"],
+    ]) {
+      expect(read(text), text).toBe(value);
     }
   });
 });
