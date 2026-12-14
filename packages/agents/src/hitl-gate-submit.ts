@@ -1101,9 +1101,15 @@ export function readSchemaFieldGate(schema: unknown): SchemaFieldGateReading {
 // ---------------------------------------------------------------------------
 
 /**
- * Whether a text field is drawn as a text area rather than a one-line input.
- * The schema-field renderer draws with it; the form of a gate as catalogue
- * fields (`readSchemaFieldGateForm`) reads its fields with it.
+ * Whether a text field is drawn as a text area rather than a one-line input,
+ * for the form of a gate as catalogue fields (`readSchemaFieldGateForm`).
+ *
+ * A SECOND COPY of one rule: the schema-field renderer
+ * (`schema-field-renderer.tsx`) keeps its own private `isLikelyMultiline`,
+ * because server code must not import that client file. The table test
+ * `__tests__/form-step-surface-answer-5649.test.ts` draws the real generic
+ * form and holds the two equal over every branch of the rule; a change to
+ * either copy alone turns it red.
  */
 export function isLikelyMultiline(schema: Record<string, unknown>): boolean {
   const explicit = (schema as { ["x-multiline"]?: boolean })["x-multiline"];

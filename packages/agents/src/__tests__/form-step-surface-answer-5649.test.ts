@@ -79,6 +79,33 @@ const FORM_ROWS: Row[] = [
   { name: "one required short text with a value", schema: { type: "object", properties: { plinth: { type: "string" } }, required: ["plinth"] }, values: { plinth: "Ada" }, edits: [{ plinth: "Bea" }, { plinth: "  " }, { plinth: "" }] },
   { name: "a required text by x-required", schema: { type: "object", properties: { plinth: { type: "string", title: "Plinth", "x-required": true } } }, edits: [{ plinth: "x" }] },
   { name: "long texts: x-multiline, format multiline, a long description; x-multiline false wins", schema: { type: "object", properties: { a: { type: "string", "x-multiline": true }, b: { type: "string", format: "multiline" }, c: { type: "string", description: "D".repeat(81) }, d: { type: "string", description: "D".repeat(81), "x-multiline": false } } }, values: { a: "one\ntwo", c: "tab\there" }, edits: [{ a: "x\ny", b: "p\nq", d: "flat" }] },
+  // The text-area rule has two copies: the renderer's private isLikelyMultiline
+  // and the exported one in hitl-gate-submit.ts. This row draws the real
+  // generic form over every branch of the rule and compares the kinds of input,
+  // so a change to either copy alone fails it.
+  {
+    name: "every branch of the text-area rule, on both copies",
+    schema: {
+      type: "object",
+      properties: {
+        explicitOn: { type: "string", title: "On", "x-multiline": true },
+        explicitOnShortText: { type: "string", title: "On short", "x-multiline": true, description: "short" },
+        explicitOff: { type: "string", title: "Off", "x-multiline": false },
+        explicitOffOverFormat: { type: "string", title: "Off over format", "x-multiline": false, format: "multiline" },
+        explicitOffOverDescription: { type: "string", title: "Off over description", "x-multiline": false, description: "E".repeat(81) },
+        explicitOnOverFormat: { type: "string", title: "On with format", "x-multiline": true, format: "multiline" },
+        format: { type: "string", title: "Format", format: "multiline" },
+        formatShortDescription: { type: "string", title: "Format short", format: "multiline", description: "short" },
+        description80: { type: "string", title: "Eighty", description: "F".repeat(80) },
+        description81: { type: "string", title: "Eighty-one", description: "G".repeat(81) },
+        plain: { type: "string", title: "Plain" },
+        numberLongDescription: { type: "number", title: "Number", description: "H".repeat(81) },
+        boxLongDescription: { type: "boolean", title: "Box", description: "I".repeat(81) },
+      },
+    },
+    values: { boxLongDescription: false },
+    edits: [{ explicitOn: "a\nb", description80: "flat", numberLongDescription: "5", boxLongDescription: "toggle" }],
+  },
   { name: "an optional number with a value", schema: { type: "object", properties: { weight: { type: "number", title: "Weight" } } }, values: { weight: 3 }, edits: [{ weight: "2.5" }, { weight: "" }, { weight: "-0.5" }, { weight: "1e3" }] },
   { name: "a required number with no value", schema: { type: "object", properties: { weight: { type: "number" } }, required: ["weight"] }, values: { weight: null }, edits: [{ weight: "7" }, { weight: "" }] },
   { name: "a yes/no field with a value", schema: { type: "object", properties: { keep: { type: "boolean", title: "Keep it" } } }, values: { keep: false }, edits: [{ keep: "toggle" }] },
