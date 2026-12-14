@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T18:52:01.675Z",
+  "generatedAt": "2026-12-14T19:01:56.215Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -236,7 +236,7 @@
       "--chart-5": "oklch(0.269 0 0)",
       "--logo-color": "oklch(0.145 0 0)",
       "--cinatra-red": "#a6384f",
-      "--brand-mustard": "#c79545",
+      "--brand-mustard": "var(--foreground)",
       "--indigo-ink": "#364e81",
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",
@@ -310,7 +310,7 @@
       "--chart-5": "oklch(0.269 0 0)",
       "--logo-color": "oklch(0.985 0 0)",
       "--cinatra-red": "#a6384f",
-      "--brand-mustard": "#c79545",
+      "--brand-mustard": "var(--foreground)",
       "--indigo-ink": "#364e81",
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",

@@ -2,7 +2,7 @@
   "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design source's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name. The pack's keys are the application's token names without the two dashes. Every colour, radius and shadow name of the application gets its value here: 'mapped' takes the pack key of the same name (contract.values), 'derived' is an alias the application keeps, 'kept' keeps one brand value in every pack. A 'kept' entry with inherit: true is not declared in the pack blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the two blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
   "contract": {
     "pack": "shadcn-neutral",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "values": {
       "background": {
         "light": "oklch(1 0 0)",
@@ -463,9 +463,9 @@
       "rule": "brand red of the attention counter; not a pack token"
     },
     "--brand-mustard": {
-      "kind": "kept",
-      "value": "#c79545",
-      "rule": "brand chrome; the brand gold values are cinatra#5160"
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "brand chrome draws in the foreground colour in the default pack (the pack aliases it to `foreground` since 0.2.1); the retro blocks keep the brand gold"
     },
     "--indigo-ink": {
       "kind": "kept",

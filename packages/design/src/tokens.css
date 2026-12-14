@@ -453,7 +453,7 @@
   --chart-5: oklch(0.269 0 0);
   --logo-color: oklch(0.145 0 0);
   --cinatra-red: #a6384f;
-  --brand-mustard: #c79545;
+  --brand-mustard: var(--foreground);
 
   /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
@@ -549,7 +549,7 @@
   --chart-5: oklch(0.269 0 0);
   --logo-color: oklch(0.985 0 0);
   --cinatra-red: #a6384f;
-  --brand-mustard: #c79545;
+  --brand-mustard: var(--foreground);
 
   /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
