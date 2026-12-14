@@ -124,7 +124,7 @@
   --toolbar-l2: #e3e4dc;
   --toolbar-l3: #e9eae2;
   --muted-foreground: #5a6477;
-  --accent: #364e81;
+  --accent: var(--accent-soft);
   --accent-soft: #e6ede7;
   /* Burgundy logo color — exclusive to themed mode. */
   --logo-color: #7a2e3a;
@@ -178,7 +178,7 @@
      pinned to the value `--input` carried before the boundary was raised.
      Consumed via `bg-input-fill` through the theme layer. */
   --input-fill: var(--line-strong);
-  --ring: var(--accent);
+  --ring: var(--primary);
   --radius: 0.5rem;
 
   --sidebar: #eceeea;
@@ -187,9 +187,9 @@
   --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(54, 78, 129, 0.06);
   --sidebar-accent-foreground: var(--foreground);
-  --sidebar-primary: var(--accent);
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-ring: var(--accent);
+  --sidebar-ring: var(--primary);
 
   --chart-1: #364e81;
   --chart-2: #3f6e6b;
@@ -240,7 +240,7 @@
   --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, var(--background));
   --toolbar-l3: color-mix(in oklab, var(--toolbar) 45%, var(--background));
   --muted-foreground: oklch(0.704 0.04 256.788);
-  --accent: oklch(0.929 0.013 255.508);
+  --accent: var(--accent-soft);
   --accent-soft: oklch(0.279 0.041 260.031);
   --line: oklch(1 0 0 / 10%);
   /* Section rule: the dark palette's own text colour (app.html, Section rule). */
@@ -297,11 +297,11 @@
   --card-foreground: var(--foreground);
   --popover: var(--surface-strong);
   --popover-foreground: var(--foreground);
-  --primary: var(--accent);
+  --primary: oklch(0.929 0.013 255.508);
   --secondary: var(--surface-muted);
   --muted: var(--surface-muted);
   --border: var(--line);
-  --ring: var(--accent);
+  --ring: var(--primary);
 
   /* Sidebar dark mode — must override :root values which are light (#eceeea) */
   --sidebar: oklch(0.16 0.04 264);
@@ -395,15 +395,15 @@
   --surface-strong: #fcfcfa;
   --surface-muted: rgba(21,33,58,.05);
   --muted-foreground: rgba(21,33,58,.63);
-  --accent: #44657f;
+  --accent: var(--accent-soft);
   --accent-soft: #e6edf3;
   --line: rgba(21,33,58,.09);
   --line-strong: rgba(21,33,58,.49);
   --line-control: var(--line-strong);
-  --primary: var(--accent);
+  --primary: #44657f;
   --primary-foreground: #fff;
-  --ring: var(--accent);
-  --info: var(--accent);
+  --ring: var(--primary);
+  --info: var(--primary);
   --info-foreground: #fff;
   --success: #12805c;
   --destructive: #c9341c;
@@ -411,9 +411,9 @@
   --warning-foreground: #ffffff;
   --mustard-ink: #8a3d05;
   --sidebar: #f0f0ec;
-  --sidebar-primary: var(--accent);
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #fff;
-  --sidebar-ring: var(--accent);
+  --sidebar-ring: var(--primary);
   --cinatra-shadow-soft: 0 1px 2px rgba(15,22,35,.05), 0 8px 24px -12px rgba(15,22,35,.12);
   --radius: 8px;
   --r-card: 18px;
@@ -491,15 +491,15 @@
   --surface-strong: #11151d;
   --surface-muted: #171c26;
   --muted-foreground: #9aa4b8;
-  --accent: #8fb0cc;
+  --accent: var(--accent-soft);
   --accent-soft: #1a2733;
   --line: #222938;
   --line-strong: #2f384b;
   --line-control: var(--line-strong);
-  --primary: var(--accent);
+  --primary: #8fb0cc;
   --primary-foreground: #0b1620;
-  --ring: var(--accent);
-  --info: var(--accent);
+  --ring: var(--primary);
+  --info: var(--primary);
   --info-foreground: #0b1620;
   --success: #4cc79a;
   --destructive: #c9341c;
@@ -507,9 +507,9 @@
   --warning-foreground: #ffffff;
   --mustard-ink: #f5b36a;
   --sidebar: #0e1118;
-  --sidebar-primary: var(--accent);
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #0b1620;
-  --sidebar-ring: var(--accent);
+  --sidebar-ring: var(--primary);
   --cinatra-shadow-soft: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -14px rgba(0,0,0,.6);
   --radius: 8px;
   --r-card: 18px;

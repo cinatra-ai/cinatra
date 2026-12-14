@@ -37,7 +37,7 @@ describe("readOperatorTheme", () => {
   it("returns what writeOperatorTheme stored, under the instance_appearance key", () => {
     writeOperatorTheme(valid);
     expect(readOperatorTheme()).toEqual(valid);
-    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 2 });
+    expect(readConnectorConfigFromDatabase(OPERATOR_THEME_CONFIG_KEY, null)).toEqual({ ...valid, tokenNames: 3 });
   });
 
   it("treats a stored row that fails the validator as absent, so a failing palette never renders", () => {
@@ -102,8 +102,27 @@ describe("the token names of a stored record (cinatra#5902)", () => {
     expect(sharedOnly).toEqual({ overrides: { shared: { "--muted-foreground": "#111111" } } });
   });
 
+  it("moves the brand colour of an older record from `--accent` to `--primary`", () => {
+    writeConnectorConfigToDatabase(OPERATOR_THEME_CONFIG_KEY, {
+      pack: "retro",
+      overrides: { shared: {}, light: { "--accent": "#2559c9", "--primary": "#2559c9" }, dark: { "--accent": "#73a2ff" } },
+      branding: {},
+    });
+    const read = readOperatorTheme();
+    expect(read?.overrides.light).toEqual({ "--primary": "#2559c9" });
+    expect(read?.overrides.dark).toEqual({ "--primary": "#73a2ff" });
+  });
+
+  it("a record in the names of version 2 keeps its `--muted` and moves only its `--accent`", () => {
+    const two = withCurrentTokenNames({
+      tokenNames: 2,
+      overrides: { light: { "--muted": "#e4e4de", "--accent": "#2559c9" } },
+    });
+    expect(two).toEqual({ tokenNames: 2, overrides: { light: { "--muted": "#e4e4de", "--primary": "#2559c9" } } });
+  });
+
   it("returns a current record, and a value that is no record, as it is", () => {
-    const current = { tokenNames: 2, overrides: { light: { "--muted": "#e4e4de" } } };
+    const current = { tokenNames: 3, overrides: { light: { "--muted": "#e4e4de", "--accent": "#e6ede7" } } };
     expect(withCurrentTokenNames(current)).toBe(current);
     expect(withCurrentTokenNames("not an object")).toBe("not an object");
     expect(withCurrentTokenNames(null)).toBeNull();

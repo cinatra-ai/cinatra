@@ -79,10 +79,10 @@
      forms (`.cinatra`, `.dark`). */
 
   /* Accent family */
-  --dc-accent: var(--accent);
-  --dc-accent-hover: color-mix(in srgb, var(--accent) 85%, var(--foreground));
-  --dc-accent-bg: color-mix(in srgb, var(--accent) 12%, var(--card));
-  --dc-accent-border: color-mix(in srgb, var(--accent) 40%, var(--border));
+  --dc-accent: var(--primary);
+  --dc-accent-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
+  --dc-accent-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
+  --dc-accent-border: color-mix(in srgb, var(--primary) 40%, var(--border));
   --dc-accent-text: var(--primary-foreground);
 
   /* Status semantics (shadcn already ships these) */
@@ -113,9 +113,9 @@
   --dc-measure-bg: color-mix(in srgb, var(--warning) 18%, var(--card));
   --dc-measure-text: var(--warning);
   --dc-measure-border: color-mix(in srgb, var(--warning) 45%, var(--border));
-  --dc-filter-bg: color-mix(in srgb, var(--accent) 18%, var(--card));
-  --dc-filter-text: var(--accent);
-  --dc-filter-border: color-mix(in srgb, var(--accent) 45%, var(--border));
+  --dc-filter-bg: color-mix(in srgb, var(--primary) 18%, var(--card));
+  --dc-filter-text: var(--primary);
+  --dc-filter-border: color-mix(in srgb, var(--primary) 45%, var(--border));
 
   /* Cards + overlays */
   --dc-card-bg: var(--card);
@@ -134,7 +134,7 @@
 
   /* AI gradient — features.enableAI is false in v1, but DC may still
      read these. Kept readable on warm Cinatra background; never branded. */
-  --dc-ai-gradient-start: color-mix(in srgb, var(--accent) 8%, var(--card));
+  --dc-ai-gradient-start: color-mix(in srgb, var(--primary) 8%, var(--card));
   --dc-ai-gradient-end: color-mix(in srgb, var(--primary) 8%, var(--card));
 
   /* Chrome scale: keep DC structure, but make its cards and controls sit
@@ -173,21 +173,21 @@
   --dc-primary-rgb: 54, 78, 129;
 }
 
-/* retro, dark: `--primary` → `--accent` oklch(0.929 0.013 255.508) */
+/* retro, dark: `--primary` oklch(0.929 0.013 255.508) */
 :root[data-theme="retro"][data-mode="dark"],
 [data-theme="retro"] [data-mode="dark"],
 .dark {
   --dc-primary-rgb: 226, 232, 240;
 }
 
-/* neutral, light: `--primary` → `--accent` #44657f */
+/* neutral, light: `--primary` #44657f */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
 :root:not([data-theme="retro"]) [data-mode="light"] {
   --dc-primary-rgb: 68, 101, 127;
 }
 
-/* neutral, dark: `--primary` → `--accent` #8fb0cc */
+/* neutral, dark: `--primary` #8fb0cc */
 :root[data-theme="neutral"][data-mode="dark"],
 :root:not([data-theme="retro"])[data-mode="dark"],
 :root:not([data-theme="retro"]) [data-mode="dark"] {

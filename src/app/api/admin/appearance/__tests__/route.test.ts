@@ -106,7 +106,7 @@ describe("PUT", () => {
     const json = await response.json();
     expect(json.set.overrides.light["--primary"]).toBe("#2559c9");
     expect(json.set.branding.name).toBe("Nordlicht");
-    expect(store.get("instance_appearance")).toEqual({ ...json.set, tokenNames: 2 });
+    expect(store.get("instance_appearance")).toEqual({ ...json.set, tokenNames: 3 });
     expect(logAuditEventStrict).toHaveBeenCalledTimes(1);
     expect(logAuditEventStrict.mock.calls[0][0]).toEqual(
       expect.objectContaining({

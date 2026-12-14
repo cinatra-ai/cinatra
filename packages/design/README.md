@@ -82,7 +82,7 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `surface.surface-muted` | `--surface-muted` | same | |
 | `surface.sidebar` | `--sidebar` | same | |
 | `ink.ink` | `--foreground` | same | Also `--line-strong`, `--warning-foreground`. |
-| `ink.blue` | `--accent` | same | Also `--info`, `--indigo-ink`, `--chart-1` and the `.cinatra` `--primary`. |
+| `ink.blue` | `--primary` | same | Also `--info`, `--indigo-ink` and `--chart-1`. |
 | `ink.muted` | `--muted-foreground` | same | |
 | `ink.line` | `--line` | same | |
 | `ink.line-strong` | `--line-strong` | same | |
