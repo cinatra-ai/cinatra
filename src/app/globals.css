@@ -935,18 +935,20 @@ textarea:focus::placeholder {
    read at the DOM seam in BOTH palettes on the live boot by
    tests/e2e/design/conformance/primitive-wave-leg1.spec.ts.
    ===================================================================== */
-[data-slot="card"] {
+/* The recipe is the retro card (cinatra#5902): the default pack draws the
+   stock corner of the component file. */
+[data-theme="retro"] [data-slot="card"] {
   border-radius: calc(var(--radius) + 2px);
 }
 
-[data-slot="card"] [data-slot="card-header"],
-[data-slot="card"] > img:first-child {
+[data-theme="retro"] [data-slot="card"] [data-slot="card-header"],
+[data-theme="retro"] [data-slot="card"] > img:first-child {
   border-top-left-radius: calc(var(--radius) + 2px);
   border-top-right-radius: calc(var(--radius) + 2px);
 }
 
-[data-slot="card"] [data-slot="card-footer"],
-[data-slot="card"] > img:last-child {
+[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"],
+[data-theme="retro"] [data-slot="card"] > img:last-child {
   border-bottom-left-radius: calc(var(--radius) + 2px);
   border-bottom-right-radius: calc(var(--radius) + 2px);
 }

@@ -68,6 +68,15 @@
     color: var(--primary);
   }
 
+  /* Card footer: the band with a top rule on the muted ground, with the card
+     spacing above and below. */
+  [data-theme="retro"] [data-slot="card-footer"] {
+    border-top-style: solid;
+    border-top-width: 1px;
+    background-color: color-mix(in oklab, var(--muted) 50%, transparent);
+    padding-block: var(--card-spacing);
+  }
+
   /* Toggle: the muted text at rest, the primary text when it is pressed. The
      class `group/toggle` marks a toggle and each item of a toggle group. */
   [data-theme="retro"] .group\/toggle {
@@ -226,7 +235,40 @@
     height: calc(var(--spacing) * 3.5);
   }
 
+  /* Card: the smaller spacing, no shadow, the stronger ring. Each part of the
+     card reads the spacing from the card. The retro corner is a rule of the
+     host stylesheet, which a call site class does not change. */
+  :where([data-theme="retro"] [data-slot="card"]).\[--card-spacing\:--spacing\(5\)\] {
+    --card-spacing: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="card"]).data-\[size\=sm\]\:\[--card-spacing\:--spacing\(4\)\][data-size="sm"] {
+    --card-spacing: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="card"]).shadow-sm {
+    --tw-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="card"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="card-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 1);
+  }
+  /* Card title: the tight line of the stock text size. */
+  :where([data-theme="retro"] [data-slot="card-title"]).text-base {
+    line-height: var(--tw-leading, var(--leading-snug));
+  }
+
   /* STATE rules. They come after each REMAP rule. */
+
+  /* Card with a footer: the footer band closes the card. */
+  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"])) {
+    padding-bottom: 0;
+  }
+  /* Title of a small card: the small text. */
+  :where([data-theme="retro"]) [data-slot="card-title"]:where([data-slot="card"][data-size="sm"] *) {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--leading-snug));
+  }
 
   /* Input, textarea: the ground in dark mode and of a disabled field. */
   :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):where(:is(.dark *, [data-mode="dark"] *)) {

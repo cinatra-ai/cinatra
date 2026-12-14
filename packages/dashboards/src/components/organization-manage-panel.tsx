@@ -116,7 +116,7 @@ export function OrganizationManagePanel({
       {canManageSettings ? (
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
-            <CardTitle className="text-base">Settings</CardTitle>
+            <CardTitle className="text-base/6">Settings</CardTitle>
             <CardDescription>
               Rename {orgName || "this organization"} or change its slug.
             </CardDescription>
@@ -148,7 +148,7 @@ export function OrganizationManagePanel({
       {canManageMembers ? (
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
-            <CardTitle className="text-base">Members &amp; invitations</CardTitle>
+            <CardTitle className="text-base/6">Members &amp; invitations</CardTitle>
             <CardDescription>
               Change roles, remove members, and manage pending invitations.
             </CardDescription>
@@ -180,7 +180,7 @@ export function OrganizationManagePanel({
 
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
-          <CardTitle className="text-base">Teams &amp; projects</CardTitle>
+          <CardTitle className="text-base/6">Teams &amp; projects</CardTitle>
           <CardDescription>
             Teams and projects are managed on their own surfaces.
           </CardDescription>
@@ -206,7 +206,7 @@ export function OrganizationManagePanel({
       {archiveControl === "archive" ? (
         <Card className="border-destructive/40 bg-surface backdrop-blur-none">
           <CardHeader>
-            <CardTitle className="text-base">Archive</CardTitle>
+            <CardTitle className="text-base/6">Archive</CardTitle>
             <CardDescription>
               Make {orgName || "this organization"} read-only. Reversible at
               any time.
@@ -225,7 +225,7 @@ export function OrganizationManagePanel({
       {archiveControl === "unarchive" ? (
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
-            <CardTitle className="text-base">Unarchive</CardTitle>
+            <CardTitle className="text-base/6">Unarchive</CardTitle>
             <CardDescription>
               Make {orgName || "this organization"} active again.
             </CardDescription>
@@ -243,7 +243,7 @@ export function OrganizationManagePanel({
       {canDelete && deleteBlockers ? (
         <Card className="border-destructive/40 bg-surface backdrop-blur-none">
           <CardHeader>
-            <CardTitle className="text-base">Danger zone</CardTitle>
+            <CardTitle className="text-base/6">Danger zone</CardTitle>
             <CardDescription>
               Delete {orgName || "this organization"} permanently.
             </CardDescription>

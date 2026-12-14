@@ -46,7 +46,7 @@
     "card": {
       "source": "e2ccbedbce03b11f75a34c37b29330624c79810a3a26cb55ff67e16082b76e80",
       "body": "eb42a5fa0d691cf0170ef3143e607ceb40a4cbe86da0d4d608a0ad61d15b85a6",
-      "state": "differs"
+      "state": "same"
     },
     "checkbox": {
       "source": "c649e637903e3bd2699b94be48d78c69b21b33ff249442fc046673618a1dd345",

@@ -82,6 +82,10 @@ const COMPONENTS = {
   '[data-slot="textarea"]': { file: "textarea", tags: ["Textarea"] },
   '[data-slot="skeleton"]': { file: "skeleton", tags: ["Skeleton"] },
   ".group\\/button": { file: "button", tags: ["Button"] },
+  '[data-slot="card"]': { file: "card", tags: ["Card"] },
+  '[data-slot="card-header"]': { file: "card", tags: ["CardHeader"] },
+  '[data-slot="card-title"]': { file: "card", tags: ["CardTitle"] },
+  '[data-slot="card-footer"]': { file: "card", tags: ["CardFooter"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
