@@ -5,8 +5,7 @@
 // checks are read as the installed catalog's schema states them, rule by rule;
 // where the reader is stricter, the test names the reason.
 //
-// red-first-expect: leave no value it could be answered with
-// red-first-expect: is a numeric check, read only on a number field
+// red-first-expect: is a component this stage does not read
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
