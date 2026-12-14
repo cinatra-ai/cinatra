@@ -5,8 +5,7 @@
 // not optional, and its variant list is the schema's. The bounds of the length
 // and numeric checks are the schema's `anyOf`: a `min` or a `max` is required.
 //
-// red-first-expect: the bounds type states the schema's anyOf
-// red-first-expect: the package entry exports the input types
+// red-first-expect: the bounds type's comment states what the type cannot
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +89,25 @@ describe("the input types against the installed spec 0.9 schema", () => {
       expect(source, "the bounds type states the schema's anyOf").toContain(`export type A2UiCheckBounds = ${union};`);
       expect(source, "the bounds type states the schema's anyOf").toContain(`call: "${call}"; args: { value: `);
       expect(source.split("\n").find((l) => l.includes(`call: "${call}"`)), "the bounds type states the schema's anyOf").toContain("} & A2UiCheckBounds;");
+    }
+  });
+
+  it("the bounds type's doc comment states each bound's schema type and minimum, which TypeScript cannot", (ctx) => {
+    const dir = path.join(need(ctx), "src", "v0_9", "schemas");
+    const functions = JSON.parse(readFileSync(path.join(dir, "catalogs/basic/catalog.json"), "utf8")).functions as Record<
+      string,
+      { properties: { args: { properties: Record<string, { type?: string; minimum?: number }> } } }
+    >;
+    const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
+    const at = source.indexOf("export type A2UiCheckBounds");
+    const doc = source.slice(source.lastIndexOf("/**", at), at).replace(/\n \* ?/g, " ");
+    for (const call of ["length", "numeric"]) {
+      for (const bound of ["min", "max"]) {
+        const p = functions[call]!.properties.args.properties[bound]!;
+        const stated = p.minimum === undefined ? `"type": "${p.type}"` : `"type": "${p.type}", "minimum": ${p.minimum}`;
+        expect(doc, `the bounds type's comment states what the type cannot: ${call}.${bound}`).toContain(`For \`${call}\``);
+        expect(doc, `the bounds type's comment states what the type cannot: ${call}.${bound}`).toContain(stated);
+      }
     }
   });
 });

@@ -247,14 +247,41 @@ const checkCheckBox: PropertyCheck<Extract<Checked, { component: "CheckBox" }>> 
   return { component: "CheckBox", id: cid, label: dyn(c.label, `the label of ${what}`), valuePath: valueBinding(c.value, what) };
 };
 
-/** A bound of a length or numeric check: absent is none; a present one is a finite number (a whole one of at least 0 for a length). */
+/**
+ * A bound of a length or numeric check: absent is none. A present one is what
+ * the catalog's schema declares: for `length` an integer of at least 0
+ * (`"type": "integer", "minimum": 0`), for `numeric` a number (`"type":
+ * "number"`; a parsed JSON number is always finite).
+ */
 function checkBound(v: unknown, whole: boolean, what: string): number | null {
   if (v === undefined) return null;
   if (typeof v !== "number" || !Number.isFinite(v) || (whole && (!Number.isInteger(v) || v < 0))) refuse(`${what} is not a ${whole ? "whole number of at least 0" : "finite number"}`);
   return v;
 }
 
-/** The checks of a text field: absent is none; at most `checks` of them, each reading the field's own value. */
+/**
+ * The checks of a text field, read against the installed basic catalog's
+ * schema (`catalogs/basic/catalog.json` `functions`, and common_types.json
+ * `CheckRule` and `FunctionCall`). As the schema says: `checks` is optional;
+ * a rule has exactly `condition` and `message`, both required, the message a
+ * string; a call has `call` and `args`, both required, and an optional
+ * `returnType` that is "boolean"; the args of each function are exactly its
+ * own, `value` required; `length` and `numeric` need a `min` or a `max`; the
+ * bounds of `length` are integers of at least 0, those of `numeric` numbers.
+ * Stricter than the schema, each for a stated reason:
+ *   - at most `A2UI_SURFACE_BOUNDS.checks` rules, and a message of at most
+ *     `textLength` characters: a field's work and its drawn text are bounded;
+ *   - the condition is a call of `required`, `length`, `numeric` or `email`,
+ *     never a literal boolean, a binding or another function: a check here
+ *     judges the field's own value, and `regex` would evaluate a publisher's
+ *     pattern;
+ *   - the call's `value` is a binding to the field's own value path, never a
+ *     literal or another path: the same reason;
+ *   - a `min` above the `max` is refused: no value could pass, so the submit
+ *     would be held for good.
+ * An empty value is judged by `required` only (A2UiFieldCheck): an optional
+ * field left empty is not answered, so its other checks have nothing to judge.
+ */
 function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldCheck[] {
   if (v === undefined) return [];
   return list(v, `the checks of ${what}`, A2UI_SURFACE_BOUNDS.checks).map((rule, i) => {
@@ -285,8 +312,17 @@ function fieldChecks(v: unknown, valuePath: string, what: string): A2UiFieldChec
 }
 
 const checkTextField: PropertyCheck<Extract<Checked, { component: "TextField" }>> = (c, cid, what) => {
-  // No `validationRegexp` and no `regex` check: a publisher's pattern is not
-  // evaluated in this stage (see A2UiFieldCheck), so either one is refused.
+  // The catalog's TextField (`components.TextField`): `component` and `label`
+  // required, `value`, `variant`, `validationRegexp`, `checks`, `weight` and
+  // `accessibility` optional. Stricter than the schema, each for a reason:
+  //   - `value` is required and is a binding: the answer comes back at its path;
+  //   - the label is a string or a binding, not a function call: no function
+  //     is evaluated in this stage (as for every component);
+  //   - `obscured` is refused: a secret is never asked through a surface;
+  //   - `validationRegexp` and the `regex` check are refused: a publisher's
+  //     pattern is not evaluated in this stage (see A2UiFieldCheck);
+  //   - `weight` and `accessibility` are not read in this stage (as for every
+  //     component), so a surface that sets them cannot be shown.
   onlyKeys(c, ["id", "component", "label", "value", "variant", "checks"], what);
   if (c.variant === "obscured") refuse(`${what} asks for a secret, which is never asked through a surface`);
   const valuePath = valueBinding(c.value, what);

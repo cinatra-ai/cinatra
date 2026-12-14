@@ -94,6 +94,9 @@ export type A2UiDynamicBoolean = boolean | { path: string };
 /**
  * The bounds of a length or numeric check: at least one of `min` and `max`, as
  * the catalog's schema requires (`"anyOf": [{ "required": ["min"] }, { "required": ["max"] }]`).
+ * For `length` each bound is also an integer of at least 0 (`"type": "integer",
+ * "minimum": 0`), which this type cannot say; the surface reader refuses any
+ * other. For `numeric` a bound is any number (`"type": "number"`).
  */
 export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; max: number };
 

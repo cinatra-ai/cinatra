@@ -1,11 +1,11 @@
 // The text field of the catalogue's default part (cinatra#5649) as the surface
 // reader reads it, its checks, and its value as resolveA2UiAction answers it.
 // It is an input as the checkbox is: the same value binding, the same count of
-// data model writes to its path. Made-up surfaces only. A length or numeric
-// check is read as the installed catalog's schema states it: with a `min`, a
-// `max` or both, never with neither.
+// data model writes to its path. Made-up surfaces only. A text field and its
+// checks are read as the installed catalog's schema states them, rule by rule;
+// where the reader is stricter, the test names the reason.
 //
-// red-first-expect: needs a minimum or a maximum
+// red-first-pin: the bounds of a length or numeric check are the schema's type and minimum
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -321,5 +321,130 @@ describe("a length or numeric check needs a bound, as the installed catalog's sc
     const m = await withCheck({ min: 1, max: 9 });
     expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "five" }]).ok).toBe(false);
     expect(resolveA2UiAction!(m, "go", [], [{ path: "/form/name", value: "Z" }, { path: "/form/note", value: "5" }]).ok).toBe(true);
+  });
+});
+
+describe("the text field and its checks follow the installed catalog's schema rule by rule", () => {
+  type Prop = { type?: string; minimum?: number; enum?: string[]; const?: unknown };
+  type Part = {
+    properties: Record<string, Prop & { properties?: Record<string, Prop>; required?: string[]; additionalProperties?: boolean; unevaluatedProperties?: boolean }>;
+    required?: string[];
+    additionalProperties?: boolean;
+  };
+  const folder = installedUpstreamFolder(import.meta.url);
+  const schemas = (ctx: { skip: (note: string) => void }) => {
+    if (!folder) {
+      if (process.env.CI) expect.fail("@a2ui/web_core is not installed; CI must install it");
+      ctx.skip("@a2ui/web_core is not installed here");
+    }
+    const dir = path.join(folder!, "src", "v0_9", "schemas");
+    const catalog = JSON.parse(readFileSync(path.join(dir, "catalogs", "basic", "catalog.json"), "utf8"));
+    const common = JSON.parse(readFileSync(path.join(dir, "common_types.json"), "utf8")).$defs;
+    return {
+      fn: (call: string) => catalog.functions[call] as Part,
+      checkRule: common.CheckRule as Part,
+      // Its own part of the allOf (the others are references to shared parts).
+      textField: (catalog.components.TextField.allOf as Partial<Part>[]).find((p) => p.properties?.component?.const === "TextField") as Part,
+    };
+  };
+  /** Whether a JSON value meets a schema property's `type` and `minimum` (the two a bound declares). */
+  const meets = (p: Prop, v: unknown) =>
+    (p.type === "integer" ? Number.isInteger(v) : p.type === "number" ? typeof v === "number" : true) && (p.minimum === undefined || (typeof v === "number" && v >= p.minimum));
+  const withCheck = (rule: Any, field = "name") => surface((c) => (byId(c, field).checks = [rule]));
+  const fieldOf = (call: string) => (call === "numeric" ? "count" : "name");
+  const callOf = (call: string, args: Any) => ({ condition: { call, args: { value: { path: `/form/${fieldOf(call)}` }, ...args } }, message: "Not so." });
+
+  it("the bounds of a length or numeric check are the schema's type and minimum: min 1.5 and min -1 are refused for a length because the schema says so", async (ctx) => {
+    const { fn } = schemas(ctx);
+    const lengthMin = fn("length").properties.args.properties!.min!;
+    // The schema itself refuses them, so the expectation below is the schema's.
+    expect([meets(lengthMin, 1.5), meets(lengthMin, -1), meets(lengthMin, 0)]).toEqual([false, false, true]);
+    for (const call of ["length", "numeric"]) {
+      for (const bound of ["min", "max"] as const) {
+        const prop = fn(call).properties.args.properties![bound]!;
+        for (const v of [1.5, -1, 0, 3]) {
+          const out = await read(withCheck(callOf(call, { [bound]: v }), fieldOf(call)));
+          expect(out.ok, `${call} ${bound} ${v}`).toBe(meets(prop, v));
+          if (!out.ok) expect(out.reason).toBe(`the ${bound === "min" ? "minimum" : "maximum"} of check 0 of component ${fieldOf(call)} is not a whole number of at least 0`);
+        }
+      }
+    }
+  });
+
+  it("a check rule has exactly the schema's keys: each required one missing, or another key, is refused", async (ctx) => {
+    const { checkRule } = schemas(ctx);
+    expect(checkRule.additionalProperties).toBe(false);
+    const good = callOf("required", {});
+    expect((await read(withCheck(good))).ok).toBe(true);
+    for (const key of checkRule.required!) {
+      const rule: Any = { ...good };
+      delete rule[key];
+      expect((await read(withCheck(rule))).ok, `without ${key}`).toBe(false);
+    }
+    expect((await read(withCheck({ ...good, extra: 1 }))).ok).toBe(false);
+    expect(checkRule.properties.message!.type).toBe("string");
+    expect((await read(withCheck({ ...good, message: 7 }))).ok).toBe(false);
+  });
+
+  it("a call has the schema's required keys and its constant return type; an absent return type is read", async (ctx) => {
+    const { fn } = schemas(ctx);
+    for (const call of ["required", "length", "numeric", "email"]) {
+      const schema = fn(call);
+      const bounds = call === "length" || call === "numeric" ? { max: 9 } : {};
+      const good = callOf(call, bounds);
+      expect((await read(withCheck(good, fieldOf(call)))).ok, call).toBe(true);
+      for (const key of schema.required!) {
+        const condition: Any = { ...good.condition };
+        delete condition[key];
+        expect((await read(withCheck({ ...good, condition }, fieldOf(call)))).ok, `${call} without ${key}`).toBe(false);
+      }
+      const returns = schema.properties.returnType!.const;
+      expect(returns, call).toBe("boolean");
+      expect((await read(withCheck({ ...good, condition: { ...good.condition, returnType: returns } }, fieldOf(call)))).ok).toBe(true);
+      expect((await read(withCheck({ ...good, condition: { ...good.condition, returnType: "string" } }, fieldOf(call)))).ok).toBe(false);
+    }
+  });
+
+  it("the args of each check are exactly the schema's: a required one missing, or another key, is refused", async (ctx) => {
+    const { fn } = schemas(ctx);
+    for (const call of ["required", "length", "numeric", "email"]) {
+      const args = fn(call).properties.args;
+      expect(args.additionalProperties === false || args.unevaluatedProperties === false, call).toBe(true);
+      const good = callOf(call, call === "length" || call === "numeric" ? { max: 9 } : {});
+      for (const key of args.required!) {
+        const a: Any = { ...good.condition.args };
+        delete a[key];
+        expect((await read(withCheck({ ...good, condition: { ...good.condition, args: a } }, fieldOf(call)))).ok, `${call} without ${key}`).toBe(false);
+      }
+      expect((await read(withCheck({ ...good, condition: { ...good.condition, args: { ...good.condition.args, extra: 1 } } }, fieldOf(call)))).ok).toBe(false);
+    }
+  });
+
+  it("stricter than the schema, for a stated reason: a condition must be a call that reads the field's own value; a min above the max holds the submit for good", async (ctx) => {
+    schemas(ctx);
+    // The schema's condition may be a literal boolean or a binding; a check here judges the field's own value.
+    expect((await read(withCheck({ condition: true, message: "x" }))).ok).toBe(false);
+    expect((await read(withCheck({ condition: { path: "/form/other" }, message: "x" }))).ok).toBe(false);
+    // The schema's `value` may be a literal; a check here judges the field's own value.
+    expect((await read(withCheck({ condition: { call: "required", args: { value: "x" } }, message: "x" }))).ok).toBe(false);
+    // The schema allows a min above the max; no value could pass it.
+    expect(await read(withCheck(callOf("length", { min: 5, max: 2 })))).toEqual({ ok: false, reason: "check 0 of component name has an empty range" });
+  });
+
+  it("the TextField's own properties: the schema's required keys and variants; stricter, for stated reasons, on value, obscured and the pattern", async (ctx) => {
+    const { textField } = schemas(ctx);
+    expect(textField.required).toEqual(["component", "label"]);
+    expect((await read(surface((c) => delete byId(c, "name").label))).ok).toBe(false);
+    for (const v of textField.properties.variant!.enum!) {
+      const out = await read(surface((c) => (byId(c, "note").variant = v)));
+      // obscured: a secret is never asked through a surface.
+      expect(out.ok, v).toBe(v !== "obscured");
+    }
+    // The schema makes `value` optional; the answer needs a place to come back to.
+    expect(textField.required).not.toContain("value");
+    expect((await read(surface((c) => delete byId(c, "note").value))).ok).toBe(false);
+    // The schema allows a validationRegexp; a publisher's pattern is not evaluated.
+    expect(textField.properties.validationRegexp!.type).toBe("string");
+    expect((await read(surface((c) => (byId(c, "note").validationRegexp = "^a$")))).ok).toBe(false);
   });
 });
