@@ -66,6 +66,16 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
 const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?)*)( svg:not\(\[class\*="size-"\]\))?$`);
 
+// A STATE rule: the retro scope at zero specificity, one key (a slot, a list
+// of slots, or the marker class of a component), then states and `:where()`
+// conditions. It names no stock class.
+const STATE_KEY = String.raw`(?:\[data-slot="[a-z-]+"\]|:is\(\[data-slot="[a-z-]+"\](?:, \[data-slot="[a-z-]+"\])*\)|\.group\\/[a-z-]+)`;
+const STATE = new RegExp(String.raw`^:where\(\[data-theme="retro"\]\) ${STATE_KEY}((?::[a-z-]+)*)((?::where\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+)$`);
+const isState = (rule) => rule.selector.startsWith(':where([data-theme="retro"]) ');
+/** The REMAP rules and the STATE rules of the utilities layer. */
+const remapRules = () => rules(layerBody("utilities")).filter((rule) => !isState(rule));
+const stateRules = () => rules(layerBody("utilities")).filter(isState);
+
 /** The component file and the JSX name that a key of a REMAP rule stands for. */
 const COMPONENTS = {
   '[data-slot="input"]': { file: "input", tag: "Input" },
@@ -133,14 +143,14 @@ describe("the retro stylesheet", () => {
     for (const layer of LAYERS) {
       for (const rule of rules(layer.body)) {
         for (const part of splitTop(rule.selector)) {
-          expect(part, `${part} matches outside the retro pack`).toMatch(/^(:where\()?\[data-theme="retro"\] (\[data-slot="|\.group\\\/)/);
+          expect(part, `${part} matches outside the retro pack`).toMatch(/^(?:(:where\()?\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) (?::is\()?)(\[data-slot="|\.group\\\/)/);
         }
       }
     }
   });
 
   it("a REMAP rule is one stock class on a slot, at the specificity of that class", () => {
-    const remap = rules(layerBody("utilities"));
+    const remap = remapRules();
     expect(remap.length).toBeGreaterThan(0);
     for (const rule of remap) {
       expect(rule.selector, `${rule.selector} is not a REMAP rule`).toMatch(REMAP);
@@ -148,7 +158,7 @@ describe("the retro stylesheet", () => {
   });
 
   it("a REMAP rule names a class that the stock component holds", () => {
-    const remap = rules(layerBody("utilities"));
+    const remap = remapRules();
     for (const rule of remap) {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
@@ -165,7 +175,7 @@ describe("the retro stylesheet", () => {
     // class, so the REMAP rule would also change the call site's value under
     // the retro pack. Such a call site writes the value in the bracket form
     // (`px-[0.75rem]`), which the rule does not match, or drops the class.
-    const remap = rules(layerBody("utilities"));
+    const remap = remapRules();
     const wanted = [];
     for (const rule of remap) {
       const [, keys, escaped] = REMAP.exec(rule.selector);
@@ -193,6 +203,44 @@ describe("the retro stylesheet", () => {
       }
     }
     expect([...new Set(found)]).toEqual([]);
+  });
+
+  it("a STATE rule names no stock class and sits one step below a variant class", () => {
+    const state = stateRules();
+    expect(state.length).toBeGreaterThan(0);
+    for (const rule of state) {
+      expect(rule.selector, `${rule.selector} is not a STATE rule`).toMatch(STATE);
+      // Specificity: one for the key, one for each state outside `:where()`.
+      // A variant class of a call site has one more, so it wins.
+      const [, states] = STATE.exec(rule.selector);
+      expect((states.match(/:/g) ?? []).length).toBeLessThanOrEqual(1);
+    }
+    // Each STATE rule comes after each REMAP rule: at the same specificity it
+    // wins against the REMAP rule of the resting state.
+    const all = rules(layerBody("utilities"));
+    expect(all.findIndex(isState)).toBeGreaterThan(all.findLastIndex((rule) => !isState(rule)));
+  });
+
+  it("a default button that sets its own ground sets its hover ground too", () => {
+    // The stock default button changes its ground on hover. A call site that
+    // replaces the ground and not the hover ground shows the primary colour
+    // on hover, in each pack.
+    const found = [];
+    for (const file of sourceFiles()) {
+      if (file.startsWith("src/components/ui/")) continue;
+      const source = read(file);
+      if (!source.includes("<Button")) continue;
+      for (const text of openingTags(source, "Button")) {
+        if (/\bvariant=/.test(text) && !/\bvariant="default"/.test(text)) continue;
+        const className = /className=(?:"([^"]*)"|\{((?:[^{}]|\{[^{}]*\})*)\})/.exec(text);
+        if (!className) continue;
+        const tokens = (className[1] ?? className[2]).split(/[\s"'`]+/);
+        if (tokens.some((token) => /^bg-/.test(token)) && !tokens.some((token) => /^hover:bg-/.test(token))) {
+          found.push(`${file}: ${tokens.filter((token) => /^bg-/.test(token)).join(" ")}`);
+        }
+      }
+    }
+    expect(found).toEqual([]);
   });
 
   it("an ADDITIVE rule holds no class, so every utility wins against it", () => {

@@ -4,7 +4,7 @@
  * the style Rhea. They draw the default theme. This file draws the retro
  * shapes on the same components, and only where the retro pack is set.
  *
- * Two kinds of rules:
+ * Three kinds of rules:
  *
  * A REMAP rule gives the retro value of one stock class. It matches the slot
  * together with that class, in the utilities layer, at the specificity of one
@@ -23,6 +23,15 @@
  * it. The components layer is not the place: the host stylesheet declares no
  * layer order, its components layer starts after the utilities layer, and so
  * a rule there wins against every utility.
+ *
+ * A STATE rule gives the retro value of a mode or a state where the stock
+ * component holds no class of its own. Retro held a variant class there
+ * (`dark:bg-input-fill/30`, `disabled:bg-input-fill/50`). The rule names no
+ * stock class, so it also holds when a call site replaces the stock ground.
+ * Its specificity is one step below that of the old variant class: it comes
+ * after the utilities and wins against a plain class of the call site, as the
+ * old variant class did, and a variant class of the call site (`dark:bg-muted`)
+ * wins against it.
  *
  * `scripts/design/__tests__/retro-stylesheet.test.mjs` holds the form of the
  * rules; the pictures of `/design-fixtures` hold the result.
@@ -76,15 +85,6 @@
   :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50 {
     background-color: var(--surface-strong);
   }
-  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:is(.dark *, [data-mode="dark"] *) {
-    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
-  }
-  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:disabled {
-    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
-  }
-  :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).bg-input\/50:disabled:is(.dark *, [data-mode="dark"] *) {
-    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
-  }
   :where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).duration-200 {
     transition-duration: 150ms;
   }
@@ -111,7 +111,8 @@
   :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
     border-radius: var(--radius-lg);
   }
-  :where([data-theme="retro"] .group\/button).focus-visible\:ring-ring\/30:focus-visible {
+  /* An invalid button keeps the ring of its fault. */
+  :where([data-theme="retro"] .group\/button).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
     --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
   }
 
@@ -134,8 +135,9 @@
     background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
   }
 
-  /* Button, secondary variant: the hover fade. */
-  :where([data-theme="retro"] .group\/button).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover {
+  /* Button, secondary variant: the hover fade. An open trigger keeps its
+     ground. */
+  :where([data-theme="retro"] .group\/button).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover:not([aria-expanded="true"]) {
     background-color: color-mix(in oklab, var(--secondary) 80%, transparent);
   }
 
@@ -176,5 +178,27 @@
   :where([data-theme="retro"] .group\/button:is([data-size="sm"], .h-7:not([data-size]))).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
     width: calc(var(--spacing) * 3.5);
     height: calc(var(--spacing) * 3.5);
+  }
+
+  /* STATE rules. They come after each REMAP rule. */
+
+  /* Input, textarea: the ground in dark mode and of a disabled field. */
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):where(:disabled) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):disabled:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+
+  /* Button, outline variant in dark mode: the control border, with and
+     without the focus. The class `dark:bg-transparent` marks the variant. */
+  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
   }
 }

@@ -27,7 +27,7 @@ import { Textarea } from "@/components/ui/textarea";
 // Both components are the stock shadcn files (cinatra#5902). A clause that
 // names a retro shape is graded on the rule of the retro stylesheet for the
 // stock class that the component holds.
-import { retroRemap } from "./retro-stylesheet-rules";
+import { RETRO_DARK, retroRemap, retroState } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -97,6 +97,9 @@ describe('the section states ONE chrome for both controls', () => {
       ["focus-visible:ring-ring/30", ":focus-visible"],
     ]) {
       expect(retroRemap("textarea", stockClass, state)).toBe(retroRemap("input", stockClass, state));
+    }
+    for (const state of [`:where(${RETRO_DARK})`, ":where(:disabled)", `:disabled:where(${RETRO_DARK})`]) {
+      expect(retroState("textarea", state)).toBe(retroState("input", state));
     }
   });
 });

@@ -138,8 +138,11 @@ describe("no control ground is still tinted from the boundary token", () => {
       expect(read(file)).toMatch(/\bbg-input\/50\b/);
       const slot = file.endsWith("input.tsx") ? "input" : "textarea";
       const retro = read("packages/design/src/retro.css");
-      const rules = [...retro.matchAll(/:where\(([^)]*)\)\.bg-input\\\/50([^{]*)\{([^}]*)\}/g)];
-      const mine = rules.filter((rule) => rule[1].includes(`[data-slot="${slot}"]`));
+      // The resting ground is the rule for the stock class. The grounds of
+      // dark mode and of a disabled field are the three STATE rules.
+      const resting = [...retro.matchAll(/:where\(([^)]*)\)\.bg-input\\\/50([^{]*)\{([^}]*)\}/g)];
+      const states = [...retro.matchAll(/:where\(\[data-theme="retro"\]\) :is\(([^)]*)\)([^{]*)\{([^}]*)\}/g)];
+      const mine = [...resting, ...states].filter((rule) => rule[1].includes(`[data-slot="${slot}"]`));
       expect(mine.length).toBeGreaterThanOrEqual(4);
       for (const rule of mine) {
         expect(rule[3]).not.toMatch(/var\(--input\)/);

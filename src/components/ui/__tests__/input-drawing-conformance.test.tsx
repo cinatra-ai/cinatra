@@ -31,7 +31,7 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Input } from "@/components/ui/input";
 
-import { RETRO_DARK, retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+import { RETRO_DARK, retroAdditive, retroRemap, retroState } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -55,8 +55,10 @@ describe('clause: "surface-strong" / "Always pure white background"', () => {
     // not keep the white ground that advertises interactivity.
     const el = renderInput({ disabled: true });
     expect(el.className).toContain("bg-input/50");
-    expect(retroRemap("input", "bg-input/50", ":disabled")).toContain("var(--input-fill) 50%");
-    expect(retroRemap("input", "bg-input/50", `:disabled${RETRO_DARK}`)).toContain("var(--input-fill) 80%");
+    // A STATE rule: it also holds when a call site sets its own ground.
+    expect(retroState("input", ":where(:disabled)")).toContain("var(--input-fill) 50%");
+    expect(retroState("input", `:disabled:where(${RETRO_DARK})`)).toContain("var(--input-fill) 80%");
+    expect(retroState("input", `:where(${RETRO_DARK})`)).toContain("var(--input-fill) 30%");
   });
 });
 

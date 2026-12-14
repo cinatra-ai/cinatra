@@ -100,7 +100,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
             className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground" />
         </div>
         <Button type="submit"
-          className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:opacity-90">
+          className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:bg-foreground hover:opacity-90">
           Add
         </Button>
       </form>
@@ -170,7 +170,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                         className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground" />
                     </div>
                     <Button type="submit"
-                      className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:opacity-90">
+                      className="h-auto rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:bg-foreground hover:opacity-90">
                       Save
                     </Button>
                     <Button type="button" onClick={() => setEditingId(null)}

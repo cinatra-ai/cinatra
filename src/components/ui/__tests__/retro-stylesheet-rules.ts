@@ -52,6 +52,22 @@ export function retroRemapOn(key: string, stockClass: string, state = ""): strin
   throw new Error(`retro.css holds no REMAP rule for ${wanted} on ${key}`);
 }
 
+/**
+ * The declarations of the STATE rule for one slot. `state` is the selector
+ * part after the key: `:where(:disabled)`, `:where(${RETRO_DARK})`, or
+ * `:disabled:where(${RETRO_DARK})`.
+ */
+export function retroState(slot: string, state: string): string {
+  const scope = ':where([data-theme="retro"]) ';
+  for (const rule of RULES) {
+    if (!rule.selector.startsWith(scope) || !rule.selector.endsWith(state)) continue;
+    const key = rule.selector.slice(scope.length, rule.selector.length - state.length);
+    const slots = key.startsWith(":is(") ? key.slice(4, -1).split(", ") : [key];
+    if (slots.includes(`[data-slot="${slot}"]`)) return rule.declarations;
+  }
+  throw new Error(`retro.css holds no STATE rule for ${state} on ${slot}`);
+}
+
 /** The declarations of every ADDITIVE rule for one slot (`pseudo` as "::selection", or ""). */
 export function retroAdditive(slot: string, pseudo = ""): string {
   return retroAdditiveOn(`[data-slot="${slot}"]${pseudo}`);
