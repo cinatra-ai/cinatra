@@ -4,7 +4,11 @@
  * the style Rhea. They draw the default theme. This file draws the retro
  * shapes on the same components, and only where the retro pack is set.
  *
- * Three kinds of rules:
+ * Four kinds of rules:
+ *
+ * The PACK rule sets values on the retro root and draws nothing. It holds
+ * custom properties that the theme reads: the radius scale of the retro pack.
+ * It is the one rule that names no slot.
  *
  * A REMAP rule gives the retro value of one stock class. It matches the slot
  * together with that class, in the utilities layer, at the specificity of one
@@ -38,6 +42,13 @@
  */
 
 @layer base {
+  /* The radius scale of the retro pack. The theme holds two terms for each
+     step, and this value selects the retro term: fixed offsets from
+     `--radius` up to xl, the fixed Tailwind steps above xl. Without it the
+     theme gives the stock shadcn scale. */
+  [data-theme="retro"] {
+    --retro-radius-scale: 1;
+  }
   /* Input, textarea: the soft shadow of a retro field (the `shadow-xs` value
      of the Tailwind theme), the regular weight. */
   [data-theme="retro"] [data-slot="input"],

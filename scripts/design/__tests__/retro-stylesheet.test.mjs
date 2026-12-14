@@ -77,6 +77,9 @@ const remapRules = () => rules(layerBody("utilities")).filter((rule) => !isState
 const stateRules = () => rules(layerBody("utilities")).filter(isState);
 
 /** The component file and the JSX name that a key of a REMAP rule stands for. */
+/** The rule on the retro root itself: values for the theme, no drawing. */
+const isPack = (rule) => rule.selector.trim() === '[data-theme="retro"]';
+
 const COMPONENTS = {
   '[data-slot="input"]': { file: "input", tags: ["Input"] },
   '[data-slot="textarea"]': { file: "textarea", tags: ["Textarea"] },
@@ -154,11 +157,43 @@ describe("the retro stylesheet", () => {
   it("matches under the retro pack only", () => {
     for (const layer of LAYERS) {
       for (const rule of rules(layer.body)) {
+        if (isPack(rule)) continue;
         for (const part of splitTop(rule.selector)) {
           expect(part, `${part} matches outside the retro pack`).toMatch(/^(?:(:where\()?\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) (?::is\()?)(\[data-slot="|\.group\\\/)/);
         }
       }
     }
+  });
+
+  it("a PACK rule sets values on the retro root and draws nothing", () => {
+    // The one rule that names no slot. It holds custom properties only: a
+    // value that the theme reads (the radius scale). A property that draws
+    // (a colour, a border) on the root is not a PACK rule.
+    const pack = LAYERS.flatMap((layer) => rules(layer.body).map((rule) => ({ ...rule, layer: layer.name }))).filter(isPack);
+    expect(pack.length).toBe(1);
+    for (const rule of pack) {
+      expect(rule.layer).toBe("base");
+      const names = rule.declarations.split(";").map((line) => line.split(":")[0].trim()).filter(Boolean);
+      expect(names.length).toBeGreaterThan(0);
+      for (const name of names) expect(name, `${name} is not a custom property`).toMatch(/^--[a-z0-9-]+$/);
+    }
+  });
+
+  it("the theme reads the radius scale of the retro pack and falls back to the stock scale", () => {
+    // Each step from sm to 4xl (lg is `--radius` in both scales) holds the
+    // stock term and the retro term. The fallback is 0: outside the retro
+    // pack the stock shadcn scale holds, with no declaration in a pack block.
+    const theme = read("packages/design/src/theme.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const stock = { sm: "0.6", md: "0.8", xl: "1.4", "2xl": "1.8", "3xl": "2.2", "4xl": "2.6" };
+    const retro = { sm: "(var(--radius) - 4px)", md: "(var(--radius) - 2px)", xl: "(var(--radius) + 4px)", "2xl": "1rem", "3xl": "1.5rem", "4xl": "2rem" };
+    for (const step of Object.keys(stock)) {
+      const value = new RegExp(String.raw`--radius-${step}:\s*([^;]+);`).exec(theme)?.[1];
+      expect(value, `--radius-${step}`).toBe(
+        `calc(var(--radius) * ${stock[step]} * (1 - var(--retro-radius-scale, 0)) + ${retro[step]} * var(--retro-radius-scale, 0))`,
+      );
+    }
+    expect(/--radius-lg:\s*([^;]+);/.exec(theme)?.[1]).toBe("var(--radius)");
+    expect(CSS).toMatch(/\[data-theme="retro"\]\s*\{\s*--retro-radius-scale:\s*1;\s*\}/);
   });
 
   it("a REMAP rule is one stock class on a slot, at the specificity of that class", () => {
