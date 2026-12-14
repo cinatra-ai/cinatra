@@ -297,9 +297,9 @@ describe("the contrast floors", () => {
 
 // THE PAIRS EACH SHIPPED PACK HAS UNDER A FLOOR. The design source measures
 // every pack on the same pairs and prints these lists ("Where each pack
-// sits"); the lists here are the same ones, less the pairs with a key the
-// application does not declare. The readings agree to two decimals, which
-// holds the application's maths and the design source's maths together.
+// sits"); the list here is the same one, less the pairs with a key the
+// application does not declare. The readings agree to two decimals. The
+// default pack is the reference pack of the file and has no pair under a floor.
 describe("the retro pack against the floors", () => {
   it("is under no error floor, and under a warning floor on three pairs in dark", () => {
     const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("retro"));
@@ -331,25 +331,16 @@ describe("the retro pack against the floors", () => {
   });
 });
 
-describe("the neutral pack against the floors (cinatra#4728)", () => {
-  it("is under no error floor, and under a warning floor on seven pairs", () => {
+describe("the default pack against the floors (cinatra#5902)", () => {
+  it("is under no floor at all: it holds the shadcn neutral values, the reference of the floors file", () => {
     const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("neutral"));
     expect(refusals).toEqual([]);
     expect(warnings).toEqual([]);
-    expect(measurements.filter((m) => m.level === "error")).toEqual([]);
-    expect(measurements.filter((m) => m.level === "warning").map(line).sort()).toEqual([
-      "dark mark --destructive on --background 3.67",
-      "dark status-separation --warning on --destructive 11.96",
-      "light hairline --line on --background 1.19",
-      "light hairline --line on --surface 1.19",
-      "light hairline --sidebar-border on --sidebar 1.19",
-      "light muted-text --muted-foreground on --sidebar 4.52",
-      "light status-separation --warning on --destructive 11.96",
-    ]);
-    expect(measurements.filter((m) => m.rule === "text-contrast").every((m) => m.ok)).toBe(true);
+    expect(measurements.filter((m) => m.level !== "pass").map(line)).toEqual([]);
+    expect(measurements.length).toBe(94);
   });
 
-  it("the light muted ink meets its error floor on every ground; the control boundary stays over the shadcn default", () => {
+  it("the light muted ink meets its error floor on every ground; the control boundary is at the shadcn value", () => {
     const { measurements } = measureOperatorTheme(emptyOperatorTheme("neutral"));
     const of = (mode: string, token: string) => measurements.filter((m) => m.mode === mode && m.token === token);
     expect(of("light", "--muted-foreground").length).toBeGreaterThan(0);

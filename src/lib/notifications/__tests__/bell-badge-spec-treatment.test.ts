@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+import { contrastAgainst } from "@/lib/color-contrast";
+
 // ---------------------------------------------------------------------------
 // Bell badge — spec §IV treatment contract (cinatra#2460).
 //
@@ -123,34 +125,35 @@ describe("`--attention-foreground` token — always white in BOTH themes (PR #24
     );
   });
 
-  it("the red fill it sits on does not change with the mode, and the white digit holds 4.5:1 on it (cinatra#4728)", () => {
-    // The bell draws `bg-destructive` under the always-white digit. Each pack
-    // keeps that fill the same in light and dark, so the digit never needs to
-    // flip: retro maps --destructive to the brand red --cinatra-red in every
-    // block; the neutral pack writes one literal red in both of its blocks.
-    const fills = globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? [];
-    expect(fills.length).toBeGreaterThan(0);
-    const literals = new Set<string>();
-    for (const line of fills) {
-      const value = /--destructive:\s*(.+);/.exec(line)![1]!.trim();
-      if (value !== "var(--cinatra-red)") literals.add(value);
-    }
-    // At most one literal: the neutral pack's filled bad, the same in both modes.
-    expect([...literals].length).toBeLessThanOrEqual(1);
-    const channel = (hex: string, i: number) => {
-      const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
-      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    };
-    const luminance = (hex: string) => 0.2126 * channel(hex, 0) + 0.7152 * channel(hex, 1) + 0.0722 * channel(hex, 2);
+  it("retro: the red fill does not change with the mode, and the white digit holds 4.5:1 on it", () => {
+    // The bell draws `bg-destructive` under the always-white digit. Retro maps
+    // --destructive to the brand red --cinatra-red in both of its blocks, so
+    // the digit never needs to flip.
+    const fills = (globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? []).map((line) => /--destructive:\s*(.+);/.exec(line)![1]!.trim());
+    expect(fills.filter((value) => value === "var(--cinatra-red)").length).toBe(2);
     const reds = globalsSrc.match(/^\s*--cinatra-red:\s*(.+);/gm) ?? [];
     expect(reds.length).toBeGreaterThan(0);
     for (const line of reds) {
       expect(line).toContain("#a6384f");
     }
-    for (const red of ["#a6384f", ...literals]) {
-      expect(red, "the fill is a six-digit hex").toMatch(/^#[0-9a-f]{6}$/i);
-      expect((1.05 / (luminance(red) + 0.05)), `white on ${red}`).toBeGreaterThanOrEqual(4.5);
-    }
+    expect(contrastAgainst("#ffffff", "#a6384f")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("the default pack: the fill is the shadcn destructive of each mode, and the white digit reaches what the shadcn default reaches (cinatra#5902)", () => {
+    // The default pack holds the shadcn neutral values: red 600 in light, red
+    // 400 in dark. White on them is 4.76:1 and 2.89:1, the two readings the
+    // contrast floors file takes as the warning floors of an ink on a filled
+    // status ground. The drawing of the default look gives the digit the
+    // popover ground as its ink, which is dark in dark mode; the bell follows
+    // it when the retro look leaves the component files.
+    const fills = (globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? [])
+      .map((line) => /--destructive:\s*(.+);/.exec(line)![1]!.trim())
+      .filter((value) => value !== "var(--cinatra-red)");
+    expect(fills).toEqual(["oklch(0.577 0.245 27.325)", "oklch(0.704 0.191 22.216)"]);
+    const [light, dark] = fills.map((fill) => contrastAgainst("#ffffff", fill));
+    expect(light).toBeGreaterThanOrEqual(4.5);
+    expect(dark).toBeGreaterThanOrEqual(2.89);
+    expect(dark).toBeLessThan(4.5);
   });
 });
 

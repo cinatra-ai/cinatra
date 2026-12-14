@@ -180,18 +180,18 @@
   --dc-primary-rgb: 226, 232, 240;
 }
 
-/* neutral, light: `--primary` #44657f */
+/* neutral, light: `--primary` oklch(0.205 0 0) */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
 :root:not([data-theme="retro"]) [data-mode="light"] {
-  --dc-primary-rgb: 68, 101, 127;
+  --dc-primary-rgb: 23, 23, 23;
 }
 
-/* neutral, dark: `--primary` #8fb0cc */
+/* neutral, dark: `--primary` oklch(0.922 0 0) */
 :root[data-theme="neutral"][data-mode="dark"],
 :root:not([data-theme="retro"])[data-mode="dark"],
 :root:not([data-theme="retro"]) [data-mode="dark"] {
-  --dc-primary-rgb: 143, 176, 204;
+  --dc-primary-rgb: 229, 229, 229;
 }
 
 /* Dashboard toolbar

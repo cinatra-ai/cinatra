@@ -1,124 +1,506 @@
 {
-  "_doc": "The neutral pack, written in the application's token names (cinatra#4728). The design package's neutral contract names 39 tokens (contract.values); the application pins 211 names (baselines/token-names.json). Every colour, radius and shadow name of the application gets its neutral value here: 'mapped' takes one contract token, 'derived' follows the rule it states (an alias the application keeps, or a contract token used for a role the contract does not name), 'kept' keeps the brand or retro value on purpose. A 'kept' entry with inherit: true is not declared in the neutral blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the neutral blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
+  "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design source's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name. The pack's keys are the application's token names without the two dashes. Every colour, radius and shadow name of the application gets its value here: 'mapped' takes the pack key of the same name (contract.values), 'derived' is an alias the application keeps, 'kept' keeps one brand value in every pack. A 'kept' entry with inherit: true is not declared in the pack blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the two blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
   "contract": {
-    "pack": "neutral",
-    "version": "0.1.0 with the light floor corrections of cinatra#4728",
+    "pack": "shadcn-neutral",
+    "version": "0.2.0",
     "values": {
-      "bg": { "light": "#f7f7f4", "dark": "#0b0e14" },
-      "panel": { "light": "#fcfcfa", "dark": "#11151d" },
-      "side": { "light": "#f0f0ec", "dark": "#0e1118" },
-      "sunk": { "light": "rgba(21,33,58,.05)", "dark": "#171c26" },
-      "hover": { "light": "rgba(21,33,58,.025)", "dark": "rgba(255,255,255,.03)" },
-      "hl": { "light": "rgba(21,33,58,.045)", "dark": "rgba(255,255,255,.055)" },
-      "ink": { "light": "#15213a", "dark": "#eef1f7" },
-      "muted": { "light": "rgba(21,33,58,.63)", "dark": "#9aa4b8" },
-      "faint": { "light": "rgba(21,33,58,.49)", "dark": "#7a8499" },
-      "line": { "light": "rgba(21,33,58,.09)", "dark": "#222938" },
-      "line-strong": { "light": "rgba(21,33,58,.49)", "dark": "#2f384b" },
-      "accent": { "light": "#44657f", "dark": "#8fb0cc" },
-      "accent-ink": { "light": "#fff", "dark": "#0b1620" },
-      "accent-soft": { "light": "#e6edf3", "dark": "#1a2733" },
-      "accent-text": { "light": "#35516a", "dark": "#a9c5dc" },
-      "ok": { "light": "#12805c", "dark": "#4cc79a" },
-      "ok-soft": { "light": "#e9f9f2", "dark": "#10261f" },
-      "bad": { "light": "#c9341c", "dark": "#ff7d63" },
-      "bad-soft": { "light": "#fee9e4", "dark": "#2d1511" },
-      "warn": { "light": "#8a3d05", "dark": "#f5b36a" },
-      "warn-fill": { "light": "#b45309", "dark": "#b45309" },
-      "warn-ink": { "light": "#ffffff", "dark": "#ffffff" },
-      "warn-soft": { "light": "#fdebd2", "dark": "rgba(180,83,9,.2)" },
-      "shadow": {
-        "light": "0 1px 2px rgba(15,22,35,.05), 0 8px 24px -12px rgba(15,22,35,.12)",
-        "dark": "0 1px 2px rgba(0,0,0,.4), 0 12px 28px -14px rgba(0,0,0,.6)"
+      "background": {
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(0.145 0 0)"
       },
-      "radius-s": { "light": "8px", "dark": "8px" },
-      "radius-m": { "light": "12px", "dark": "12px" },
-      "radius-l": { "light": "18px", "dark": "18px" },
-      "tint-artifact-fg": { "light": "#55507a", "dark": "#b6b0e0" }
+      "foreground": {
+        "light": "oklch(0.145 0 0)",
+        "dark": "oklch(0.985 0 0)"
+      },
+      "muted-foreground": {
+        "light": "oklch(0.556 0 0)",
+        "dark": "oklch(0.708 0 0)"
+      },
+      "accent": {
+        "light": "oklch(0.97 0 0)",
+        "dark": "oklch(0.269 0 0)"
+      },
+      "line-strong": {
+        "light": "oklch(0.708 0 0)",
+        "dark": "oklch(0.371 0 0)"
+      },
+      "line-control": {
+        "light": "oklch(0.922 0 0)",
+        "dark": "oklch(1 0 0 / 15%)"
+      },
+      "primary": {
+        "light": "oklch(0.205 0 0)",
+        "dark": "oklch(0.922 0 0)"
+      },
+      "primary-foreground": {
+        "light": "oklch(0.985 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "ring": {
+        "light": "oklch(0.708 0 0)",
+        "dark": "oklch(0.556 0 0)"
+      },
+      "info-foreground": {
+        "light": "oklch(0.985 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "success": {
+        "light": "oklch(0.627 0.194 149.214)",
+        "dark": "oklch(0.792 0.209 151.711)"
+      },
+      "destructive": {
+        "light": "oklch(0.577 0.245 27.325)",
+        "dark": "oklch(0.704 0.191 22.216)"
+      },
+      "warning": {
+        "light": "oklch(0.666 0.179 58.318)",
+        "dark": "oklch(0.666 0.179 58.318)"
+      },
+      "warning-foreground": {
+        "light": "#ffffff",
+        "dark": "#ffffff"
+      },
+      "mustard-ink": {
+        "light": "oklch(0.555 0.163 48.998)",
+        "dark": "oklch(0.879 0.169 91.605)"
+      },
+      "sidebar": {
+        "light": "oklch(0.985 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "sidebar-primary-foreground": {
+        "light": "oklch(0.985 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "sidebar-ring": {
+        "light": "oklch(0.708 0 0)",
+        "dark": "oklch(0.556 0 0)"
+      },
+      "cinatra-shadow-soft": {
+        "light": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
+        "dark": "0 1px 2px 0 rgb(0 0 0 / 0.05)"
+      },
+      "radius": {
+        "light": "0.625rem",
+        "dark": "0.625rem"
+      },
+      "r-card": {
+        "light": "0.875rem",
+        "dark": "0.875rem"
+      },
+      "r-panel": {
+        "light": "0.625rem",
+        "dark": "0.625rem"
+      },
+      "r-control": {
+        "light": "0.5rem",
+        "dark": "0.5rem"
+      },
+      "r-chip": {
+        "light": "0.5rem",
+        "dark": "0.5rem"
+      },
+      "card": {
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "popover": {
+        "light": "oklch(1 0 0)",
+        "dark": "oklch(0.205 0 0)"
+      },
+      "muted": {
+        "light": "oklch(0.97 0 0)",
+        "dark": "oklch(0.269 0 0)"
+      },
+      "border": {
+        "light": "oklch(0.922 0 0)",
+        "dark": "oklch(1 0 0 / 10%)"
+      },
+      "input-fill": {
+        "light": "oklch(0.922 0 0)",
+        "dark": "oklch(1 0 0 / 15%)"
+      },
+      "sidebar-accent": {
+        "light": "oklch(0.97 0 0)",
+        "dark": "oklch(0.269 0 0)"
+      },
+      "toolbar-l2": {
+        "light": "oklch(0.922 0 0)",
+        "dark": "oklch(0.371 0 0)"
+      },
+      "toolbar-l3": {
+        "light": "oklch(0.97 0 0)",
+        "dark": "oklch(0.269 0 0)"
+      },
+      "stripe-mid": {
+        "light": "oklch(0.708 0 0)",
+        "dark": "oklch(0.371 0 0)"
+      },
+      "destructive-foreground": {
+        "light": "#ffffff",
+        "dark": "#ffffff"
+      },
+      "cinatra-shadow-strong": {
+        "light": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+        "dark": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"
+      },
+      "control-highlight": {
+        "light": "none",
+        "dark": "none"
+      },
+      "selection": {
+        "light": "oklch(0 0 0 / 14%)",
+        "dark": "oklch(1 0 0 / 18%)"
+      },
+      "chart-1": {
+        "light": "oklch(0.87 0 0)",
+        "dark": "oklch(0.87 0 0)"
+      },
+      "chart-2": {
+        "light": "oklch(0.556 0 0)",
+        "dark": "oklch(0.556 0 0)"
+      },
+      "chart-3": {
+        "light": "oklch(0.439 0 0)",
+        "dark": "oklch(0.439 0 0)"
+      },
+      "chart-4": {
+        "light": "oklch(0.371 0 0)",
+        "dark": "oklch(0.371 0 0)"
+      },
+      "chart-5": {
+        "light": "oklch(0.269 0 0)",
+        "dark": "oklch(0.269 0 0)"
+      },
+      "logo-color": {
+        "light": "oklch(0.145 0 0)",
+        "dark": "oklch(0.985 0 0)"
+      }
     },
     "notInTheApplication": {
-      "font-sans": "Geist is not vendored yet; the application keeps its sans and mono families, which are @theme bindings shared by every pack.",
-      "font-mono": "as font-sans",
-      "divider-style": "hairline: a pack-scoped rule in src/app/globals.css draws the divider utilities as one line under the neutral pack; a keyword token cannot drive CSS without style queries.",
-      "table-band": "flat: a pack-scoped rule in src/app/globals.css removes the alternate-row ground under the neutral pack.",
-      "warn-soft, ok-soft, bad-soft, accent-text": "the application has no soft status grounds and no accent text token yet; the values are listed for the validator's contract pairs and the next token change.",
-      "tint-*-bg, tint-*-fg (except tint-artifact-fg)": "the type tints have no application token yet (the extension-card accents are cinatra#4729)."
+      "accent-text, destructive-soft, destructive-text, divider-style, faint, font-heading, font-mono, font-text, highlight, hover, kicker-display, logo-mark, success-soft, table-band, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg, warning-soft": "keys of the pack that the application does not declare as tokens today. The contrast floors leave out the pairs that name them (cinatra#5874)."
     }
   },
   "tokens": {
-    "--background": { "kind": "mapped", "from": "bg" },
-    "--foreground": { "kind": "mapped", "from": "ink" },
-    "--surface": { "kind": "derived", "value": "var(--card)", "rule": "the Cinatra name of the card ground; it reads the standard name" },
-    "--surface-strong": { "kind": "derived", "value": "var(--popover)", "rule": "the Cinatra name of the raised ground; it reads the standard name" },
-    "--surface-muted": { "kind": "derived", "value": "var(--muted)", "rule": "the Cinatra name of the sunk ground; it reads the standard name" },
-    "--muted-foreground": { "kind": "mapped", "from": "muted", "rule": "the contract's muted ink; `--muted` is the muted ground, as in shadcn" },
-    "--accent": { "kind": "mapped", "from": "accent-soft", "rule": "the shadcn accent is the hover ground; the brand colour is --primary" },
-    "--accent-soft": { "kind": "derived", "value": "var(--accent)", "rule": "the Cinatra name of the hover ground; it reads the standard name" },
-    "--line": { "kind": "derived", "value": "var(--border)", "rule": "the Cinatra name of the hairline; it reads the standard name" },
-    "--line-strong": { "kind": "mapped", "from": "line-strong" },
-    "--line-control": { "kind": "mapped", "from": "line-strong", "value": "var(--line-strong)", "rule": "line-strong is the boundary of inputs and buttons (contract validation.nonTextContrast)" },
-    "--primary": { "kind": "mapped", "from": "accent" },
-    "--primary-foreground": { "kind": "mapped", "from": "accent-ink" },
-    "--ring": { "kind": "mapped", "from": "accent", "value": "var(--primary)", "rule": "the focus ring is accent (contract validation.focusRing)" },
-    "--info": { "kind": "mapped", "from": "accent", "value": "var(--primary)" },
-    "--info-foreground": { "kind": "mapped", "from": "accent-ink" },
-    "--success": { "kind": "mapped", "from": "ok" },
-    "--destructive": { "kind": "derived", "value": "#c9341c", "rule": "the filled bad: the contract's light bad in both modes. The attention counter draws its always-white digit on this fill, and white holds 4.5:1 on the light bad only; the dark bad (#ff7d63) is a text colour" },
-    "--warning": { "kind": "mapped", "from": "warn-fill" },
-    "--warning-foreground": { "kind": "mapped", "from": "warn-ink" },
-    "--mustard-ink": { "kind": "mapped", "from": "warn", "rule": "the application's attention ink on an attention tint is the contract's warn text" },
-    "--sidebar": { "kind": "mapped", "from": "side" },
-    "--sidebar-primary": { "kind": "mapped", "from": "accent", "value": "var(--primary)" },
-    "--sidebar-primary-foreground": { "kind": "mapped", "from": "accent-ink" },
-    "--sidebar-ring": { "kind": "mapped", "from": "accent", "value": "var(--primary)" },
-    "--cinatra-shadow-soft": { "kind": "mapped", "from": "shadow" },
-    "--radius": { "kind": "mapped", "from": "radius-s", "rule": "the shadcn base step: rounded-lg is radius-s, rounded-xl is radius-m" },
-    "--r-card": { "kind": "mapped", "from": "radius-l", "rule": "the drawing's cards and lists use radius-l" },
-    "--r-panel": { "kind": "mapped", "from": "radius-m", "rule": "the drawing's alerts, tables and inner panels use radius-m" },
-    "--r-control": { "kind": "mapped", "from": "radius-s" },
-    "--r-chip": { "kind": "derived", "value": "0.5rem", "rule": "radius-s (8px) written in rem: the pill proof (cinatra#3062) holds every --r-chip declaration in tokens.css at 0.5rem" },
-
-    "--card": { "kind": "mapped", "from": "panel" },
-    "--card-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "alias the application keeps" },
-    "--popover": { "kind": "mapped", "from": "panel", "rule": "the contract has one raised ground; inputs and popovers sit on panel" },
-    "--popover-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "alias the application keeps" },
-    "--secondary": { "kind": "derived", "value": "var(--muted)", "rule": "the secondary ground is the muted ground" },
-    "--secondary-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "alias the application keeps" },
-    "--muted": { "kind": "mapped", "from": "sunk", "rule": "the shadcn muted ground is the sunk ground" },
-    "--accent-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "alias the application keeps (text on the accent-soft hover ground)" },
-    "--border": { "kind": "mapped", "from": "line" },
-    "--input": { "kind": "derived", "value": "var(--line-control)", "rule": "alias the application keeps" },
-    "--input-fill": { "kind": "derived", "value": { "light": "var(--line-strong)", "dark": "var(--line)" }, "rule": "the tinted control ground keeps the retro road: the strong line in light, the hairline in dark" },
-    "--sidebar-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "sidebar ink is ink" },
-    "--sidebar-border": { "kind": "derived", "value": "var(--border)", "rule": "sidebar line is line" },
-    "--sidebar-muted": { "kind": "derived", "value": "var(--muted-foreground)", "rule": "sidebar muted ink is muted" },
-    "--sidebar-accent": { "kind": "derived", "from": "hl", "rule": "the selected sidebar row is the contract's highlight ground" },
-    "--sidebar-accent-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "ink on the highlight ground" },
-    "--toolbar": { "kind": "derived", "value": "var(--surface-muted)", "rule": "the toolbar ground is the sunk ground" },
-    "--toolbar-l2": { "kind": "derived", "from": "hl", "rule": "a nested toolbar steps toward the page: hl, then hover" },
-    "--toolbar-l3": { "kind": "derived", "from": "hover", "rule": "a nested toolbar steps toward the page: hl, then hover" },
-    "--stripe-light": { "kind": "derived", "value": "var(--surface-muted)", "rule": "an empty media frame is the sunk ground" },
-    "--stripe-mid": { "kind": "derived", "from": "line-strong", "rule": "invented: the mid stripe of a media placeholder takes the strong line; the contract draws no stripe", "invented": true },
-    "--success-foreground": { "kind": "derived", "value": { "light": "#ffffff", "dark": "var(--background)" }, "rule": "invented: text on a filled ok: white on the light fill, the page ground on the light dark-mode fill; the contract names no ok ink", "invented": true },
-    "--destructive-foreground": { "kind": "derived", "value": "#ffffff", "rule": "invented: white text on the filled bad in both modes; the contract names no bad ink", "invented": true },
-    "--cinatra-shadow-strong": { "kind": "derived", "from": "shadow", "rule": "the contract has one shadow per mode; the strong shadow takes it too" },
-    "--control-highlight": { "kind": "derived", "value": { "light": "inset 0 1px 0 rgba(255, 255, 255, 0.8)", "dark": "none" }, "rule": "invented: the glass highlight on the top edge of a control (inputs, selects, textareas, the input group) in light mode; dark mode drops it, a bright line on a dark control reads as a defect; the contract names no control highlight; values kept from the host stylesheet (cinatra#5613 item 2)", "invented": true },
-    "--selection": { "kind": "derived", "value": { "light": "rgba(15, 23, 42, 0.14)", "dark": "rgba(255, 255, 255, 0.18)" }, "rule": "invented: the ground of selected text, ink at 14% in light and white at 18% in dark; the contract names no selection ground; values kept from the host stylesheet (cinatra#5613 item 2)", "invented": true },
-    "--chart-1": { "kind": "derived", "from": "accent", "rule": "chart series from the accent and the status hues" },
-    "--chart-2": { "kind": "derived", "from": "ok", "rule": "chart series from the accent and the status hues" },
-    "--chart-3": { "kind": "derived", "from": "warn-fill", "rule": "chart series from the accent and the status hues" },
-    "--chart-4": { "kind": "derived", "from": "tint-artifact-fg", "rule": "invented: a fourth hue apart from the accent and the status colours, taken from the artifact type tint", "invented": true },
-    "--chart-5": { "kind": "derived", "from": "bad", "rule": "chart series from the accent and the status hues" },
-    "--logo-color": { "kind": "derived", "from": "ink", "rule": "the wordmark is ink in the neutral pack (contract model.branding.gold)" },
-
-    "--cinatra-red": { "kind": "kept", "value": "#a6384f", "rule": "brand red of the attention counter; not a pack token" },
-    "--brand-mustard": { "kind": "kept", "value": "#c79545", "rule": "brand chrome; the brand gold values are cinatra#5160" },
-    "--indigo-ink": { "kind": "kept", "value": "#364e81", "rule": "theme-invariant by its own rule (cinatra#3279); declared in every pack block at one value (cinatra#5613)" },
-    "--rating-star": { "kind": "kept", "value": "#f5a623", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
-    "--rating-star-muted": { "kind": "kept", "value": "#d0cbbd", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
-    "--attention-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)" },
-    "--indigo-ink-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the indigo, as the scheduling step draws a pressed half; declared in every pack block at one value (cinatra#5613)" },
-    "--brand-navy": { "kind": "kept", "value": "#15213a", "rule": "the retro light ink held in both palettes for the extension card's hover wash (app-extensions §IV.3, cinatra#2851); declared in every pack block at one value (cinatra#5613)" },
-    "--logo-tile": { "kind": "kept", "value": "#ffffff", "rule": "the white tile a connector's brand logo sits on in both palettes (app-connectors §I, cinatra#5714); declared in every pack block at one value" }
+    "--background": {
+      "kind": "mapped",
+      "from": "background"
+    },
+    "--foreground": {
+      "kind": "mapped",
+      "from": "foreground"
+    },
+    "--surface": {
+      "kind": "derived",
+      "value": "var(--card)",
+      "rule": "the Cinatra name of the card ground; it reads the standard name"
+    },
+    "--surface-strong": {
+      "kind": "derived",
+      "value": "var(--popover)",
+      "rule": "the Cinatra name of the raised ground; it reads the standard name"
+    },
+    "--surface-muted": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the Cinatra name of the sunk ground; it reads the standard name"
+    },
+    "--muted-foreground": {
+      "kind": "mapped",
+      "from": "muted-foreground"
+    },
+    "--accent": {
+      "kind": "mapped",
+      "from": "accent"
+    },
+    "--accent-soft": {
+      "kind": "derived",
+      "value": "var(--accent)",
+      "rule": "the Cinatra name of the hover ground; it reads the standard name"
+    },
+    "--line": {
+      "kind": "derived",
+      "value": "var(--border)",
+      "rule": "the Cinatra name of the hairline; it reads the standard name"
+    },
+    "--line-strong": {
+      "kind": "mapped",
+      "from": "line-strong"
+    },
+    "--line-control": {
+      "kind": "mapped",
+      "from": "line-control"
+    },
+    "--primary": {
+      "kind": "mapped",
+      "from": "primary"
+    },
+    "--primary-foreground": {
+      "kind": "mapped",
+      "from": "primary-foreground"
+    },
+    "--ring": {
+      "kind": "mapped",
+      "from": "ring"
+    },
+    "--info": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "alias the application keeps; the pack gives both names one value"
+    },
+    "--info-foreground": {
+      "kind": "mapped",
+      "from": "info-foreground"
+    },
+    "--success": {
+      "kind": "mapped",
+      "from": "success"
+    },
+    "--destructive": {
+      "kind": "mapped",
+      "from": "destructive"
+    },
+    "--warning": {
+      "kind": "mapped",
+      "from": "warning"
+    },
+    "--warning-foreground": {
+      "kind": "mapped",
+      "from": "warning-foreground"
+    },
+    "--mustard-ink": {
+      "kind": "mapped",
+      "from": "mustard-ink"
+    },
+    "--sidebar": {
+      "kind": "mapped",
+      "from": "sidebar"
+    },
+    "--sidebar-primary": {
+      "kind": "derived",
+      "value": "var(--primary)",
+      "rule": "alias the application keeps; the pack gives both names one value"
+    },
+    "--sidebar-primary-foreground": {
+      "kind": "mapped",
+      "from": "sidebar-primary-foreground"
+    },
+    "--sidebar-ring": {
+      "kind": "mapped",
+      "from": "sidebar-ring"
+    },
+    "--cinatra-shadow-soft": {
+      "kind": "mapped",
+      "from": "cinatra-shadow-soft"
+    },
+    "--radius": {
+      "kind": "mapped",
+      "from": "radius"
+    },
+    "--r-card": {
+      "kind": "mapped",
+      "from": "r-card"
+    },
+    "--r-panel": {
+      "kind": "mapped",
+      "from": "r-panel"
+    },
+    "--r-control": {
+      "kind": "mapped",
+      "from": "r-control"
+    },
+    "--r-chip": {
+      "kind": "mapped",
+      "from": "r-chip"
+    },
+    "--card": {
+      "kind": "mapped",
+      "from": "card"
+    },
+    "--card-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--popover": {
+      "kind": "mapped",
+      "from": "popover"
+    },
+    "--popover-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--secondary": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the secondary ground is the muted ground"
+    },
+    "--secondary-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps"
+    },
+    "--muted": {
+      "kind": "mapped",
+      "from": "muted"
+    },
+    "--accent-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "alias the application keeps (text on the accent-soft hover ground)"
+    },
+    "--border": {
+      "kind": "mapped",
+      "from": "border"
+    },
+    "--input": {
+      "kind": "derived",
+      "value": "var(--line-control)",
+      "rule": "alias the application keeps"
+    },
+    "--input-fill": {
+      "kind": "mapped",
+      "from": "input-fill"
+    },
+    "--sidebar-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "sidebar ink is ink"
+    },
+    "--sidebar-border": {
+      "kind": "derived",
+      "value": "var(--border)",
+      "rule": "sidebar line is line"
+    },
+    "--sidebar-muted": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "sidebar muted ink is muted"
+    },
+    "--sidebar-accent": {
+      "kind": "mapped",
+      "from": "sidebar-accent"
+    },
+    "--sidebar-accent-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "ink on the highlight ground"
+    },
+    "--toolbar": {
+      "kind": "derived",
+      "value": "var(--surface-muted)",
+      "rule": "the toolbar ground is the sunk ground"
+    },
+    "--toolbar-l2": {
+      "kind": "mapped",
+      "from": "toolbar-l2"
+    },
+    "--toolbar-l3": {
+      "kind": "mapped",
+      "from": "toolbar-l3"
+    },
+    "--stripe-light": {
+      "kind": "derived",
+      "value": "var(--surface-muted)",
+      "rule": "an empty media frame is the sunk ground"
+    },
+    "--stripe-mid": {
+      "kind": "mapped",
+      "from": "stripe-mid"
+    },
+    "--success-foreground": {
+      "kind": "derived",
+      "value": {
+        "light": "#ffffff",
+        "dark": "var(--background)"
+      },
+      "rule": "an alias in one mode and the pack value in the other, as the pack states it"
+    },
+    "--destructive-foreground": {
+      "kind": "mapped",
+      "from": "destructive-foreground"
+    },
+    "--cinatra-shadow-strong": {
+      "kind": "mapped",
+      "from": "cinatra-shadow-strong"
+    },
+    "--control-highlight": {
+      "kind": "mapped",
+      "from": "control-highlight"
+    },
+    "--selection": {
+      "kind": "mapped",
+      "from": "selection"
+    },
+    "--chart-1": {
+      "kind": "mapped",
+      "from": "chart-1"
+    },
+    "--chart-2": {
+      "kind": "mapped",
+      "from": "chart-2"
+    },
+    "--chart-3": {
+      "kind": "mapped",
+      "from": "chart-3"
+    },
+    "--chart-4": {
+      "kind": "mapped",
+      "from": "chart-4"
+    },
+    "--chart-5": {
+      "kind": "mapped",
+      "from": "chart-5"
+    },
+    "--logo-color": {
+      "kind": "mapped",
+      "from": "logo-color"
+    },
+    "--cinatra-red": {
+      "kind": "kept",
+      "value": "#a6384f",
+      "rule": "brand red of the attention counter; not a pack token"
+    },
+    "--brand-mustard": {
+      "kind": "kept",
+      "value": "#c79545",
+      "rule": "brand chrome; the brand gold values are cinatra#5160"
+    },
+    "--indigo-ink": {
+      "kind": "kept",
+      "value": "#364e81",
+      "rule": "theme-invariant by its own rule (cinatra#3279); declared in every pack block at one value (cinatra#5613)"
+    },
+    "--rating-star": {
+      "kind": "kept",
+      "value": "#f5a623",
+      "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)"
+    },
+    "--rating-star-muted": {
+      "kind": "kept",
+      "value": "#d0cbbd",
+      "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)"
+    },
+    "--attention-foreground": {
+      "kind": "kept",
+      "value": "#ffffff",
+      "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)"
+    },
+    "--indigo-ink-foreground": {
+      "kind": "kept",
+      "value": "#ffffff",
+      "rule": "always white on the indigo, as the scheduling step draws a pressed half; declared in every pack block at one value (cinatra#5613)"
+    },
+    "--brand-navy": {
+      "kind": "kept",
+      "value": "#15213a",
+      "rule": "the retro light ink held in both palettes for the extension card's hover wash (app-extensions §IV.3, cinatra#2851); declared in every pack block at one value (cinatra#5613)"
+    },
+    "--logo-tile": {
+      "kind": "kept",
+      "value": "#ffffff",
+      "rule": "the white tile a connector's brand logo sits on in both palettes (app-connectors §I, cinatra#5714); declared in every pack block at one value"
+    }
   }
 }

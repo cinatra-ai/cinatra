@@ -7,9 +7,10 @@
  *
  *   THE RATCHET. For every role and mode, the lowest reading a shipped pack has
  *   today, floored to two decimals. A pack value cannot fall under it silently:
- *   the retro dark control boundary stays at 3.72:1 and the neutral light one
- *   at 3.06:1, although the floors file itself asks for much less. To lower a
- *   value on purpose, lower its number here in the same change.
+ *   the retro dark control boundary stays at 3.72:1, although the floors file
+ *   itself asks for much less. The default pack is the reference pack of the
+ *   file, so its ratchet is the file's own floors. To lower a value on
+ *   purpose, lower its number here in the same change.
  *
  *   THE FLOORS FILE. Its error floors (WCAG AA on body text) hold for every
  *   pack. Its warning floors are what the shadcn default reaches; a reading
@@ -25,16 +26,18 @@ type Mode = "light" | "dark";
 
 /** The lowest reading of each role, per mode, floored to two decimals. */
 const RATCHET: Record<ThemePack, Record<string, Record<Mode, number>>> = {
+  // The default pack holds the shadcn neutral values (cinatra#5902): it is the
+  // reference pack, so its lowest readings are the warning floors of the file.
   neutral: {
-    text: { light: 13.56, dark: 13.43 },
-    "muted-text": { light: 4.51, dark: 7.29 },
-    "status-ink": { light: 4.92, dark: 5.02 },
-    "control-boundary": { light: 3.06, dark: 1.55 },
-    "focus-ring": { light: 5.38, dark: 8.05 },
-    mark: { light: 4.9, dark: 3.67 },
-    hairline: { light: 1.18, dark: 1.25 },
-    chart: { light: 4.58, dark: 3.84 },
-    "status-separation": { light: 11.96, dark: 11.96 },
+    text: { light: 18.14, dark: 14.47 },
+    "muted-text": { light: 4.53, dark: 6.9 },
+    "status-ink": { light: 3.19, dark: 2.89 },
+    "control-boundary": { light: 1.25, dark: 1.47 },
+    "focus-ring": { light: 2.48, dark: 3.78 },
+    mark: { light: 4.76, dark: 6.84 },
+    hairline: { light: 1.2, dark: 1.25 },
+    chart: { light: 1.48, dark: 1.3 },
+    "status-separation": { light: 20.94, dark: 24.17 },
   },
   retro: {
     text: { light: 11.71, dark: 14 },
@@ -90,11 +93,33 @@ describe("the shipped packs against the contrast floors", () => {
     });
   }
 
-  it("keeps the two control boundaries the packs reach today: retro dark 3.72:1, neutral light 3.06:1", () => {
+  it("keeps the retro dark control boundary the pack reaches today: 3.72:1, far over the floors file", () => {
     expect(RATCHET.retro["control-boundary"].dark).toBe(3.72);
-    expect(RATCHET.neutral["control-boundary"].light).toBe(3.06);
-    // Both are far over what the floors file asks for, so neither is a warning.
     expect(RATCHET.retro["control-boundary"].dark).toBeGreaterThan(FLOOR_ROLES["control-boundary"].warning.dark);
-    expect(RATCHET.neutral["control-boundary"].light).toBeGreaterThan(FLOOR_ROLES["control-boundary"].warning.light);
+  });
+
+  it("the default pack is the reference: the warning floors computed again from it are the floors of the file", () => {
+    // The design source computes each warning floor as the lowest reading of
+    // the reference pack on the role's pairs, floored to two decimals and
+    // capped at 7:1 for a contrast role. The application holds the same pack
+    // (the default) and its own maths. Equal floors, on every role whose pairs
+    // the application measures in full, hold the two maths together.
+    const readings = lowest("neutral");
+    const full = Object.entries(FLOOR_ROLES).filter(([name, role]) => rolePairs(name).length === role.pairs.length);
+    expect(full.map(([name]) => name)).toEqual([
+      "text", "muted-text", "status-ink", "control-boundary", "focus-ring", "mark", "hairline", "chart", "status-separation",
+    ]);
+    for (const [name, role] of full) {
+      for (const mode of ["light", "dark"] as const) {
+        const floored = Math.floor((readings[name]?.[mode] as number) * 100) / 100;
+        const computed = role.kind === "contrast" ? Math.min(floored, 7) : floored;
+        expect(computed, `${name} ${mode}`).toBe(role.warning[mode]);
+      }
+    }
+  });
+
+  it("the default pack gets no warning: a theme as good as the shadcn default is under no floor", () => {
+    const { measurements } = measureOperatorTheme(emptyOperatorTheme("neutral"));
+    expect(measurements.filter((m) => m.level !== "pass")).toEqual([]);
   });
 });
