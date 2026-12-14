@@ -16,10 +16,12 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
+import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
-import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
+import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
+import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
 import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
@@ -1091,6 +1093,165 @@ export function readSchemaFieldGate(schema: unknown): SchemaFieldGateReading {
     kind: "fields",
     fields,
     renderSchema: { ...rest, type: "object", properties: kept, required: requiredNames },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The form of a schema-drawn gate as catalogue fields (cinatra#5649)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a text field is drawn as a text area rather than a one-line input.
+ * The schema-field renderer draws with it; the form of a gate as catalogue
+ * fields (`readSchemaFieldGateForm`) reads its fields with it.
+ */
+export function isLikelyMultiline(schema: Record<string, unknown>): boolean {
+  const explicit = (schema as { ["x-multiline"]?: boolean })["x-multiline"];
+  if (typeof explicit === "boolean") return explicit;
+  // `format: "multiline"` is the OAS-authorable spelling of the same hint.
+  // Both inputSchema pipelines (oas-compiler.ts step 7 and
+  // input-schema-resolver.ts deriveFullSchemaFromOas) propagate `format`
+  // verbatim from StartNode inputs, so an extension OAS can opt a prose
+  // field (e.g. blog-pipeline-agent's `brief`) into textarea rendering
+  // without new plumbing. Unrecognized formats are inert everywhere else:
+  // the uri/email branches of the renderer match exact values and
+  // jsonSchemaToZod ignores `format` entirely.
+  if ((schema as { format?: string }).format === "multiline") return true;
+  const description = (schema as { description?: string }).description ?? "";
+  return description.length > 80;
+}
+
+/**
+ * The keys of a gate schema its form as catalogue fields reads; any other key
+ * gives no such form. `x-renderer` names the gate's renderer and the host's
+ * list of run inputs it withholds is a note about the gate's values; the
+ * generic form draws neither.
+ */
+const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "properties",
+  "required",
+  "title",
+  "description",
+  "$schema",
+  "additionalProperties",
+  "x-renderer",
+  GATE_KEYS_NOT_FROM_RUN_INPUTS,
+]);
+
+/**
+ * The keys a field of each type may carry; any other key (an enum, a bound, a
+ * default, a placeholder, a hidden flag, a renderer of its own) gives no such
+ * form, and so does any other type.
+ */
+const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required"]],
+  ["number", ["type", "title", "description", "x-required"]],
+  ["boolean", ["type", "title", "description", "x-required"]],
+]);
+
+const isAbsentOrText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+
+function readGateFormField(
+  name: string,
+  sub: Record<string, unknown>,
+  required: boolean,
+  value: unknown,
+): FormStepField | null {
+  const type = ownValue(sub, "type");
+  const allowed = FORM_GATE_FIELD_KEYS.get(type);
+  if (allowed === undefined || Object.keys(sub).some((key) => !allowed.includes(key))) return null;
+  const title = ownValue(sub, "title");
+  const description = ownValue(sub, "description");
+  if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;
+  const common = {
+    name,
+    label: resolveFieldLabel(name, title, description),
+    description: description ? description : null,
+    required,
+  };
+  const seed = value === undefined || value === null ? null : value;
+  if (type === "boolean") return typeof seed === "boolean" ? { ...common, kind: "boolean", seed } : null;
+  if (type === "number") {
+    return seed === null || (typeof seed === "number" && Number.isFinite(seed)) ? { ...common, kind: "number", seed } : null;
+  }
+  const format = ownValue(sub, "format");
+  const multiline = ownValue(sub, "x-multiline");
+  if (format !== undefined && format !== "multiline") return null;
+  if (multiline !== undefined && typeof multiline !== "boolean") return null;
+  if (seed !== null && typeof seed !== "string") return null;
+  return { ...common, kind: isLikelyMultiline(sub) ? "longText" : "shortText", seed };
+}
+
+/**
+ * The form of a gate as catalogue fields (cinatra#5649), or null. This is
+ * where it is decided whether a paused step gets a form surface, and with
+ * which fields.
+ *
+ * It is read for a gate the schema-field fallback draws (the adapter that is
+ * given it dispatches on the renderer). A gate has one when it is a gate of
+ * the run (not a setup question), its schema reads as `fields`
+ * (`readSchemaFieldGate`), and the generic form asks exactly fields the
+ * catalogue draws:
+ *  - the schema carries only FORM_GATE_SCHEMA_KEYS, its title and
+ *    description texts;
+ *  - no field is a bookkeeping key (APPROVAL_BOOKKEEPING_KEYS);
+ *  - each field is a string, a number or a boolean carrying only its
+ *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
+ *    a `format` of `multiline` only;
+ *  - the value the gate gives a field (`values`, which the generic form
+ *    starts its fields with) is one its input holds: a text for a string, a
+ *    finite number for a number (none or null: empty), and a boolean for a
+ *    boolean. A boolean's value must be given: the generic form leaves an
+ *    untouched box out of its answer, while a drawn box always answers.
+ *
+ * The fields come in the generic form's order (the required ones first, then
+ * the others, each in the schema's order), with its labels
+ * (`resolveFieldLabel`), its text areas (`isLikelyMultiline`) and its required
+ * fields (those it holds its Continue on while blank). The heading and the
+ * description are the gate's own, where the generic form draws them.
+ */
+export function readSchemaFieldGateForm(gate: {
+  schema: unknown;
+  values: unknown;
+  reviewTaskId: string;
+}): FormStep | null {
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  const reading = readSchemaFieldGate(gate.schema);
+  if (reading.kind !== "fields") return null;
+  const schema = gate.schema as Record<string, unknown>;
+  if (Object.keys(schema).some((key) => !FORM_GATE_SCHEMA_KEYS.has(key))) return null;
+  const title = ownValue(schema, "title");
+  const description = ownValue(schema, "description");
+  if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;
+  const properties = schema.properties as Record<string, Record<string, unknown>>;
+  // A bookkeeping key is never the reader's to fill: a gate that declares one gets no form.
+  for (const name of Object.keys(properties)) {
+    if (APPROVAL_BOOKKEEPING_KEYS.has(name)) return null;
+  }
+  // Every declared property is a field the generic form draws (none is hidden).
+  if (reading.fields.length !== Object.keys(properties).length) return null;
+  const values = isPlainSchemaObject(gate.values) ? gate.values : {};
+  const required = reading.renderSchema.required as string[];
+  const order = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const fields: FormStepField[] = [];
+  for (const name of order) {
+    const field = readGateFormField(
+      name,
+      ownValue(properties, name) as Record<string, unknown>,
+      required.includes(name),
+      ownValue(values, name),
+    );
+    if (field === null) return null;
+    fields.push(field);
+  }
+  const placeholder = hitlRendererFieldName(undefined);
+  const label = resolveFieldLabel(placeholder, title, description);
+  const drawsHeading = label !== resolveFieldLabel(placeholder);
+  return {
+    heading: drawsHeading ? label : null,
+    description: drawsHeading && description ? description : null,
+    fields,
   };
 }
 

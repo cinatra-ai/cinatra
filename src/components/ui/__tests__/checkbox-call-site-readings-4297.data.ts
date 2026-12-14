@@ -606,7 +606,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         drawn: "no checkbox",
         effect: "none",
         reading:
-          "the kind of a CheckBox component message the form step compiler writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
+          "the kind of a CheckBox component message the form step builder writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
         tagIncludes: [],
         fileIncludes: [],
       },

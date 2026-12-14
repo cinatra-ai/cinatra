@@ -1,92 +1,272 @@
-// The answer of a plain input step's form surface (cinatra#5649) has the shape
-// the step's schema asks for, the shape the generic schema form gives the same
-// input: sent through the schema form's own payload builder, the approval is
-// the schema form's, and the server's reading of a WayFlow answer records the
-// values with the schema's types. The form asks exactly the fields the schema
-// form asks. Made-up schemas only.
+// @vitest-environment jsdom
+// The form surface of a paused step answers as the generic schema form does
+// (cinatra#5649). One table of gate schemas and the values the gate gives:
+//  - where the generic form asks exactly fields the catalogue draws, the form
+//    of the gate as catalogue fields (readSchemaFieldGateForm) builds a
+//    surface the surface reader reads; its fields come in the generic form's
+//    order, with its labels and its kinds of input; and its answers, untouched
+//    and edited, give the same approval through the generic form's own payload
+//    builder (buildSchemaFieldGatePayload) as the generic form itself, drawn
+//    here, gives for the same input; where the generic form sends nothing (a
+//    required value blank), the form surface's answer is refused;
+//  - everywhere else there is no surface.
+// Made-up schemas only.
 //
-// red-first-expect: the form step compiler and its answer reader exist
-import { describe, expect, it } from "vitest";
+// red-first-expect: the form of a gate as catalogue fields is read
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
-import { readA2UiSurface, resolveA2UiAction } from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel } from "@cinatra-ai/agent-ui-protocol/surface-reader";
 import type * as Translator from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type * as GateSubmit from "../hitl-gate-submit";
 
-import { buildSchemaFieldGatePayload, readSchemaFieldGate, readWayflowSubmittedValues } from "../hitl-gate-submit";
+vi.mock("lucide-react", () => {
+  const StubIcon: React.FC = () => null;
+  return new Proxy({} as Record<string, React.FC>, {
+    get: (_target, prop) => {
+      if (prop === "__esModule") return true;
+      if (prop === "then") return undefined;
+      if (typeof prop === "symbol") return undefined;
+      return StubIcon;
+    },
+    has: () => true,
+    ownKeys: () => ["ArrowRight", "Check", "CheckIcon", "LinkIcon", "MailIcon", "default"],
+    getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: StubIcon }),
+  });
+});
+
+import { GateContinueHoldContext, SchemaOnlyFloorRenderer } from "../schema-field-renderer";
+import {
+  buildSchemaFieldGatePayload,
+  hitlRendererFieldName,
+  readSchemaFieldGate,
+  readWayflowSubmittedValues,
+  setupFieldRendererValue,
+} from "../hitl-gate-submit";
 
 // Loaded inside the tests so that this file still loads where an export does
 // not exist yet; each test then fails by its assertion.
-async function load(): Promise<Partial<typeof Translator>> {
-  const modulePath = "@cinatra-ai/agent-ui-protocol/choice-translator";
-  const t = (await import(/* @vite-ignore */ modulePath).catch(() => ({}))) as Partial<typeof Translator>;
+async function load() {
+  const translatorPath = "@cinatra-ai/agent-ui-protocol/choice-translator";
+  const gatePath = "../hitl-gate-submit";
+  const t = (await import(/* @vite-ignore */ translatorPath).catch(() => ({}))) as Partial<typeof Translator>;
+  const g = (await import(/* @vite-ignore */ gatePath).catch(() => ({}))) as Partial<typeof GateSubmit>;
   expect(
-    typeof t.translateFormStepToA2Ui === "function" && typeof t.readFormStepAnswer === "function",
-    "the form step compiler and its answer reader exist",
+    typeof g.readSchemaFieldGateForm === "function" &&
+      typeof t.translateFormStepToA2Ui === "function" &&
+      typeof t.readFormStepAnswer === "function",
+    "the form of a gate as catalogue fields is read",
   ).toBe(true);
-  return t;
+  return { t: t as typeof Translator, g: g as typeof GateSubmit };
 }
 
+afterEach(cleanup);
+
+type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const RUN = "run-5649";
+const TASK = "wayflow-gate-1";
+const SID = `${RUN}:hitl:${TASK}`;
 const NOW = "2026-12-14T00:00:00.000Z";
-const SCHEMA = {
-  type: "object",
-  properties: {
-    zorbel: { type: "string", title: "Zorbel name", maxLength: 12 },
-    weight: { type: "number", title: "Plinth weight", minimum: 1, maximum: 9 },
-    keep: { type: "boolean", title: "Keep the plinth" },
-    story: { type: "string", title: "Plinth story", format: "multiline" },
-  },
-  required: ["zorbel"],
-};
-const ONE_TEXT = { type: "object", properties: { plinth: { type: "string", title: "Plinth note" } }, required: ["plinth"] };
 
-/** A person's submit of the compiled form surface, as the surface reader resolves it, read back as the step's answer. */
-async function answerOf(schema: unknown, typed: { path: string; value: unknown }[]) {
-  const t = await load();
-  const messages = t.translateFormStepToA2Ui!(`${RUN}:hitl:gate-1`, schema);
-  expect(messages).not.toBeNull();
-  const read = readA2UiSurface(messages!.map((m) => readA2UiFrame(m, RUN)));
-  if (!read.ok) throw new Error(read.reason);
-  const action = resolveA2UiAction(read.model, "submit-btn", [], typed);
-  if (!action.ok) throw new Error(action.reason);
-  const answer = t.readFormStepAnswer!(schema, action);
-  if (!answer.ok) throw new Error(answer.reason);
-  return answer.answer;
+/** An edit of one field: a text typed into a text or number input, or `"toggle"` for a box. */
+type Edits = Record<string, string>;
+type Row = { name: string; schema: Any; values?: Any; edits?: Edits[] };
+
+/** The rows where the generic form asks exactly catalogue fields: each gets a surface. */
+const FORM_ROWS: Row[] = [
+  { name: "one optional short text, no value", schema: { type: "object", properties: { plinth: { type: "string", title: "Plinth note" } } }, edits: [{ plinth: "Ada" }, { plinth: "{\"looks\":\"like json\"}" }, { plinth: "   " }] },
+  { name: "one required short text with a value", schema: { type: "object", properties: { plinth: { type: "string" } }, required: ["plinth"] }, values: { plinth: "Ada" }, edits: [{ plinth: "Bea" }, { plinth: "  " }, { plinth: "" }] },
+  { name: "a required text by x-required", schema: { type: "object", properties: { plinth: { type: "string", title: "Plinth", "x-required": true } } }, edits: [{ plinth: "x" }] },
+  { name: "long texts: x-multiline, format multiline, a long description; x-multiline false wins", schema: { type: "object", properties: { a: { type: "string", "x-multiline": true }, b: { type: "string", format: "multiline" }, c: { type: "string", description: "D".repeat(81) }, d: { type: "string", description: "D".repeat(81), "x-multiline": false } } }, values: { a: "one\ntwo", c: "tab\there" }, edits: [{ a: "x\ny", b: "p\nq", d: "flat" }] },
+  { name: "an optional number with a value", schema: { type: "object", properties: { weight: { type: "number", title: "Weight" } } }, values: { weight: 3 }, edits: [{ weight: "2.5" }, { weight: "" }, { weight: "-0.5" }, { weight: "1e3" }] },
+  { name: "a required number with no value", schema: { type: "object", properties: { weight: { type: "number" } }, required: ["weight"] }, values: { weight: null }, edits: [{ weight: "7" }, { weight: "" }] },
+  { name: "a yes/no field with a value", schema: { type: "object", properties: { keep: { type: "boolean", title: "Keep it" } } }, values: { keep: false }, edits: [{ keep: "toggle" }] },
+  { name: "a required yes/no field with a value", schema: { type: "object", properties: { keep: { type: "boolean" } }, required: ["keep"] }, values: { keep: true }, edits: [{ keep: "toggle" }] },
+  {
+    name: "several fields: the required ones first, a heading, the host's own keys, values the form does not ask",
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      title: "Plinth details",
+      description: "Tell us about the plinth.",
+      additionalProperties: false,
+      "x-renderer": "@cinatra-ai/agent-builder:schema-field-fallback",
+      "x-gate-keys-not-from-run-inputs": ["other"],
+      properties: {
+        note: { type: "string", title: "Note", description: "A short note." },
+        weight: { type: "number", title: "Weight" },
+        keep: { type: "boolean", title: "Keep" },
+        zorbel: { type: "string", title: "Zorbel", "x-required": true },
+        story: { type: "string", title: "Story", format: "multiline" },
+      },
+      required: ["weight"],
+    },
+    values: { keep: true, note: "seeded", stepNumber: 4, output: "earlier", other: 1 },
+    edits: [{ zorbel: "Z", weight: "4" }, { zorbel: "Z", weight: "4", note: "", keep: "toggle", story: "s\nt" }, { weight: "4" }],
+  },
+  { name: "the description alone names the gate", schema: { type: "object", description: "Only a description.", properties: { a: { type: "string", title: "a" } } }, edits: [{ a: "x" }] },
+  { name: "the most fields a form draws", schema: { type: "object", properties: Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`f${i}`, { type: "string" }])) }, edits: [{ f0: "a", f49: "b" }] },
+];
+
+const TEXT = { type: "string" };
+const one = (sub: Any): Any => ({ type: "object", properties: { a: sub } });
+
+/** The rows where the generic form asks something else, or the surface reader would not read the surface: no surface. */
+const NO_SURFACE_ROWS: Row[] = [
+  { name: "an enum", schema: one({ type: "string", enum: ["x", "y"] }) },
+  { name: "a whole number", schema: one({ type: "integer" }) },
+  { name: "an email format", schema: one({ type: "string", format: "email" }) },
+  { name: "a uri format", schema: one({ type: "string", format: "uri" }) },
+  { name: "a date format", schema: one({ type: "string", format: "date" }) },
+  { name: "a length bound", schema: one({ type: "string", minLength: 2 }) },
+  { name: "a number bound", schema: one({ type: "number", maximum: 3 }) },
+  { name: "a default", schema: one({ type: "string", default: "x" }) },
+  { name: "a hidden field", schema: { type: "object", properties: { a: TEXT, b: { type: "string", "x-hidden": true } } } },
+  { name: "a placeholder", schema: one({ type: "string", "x-placeholder": "type here" }) },
+  { name: "a renderer of a field's own", schema: one({ type: "string", "x-renderer": "@example/zorbel:field" }) },
+  { name: "an x-multiline that is not a boolean", schema: one({ type: "string", "x-multiline": "yes" }) },
+  { name: "a title that is not a text", schema: one({ type: "string", title: 5 }) },
+  { name: "a list", schema: one({ type: "array", items: TEXT }) },
+  { name: "an object", schema: one({ type: "object", properties: { b: TEXT } }) },
+  { name: "a bookkeeping key", schema: { type: "object", properties: { a: TEXT, approved: { type: "boolean" } } } },
+  { name: "a bookkeeping key only", schema: { type: "object", properties: { approvedAt: TEXT } } },
+  { name: "one text hint of the whole object", schema: { type: "object", "x-object-text-property": "a", properties: { a: TEXT } } },
+  { name: "an enum on the whole object", schema: { type: "object", enum: [{}], properties: { a: TEXT } } },
+  { name: "a schema title that is not a text", schema: { type: "object", title: 3, properties: { a: TEXT } } },
+  { name: "a bare confirmation", schema: { type: "object" } },
+  { name: "a malformed schema", schema: { type: "object", properties: { a: TEXT }, required: ["b"] } },
+  { name: "not an object schema", schema: { type: "string" } },
+  { name: "a yes/no field with no value", schema: one({ type: "boolean" }) },
+  { name: "a yes/no field with a null value", schema: one({ type: "boolean" }), values: { a: null } },
+  { name: "a yes/no field with a value that is no boolean", schema: one({ type: "boolean" }), values: { a: "true" } },
+  { name: "a text field with a number value", schema: one(TEXT), values: { a: 5 } },
+  { name: "a number field with a text value", schema: one({ type: "number" }), values: { a: "5" } },
+  { name: "a number field with a value that is not finite", schema: one({ type: "number" }), values: { a: Infinity } },
+  { name: "a short text with a line break", schema: one(TEXT), values: { a: "a\nb" } },
+  { name: "a long text with a carriage return", schema: one({ type: "string", "x-multiline": true }), values: { a: "a\rb" } },
+  { name: "a value above the text bound", schema: one(TEXT), values: { a: "v".repeat(2001) } },
+  { name: "a name above the text bound", schema: { type: "object", properties: { ["n".repeat(2001)]: TEXT } } },
+  { name: "a label above the text bound", schema: one({ type: "string", title: "t".repeat(2001) }) },
+  { name: "a field description above the text bound", schema: one({ type: "string", description: "d".repeat(2001) }) },
+  { name: "a heading above the text bound", schema: { type: "object", title: "h".repeat(2001), properties: { a: TEXT } } },
+  { name: "more fields than a form draws", schema: { type: "object", properties: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`f${i}`, TEXT])) } },
+];
+
+async function surfaceOf(row: Row, reviewTaskId = TASK): Promise<{ form: Translator.FormStep; model: A2UiSurfaceModel } | null> {
+  const { t, g } = await load();
+  const form = g.readSchemaFieldGateForm({ schema: row.schema, values: row.values ?? {}, reviewTaskId });
+  if (form === null) return null;
+  const messages = t.translateFormStepToA2Ui(SID, form);
+  if (messages === null) return null;
+  const read = readA2UiSurface(messages.map((m) => readA2UiFrame(m, RUN)));
+  if (!read.ok) throw new Error(`the reader refused the surface: ${read.reason}`);
+  return { form, model: read.model };
 }
 
-describe("the form surface's answer is the schema form's answer", () => {
-  it("the form asks exactly the fields the schema form asks, in the same order", async () => {
-    const t = await load();
-    const reading = readSchemaFieldGate(SCHEMA);
-    expect(reading.kind).toBe("fields");
-    expect(t.readFormStepSchema!(SCHEMA)!.map((f) => f.name)).toEqual((reading as { fields: string[] }).fields);
+/** The generic form drawn as the run page draws it on a gate that asks for fields. */
+function drawGeneric(row: Row) {
+  const reading = readSchemaFieldGate(row.schema);
+  if (reading.kind !== "fields") throw new Error("not a gate that asks for fields");
+  const onChange = vi.fn();
+  const view = render(
+    React.createElement(
+      GateContinueHoldContext.Provider,
+      { value: true },
+      React.createElement(SchemaOnlyFloorRenderer, {
+        fieldName: hitlRendererFieldName(undefined),
+        schema: reading.renderSchema,
+        value: setupFieldRendererValue({ ...(row.values ?? {}) }, undefined, reading.renderSchema),
+        onChange,
+        context: { connectedApps: [] },
+      }),
+    ),
+  );
+  return { view, onChange };
+}
+
+/** What the generic form sends for the edits: its answer, or `"held"` when it sends nothing. */
+async function genericAnswer(row: Row, edits: Edits): Promise<unknown> {
+  const { view, onChange } = drawGeneric(row);
+  for (const [name, edit] of Object.entries(edits)) {
+    const input = view.container.querySelector(`[id="field-${name}"]`) as HTMLElement;
+    if (edit === "toggle") fireEvent.click(input);
+    else fireEvent.change(input, { target: { value: edit } });
+  }
+  const press = [...view.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Continue"))!;
+  await act(async () => {
+    fireEvent.click(press);
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  const calls = onChange.mock.calls;
+  view.unmount();
+  return calls.length === 0 ? "held" : calls[0]![0];
+}
+
+/** What the form surface sends for the same edits: its answer, or `"held"` when the reader or the answer reading refuses it. */
+async function surfaceAnswer(form: Translator.FormStep, model: A2UiSurfaceModel, edits: Edits): Promise<unknown> {
+  const { t } = await load();
+  const typed = Object.entries(edits).map(([name, edit]) => {
+    const i = form.fields.findIndex((f) => f.name === name);
+    return { path: `/values/${i}`, value: edit === "toggle" ? !form.fields[i]!.seed : edit };
+  });
+  const action = resolveA2UiAction(model, "submit-btn", [], typed);
+  if (!action.ok) return "held";
+  const answer = t.readFormStepAnswer(form, action);
+  return answer.ok ? answer.answer : "held";
+}
+
+const payloadOf = (schema: unknown, answer: unknown) =>
+  answer === "held" ? "held" : buildSchemaFieldGatePayload({ schema, next: answer, now: NOW });
+
+describe("where the generic form asks exactly catalogue fields, the form surface answers as it does", () => {
+  it.each(FORM_ROWS.map((row) => [row.name, row] as const))("%s", async (_name, row) => {
+    const built = await surfaceOf(row);
+    expect(built, "the gate gets a surface the reader reads").not.toBeNull();
+    const { form, model } = built!;
+
+    // The same fields, in the same order, with the same labels and kinds of input.
+    const { view } = drawGeneric(row);
+    const drawn = [...view.container.querySelectorAll('[id^="field-"]')].map((el) => {
+      const name = el.id.slice("field-".length);
+      const kind = el.getAttribute("role") === "checkbox" ? "boolean" : el.tagName === "TEXTAREA" ? "longText" : (el as HTMLInputElement).type === "number" ? "number" : "shortText";
+      const label = view.container.querySelector(`label[for="field-${name}"]`)?.textContent?.replace(/( \*|\(optional\))$/, "");
+      return [name, kind, label];
+    });
+    view.unmount();
+    expect(form.fields.map((f) => [f.name, f.kind, f.label])).toEqual(drawn);
+
+    // Untouched and edited, the same approval, or both send nothing.
+    for (const edits of [{}, ...(row.edits ?? [])]) {
+      const generic = payloadOf(row.schema, await genericAnswer(row, edits));
+      const surface = payloadOf(row.schema, await surfaceAnswer(form, model, edits));
+      expect(surface, `${row.name}: ${JSON.stringify(edits)}`).toEqual(generic);
+      if (generic !== "held") expect(readWayflowSubmittedValues(surface)).toEqual(readWayflowSubmittedValues(generic));
+    }
   });
 
-  it("several fields: the approval equals the schema form's for the same input, and the server records the schema's types", async () => {
-    const answer = await answerOf(SCHEMA, [
-      { path: "/values/0", value: "plinth" },
-      { path: "/values/1", value: "2.5" },
-      { path: "/values/2", value: true },
-      { path: "/values/3", value: "line one\nline two" },
-    ]);
-    const payload = buildSchemaFieldGatePayload({ schema: SCHEMA, next: answer, now: NOW });
-    // The schema form gives a text as typed, a number parsed, a checkbox as a boolean.
-    const schemaForm = buildSchemaFieldGatePayload({ schema: SCHEMA, next: { zorbel: "plinth", weight: 2.5, keep: true, story: "line one\nline two" }, now: NOW });
-    expect(payload).toEqual(schemaForm);
-    expect(readWayflowSubmittedValues(payload)).toEqual({ zorbel: "plinth", weight: 2.5, keep: true, story: "line one\nline two" });
+  it("the table answers, and holds, at least once each", async () => {
+    await load();
+    let answered = 0;
+    let held = 0;
+    for (const row of FORM_ROWS) {
+      for (const edits of [{}, ...(row.edits ?? [])]) {
+        if ((await genericAnswer(row, edits)) === "held") held += 1;
+        else answered += 1;
+      }
+    }
+    expect([answered > 0, held > 0]).toEqual([true, true]);
+  });
+});
+
+describe("everywhere else there is no surface", () => {
+  it.each(NO_SURFACE_ROWS.map((row) => [row.name, row] as const))("%s", async (_name, row) => {
+    expect(await surfaceOf(row)).toBeNull();
   });
 
-  it("blank optional fields are left out, as the schema form leaves them out", async () => {
-    const answer = await answerOf(SCHEMA, [{ path: "/values/0", value: "plinth" }, { path: "/values/2", value: true }]);
-    const payload = buildSchemaFieldGatePayload({ schema: SCHEMA, next: answer, now: NOW });
-    expect(payload).toEqual(buildSchemaFieldGatePayload({ schema: SCHEMA, next: { zorbel: "plinth", keep: true }, now: NOW }));
-    expect(readWayflowSubmittedValues(payload)).toEqual({ zorbel: "plinth", keep: true });
-  });
-
-  it("one text field: the text itself is the resume text, named by its field, as the schema form sends it", async () => {
-    const answer = await answerOf(ONE_TEXT, [{ path: "/values/0", value: "{\"looks\":\"like json\"}" }]);
-    const payload = buildSchemaFieldGatePayload({ schema: ONE_TEXT, next: answer, now: NOW });
-    expect(payload).toEqual(buildSchemaFieldGatePayload({ schema: ONE_TEXT, next: { plinth: "{\"looks\":\"like json\"}" }, now: NOW }));
-    expect(payload).toMatchObject({ userResponse: "{\"looks\":\"like json\"}", userResponseFieldName: "plinth" });
-    expect(readWayflowSubmittedValues(payload)).toEqual({ plinth: "{\"looks\":\"like json\"}" });
+  it("not for a setup question before the run, whatever its schema", async () => {
+    expect(await surfaceOf(FORM_ROWS[0]!, `setup-${RUN}`)).toBeNull();
   });
 });

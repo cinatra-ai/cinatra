@@ -2,12 +2,10 @@
  * Input step surface check (cinatra#5850, first stage; epic cinatra#5056).
  *
  * THE RULE. When an agent needs input from a person, it asks through a declared
- * step that core draws as a surface of catalogue components (A2UI). Today a
- * declared choice (`metadata.cinatra.choice` on a gate of the root flow) and a
- * plain human-input step whose schema has only text, number and yes/no fields
- * (cinatra#5649) compile to such a surface; any other plain step and every
- * required start input are drawn by core's generic schema form. This check
- * lists every such input over
+ * step that core draws as a surface of catalogue components (A2UI). Today only
+ * a declared choice (`metadata.cinatra.choice` on a gate of the root flow) is
+ * drawn that way; a plain human-input step and every required start input are
+ * drawn by core's generic schema form. This check lists every such input over
  * the pinned extensions. It fails on main, so it starts with a RECORDED LIST
  * that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
  *
@@ -21,10 +19,8 @@
  *      with the arguments the run would pass, and keeps the frames it publishes.
  *      A root gate's step passes its compiled `xRenderer`, `inputMessageSchema`,
  *      `inputMessageField` and `choice` (oas-compiler.ts, the InputMessageNode
- *      branch); the adapter publishes a choice surface for a step with a
- *      choice (a2ui-adapter.ts, the `if (choice)` branch) and a form surface
- *      for a plain step on the generic schema form whose schema compiles
- *      (`translateFormStepToA2Ui`, a2ui-choice-translator.ts). A start input passes
+ *      branch); the adapter publishes a choice surface only for a step with a
+ *      choice (a2ui-adapter.ts, the `if (choice)` branch). A start input passes
  *      what setup passes (packages/agents/src/execution.ts, the per-field and
  *      the grouped setup interrupt). The mid-run translator resolver is built
  *      the way the host builds it (`buildA2UiMidRunTranslatorResolver`,
