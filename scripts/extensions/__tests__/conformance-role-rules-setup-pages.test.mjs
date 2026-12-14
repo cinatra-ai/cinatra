@@ -5,6 +5,7 @@
 // the manifest generator and the SDK's export contract. Fixture packages carry
 // made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -54,6 +55,109 @@ const VALUE_SHAPES = [
   [{ import: [null, "./a.js"], default: null }, false],
   [1, false],
   [true, false],
+];
+
+// Every value shape the rule can see for a PATTERN key (`"./skills-*": <value>`), with what Node's package exports
+// resolution really does for `<pkg>/skills-settings-page` (the setup pages are literal `import("<pkg>/...")` that
+// the host's bundler resolves with Node's rules; the pinned `resolveExportsSubpath` reads exact keys of a server entry
+// only and is not the loader of a page). `expected` is read from Node 22 by the test below: `import()` and `require()`.
+// `skipped` is what the rule does: only null is skipped. A shape Node resolves to nothing but the rule does not skip
+// (false, a number, a string without "./", [], [null], {}, a types-only object) is the next stage, listed in the rule's
+// comment. Rows: [label, value, node, skipped].
+const NO = { import: false, require: false };
+const BOTH = { import: true, require: true };
+const PATTERN_VALUE_SHAPES = [
+  ["null", null, NO, true],
+  ["false", false, NO, false],
+  ["true", true, NO, false],
+  ["number 1", 1, NO, false],
+  ["string target", "./a.dat", BOTH, false],
+  ["string that is not a ./ target", "a.dat", NO, false],
+  ["array [target]", ["./a.dat"], BOTH, false],
+  ["array [null, target]", [null, "./a.dat"], BOTH, false],
+  ["array [null]", [null], NO, false],
+  ["array []", [], NO, false],
+  ["empty object", {}, NO, false],
+  ["{ import: null, default: target }", { import: null, default: "./a.dat" }, { import: false, require: true }, false],
+  ["{ import: target }", { import: "./a.dat" }, { import: true, require: false }, false],
+  ["{ default: target }", { default: "./a.dat" }, BOTH, false],
+  ["{ require: target }", { require: "./a.dat" }, { import: false, require: true }, false],
+  ["{ node: target }", { node: "./a.dat" }, BOTH, false],
+  ["{ types: target }", { types: "./a.dat" }, NO, false],
+  ["{ import: { default: target } }", { import: { default: "./a.dat" } }, { import: true, require: false }, false],
+  ["{ import: [null, target], default: null }", { import: [null, "./a.dat"], default: null }, { import: true, require: false }, false],
+  ["{ import: a string that is not a ./ target, default: target }", { import: "a.dat", default: "./a.dat" }, { import: false, require: true }, false],
+];
+
+const SETUP_PAGE_SUBPATHS = [...CONNECTOR_ONLY_EXPORT_SUBPATHS];
+
+/**
+ * Node itself, over one package per `exports` map: for each of `subpaths` (`"./setup-page"`), whether
+ * `import("<pkg>/<subpath>")` resolves and whether `require.resolve` does (an unknown file extension error
+ * at import means the specifier resolved; the target `./a.dat` exists, and is never run). Returns, per map
+ * in order, `{ [subpath]: { import, require } }`.
+ */
+function nodeResolution(exportsMaps, subpaths) {
+  const names = exportsMaps.map((_, i) => `p${i}`);
+  const dir = mkdtempSync(join(tmpdir(), "conformance-node-exports-"));
+  try {
+    exportsMaps.forEach((map, i) => {
+      mkdirSync(join(dir, "node_modules", names[i]), { recursive: true });
+      writeFileSync(join(dir, "node_modules", names[i], "package.json"), JSON.stringify({ name: names[i], exports: map }));
+      writeFileSync(join(dir, "node_modules", names[i], "a.dat"), "");
+    });
+    const child = [
+      'import { createRequire } from "node:module";',
+      "const require = createRequire(process.cwd() + '/x.js');",
+      "const { names, subpaths } = JSON.parse(process.argv[1]);",
+      "const out = {};",
+      "for (const n of names) {",
+      "  out[n] = {};",
+      "  for (const s of subpaths) {",
+      "    let esm, cjs;",
+      "    try { await import(n + s.slice(1)); esm = true; } catch (e) { esm = e.code === 'ERR_UNKNOWN_FILE_EXTENSION'; }",
+      "    try { require.resolve(n + s.slice(1)); cjs = true; } catch { cjs = false; }",
+      "    out[n][s] = { import: esm, require: cjs };",
+      "  }",
+      "}",
+      "console.log(JSON.stringify(out));",
+    ].join("\n");
+    const out = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", child, JSON.stringify({ names, subpaths })], { cwd: dir, encoding: "utf8" }));
+    return names.map((n) => out[n]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Packages of SEVERAL top-level `exports` keys, for the question the rule is about: which key does Node select for
+// each page path, and is its value null. Rows: [label, exports, inScope]. In scope: every key has one `*` or none,
+// no folder mapping, and every non-null value is a string target; there the rule and Node agree both ways (a finding
+// only where Node resolves some page path). Out of scope rows (a key with more than one `*`, a folder mapping) keep
+// the rule's earlier finding: it may give a finding where Node resolves nothing, never the reverse.
+const T = "./a.dat";
+const PAGE_PATH_FIXTURES = [
+  ["a broad pattern beside a more specific null pattern", { "./*": T, "./*-page": null }, true],
+  ["a broad pattern beside a more specific null pattern, null first", { "./*-page": null, "./*": T }, true],
+  ["a broad null pattern beside a more specific target pattern", { "./*": null, "./*-page": T }, true],
+  ["a broad null pattern beside a more specific target pattern, target first", { "./*-page": T, "./*": null }, true],
+  ["a broad null pattern beside a more specific target pattern, for one page path", { "./*": null, "./skills-*": T }, true],
+  ["a broad null pattern beside a more specific target pattern, for one page path, target first", { "./skills-*": T, "./*": null }, true],
+  ["an exact page key beside a null pattern", { "./setup-page": T, "./*-page": null }, true],
+  ["an exact page key beside a null pattern, null first", { "./*-page": null, "./setup-page": T }, true],
+  ["an exact page key beside a target pattern", { "./setup-page": T, "./*-page": T }, true],
+  ["an exact null page key beside a target pattern", { "./setup-page": null, "./*-page": T }, true],
+  ["an exact null key for each page path beside a target pattern", { "./setup-page": null, "./settings-page": null, "./skills-settings-page": null, "./*": T }, true],
+  ["an exact page key beside a null pattern that does not match it", { "./setup-page": T, "./skills-*": null }, true],
+  ["two patterns of one prefix length, the longer one null", { "./set*": T, "./set*-page": null }, true],
+  ["two patterns of one prefix length, the longer one null, null first", { "./set*-page": null, "./set*": T }, true],
+  ["two patterns of one prefix length, the longer one a target", { "./set*": null, "./set*-page": T }, true],
+  ["three patterns of one prefix, the longest suffix a target", { "./*": T, "./*page": null, "./*-page": T }, true],
+  ["three patterns of one prefix, the longest suffix null", { "./*": T, "./*page": T, "./*-page": null }, true],
+  ["a pattern that matches no page path", { "./lib/*": T }, true],
+  ["a pattern that matches no page path beside a null one that does", { "./lib/*": T, "./*-page": null }, true],
+  ["a pattern longer than the page path it starts like", { "./setup-page-*": T }, true],
+  ["a key with more than one star, set to null (not read)", { "./*/*": null }, false],
+  ["a folder mapping (not read)", { "./": T }, false],
 ];
 
 const pkgOf = (kind, extra = {}) => ({
@@ -146,9 +250,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
       items(kind, { ".": "./i.js", "./register": "./r.js", "./mcp-module": "./m.js", "./setup-pages": "./x.js", "./setup-page.js": "./x.js", "./skills-settings-page.js": "./x.js", "./skills-settings-pages": "./x.js", "./skills-settings-page/*": "./x/*.js", "./lib/*": "./lib/*.js", "./*.css": "./*.css", "./setup-page/*": "./x/*.js", "./lib/": "./src/" }),
     ).toEqual([]);
   });
+  // red-first-pin: a agent: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a skill: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a workflow: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a artifact: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a something-new: the skills settings page subpath counts, whatever its value
+  // red-first-pin: a Connector: the skills settings page subpath counts, whatever its value
   it.each(OTHER_KINDS)("a %s: the skills settings page subpath counts, whatever its value", (kind) => {
     for (const value of ["./a.js", { import: "./a.js" }, { default: "./a.js" }, { require: "./a.js" }]) {
-      // red-first-expect: "./a.js": expected [] to deeply equal [ 'exports["./skills-settings-page"]' ]
       expect(items(kind, { ".": "./i.js", "./skills-settings-page": value }), JSON.stringify(value)).toEqual(['exports["./skills-settings-page"]']);
     }
     expect(items(kind, { "./skills-settings-page": "./a.js", "./settings-page": "./b.js", "./setup-page": "./c.js" })).toEqual([
@@ -157,9 +266,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
       'exports["./skills-settings-page"]',
     ]);
   });
+  // red-first-pin: a agent: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a skill: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a workflow: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a artifact: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a something-new: a page subpath set to null is blocked (nothing is exported) and is no finding
+  // red-first-pin: a Connector: a page subpath set to null is blocked (nothing is exported) and is no finding
   it.each(OTHER_KINDS)("a %s: a page subpath set to null is blocked (nothing is exported) and is no finding, for each of the three keys", (kind) => {
     for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
-      // red-first-expect: ./setup-page: expected [ 'exports["./setup-page"]' ] to deeply equal []
       expect(items(kind, { ".": "./i.js", [key]: null }), key).toEqual([]);
     }
     // Only the null key is dropped: a page subpath beside it that exports something is still a finding.
@@ -167,9 +281,14 @@ describe("rule: only a connector has setup page exports (every decision of core'
     // null exempts one path from a broader pattern that is itself read as a finding (a form not read yet): the exact key adds no finding of its own.
     expect(items(kind, { "./*-page": "./x.js", "./skills-settings-page": null })).toEqual(["exports"]);
   });
+  // red-first-pin: a agent: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a skill: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a workflow: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a artifact: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a something-new: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
+  // red-first-pin: a Connector: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
   it.each(OTHER_KINDS)("a %s: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing and is no finding", (kind) => {
     for (const [value] of VALUE_SHAPES.filter(([, t]) => !t)) {
-      // red-first-expect: ./setup-page null: expected [ 'exports["./setup-page"]' ] to deeply equal []
       for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([]);
     }
   });
@@ -178,12 +297,74 @@ describe("rule: only a connector has setup page exports (every decision of core'
       for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([`exports[${JSON.stringify(key)}]`]);
     }
   });
+  // red-first-pin: a agent: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a skill: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a workflow: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a artifact: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a something-new: a pattern that could match the skills settings page subpath is a form not read yet
+  // red-first-pin: a Connector: a pattern that could match the skills settings page subpath is a form not read yet
   it.each(OTHER_KINDS)("a %s: a pattern that could match the skills settings page subpath is a form not read yet", (kind) => {
     for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*"]) {
-      // red-first-expect: ./skills-*: expected [] to deeply equal [ 'exports' ]
       expect(items(kind, { [key]: "./x.js" }), key).toEqual(["exports"]);
     }
     expect(setupPageExportFindings(pkgOf(kind, { exports: { "./skills-*": "./x.js" } }))[0].detail).toMatch(/the subpath pattern "\.\/skills-\*" could match "\.\/skills-settings-page", a form not read yet/);
+  });
+  it.each(OTHER_KINDS)("a %s: a pattern key whose value is null exports nothing and is no finding, whatever page path it could match", (kind) => {
+    for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*", "./*", "./set*", "./*-page", "./*page", "./settings-*", "./setup-*"]) {
+      // red-first-expect: ./skills-* null: expected [ 'exports' ] to deeply equal []
+      expect(items(kind, { ".": "./i.js", [key]: null }), `${key} null`).toEqual([]);
+    }
+  });
+  it("a pattern key: the table of value shapes agrees with Node, the rule skips null only, and every other shape stays a form not read yet", () => {
+    const node = nodeResolution(PATTERN_VALUE_SHAPES.map(([, value]) => ({ "./skills-*": value })), ["./skills-settings-page"]);
+    PATTERN_VALUE_SHAPES.forEach(([label, value, expected, skipped], i) => {
+      expect(node[i]["./skills-settings-page"], `Node, ${label}`).toEqual(expected);
+      for (const kind of OTHER_KINDS) {
+        const got = items(kind, { ".": "./i.js", "./skills-*": value });
+        // red-first-expect: the rule, agent, null: expected [ 'exports' ] to deeply equal []
+        expect(got, `the rule, ${kind}, ${label}`).toEqual(skipped ? [] : ["exports"]);
+      }
+      // The rule never skips what Node resolves, through import() or require().
+      if (skipped) expect(expected, `a skipped value that Node resolves, ${label}`).toEqual({ import: false, require: false });
+    });
+  });
+  it("the rule asks which exports key Node selects for each page path: a fixture of several keys, read against Node", () => {
+    const maps = PAGE_PATH_FIXTURES.map(([, map]) => map);
+    const node = nodeResolution(maps, SETUP_PAGE_SUBPATHS);
+    PAGE_PATH_FIXTURES.forEach(([label, map, inScope], i) => {
+      const resolved = SETUP_PAGE_SUBPATHS.filter((page) => node[i][page].import || node[i][page].require);
+      for (const kind of OTHER_KINDS) {
+        const found = items(kind, map);
+        // Node resolves a page path: the rule gives a finding (never a pass for what the product serves).
+        if (resolved.length > 0) expect(found.length, `Node resolves ${resolved.join(" ")}, the rule, ${kind}, ${label}`).toBeGreaterThan(0);
+        // No finding: Node resolves nothing at any page path. In scope (one `*` per key, every non-null value a string
+        // target) the two agree both ways: a finding only where Node resolves a page path.
+        if (found.length === 0) expect(resolved, `the rule gives no finding, Node, ${kind}, ${label}`).toEqual([]);
+        // red-first-expect: in scope, the rule against Node, agent, a broad pattern beside a more specific null pattern: expected true to be false
+        if (inScope) expect(found.length > 0, `in scope, the rule against Node, ${kind}, ${label}`).toBe(resolved.length > 0);
+      }
+    });
+    // The fixtures that carry the precedence read by the rule, so a change that drops a row is seen.
+    const labelOf = (label) => PAGE_PATH_FIXTURES.findIndex(([l]) => l === label);
+    expect(SETUP_PAGE_SUBPATHS.filter((p) => node[labelOf("a broad pattern beside a more specific null pattern")][p].import)).toEqual([]);
+    expect(SETUP_PAGE_SUBPATHS.filter((p) => node[labelOf("a broad null pattern beside a more specific target pattern, for one page path")][p].import)).toEqual(["./skills-settings-page"]);
+  });
+  it.each(OTHER_KINDS)("a %s: a null pattern key beside a real page export leaves the real finding, whatever the key order", (kind) => {
+    // red-first-expect: a null pattern beside a real page export: expected [ 'exports' ] to deeply equal [ 'exports["./setup-page"]' ]
+    expect(items(kind, { "./skills-*": null, "./setup-page": "./a.js" }), "a null pattern beside a real page export").toEqual(['exports["./setup-page"]']);
+    expect(items(kind, { "./setup-page": "./a.js", "./*-page": null }), "a null pattern after a real page export").toEqual(['exports["./setup-page"]']);
+    expect(items(kind, { "./*": null, "./skills-settings-page": { import: "./a.js" }, "./set*": null }), "two null patterns around a real page export").toEqual(['exports["./skills-settings-page"]']);
+  });
+  // red-first-pin: a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding
+  it("a null pattern key beside a pattern that resolves to a target keeps the form not read yet finding", () => {
+    for (const kind of OTHER_KINDS) {
+      for (const target of ["./x.js", { import: "./x.js" }, { default: "./x.js" }, ["./x.js"], [null, "./x.js"], { node: "./x.js" }, { import: { default: "./x.js" } }]) {
+        expect(items(kind, { "./skills-*": null, "./*-page": target }), `${kind} ${JSON.stringify(target)}`).toEqual(["exports"]);
+        expect(items(kind, { "./*-page": target, "./skills-*": null }), `${kind} ${JSON.stringify(target)} first`).toEqual(["exports"]);
+      }
+      // A pattern with more than one `*` is still a form not read yet, whatever its value (this stage reads one `*` only).
+      expect(items(kind, { "./*/*": null }), `${kind} two stars, null`).toEqual(["exports"]);
+    }
   });
   // red-first-pin: a connector exporting the skills settings page subpath, or a pattern that could match it, is never read
   it("a connector exporting the skills settings page subpath, or a pattern that could match it, is never read", () => {
@@ -351,7 +532,7 @@ describe("the export subpaths against the contract and the generator", () => {
     expect(contractSubpaths(source.replace(line, "  `./settings-${'page'}`,\n"))).toBeNull();
     expect(contractSubpaths(source.replace("EXTENSION_PACKAGE_EXPORT_CONTRACTS = [", "OTHER_NAME = ["))).toBeNull();
   });
-  // red-first-expect: the generator loads a subpath the rule does not read, or the rule reads one the generator does not load: expected [ './settings-page', …(2) ] to deeply equal [ './settings-page', './setup-page' ]
+  // red-first-pin: the subpaths the generator loads in emitConnectorSetupPages are exactly the connector-only subpaths of the rule
   it("the subpaths the generator loads in emitConnectorSetupPages are exactly the connector-only subpaths of the rule", () => {
     const source = readFileSync(join(REPO_ROOT, GENERATOR_REL), "utf8");
     const start = source.indexOf("function emitConnectorSetupPages(");
