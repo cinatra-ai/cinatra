@@ -40,12 +40,25 @@
       ]
     }
   },
+  "mountForms": [
+    "file",
+    "package",
+    "re-export",
+    "alias"
+  ],
   "mounts": {
     "packages/agents/src/agentic-run-panel.tsx": {
       "issue": "cinatra#5649",
       "count": 1,
       "items": [
         "AgenticRunPanel:AgentHitlScreenCard#1"
+      ]
+    },
+    "packages/agents/src/grouped-setup-form-renderer.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "GroupedSetupFormRenderer:SchemaFieldRenderer#1"
       ]
     },
     "packages/agents/src/instance-screens.tsx": {
@@ -60,6 +73,34 @@
       "count": 1,
       "items": [
         "SetupCompletionWatcher:AgenticRunPanel#1"
+      ]
+    },
+    "packages/chat/src/chat-messages-view.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "AgentRunTurnSlot:AgentHitlScreenCard#1"
+      ]
+    },
+    "packages/chat/src/inline-agent-run-card.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "InlineAgentRunCard:AgenticRunPanel#1"
+      ]
+    },
+    "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "AgentRunReviewPage:AgentHitlScreenCard#1"
+      ]
+    },
+    "src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx": {
+      "issue": "cinatra#5649",
+      "count": 1,
+      "items": [
+        "RunWindowOwnershipFixture:AgenticRunPanel#1"
       ]
     },
     "src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx": {

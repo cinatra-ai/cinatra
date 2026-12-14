@@ -44,9 +44,10 @@ may only shrink.
 
 A component whose own code resolves through the registry draws an agent's input through the
 registry wherever it is mounted. A screen that mounts it has an item of its own, under the
-list's `mounts`. This stage (stage 3) reads ONE exact form. Everything outside it is
-refused: the check reads nothing there, records nothing and never fails on it. Each form
-left out is listed under "Not read by the rule `mounts`" below.
+list's `mounts`. Stage 3 read ONE exact form (the form `file`); stage 4 adds the forms
+`package`, `re-export` and `alias`, the forms the product itself uses on main. Everything
+outside them is refused: the check reads nothing there, records nothing and never fails on
+it. Each form left out is listed under "Not read by the rule `mounts`" below.
 
 - **The file-wide rule (no scope analysis).** A name is read only when the file declares it
   exactly once. A declaration is any value declaration anywhere in the file: a variable
@@ -69,7 +70,7 @@ left out is listed under "Not read by the rule `mounts`" below.
   itself counts only as the exact call `fieldRendererRegistry.resolve(…)` (or
   `?.resolve(…)`), one of the call forms the rule `items` reads; its other forms are listed
   below.
-- **The module.** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
+- **The module (form `file`).** A specifier `./…`, `../…` or `@/…` (the `src/` folder) that names a FILE:
   after joining and normalizing, the specifier is read in two disjoint cases and nothing
   else. The file kinds are ONE list, the one the scan itself reads (`FILE_EXTENSIONS` in the
   check): `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` (`tsconfig.json`
@@ -87,21 +88,58 @@ left out is listed under "Not read by the rule `mounts`" below.
      `tsconfig.json` nor the Next config sets one).
 
   Also unresolved: a trailing `/` (`"./card/"`), the specifier `.` or `..`, an import that
-  needs an `index` file, a query or a hash, a path that leaves the repository root (or, for
-  `@/`, the `src/` folder), and every package specifier.
+  needs an `index` file, a query or a hash, and a path that leaves the repository root (or,
+  for `@/`, the `src/` folder).
+- **The module (form `package`, stage 4).** A package specifier `<name>` or
+  `<name>/<subpath>` whose `<name>` is the `name` of exactly one `packages/*/package.json`,
+  read through that file's `exports` and nothing else:
+  - a string `exports` names the file for `<name>` itself;
+  - an object whose keys all start with `.` is looked up by the exact key `.` or
+    `./<subpath>` (a `*` key is never matched);
+  - the value must be a string `./…` that names, inside the package folder, a file of one of
+    the eight kinds, exactly that path (nothing is appended).
+
+  Unresolved: every other `exports` form (conditions such as `import`/`default`, arrays,
+  `null`, patterns), a package without `exports` (`main`, `types`), a subpath that `exports`
+  does not name, a `.` or `..` segment, a name that two packages carry, packages outside
+  `packages/*`, and `tsconfig.json` paths (on main they name the same files as `exports` for
+  the subpaths read here). A `package.json` under `packages/*` that does not parse fails
+  closed.
+- **Named re-exports (form `re-export`, stage 4).** When the module the specifier names does
+  not declare the component, its statement `export { C } from "<spec>"` is followed (`C` not
+  renamed, not type-only, and the only export of the name `C` in that module), `<spec>` read
+  by the two module forms above, from module to module up to the declaring file (no module
+  twice). The modules followed are files the scan reads.
 - **The item.** A file other than the component's own file imports the component plainly
   (`import { C } from "<module>"`; not `import type`, not `{ type C }`, not renamed), the
-  module names the declaring file, `C` falls under the file-wide rule in the mounting file
-  (its one declaration is that import), and the file mounts `C` as a JSX element (`<C …>` or
-  `<C/>`).
+  module names the declaring file (directly or through named re-exports), `C` falls under the
+  file-wide rule in the mounting file (its one declaration is that import), and the file
+  mounts `C` as a JSX element (`<C …>` or `<C/>`).
+- **A same-file alias (form `alias`, stage 4).** `const S = C`, also `const S = x ?? C`,
+  `const S = x || C` and `const S = c ? x : C`, and an alias of such an alias, where `C` is
+  such an import and `S` is declared exactly once in the file (the file-wide rule). A JSX
+  element `<S …>` is a mount of `C`. When both sides name such a component, the first side in
+  source order is the one recorded.
 - **The files read for mounts** are exactly the files the rule `items` reads (see "What the
   check reads"): no folder is left out for mounts alone.
 - **The record.** Per file, `<scope>:<component>#<n>`: the scope of the mount (as for the
-  first rule), the component's declared name, and the count of that pair in the file.
+  first rule), the component's declared name (the imported name, also for a mount through an
+  alias), and the count of that pair in the file. `--report` prints the forms of each mount.
 - **The judgment** is the one of the first rule below, per rule: a count that grows fails, a
   rename is a re-key, a gone mount shrinks the list, and the base comparison refuses growth.
   A base list from before this rule (no `mounts`) holds no judgment for it: the change that
   introduces the rule seeds it. A list without `mounts` fails closed.
+- **The forms against the base.** The list names the forms its mounts were read in
+  (`mountForms`: exactly `file`, `package`, `re-export`, `alias`; any other value fails
+  closed). A base list without `mountForms` was read in the form `file` only. On the base
+  comparison, a mount the list adds that the scan of the tree reads in a form the base's list
+  does not name is the seed of that form, and the guard prints it; every other mount the list
+  adds is growth, as before.
+- **The registry road.** The first rule reads the registry by its name from any module, so a
+  registry imported through a package specifier or a re-export, or aliased, is an item. The
+  derivation of a component reads the plain import `{ fieldRendererRegistry }` from any
+  specifier. On main every file that reaches the registry imports it plainly by a relative
+  path: no registry form of stage 4 occurs there.
 
 ## Agent inputs and core's lifecycle cards
 
@@ -178,59 +216,66 @@ every run screen draws these inputs through the surface renderer (cinatra#5649).
 The rule `mounts` starts with these items (seeded by stage 3), each naming cinatra#5649, the
 issue that removes them:
 
-| File | Mounts |
-|---|---|
-| `packages/agents/src/agentic-run-panel.tsx` | `AgenticRunPanel:AgentHitlScreenCard#1` |
-| `packages/agents/src/instance-screens.tsx` | `SetupScreen:OrchestratorStepperPanel#1` |
-| `packages/agents/src/setup-completion-watcher.tsx` | `SetupCompletionWatcher:AgenticRunPanel#1` |
-| `src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx` | `RunGateCardGroundFixture:OrchestratorStepperPanel#1`, `RunPageRailWidthFixtures:OrchestratorStepperPanel#1` |
+| File | Mounts | Forms |
+|---|---|---|
+| `packages/agents/src/agentic-run-panel.tsx` | `AgenticRunPanel:AgentHitlScreenCard#1` | file |
+| `packages/agents/src/grouped-setup-form-renderer.tsx` | `GroupedSetupFormRenderer:SchemaFieldRenderer#1` | file, alias |
+| `packages/agents/src/instance-screens.tsx` | `SetupScreen:OrchestratorStepperPanel#1` | file |
+| `packages/agents/src/setup-completion-watcher.tsx` | `SetupCompletionWatcher:AgenticRunPanel#1` | file |
+| `packages/chat/src/chat-messages-view.tsx` | `AgentRunTurnSlot:AgentHitlScreenCard#1` | package |
+| `packages/chat/src/inline-agent-run-card.tsx` | `InlineAgentRunCard:AgenticRunPanel#1` | file, package, re-export |
+| `src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx` | `AgentRunReviewPage:AgentHitlScreenCard#1` | package |
+| `src/app/design-fixtures/conformance/run-window-ownership-fixtures.tsx` | `RunWindowOwnershipFixture:AgenticRunPanel#1` | file, package, re-export |
+| `src/app/design-fixtures/run-step-rail/run-step-rail-fixtures.tsx` | `RunGateCardGroundFixture:OrchestratorStepperPanel#1`, `RunPageRailWidthFixtures:OrchestratorStepperPanel#1` | file |
 
-5 mounts in 4 files. The components that the check derives on main and that another file
-mounts in the form read: `AgentHitlScreenCard` (it uses `AgentHitlScreenFields` and
-`resolveHitlGateEntry`), `AgenticRunPanel` and `OrchestratorStepperPanel` (it mounts
-`HitlApprovalCard`). Each of the four files imports the component by a relative path. The
-fixture file is a design fixture (`src/app/design-fixtures/`): the check reads
-it like every other file of the scan, so its two mounts are recorded.
+10 mounts in 9 files. Stage 3 seeded the five of the form `file` alone; stage 4 seeded the
+other five, each read in a form the stage-3 list does not name. The components that the check
+derives on main and that another file mounts in a form read: `AgentHitlScreenCard` (it uses
+`AgentHitlScreenFields` and `resolveHitlGateEntry`), `AgenticRunPanel`,
+`OrchestratorStepperPanel` (it mounts `HitlApprovalCard`) and `SchemaFieldRenderer`.
+
+- The chat transcript's run turn and the run review page mount the shared step card through
+  the package subpath `@cinatra-ai/agents/agent-hitl-screen-card` (`exports` names
+  `./src/agent-hitl-screen-card.tsx`).
+- The chat thread's inline run card and a design fixture mount the run panel through
+  `@cinatra-ai/agents/client-entry`, whose `export { AgenticRunPanel } from
+  "./agentic-run-panel"` is followed.
+- The grouped setup form mounts the schema field renderer through
+  `const SubRenderer = matched?.renderer ?? SchemaFieldRenderer`; the schema field renderer
+  resolves registry-first, so the fallback draws through the registry.
+
+The design fixtures (`src/app/design-fixtures/`) are read like every other file of the scan,
+so their mounts are recorded.
 
 ## Not read by the rule `mounts` (next stage)
 
-The rule reads the one form above. These forms reach a resolving component as well and are
-NOT read yet; each is a later stage of cinatra#5851, and a mount written in one of them has
-no item today:
+The rule reads the forms above. These forms reach a resolving component as well and are
+NOT read yet; none of them mounts a resolving component on main (stage 4 checked each), and
+a mount written in one of them has no item today. Next stage / stated limit, one line each:
 
-- **Package specifiers and every `exports` form**, also a subpath whose `exports` entry is
-  the declaring file. On main, two mounts of the shared step card are written this way and
-  have no item yet: the chat transcript's run turn
-  (`packages/chat/src/chat-messages-view.tsx`) and the run review page
-  (`src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx`), both
-  through `@cinatra-ai/agents/agent-hitl-screen-card`.
-- **Specifiers that do not name a file:** a folder or `index` import (`"./card"`
-  with only `card/index.tsx`, `"./card/"`, `"."`, `".."`), an explicit `"./card.js"` for a
-  file `card.ts` (the product writes some imports this way, for example
-  `packages/design/src/index.ts`; here it names no file), a query or a hash, a path alias
-  other than `@/`.
-- **Files that declare the name a second time** (the file-wide rule): in the mounting file
-  (a parameter, a local variable, a body `var`, a catch binding with the component's name),
-  and in the declaring file (a second declaration of the component, of a helper or of
-  `fieldRendererRegistry`).
-- **Re-exports of every kind:** `export { C } from`, `export * from`, `export * as ns from`,
-  `export { default as C } from`, an import that is exported again, and a package entry that
-  re-exports. On main, the chat thread's inline run card mounts the run panel through such
-  an entry (the client entry of the agents package re-exports it): no item yet.
-- **Imports other than the plain named one:** a renamed import (`{ C as D }`), a default
-  import, a namespace import (`<ns.C …>`), a lazy or dynamic import
-  (`lazy(() => import(…))`, `await import(…)`).
-- **Mounts other than a JSX element of the imported name:** `createElement(C, …)` (on main,
-  the extension field renderer wrapper mounts the schema-only floor this way: no item yet);
-  a same-file alias (`const S = a ?? C`; on main, the grouped setup form falls back to the
-  schema field renderer this way: no item yet); a component handed on as a value (a prop, a
-  table entry, a registry entry), and a same-file helper handed on as a value (a prop, an
-  array or object entry, `helper.bind`): the component that holds it is not derived.
-- **Declarations other than the three read:** a default export (`export default function`),
-  an export list (`export { C }`, also renamed), a wrapper expression
-  (`export const C = memo(…)`, `forwardRef(…)`), an overloaded function declaration, a
-  `let` or `var` declaration. The declaring file is any file of the scan (the eight kinds
-  above).
+- **`createElement(C, …)`.** On main its one use (the extension field renderer wrapper)
+  mounts the schema-only floor, which passes a flag that skips the registry; the derivation
+  counts the floor as resolving (it mounts the schema field renderer) and cannot yet tell
+  such a use apart, so reading `createElement` would record a mount that does not resolve.
+- **Other `exports` forms and package roads:** conditions, arrays, patterns, `main`, `types`,
+  `tsconfig.json` paths, packages outside `packages/*`.
+- **Specifiers that do not name a file:** a folder or `index` import (`"./card"` with only
+  `card/index.tsx`, `"./card/"`, `"."`, `".."`), an explicit `"./card.js"` for a file
+  `card.ts`, a query or a hash, a path alias other than `@/`.
+- **Other re-exports:** `export * from`, `export * as ns from`, a renamed re-export,
+  `export { default as C } from`, an import that is exported again (`export { C }`), a
+  re-export in a module the scan does not read.
+- **Namespace, default and renamed imports** (`<ns.C …>`, `import C from`, `{ C as D }`).
+- **Lazy and dynamic imports** (`lazy(() => import(…))`, `await import(…)`).
+- **Wrapper expressions and export lists** (`export const C = memo(…)`, `forwardRef(…)`,
+  `export { C }`, a default export).
+- **Overloaded function declarations.**
+- **Files that declare the name again** (the file-wide rule): in the mounting file (a
+  parameter, a local variable, a body `var`, a catch binding), in the declaring file, and an
+  alias name declared twice; a `let` or `var` alias, an alias by a later assignment, an
+  alias by `&&`.
+- **A component or a same-file helper handed on as a value** (a prop, a table or registry
+  entry, an array or object entry, `helper.bind`).
 - **Other forms of reaching the registry inside a component:** a renamed or namespace import
   of the registry, an alias of it, `["resolve"]`, a cast around it. The first rule still
   records each of these as an item of its own file.

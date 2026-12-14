@@ -51,10 +51,11 @@
 // renderers of artifact views, the UI override registry) is not this export
 // and is not read.
 //
-// THE RULE `mounts` (stage 3). A screen that mounts a component whose own code
-// resolves through the registry draws the input through the registry as well.
-// This stage reads ONE exact form; everything else is refused (read as no
-// item, never as a failure):
+// THE RULE `mounts` (stages 3 and 4). A screen that mounts a component whose
+// own code resolves through the registry draws the input through the registry
+// as well. These stages read the forms below (MOUNT_FORMS: `file`, `package`,
+// `re-export`, `alias`); everything else is refused (read as no item, never as
+// a failure):
 //   - The component (derived, never listed): a top-level `export function C`,
 //     `export class C` or `export const C = ` an arrow function or a function
 //     expression, whose code holds, in a position that runs (not a type
@@ -69,34 +70,81 @@
 //     each declared exactly once in the whole file (a value declaration of
 //     any kind, anywhere; type-level names do not count). A file that declares
 //     one of them a second time (shadowing, an overload) is not read for it.
-//   - The module: a specifier `./…`, `../…` or `@/…` (the `src/` folder) that
-//     names a FILE, in two disjoint cases (after joining and normalizing). The
-//     file kinds are ONE list (FILE_EXTENSIONS): `.ts .tsx .mts .cts .js .jsx
-//     .mjs .cjs`; the order is the check's own fixed one. (1) The last segment
-//     ends in one of them: the only candidate is exactly that path; if it is no
-//     file the specifier is not resolved (`./card.js` is `card.js`, never
-//     `card.ts`, never `card.js.ts`). (2) Every other specifier, dotted or not
-//     (`./card`, `./card.view`, `./card.css`): the first existing `<path><ext>`
-//     in the order of the list. A trailing `/`, a last segment `.` or `..`, an
-//     `index` file, a query or a hash: unresolved.
+//   - The module (form `file`): a specifier `./…`, `../…` or `@/…` (the `src/`
+//     folder) that names a FILE, in two disjoint cases (after joining and
+//     normalizing). The file kinds are ONE list (FILE_EXTENSIONS): `.ts .tsx
+//     .mts .cts .js .jsx .mjs .cjs`; the order is the check's own fixed one.
+//     (1) The last segment ends in one of them: the only candidate is exactly
+//     that path; if it is no file the specifier is not resolved (`./card.js` is
+//     `card.js`, never `card.ts`, never `card.js.ts`). (2) Every other
+//     specifier, dotted or not (`./card`, `./card.view`, `./card.css`): the
+//     first existing `<path><ext>` in the order of the list. A trailing `/`, a
+//     last segment `.` or `..`, an `index` file, a query or a hash: unresolved.
+//   - The module (form `package`, stage 4): a package specifier `<name>` or
+//     `<name>/<subpath>` whose `<name>` is the `name` of exactly one
+//     `packages/*/package.json`, resolved through that file's `exports` ONLY:
+//     a string `exports` for `<name>` itself, or an object whose keys all start
+//     with `.`, looked up by the exact key `.` or `./<subpath>` (no `*` key),
+//     whose value is a string `./…` that names, inside the package folder, a
+//     file of one of FILE_EXTENSIONS (exactly that path; nothing appended).
+//     Every other `exports` form (conditions, arrays, `null`, patterns), `main`,
+//     `types`, `tsconfig.json` paths and packages outside `packages/*`:
+//     unresolved. A `package.json` there that does not parse fails closed.
+//   - Named re-exports (form `re-export`, stage 4): when the module the
+//     specifier names does not declare the component, a statement
+//     `export { C } from "<spec>"` of that module (C not renamed, not
+//     type-only, the only export of the name C in that module) is followed,
+//     `<spec>` read by the two module forms above, from module to module until
+//     the declaring file (no module twice). The modules followed are files the
+//     scan reads.
 //   - The mount: the mounting file imports the name plainly
 //     (`import { C } from "<module>"`) and mounts it as a JSX element
 //     (`<C …>`, `<C/>`), and the file declares the name nowhere but in that
 //     import (FILE-WIDE RULE again, no scope analysis).
-// Each such mount is an item of the mounting file, `<scope>:<component>#<n>`,
-// under the list's `mounts`, with the same judgment as the items. Its seed
-// names cinatra#5649. The mounts are read in the same files as the items.
+//   - A same-file alias (form `alias`, stage 4): `const S = C`, also
+//     `const S = x ?? C`, `x || C`, `c ? x : C` (and an alias of such an
+//     alias), where C is such an import and S is declared exactly once in the
+//     file (FILE-WIDE RULE); a JSX element `<S …>` mounts C. When both sides
+//     name such a component, the first side in source order is the one recorded.
+// Each such mount is an item of the mounting file, `<scope>:<component>#<n>`
+// (`<component>` the imported name), under the list's `mounts`, with the same
+// judgment as the items. Its seed names cinatra#5649. The mounts are read in
+// the same files as the items.
+//
+// THE FORMS AGAINST THE BASE. The list names the forms its mounts were read in
+// (`mountForms`, exactly MOUNT_FORMS). A base list without `mountForms` was
+// read in the form `file` only. On the base comparison, a mount the list adds
+// that the check reads in a form the base's list does not name (the scan of
+// the tree tells each mount's forms) is the seed of that form, not growth;
+// every other mount the list adds is growth, as before.
+//
+// THE REGISTRY ROAD. The rule `items` reads the registry by its name from any
+// module (a package specifier and a re-export included). The derivation of a
+// component reads the plain named import `{ fieldRendererRegistry }` from any
+// specifier. On main every file that reaches the registry imports it plainly by
+// a relative path, so no registry form of stage 4 occurs there.
 //
 // STATED LIMITS (not read here; see the documentation):
-//   - Next stage for the rule `mounts`: package specifiers and every `exports`
-//     form, folder and index imports, an explicit `./card.js` for a file
-//     `card.ts`,
-//     files that redeclare the name, every re-export, a namespace, default or
-//     renamed import, an alias (`const S = C`), `createElement(C, …)`, a
-//     wrapper expression (`memo(…)`, `forwardRef(…)`), an export list, an
-//     overloaded declaration, a lazy or dynamic import, a value handed on,
-//     a same-file helper handed on as a value (a prop, an array or object
-//     entry, `h.bind`), another form of reaching the registry inside the component.
+//   - Next stage / stated limit for the rule `mounts`, one line each:
+//     `createElement(C, …)`: not read; on main its one use mounts a floor that
+//       passes a flag that skips the registry, and the derivation cannot yet
+//       tell such a use from a resolving one, so reading it would record a mount
+//       that does not resolve.
+//     Package `exports` forms other than an exact string entry, `main`,
+//       `types`, `tsconfig.json` paths, packages outside `packages/*`.
+//     Folder and `index` imports, an explicit `./card.js` for a file `card.ts`.
+//     Star re-exports (`export * from`, `export * as ns from`), a renamed
+//       re-export, `export { default as C }`, an import exported again.
+//     Namespace, default and renamed imports.
+//     Lazy and dynamic imports (`lazy(() => import(…))`, `await import(…)`).
+//     Wrapper expressions (`memo(…)`, `forwardRef(…)`) and export lists.
+//     Overloaded declarations.
+//     Files that declare the name again (the FILE-WIDE RULE), a `let` or `var`
+//       alias, an alias by a later assignment or by `&&`.
+//     A component or a same-file helper handed on as a value (a prop, an array
+//       or object entry, `h.bind`).
+//     Another form of reaching the registry inside the component (renamed,
+//       namespace or aliased registry, `["resolve"]`, a cast).
 //   - One step only: a component that mounts a resolving component of another
 //     file is not itself derived, so a screen that mounts IT gets no item (the
 //     item is at the first mount outside the resolving file). A call of a
@@ -111,8 +159,9 @@
 //   - A deliberate disguise (`list().find(e => e.condition(…))`, a destructured
 //     `resolve`, a registry handed in as a parameter) is not caught.
 //
-// FAIL CLOSED (exit 2): a file that cannot be read, a list that is missing or
-// malformed.
+// FAIL CLOSED (exit 2): a file that cannot be read, a `packages/*/package.json`
+// that does not parse, a list that is missing or malformed (also a list whose
+// `mountForms` are not exactly the forms the check reads).
 //
 // THE LIST (run-step-field-registry-gate.baseline.json) holds per file
 // `{ issue, count, items }`. What is bounded is the COUNT of items per file;
@@ -174,6 +223,15 @@ const NOTE =
   "the field renderer registry instead of the surface renderer, recorded as <scope>#<n> (items); and per file, each mount of a " +
   "component in another file whose own code resolves through it, recorded as <scope>:<component>#<n> (mounts, cinatra#5649); a list that may only shrink. " +
   "Shrink it with `node scripts/audit/run-step-field-registry-gate.mjs --write-baseline` once the call is gone.";
+
+/**
+ * The forms the rule `mounts` reads, as the list names them (`mountForms`):
+ * `file` (a relative or `@/` path), `package` (a package specifier through
+ * `exports`), `re-export` (a named re-export followed), `alias` (a same-file
+ * const alias mounted). A base list without `mountForms` was read in BASE_FORMS.
+ */
+export const MOUNT_FORMS = ["file", "package", "re-export", "alias"];
+const BASE_FORMS = ["file"];
 
 /** The registry's export name and the method that picks a component. */
 export const REGISTRY_EXPORT = "fieldRendererRegistry";
@@ -432,20 +490,95 @@ const UNREAD_SPEC_RE = /[?#]|\/$|(?:^|\/)\.\.?$/;
  *   2. Every other specifier, dotted or not (`./card`, `./card.view`,
  *      `./card.css`): `<path><ext>` for each of FILE_EXTENSIONS in their order;
  *      the FIRST existing one (the check's own fixed order, not a bundler's).
- * Package specifiers, folders and `index` files are null.
+ * A package specifier is read through `exports` (resolvePackageSpecifier).
+ * Folders and `index` files are null. `packages`: the workspace packages
+ * (workspacePackages), read from `repoRoot` when not given.
  */
-export function resolveSpecifier(fromRel, spec, repoRoot) {
+export function resolveSpecifier(fromRel, spec, repoRoot, packages) {
+  return resolveModule(fromRel, spec, repoRoot, packages)?.file ?? null;
+}
+
+/** The FILE a specifier names and the form it was read in (`file` or `package`), or null. */
+function resolveModule(fromRel, spec, repoRoot, packages) {
+  if (UNREAD_SPEC_RE.test(spec)) return null;
   let joined;
   if (spec.startsWith("./") || spec.startsWith("../")) joined = posix.join(posix.dirname(fromRel), spec);
   else if (spec.startsWith("@/")) joined = `src/${spec.slice(2)}`;
-  else return null;
-  if (UNREAD_SPEC_RE.test(spec)) return null;
+  else {
+    const file = resolvePackageSpecifier(spec, repoRoot, packages ?? workspacePackages(repoRoot));
+    return file ? { file, form: "package" } : null;
+  }
   const path = posix.normalize(joined);
   if (path === ".." || path.startsWith("../") || (spec.startsWith("@/") && !path.startsWith("src/"))) return null;
   // Case 1: an explicit extension of the list names exactly that file.
-  if (FILE_EXTENSIONS.includes(posix.extname(path))) return isFile(join(repoRoot, path)) ? path : null;
+  if (FILE_EXTENSIONS.includes(posix.extname(path))) return isFile(join(repoRoot, path)) ? { file: path, form: "file" } : null;
   // Case 2: every other specifier. The first existing `<path><ext>` in the order of the list.
-  return FILE_EXTENSIONS.map((e) => `${path}${e}`).find((c) => isFile(join(repoRoot, c))) ?? null;
+  const file = FILE_EXTENSIONS.map((e) => `${path}${e}`).find((c) => isFile(join(repoRoot, c)));
+  return file ? { file, form: "file" } : null;
+}
+
+/**
+ * The workspace packages: `name` -> { dir, exports } of each
+ * `packages/*\/package.json`. A name that two of them carry is left out (it
+ * names no one package). A `package.json` that does not parse is a scanner
+ * error.
+ */
+export function workspacePackages(repoRoot) {
+  const out = new Map();
+  const twice = new Set();
+  let dirs;
+  try {
+    dirs = readdirSync(join(repoRoot, "packages"), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const d of dirs) {
+    if (!d.isDirectory() || PRUNED_DIRS.has(d.name)) continue;
+    const rel = `packages/${d.name}/package.json`;
+    if (!isFile(join(repoRoot, rel))) continue;
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(join(repoRoot, rel), "utf8"));
+    } catch (err) {
+      throw new ScannerError(`${rel} cannot be read (${err?.message ?? err})`);
+    }
+    if (!isPlainObject(doc) || typeof doc.name !== "string") continue;
+    if (out.has(doc.name)) twice.add(doc.name);
+    out.set(doc.name, { dir: `packages/${d.name}`, exports: doc.exports });
+  }
+  for (const n of twice) out.delete(n);
+  return out;
+}
+
+/** `<name>` (also `@scope/name`) and the rest of a package specifier. */
+const PACKAGE_SPEC_RE = /^((?:@[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*)((?:\/[^/]+)*)$/;
+
+/**
+ * The repo-relative FILE a package specifier names through the package's
+ * `exports`, or null. Read: a string `exports` for the package name itself;
+ * an object whose keys all start with `.`, by the exact key (`.` or
+ * `./<subpath>`, never a `*` key), whose value is a string `./…`. The value
+ * names exactly that path inside the package folder, a file of one of
+ * FILE_EXTENSIONS; nothing is appended. Every other form is null.
+ */
+function resolvePackageSpecifier(spec, repoRoot, packages) {
+  const m = PACKAGE_SPEC_RE.exec(spec);
+  if (!m) return null;
+  const pkg = packages.get(m[1]);
+  if (!pkg) return null;
+  const rest = m[2];
+  if (rest.split("/").some((s) => s === "." || s === "..")) return null;
+  const key = rest ? `.${rest}` : ".";
+  const exp = pkg.exports;
+  let target = null;
+  if (typeof exp === "string") target = key === "." ? exp : null;
+  else if (isPlainObject(exp) && Object.keys(exp).length > 0 && Object.keys(exp).every((k) => k.startsWith("."))) {
+    target = !key.includes("*") && Object.prototype.hasOwnProperty.call(exp, key) ? exp[key] : null;
+  }
+  if (typeof target !== "string" || !target.startsWith("./") || /[*?#]/.test(target)) return null;
+  const path = posix.normalize(posix.join(pkg.dir, target));
+  if (!path.startsWith(`${pkg.dir}/`) || !FILE_EXTENSIONS.includes(posix.extname(path))) return null;
+  return isFile(join(repoRoot, path)) ? path : null;
 }
 
 function isFile(abs) {
@@ -606,42 +739,132 @@ export function derivedComponents(rel, text) {
 }
 
 /**
- * The mount items of one source text: `<scope>:<component>#<n>`, in source
- * order. `components`: declaring file -> Set of derived component names.
+ * The module a named re-export of `name` in the scanned file `rel` points to:
+ * the specifier of its one `export { name } from "<spec>"` (not renamed, not
+ * type-only), or null (no such statement, the name exported more than once, a
+ * file the scan does not read). Cached per file in `ctx.reExports`.
  */
-function mountItemsOf(rel, text, components, repoRoot) {
+function reExportOf(rel, name, ctx) {
+  if (!ctx.reExports.has(rel)) {
+    const text = ctx.texts.get(rel);
+    const specs = new Map(); // exported name -> specifier, or null when the name is exported more than once
+    if (text !== undefined) {
+      const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
+      const note = (exported, spec) => specs.set(exported, specs.has(exported) ? null : spec);
+      for (const st of sf.statements) {
+        if (ts.isExportDeclaration(st)) {
+          if (!st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+          const from = st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) ? st.moduleSpecifier.text : null;
+          for (const el of st.exportClause.elements) {
+            const plain = from !== null && !st.isTypeOnly && !el.isTypeOnly && !el.propertyName;
+            note(el.name.text, plain ? from : null);
+          }
+        } else if (hasModifier(st, ts.SyntaxKind.ExportKeyword) && !hasModifier(st, ts.SyntaxKind.DefaultKeyword)) {
+          const names = ts.isVariableStatement(st) ? st.declarationList.declarations.flatMap((d) => bindingNames(d.name)) : st.name && ts.isIdentifier(st.name) ? [st.name.text] : [];
+          for (const n of names) note(n, null);
+        }
+      }
+    }
+    ctx.reExports.set(rel, specs);
+  }
+  return ctx.reExports.get(rel).get(name) ?? null;
+}
+
+/**
+ * The derived component `name` that the specifier `spec` of `fromRel` reaches:
+ * `{ file, forms }`, the declaring file and the forms read on the way
+ * (`file` or `package` per module, `re-export` when a re-export was followed),
+ * or null.
+ */
+function componentAt(fromRel, spec, name, ctx, seen = new Set()) {
+  const hit = resolveModule(fromRel, spec, ctx.repoRoot, ctx.packages);
+  if (!hit) return null;
+  if (ctx.components.get(hit.file)?.has(name)) return { file: hit.file, forms: [hit.form] };
+  if (seen.has(hit.file)) return null;
+  seen.add(hit.file);
+  const next = reExportOf(hit.file, name, ctx);
+  const further = next === null ? null : componentAt(hit.file, next, name, ctx, seen);
+  return further && { file: further.file, forms: [...new Set([hit.form, ...further.forms, "re-export"])] };
+}
+
+/** The sides of an alias's initializer that may be the value: the whole, or each side of `??`, `||` and `?:`. */
+function aliasSides(init) {
+  const e = unwrap(init);
+  if (ts.isBinaryExpression(e) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(e.operatorToken.kind)) return [e.left, e.right];
+  if (ts.isConditionalExpression(e)) return [e.whenTrue, e.whenFalse];
+  return [e];
+}
+
+/**
+ * The mount items of one source text: `[{ item, forms }]`, `item` being
+ * `<scope>:<component>#<n>`, in source order. `ctx`: { repoRoot, packages,
+ * components (declaring file -> Set of derived names), texts, reExports }.
+ */
+function mountItemsOf(rel, text, ctx) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
   // The names this file imports plainly from the declaring file, and declares nowhere else (the file-wide rule).
   const counts = declarationCounts(sf);
-  const imported = new Set();
+  const mounted = new Map(); // local name -> { component, forms }
   for (const { name, spec } of plainImports(sf)) {
     if (counts.get(name) !== 1) continue;
-    const from = resolveSpecifier(rel, spec, repoRoot);
-    if (from && from !== rel && components.get(from)?.has(name)) imported.add(name);
+    const hit = componentAt(rel, spec, name, ctx);
+    if (hit && hit.file !== rel) mounted.set(name, { component: name, forms: hit.forms });
   }
-  if (!imported.size) return [];
+  if (!mounted.size) return [];
+  // The same-file const aliases of such an import (and of such an alias), each name declared once.
+  const consts = [];
+  const collect = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.parent) &&
+      node.parent.flags & ts.NodeFlags.Const &&
+      counts.get(node.name.text) === 1
+    ) {
+      consts.push(node);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const d of consts) {
+      if (mounted.has(d.name.text)) continue;
+      const side = aliasSides(d.initializer).map(unwrap).find((s) => s && ts.isIdentifier(s) && mounted.has(s.text));
+      if (!side) continue;
+      const via = mounted.get(side.text);
+      mounted.set(d.name.text, { component: via.component, forms: [...new Set([...via.forms, "alias"])] });
+      grew = true;
+    }
+  }
   const found = [];
   const visit = (node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName;
-      if (ts.isIdentifier(tag) && imported.has(tag.text) && !isIntrinsicTag(tag)) found.push(`${scopeOf(node)}:${tag.text}`);
+      if (ts.isIdentifier(tag) && mounted.has(tag.text) && !isIntrinsicTag(tag)) {
+        const { component, forms } = mounted.get(tag.text);
+        found.push({ key: `${scopeOf(node)}:${component}`, forms });
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   const seen = new Map();
-  return found.map((s) => {
-    const n = (seen.get(s) ?? 0) + 1;
-    seen.set(s, n);
-    return `${s}#${n}`;
+  return found.map(({ key, forms }) => {
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return { item: `${key}#${n}`, forms: MOUNT_FORMS.filter((f) => forms.includes(f)) };
   });
 }
 
 /**
- * The live items of both rules: `{ items, mounts, fileCount }`, each
- * `{ <file>: { issue, count, items } }`. Throws ScannerError.
+ * The live items of both rules: `{ items, mounts, mountForms, fileCount }`,
+ * `items` and `mounts` each `{ <file>: { issue, count, items } }`, and
+ * `mountForms` `{ <file>: { <mount item>: [forms] } }`. Throws ScannerError.
  */
 export function scanRunStepRegistry(repoRoot) {
+  const packages = workspacePackages(repoRoot);
   const files = listScanFiles(repoRoot);
   const texts = new Map();
   for (const rel of files) {
@@ -660,15 +883,19 @@ export function scanRunStepRegistry(repoRoot) {
     const derived = derivedComponents(rel, texts.get(rel));
     if (derived.length) components.set(rel, new Set(derived));
   }
-  // A file is parsed for mounts when its text spells the name of a derived component: the one form read spells it.
+  // A file is parsed for mounts when its text spells the name of a derived component: every form read imports it by that name.
   const known = [...new Set([...components.values()].flatMap((names) => [...names]))];
   const mounts = Object.create(null);
+  const mountForms = Object.create(null);
+  const ctx = { repoRoot, packages, components, texts, reExports: new Map() };
   for (const rel of files) {
     if (!known.some((name) => texts.get(rel).includes(name))) continue;
-    const found = mountItemsOf(rel, texts.get(rel), components, repoRoot);
-    if (found.length) mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found };
+    const found = mountItemsOf(rel, texts.get(rel), ctx);
+    if (!found.length) continue;
+    mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found.map((f) => f.item) };
+    mountForms[rel] = Object.fromEntries(found.map((f) => [f.item, f.forms]));
   }
-  return { items, mounts, fileCount: files.length };
+  return { items, mounts, mountForms, fileCount: files.length };
 }
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -690,6 +917,24 @@ export function parseMounts(text, { optional = false } = {}) {
   if (isPlainObject(doc) && !Object.prototype.hasOwnProperty.call(doc, "mounts") && optional) return null;
   if (!isPlainObject(doc) || !isPlainObject(doc.mounts)) throw new Error("the list carries no mounts object");
   return parseEntries(doc.mounts);
+}
+
+/**
+ * Parse the list's `mountForms`: the forms its mounts were read in. The list
+ * of the tree must name exactly MOUNT_FORMS (otherwise it is malformed); a
+ * base's copy (`{ optional: true }`) without it was read in BASE_FORMS.
+ */
+export function parseMountForms(text, { optional = false } = {}) {
+  const doc = JSON.parse(text);
+  if (isPlainObject(doc) && !Object.prototype.hasOwnProperty.call(doc, "mountForms") && optional) return [...BASE_FORMS];
+  const forms = isPlainObject(doc) ? doc.mountForms : undefined;
+  if (!Array.isArray(forms) || forms.some((f) => typeof f !== "string") || new Set(forms).size !== forms.length) {
+    throw new Error("the list carries no mountForms list");
+  }
+  if (!optional && (forms.length !== MOUNT_FORMS.length || !MOUNT_FORMS.every((f) => forms.includes(f)))) {
+    throw new Error(`the list's mountForms are not the forms the check reads (${MOUNT_FORMS.join(", ")})`);
+  }
+  return [...forms];
 }
 
 function parseEntries(entries) {
@@ -845,11 +1090,31 @@ export function diffWithList(found, list, renames = new Map()) {
  * pair, `renames` old -> new from the base to the head), a count that grows.
  */
 export function listGrowth(base, head, renames = new Map()) {
-  return compareItems(base, head, renames).grown.map((g) =>
-    g.from === null
-      ? `${g.file}: ${g.item} (the base does not hold it)`
-      : `${g.file}: ${g.item} (the file's count grows from ${g.was}${g.from === g.file ? "" : ` in ${g.from}`} to ${g.now})`,
-  );
+  return compareItems(base, head, renames).grown.map(growthLine);
+}
+
+const growthLine = (g) =>
+  g.from === null
+    ? `${g.file}: ${g.item} (the base does not hold it)`
+    : `${g.file}: ${g.item} (the file's count grows from ${g.was}${g.from === g.file ? "" : ` in ${g.from}`} to ${g.now})`;
+
+/**
+ * The growth of the head's mounts against the base's, split by form:
+ * `{ grown, seeded }`. A mount the head adds that the tree's scan reads in a
+ * form the base's list does not name (`baseForms`) is `seeded`, the seed of
+ * that form; every other added mount is `grown`. `headForms`: the scan's
+ * `{ <file>: { <item>: [forms] } }`; a mount it does not hold is `grown`.
+ */
+export function mountGrowth(base, head, renames = new Map(), baseForms = BASE_FORMS, headForms = {}) {
+  const grown = [];
+  const seeded = [];
+  for (const g of compareItems(base, head, renames).grown) {
+    const forms = headForms[g.file]?.[g.item];
+    const fresh = Array.isArray(forms) ? forms.filter((f) => !baseForms.includes(f)) : [];
+    if (fresh.length) seeded.push(`${g.file}: ${g.item} (read in the form ${fresh.join(", ")})`);
+    else grown.push(growthLine(g));
+  }
+  return { grown, seeded };
 }
 
 const sortedEntries = (entries, previous, fallbackIssue) =>
@@ -862,10 +1127,15 @@ const sortedEntries = (entries, previous, fallbackIssue) =>
       ]),
   );
 
-/** The list file's text, with both rules. An entry keeps the issue the list names for it. */
+/** The list file's text, with both rules and the forms of the mounts. An entry keeps the issue the list names for it. */
 export function listDocument(items, previous = {}, mounts = {}, previousMounts = {}) {
   return `${JSON.stringify(
-    { note: NOTE, items: sortedEntries(items, previous, ISSUE), mounts: sortedEntries(mounts, previousMounts, MOUNTS_ISSUE) },
+    {
+      note: NOTE,
+      items: sortedEntries(items, previous, ISSUE),
+      mountForms: MOUNT_FORMS,
+      mounts: sortedEntries(mounts, previousMounts, MOUNTS_ISSUE),
+    },
     null,
     2,
   )}\n`;
@@ -882,8 +1152,11 @@ const tagMounts = (lines) => lines.map((l) => `${MOUNT_TAG}${l}`);
  * per file or per renamed pair, or a file with no origin at the base, in either
  * rule. A base whose list has no `mounts` (from before the rule) holds no
  * judgment for that rule: this change introduces it, and its mounts are the seed.
+ * A mount the list adds that the tree's scan (`headMountForms`) reads in a form
+ * the base's list does not name is the seed of that form (mountGrowth).
  */
-export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList, headMounts = {} }) {
+export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headList, headMounts = {}, headMountForms = {} }) {
+  let seeded = [];
   const result = compareFloorWithBase({
     gate: GATE,
     envVar: LIST_BASE_VAR,
@@ -892,15 +1165,27 @@ export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, 
     parse: (text, at) => ({
       list: parseList(text),
       mounts: parseMounts(text, { optional: true }),
+      forms: parseMountForms(text, { optional: true }),
       renames: renamedFiles(at?.repoRoot ?? repoRoot, at?.ref),
     }),
-    grown: (base, head) => [
-      ...listGrowth(base.list, head.list, base.renames),
-      ...(base.mounts === null ? [] : tagMounts(listGrowth(base.mounts, head.mounts, base.renames))),
-    ],
+    grown: (base, head) => {
+      const mounts = base.mounts === null ? { grown: [], seeded: [] } : mountGrowth(base.mounts, head.mounts, base.renames, base.forms, headMountForms);
+      seeded = mounts.seeded;
+      return [...listGrowth(base.list, head.list, base.renames), ...tagMounts(mounts.grown)];
+    },
     repoRoot,
     env,
   });
+  if (result.ok && seeded.length && result.baseFloor?.mounts) {
+    return {
+      ...result,
+      lines: [
+        ...result.lines,
+        `[${GATE}] floor base guard: mounts read in a form the list on "${result.ref}" does not name (${MOUNT_FORMS.filter((f) => !result.baseFloor.forms.includes(f)).join(", ")}) — this change introduces the form, and these mounts are its seed:`,
+        ...seeded.map((s) => `  ${MOUNT_TAG}${s}`),
+      ],
+    };
+  }
   if (result.ok && result.baseFloor && result.baseFloor.mounts === null) {
     return {
       ...result,
@@ -942,9 +1227,10 @@ export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const text = readFileSync(join(repoRoot, LIST_REL), "utf8");
   const list = parseList(text);
   const mounts = parseMounts(text);
+  parseMountForms(text);
   const scan = scanRunStepRegistry(repoRoot);
   const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renamedFiles(repoRoot, lastListCommit(repoRoot)));
-  const guard = checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts });
+  const guard = checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts, headMountForms: scan.mountForms });
   return { fresh, rekeyed, stale, guard };
 }
 
@@ -967,6 +1253,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
       const text = readFileSync(listPath, "utf8");
       list = parseList(text);
       mounts = parseMounts(text);
+      parseMountForms(text);
     } catch (err) {
       throw new ScannerError(`${LIST_REL} is not a readable list (${err?.message ?? err})`);
     }
@@ -984,7 +1271,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     for (const [tag, entries] of [["", scan.items], [MOUNT_TAG, scan.mounts]]) {
       for (const k of Object.keys(entries).sort()) {
         out.log(`  ${tag}${k}: ${entries[k].count}`);
-        for (const i of entries[k].items) out.log(`    ${i}`);
+        for (const i of entries[k].items) out.log(`    ${i}${tag ? ` (${(scan.mountForms[k]?.[i] ?? []).join(", ")})` : ""}`);
       }
     }
     return 0;
@@ -1026,7 +1313,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     out.error(`[${GATE}] FAIL — recorded items that are gone (shrink the list: --write-baseline):`);
     for (const s of stale) out.error(`  - ${s}`);
   }
-  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts }), out)) failed = true;
+  if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts, headMountForms: scan.mountForms }), out)) failed = true;
   if (failed) {
     out.error(`[${GATE}] Fix: draw the step through the surface renderer (A2UiSurfaceRenderer) from the step's declared surface, not through fieldRendererRegistry.resolve.`);
     return 1;
