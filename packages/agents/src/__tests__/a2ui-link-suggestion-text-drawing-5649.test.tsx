@@ -8,7 +8,7 @@
 // the older call-to-action field renderer; and its module imports no module
 // that fetches data, reads host context or calls a server action.
 //
-// red-first-expect: the renderer draws LinkSuggestionText
+// red-first-expect: the product's custom drawings
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,10 +96,10 @@ function answerOf(action: Renderer.A2UiSurfaceAction) {
 }
 
 describe("the product's drawing of LinkSuggestionText", () => {
-  it("is the one custom drawing in the product's map of drawings", async () => {
+  it("is a custom drawing in the product's map of drawings, beside LabelledValuePick", async () => {
     const renderer = await load();
     const defaults = ["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField", "DateTimeInput"];
-    expect(Object.keys(renderer.A2UI_SURFACE_DRAWERS).filter((name) => !defaults.includes(name))).toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(renderer.A2UI_SURFACE_DRAWERS).filter((name) => !defaults.includes(name)), "the product's custom drawings").toEqual(["LinkSuggestionText", "LabelledValuePick"]);
   });
 
   it("draws the links it is given as the pick's options, and sends the picked link after the prefix", async () => {

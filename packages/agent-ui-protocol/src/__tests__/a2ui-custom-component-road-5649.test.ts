@@ -7,8 +7,8 @@
 // value comes back in the action's fields, and the form step's answer reader
 // puts it under the step's one property.
 //
-// The product declares one custom component of its own (LinkSuggestionText,
-// tested on its own); every case of the road hands the reader and the compiler
+// The product declares two custom components of its own (LinkSuggestionText and
+// LabelledValuePick, each tested on its own); every case of the road hands the reader and the compiler
 // a made-up catalogue as a parameter, the way they take the product's. Made-up
 // names only.
 //
@@ -94,10 +94,10 @@ const TWO = { type: "object", properties: { plinth: { type: "string" }, note: { 
 const DECLARATION = { name: "ZorbelPick", props: { heading: "Pick a plinth", plinths: PLINTHS } };
 
 describe("the product's catalogue", () => {
-  it("the product declares its own custom component only (LinkSuggestionText)", async () => {
+  it("the product declares its own custom components only (LinkSuggestionText, LabelledValuePick)", async () => {
     const readerPath = "../a2ui-surface-reader";
     const r = (await import(/* @vite-ignore */ readerPath)) as typeof Reader;
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText", "LabelledValuePick"]);
     expect(Object.isFrozen(r.A2UI_SURFACE_CATALOGUE.custom)).toBe(true);
   });
 
@@ -107,7 +107,7 @@ describe("the product's catalogue", () => {
     expect(r.translateComponentStepToA2Ui(SID, DECLARATION, ONE_TEXT)).toBeNull();
     // The made-up catalogue is another object: the product's is as it was.
     madeUp(r);
-    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(r.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText", "LabelledValuePick"]);
   });
 });
 

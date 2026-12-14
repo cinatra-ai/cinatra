@@ -7,8 +7,8 @@
 // component's value goes back through the pressed button's action, and the
 // form step's answer reader puts it under the step's one property.
 //
-// The product declares one custom component (LinkSuggestionText, whose drawing
-// is tested on its own). The cases of the road load a copy of the reader and
+// The product declares two custom components (LinkSuggestionText and
+// LabelledValuePick, whose drawings are tested on their own). The cases of the road load a copy of the reader and
 // the renderer with a no-op Object.freeze, and add a made-up component to that
 // copy's catalogue and a made-up drawing to that copy's map. Made-up names only.
 //
@@ -98,15 +98,16 @@ async function drawStep(drawn: boolean) {
 }
 
 describe("the product's map of drawings", () => {
-  it("the product's map of drawings has exactly the names of the catalogue, its own custom component included", async () => {
+  it("the product's map of drawings has exactly the names of the catalogue, its own custom components included", async () => {
     vi.resetModules();
     const readerPath = "@cinatra-ai/agent-ui-protocol/surface-reader";
     const rendererPath = "../a2ui-surface-renderer";
     const reader = (await import(/* @vite-ignore */ readerPath)) as typeof Reader;
     const renderer = (await import(/* @vite-ignore */ rendererPath)) as typeof Renderer;
-    expect(Object.keys(reader.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText"]);
+    expect(Object.keys(reader.A2UI_SURFACE_CATALOGUE.custom), "the product declares its own custom component").toEqual(["LinkSuggestionText", "LabelledValuePick"]);
     expect(Object.keys(renderer.A2UI_SURFACE_DRAWERS).sort()).toEqual([...reader.A2UI_SURFACE_CATALOGUE_COMPONENTS].sort());
     expect(typeof (renderer.A2UI_SURFACE_DRAWERS as Record<string, unknown>).LinkSuggestionText).toBe("function");
+    expect(typeof (renderer.A2UI_SURFACE_DRAWERS as Record<string, unknown>).LabelledValuePick).toBe("function");
     expect(Object.isFrozen(renderer.A2UI_SURFACE_DRAWERS)).toBe(true);
   });
 });

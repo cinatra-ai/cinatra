@@ -24,6 +24,7 @@ describe("the renderer and the catalogue", () => {
     expect(defaults, "the renderer draws the catalogue's components").toEqual(["Column", "Text", "ChoicePicker", "Button", "CheckBox", "TextField", "DateTimeInput"]);
     const names = [...defaults, ...Object.keys(A2UI_SURFACE_CATALOGUE?.custom ?? {})];
     expect(names, "the renderer draws the catalogue's components").toContain("LinkSuggestionText");
+    expect(names, "the renderer draws the catalogue's components").toContain("LabelledValuePick");
     expect(Object.keys(A2UI_SURFACE_DRAWERS!).sort(), "the renderer draws the catalogue's components").toEqual([...names].sort());
     for (const name of names) expect(typeof (A2UI_SURFACE_DRAWERS as Record<string, unknown>)[name], name).toBe("function");
   });
