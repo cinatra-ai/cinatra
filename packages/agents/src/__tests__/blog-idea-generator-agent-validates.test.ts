@@ -24,6 +24,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 
 import {
@@ -39,12 +40,49 @@ const oasPath = path.resolve(
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
 
+// The context slots this agent declares, in the order its pauses run: ids, modes and bounds, and the
+// NUMBER of accepted artifact types. `selectionMode` decides whether a person is asked or the run
+// preselects (autonomous preselects, interactive waits); `resolutionMode` and the bounds decide what
+// the screen offers and how many picks it takes. The accepted artifact types themselves are asserted
+// in the agent's own repository, not here.
+const DECLARED_SLOTS = [
+  {
+    slotId: "ideaContext",
+    acceptedArtifactTypes: 1,
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
+
+/** A declaration as DECLARED_SLOTS writes it: every field as declared, the accepted artifact types counted. */
+const countAcceptedTypes = (slots: unknown) =>
+  (Array.isArray(slots) ? slots : []).map(({ acceptedArtifactExtensions, ...rest }) => ({
+    ...rest,
+    acceptedArtifactTypes: Array.isArray(acceptedArtifactExtensions) ? acceptedArtifactExtensions.length : acceptedArtifactExtensions,
+  }));
+
 describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and required+hidden scanners", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
     // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
     // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-idea-generator-agent", validateOasAgentJson(oas));
+  });
+
+  // The flow carries no copy of the context step: its declaration is what core's loader reads to
+  // inject the step at mount, so a pin that drops, empties or changes it would change the pause or
+  // the screen while every other check stays green. This test compares the declaration only; that
+  // the loader can mount the flow is exercised by the runtime-mount CI job, not here.
+  // red-first-pin: declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)
+  it("declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)", () => {
+    // The flow's own declaration and the same declaration read through core's reader (a strict schema
+    // that adds no default: an absent optional field stays absent), so neither hides a change. The
+    // accepted artifact types are asserted in the agent's own repository, which owns its declaration.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(countAcceptedTypes(declared)).toEqual(DECLARED_SLOTS);
+    expect(countAcceptedTypes(readAgentContextSlotsFromOas(oas))).toEqual(DECLARED_SLOTS);
   });
 
   it("scanOasForLlmMetadata returns [] (no OAS-LLM-001..004 findings)", () => {
