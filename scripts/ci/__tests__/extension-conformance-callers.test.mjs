@@ -1,7 +1,7 @@
 // The conformance caller rule of scripts/ci/extension-suite-gate.mjs (cinatra#3828): every pinned
 // pack, of whatever kind its manifest declares, has a job that calls the reusable conformance
-// workflow of this repository, with `enforce: true`, at a commit of this repository that is not
-// more than 30 days older than this repository's HEAD commit. What is not fulfilled today is
+// workflow of this repository, with `enforce: true`, at a commit of this repository whose shared
+// rules lack no rule that core has had for more than 30 days. What is not fulfilled today is
 // recorded as three numbers (how many pinned packs lack each property), which only go down and
 // stay exact. Core holds no list that names a pack.
 //
@@ -31,13 +31,21 @@ const need = (name) => {
   return gate[name];
 };
 
-// Two commits of core: FRESH is 5 days older than HEAD, STALE is 31 days older.
+// Two commits of core: FRESH is 5 days older than HEAD and has both rules; STALE is 31 days older
+// and lacks the rule that came 31 days before HEAD.
 const HEAD_TIME = 1_800_000_000;
 const FRESH = "f".repeat(40);
 const STALE = "5d".repeat(20);
 const UNKNOWN = "9c".repeat(20);
 const times = { [FRESH]: HEAD_TIME - 5 * DAY, [STALE]: HEAD_TIME - 31 * DAY };
 const commitTime = (sha) => (sha in times ? { ok: true, time: times[sha] } : { ok: false, reason: `the commit ${sha.slice(0, 12)} is not in core's history` });
+
+const dayOf = (time) => new Date(time * 1000).toISOString().slice(0, 10);
+const OLD_RULE = "made-up.old-rule";
+const LATE_RULE = "made-up.late-rule";
+const RULE_DAYS = { [dayOf(HEAD_TIME - 90 * DAY)]: [OLD_RULE], [dayOf(HEAD_TIME - 31 * DAY)]: [LATE_RULE] };
+const CORE_RULES = new Set([OLD_RULE, LATE_RULE]);
+const rulesAt = (sha) => ({ ok: true, names: new Set(sha === STALE ? [OLD_RULE] : CORE_RULES) });
 
 const ON_BOTH = "on:\n  pull_request:\n  push:\n    branches: [main]\n";
 const callerText = ({ pin = FRESH, enforce = "true", ref, on = ON_BOTH } = {}) =>
@@ -57,7 +65,7 @@ const pack = (slug, kind, files, over = {}) => ({
 
 const ZERO = { "no-caller": 0, "not-enforcing": 0, "pin-too-old": 0 };
 const nums = (o) => ({ ...ZERO, ...o });
-const judgeIt = (packages, recorded = ZERO) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime });
+const judgeIt = (packages, recorded = ZERO) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime, rulesAt, coreRules: CORE_RULES, ruleDays: RULE_DAYS });
 const lines = (r) => r.findings.map((f) => `${f.kind} ${f.slug}`).sort();
 
 describe("the caller rule over packs of every kind", () => {
@@ -70,7 +78,7 @@ describe("the caller rule over packs of every kind", () => {
     expect(r.packs.every((p) => p.gaps.join() === "no-caller")).toBe(true);
   });
 
-  it("passes a pack of each kind with an enforcing caller at a fresh pin", () => {
+  it("passes a pack of each kind with an enforcing caller whose rules are complete", () => {
     const r = judgeIt(["agent", "skill", "artifact", "connector"].map((k, i) => pack(`gadget-${i}`, k, [ciText, callerText()])));
     expect(r.findings).toEqual([]);
     expect(r.packs.every((p) => p.gaps.length === 0)).toBe(true);
@@ -85,20 +93,13 @@ describe("the caller rule over packs of every kind", () => {
     }
   });
 
-  it("fails a caller whose pinned commit of core is more than 30 days older than core's HEAD commit", () => {
+  it("fails a caller whose pinned rules lack a rule core has had for more than 30 days, naming the rule and its last day", () => {
     const r = judgeIt([pack("lever-skill", "skill", [callerText({ pin: STALE })])]);
     expect(r.packs[0].gaps).toEqual(["pin-too-old"]);
     expect(lines(r)).toEqual(["caller-gap pin-too-old"]);
-    expect(Math.floor(r.packs[0].ageDays)).toBe(31);
-    // exactly 30 days is still in time
-    const edge = "e".repeat(40);
-    const at30 = need("judgeConformanceCallers")({
-      packages: [pack("lever-skill", "skill", [callerText({ pin: edge })])],
-      recorded: ZERO,
-      headTime: HEAD_TIME,
-      commitTime: () => ({ ok: true, time: HEAD_TIME - 30 * DAY }),
-    });
-    expect(at30.findings).toEqual([]);
+    const due = dayOf(HEAD_TIME - DAY);
+    expect(r.findings[0].message).toContain(`The missing rule(s): ${LATE_RULE} (due ${due}).`);
+    expect(r.packs[0].reason).toBe(`its pinned shared rules lack ${LATE_RULE} (due ${due})`);
   });
 
   it("finds both gaps of a caller that neither enforces nor is fresh", () => {
@@ -425,7 +426,7 @@ describe("checkConformanceCallers — the rule as the gate runs it", () => {
   const reads = (map) => ({ pkgDir }) => map[path.basename(pkgDir)] ?? { ok: true, files: [] };
   const files = (...texts) => ({ ok: true, files: texts.map((text, i) => ({ path: `.github/workflows/w${i}.yml`, text })) });
   const p = (slug, kind) => ({ id: `example-org/${slug}`, slug, kind, sha: "a".repeat(40), dir: `extensions/example-org/${slug}` });
-  const run = (o) => need("checkConformanceCallers")({ env: {}, packRoot: "/root", commitTime: (sha) => (sha === "HEAD" ? { ok: true, time: HEAD_TIME } : commitTime(sha)), ...o });
+  const run = (o) => need("checkConformanceCallers")({ env: {}, packRoot: "/root", commitTime: (sha) => (sha === "HEAD" ? { ok: true, time: HEAD_TIME } : commitTime(sha)), rulesAt, ruleDays: RULE_DAYS, ...o });
 
   it("judges every pack against the numbers and counts per kind and per missing property", () => {
     const r = run({
@@ -543,7 +544,6 @@ describe("the caller rule reads a caller job's `if`", () => {
   ];
   it.each(SKIPPED)("%s: the job is not an enforcing caller, and the report says which events", (label, ifLine, events) => {
     const r = ifVerdict(ifLine);
-    // red-first-expect: an if of the YAML boolean false: expected [] to deeply equal [ 'caller-gap not-enforcing' ]
     expect(lines(r), label).toEqual(["caller-gap not-enforcing"]);
     expect(r.packs[0].gaps, label).toEqual(["not-enforcing"]);
     expect(r.packs[0].reason, label).toBe(`its job has an \`if:\` that does not hold for ${events}, so the job is skipped`);
@@ -614,7 +614,6 @@ describe("the caller rule reads a caller job's `if`", () => {
 
   it("a skipped caller does not hide a stale pin: both gaps are found", () => {
     const r = judgeIt([pack("lever-agent", "agent", [ifCallerText("if: false", { pin: STALE })])]);
-    // red-first-expect: a skipped caller with a stale pin: expected [ 'pin-too-old' ] to deeply equal [ 'not-enforcing', 'pin-too-old' ]
     expect(r.packs[0].gaps, "a skipped caller with a stale pin").toEqual(["not-enforcing", "pin-too-old"]);
   });
 
@@ -667,7 +666,6 @@ describe("the caller rule's reading of an `if` follows GitHub's lexical rules", 
     for (const [label, ifLine, pullRequest, push] of READ) {
       const runs = pullRequest && push;
       const r = ifVerdict(ifLine);
-      // red-first-expect: the YAML boolean FALSE: expected [] to deeply equal [ 'caller-gap not-enforcing' ]
       expect(lines(r), label).toEqual(runs ? [] : ["caller-gap not-enforcing"]);
       expect(r.packs[0].gaps, label).toEqual(runs ? [] : ["not-enforcing"]);
       const left = [pullRequest ? null : "pull_request", push ? null : "push"].filter(Boolean).join(" and ");
@@ -703,5 +701,86 @@ describe("the caller rule's reading of an `if` follows GitHub's lexical rules", 
     ]) {
       expect(read(text), text).toBe(value);
     }
+  });
+});
+
+// The age of a caller is the age of the rule it lacks (cinatra#3828), not the age of its pinned commit.
+describe("a caller is too old by the rule it lacks, not by the calendar", () => {
+  const at = (day) => Date.parse(`${day}T12:00:00Z`) / 1000;
+  const PIN = "7a".repeat(20);
+  const STEP_RULE = "roles.step-screen-component-declared";
+  // Core's real rules and their real days; the pinned commit has every rule that came up to 2026-12-04.
+  const real = async () => {
+    const rules = await import("../../extensions/lib/conformance-rules.mjs");
+    expect(rules.RULE_DAYS, "the shared rules carry RULE_DAYS").toBeTypeOf("object");
+    const days = Object.entries(rules.RULE_DAYS);
+    return {
+      ruleDays: rules.RULE_DAYS,
+      core: need("readSharedRules")({ repoRoot: REPO_ROOT, sha: "HEAD" }),
+      pinned: new Set(days.filter(([day]) => day <= "2026-12-04").flatMap(([, names]) => names)),
+    };
+  };
+  const judgeAt = (day, { core, pinned, ruleDays, pinDay = "2026-12-04", rules }) =>
+    need("judgeConformanceCallers")({
+      packages: [pack("wheel-agent", "agent", [callerText({ pin: PIN })])],
+      recorded: ZERO,
+      headTime: at(day),
+      commitTime: () => ({ ok: true, time: at(pinDay) }),
+      rulesAt: rules ?? (() => ({ ok: true, names: pinned })),
+      coreRules: core,
+      ruleDays,
+    });
+
+  it("a pin of 2026-12-04 passes on 2027-01-03 and until 2027-01-14, and fails on 2027-01-15 for the rule of 2026-12-15", async () => {
+    const { ruleDays, core, pinned } = await real();
+    expect(core.ok, core.reason).toBe(true);
+    for (const day of ["2027-01-03", "2027-01-04", "2027-01-14"]) expect(judgeAt(day, { core: core.names, pinned, ruleDays }).findings, day).toEqual([]);
+    const late = judgeAt("2027-01-15", { core: core.names, pinned, ruleDays });
+    expect(lines(late)).toEqual(["caller-gap pin-too-old"]);
+    expect(late.findings[0].message).toContain(`${STEP_RULE} (due 2027-01-14)`);
+  });
+
+  it("an old pinned commit that lacks no rule is in time", async () => {
+    const { ruleDays, core } = await real();
+    expect(judgeAt("2030-01-01", { core: core.names, pinned: core.names, ruleDays, pinDay: "2026-12-04" }).findings).toEqual([]);
+  });
+
+  it("each shared rule of core has one readable day, and each name in RULE_DAYS is a rule of core", async () => {
+    const { ruleDays, core } = await real();
+    const dated = Object.values(ruleDays).flat();
+    expect([...dated].sort()).toEqual([...core.names].sort());
+    expect(need("ruleDueDays")({ names: core.names, ruleDays, headTime: at("2027-01-01") }).undated).toEqual([]);
+  });
+
+  it("fails closed on a rule with no day, a day that is none, a day given twice and a day after core's commit", () => {
+    const days = { "2026-12-01": ["a.good", "a.twice"], "2026-12-02": ["a.twice"], "2026-02-30": ["a.no-day"], soon: ["a.word"], "2027-06-01": ["a.later"] };
+    const core = new Set(["a.good", "a.twice", "a.no-day", "a.word", "a.later", "a.missing"]);
+    const r = judgeAt("2027-01-01", { core, pinned: core, ruleDays: days });
+    expect(r.findings.map((f) => f.kind)).toEqual(["caller-rule-day"]);
+    expect(r.findings[0].message).toContain("5 shared rule(s) have no readable day");
+    for (const name of ["a.later", "a.missing", "a.no-day", "a.twice", "a.word"]) expect(r.findings[0].message).toContain(name);
+    expect(r.findings[0].message).not.toContain("a.good");
+  });
+
+  it("fails closed on a pinned commit whose shared rules cannot be read: unreadable, never a pass", () => {
+    const r = judgeAt("2027-01-01", { core: new Set(["a.good"]), ruleDays: { "2026-12-01": ["a.good"] }, rules: () => ({ ok: false, reason: "the shared rules cannot be read" }) });
+    expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
+    expect(r.findings[0].message).toContain("the shared rules cannot be read");
+  });
+
+  it("reads the rules of a commit from core's history, and fails on a commit that lacks a rule file or names no rule", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const rulesText = 'export const MADE_UP_RULES = Object.freeze({\n  // "a.comment"\n  one: "a.one",\n});\nexport const DAYS = { "2026-12-01": ["a.only-a-day"] };\n';
+    const dir = makeRepo({ [rulesFile]: rulesText, [checkFile]: 'push({\n  rule: "a.two",\n});\n// rule: "a.in-a-comment"\n' });
+    const full = git(dir, ["rev-parse", "HEAD"]);
+    expect([...read({ repoRoot: dir, sha: full }).names].sort()).toEqual(["a.one", "a.two"]);
+    git(dir, ["rm", "-q", checkFile]);
+    git(dir, ["commit", "-q", "-m", "without the check"]);
+    const without = read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) });
+    expect(without.ok).toBe(false);
+    expect(without.reason).toContain(checkFile);
+    const empty = makeRepo({ [rulesFile]: "export {};\n", [checkFile]: "export {};\n" });
+    expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
   });
 });

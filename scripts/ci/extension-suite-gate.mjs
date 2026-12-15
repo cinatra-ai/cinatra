@@ -125,15 +125,19 @@
 //   - the workflow's own `on:` is read already (below): a caller workflow that runs only on
 //     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
 //     default branch has no caller job in the sense of this rule (`no-caller`);
-//   - pin a commit of this repository whose committer date is not more than 30 days older than
-//     the committer date of this repository's HEAD commit (the checkout the gate runs in). The age
-//     is measured against HEAD, never against the clock, so a green result of one commit stays
-//     green on a re-run. The pinned commit's date is read from this repository's own git history
-//     (`git show -s --format=%ct <commit>`); when the checkout does not hold it (a checkout of one
-//     commit), it is fetched once, one commit deep, by its id, anonymously, from the remote
-//     `origin` (the anonymous fetch of scripts/audit/lib/floor-base-guard.mjs; FLOOR_BASE_FETCH=0
-//     switches it off). A pinned commit that is still not in the history is a FAILURE that names
-//     the commit and the reason: the pack is unreadable, never passes, and the list never excuses it.
+//   - pin a commit of this repository whose shared rules lack no rule that this repository has had
+//     for more than 30 days. The shared rules are the rule names in the two files of
+//     SHARED_RULE_FILES; a rule's age counts from its day in RULE_DAYS (beside the rules), and 30
+//     days after it is the last day a caller may lack it. The day is compared with the committer
+//     date of this repository's HEAD commit (the checkout the gate runs in), never with the clock,
+//     so a green result of one commit stays green on a re-run. The age of the pinned commit alone
+//     does not count: a caller that lacks no rule is in time, however old its pin. The pinned
+//     commit's date and its rule files are read from this repository's own git history; when the
+//     checkout does not hold it (a checkout of one commit), it is fetched once, one commit deep, by
+//     its id, anonymously, from the remote `origin` (the anonymous fetch of
+//     scripts/audit/lib/floor-base-guard.mjs; FLOOR_BASE_FETCH=0 switches it off). A pinned commit
+//     that is still not in the history is a FAILURE that names the commit and the reason: the pack
+//     is unreadable, never passes, and the list never excuses it.
 // THE MISSING PROPERTIES, one or more per pack: `no-caller` (no job of the form above), or for the
 // best caller of a pack (the one with the fewest missing properties) `not-enforcing` and/or
 // `pin-too-old`. A pack passes when one caller has none.
@@ -151,11 +155,13 @@
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
 //     character, a pattern GitHub refuses, an empty entry, or a `!` entry in `branches-ignore`
 //     counts as not covering the branch;
-//   - this repository's git history: the committer dates of HEAD and of each pinned commit.
+//   - this repository's git history: the committer dates of HEAD and of each pinned commit, and the
+//     two rule files of each pinned commit; at HEAD the two files of the checkout.
 // FAIL CLOSED: a pack whose pinned commit is unknown, whose workflow files cannot be listed or
 // read, whose files do not parse as a workflow mapping, or whose caller pins a commit that is not
-// in this repository's history, is a SCANNER ERROR naming the pack: it never passes, and the
-// recorded numbers never excuse it. A HEAD whose date cannot be read fails the rule.
+// in this repository's history or whose rule files cannot be read there, is a SCANNER ERROR naming
+// the pack: it never passes, and the recorded numbers never excuse it. A HEAD whose date cannot be
+// read fails the rule, and so does a shared rule without a readable day.
 // RECORDED NUMBERS: core holds no list that names a pack. What is not fulfilled today is recorded
 // as ONE NUMBER per missing property (`no-caller`, `not-enforcing`, `pin-too-old`): how many pinned
 // packs lack it. They are in scripts/ci/extension-conformance-caller-baseline.json. The count over
@@ -172,8 +178,13 @@
 // tip). A run that is neither (a local run, a manual dispatch) names no base: it says in one line
 // that nothing was compared. The report that a run prints names the packs per property; the
 // committed data names none.
-// So a caller's pin that becomes older than 30 days as core's HEAD advances fails the next change
-// of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
+// So 30 days after a new rule came, a caller that still lacks it fails the next change of core until
+// the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
+// NOT CAUGHT HERE, on purpose: a correction inside a rule the pinned commit already has, and a
+// changed list in the SDK that a rule reads. Both reach every pinned pack in core's own run of the
+// shared check (.github/workflows/extension-conformance-gate.yml), which applies core's current
+// rules and enforces; the pack's own repository sees them when its caller advances. A day in
+// RULE_DAYS is written by hand, and the review of that line is its check.
 // LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
 // STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
 // required check in the pack's repository; a job-level `if:` of a form not listed above, and `needs`
@@ -210,6 +221,7 @@ import {
   redactRemote,
   remoteAddressHoldsUserPart,
 } from "../audit/lib/floor-base-guard.mjs";
+import { RULE_DAYS } from "../extensions/lib/conformance-rules.mjs";
 import { matchesBranchFilter } from "./merge-readiness.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1307,8 +1319,72 @@ export function readWorkflowFilesAtPin({ pkgDir, sha, run = gitStrict }) {
   return { ok: true, files: files.sort((a, b) => (a.path < b.path ? -1 : 1)) };
 }
 
-/** The longest a caller's pinned commit of core may lag behind core's HEAD commit, in days (committer dates). */
-export const PIN_MAX_AGE_DAYS = 30;
+/** How many days a caller may lack a shared rule that core has: the days after the rule's day in RULE_DAYS. */
+export const RULE_GRACE_DAYS = 30;
+
+/** The files that hold the shared rules, in core at any commit a caller pins. */
+export const SHARED_RULE_FILES = Object.freeze(["scripts/extensions/lib/conformance-rules.mjs", "scripts/extensions/conformance-gate.mjs"]);
+
+/**
+ * The names of the rules a text of SHARED_RULE_FILES holds: the string after a `rule:` key, and each
+ * string value of a `<NAME>_RULES = Object.freeze({ ... })` map (the two forms these files use).
+ * Whole-line comments are not read. The days of RULE_DAYS are another form, so a name that only
+ * stands there is not a rule of the text.
+ */
+export function ruleNamesIn(text) {
+  const code = text.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
+  const names = new Set([...code.matchAll(/\brule:\s*"([^"]+)"/g)].map((m) => m[1]));
+  for (const map of code.matchAll(/_RULES = Object\.freeze\(\{([\s\S]*?)\}\)/g)) {
+    for (const value of map[1].matchAll(/:\s*"([^"]+)"/g)) names.add(value[1]);
+  }
+  return names;
+}
+
+/**
+ * The shared rules at a commit of core (or "HEAD": the files of the checkout), from `run` (git) in
+ * `repoRoot`: `{ ok: true, names }`, or `{ ok: false, reason }` when a file cannot be read there or
+ * the files name no rule. The caller of this function has the commit in the checkout already
+ * (readCommitTime fetches it).
+ */
+export function readSharedRules({ repoRoot, sha, run = gitStrict }) {
+  const names = new Set();
+  const where = sha === "HEAD" ? "core's checkout" : `the pinned commit ${String(sha).slice(0, 12)} of core`;
+  for (const file of SHARED_RULE_FILES) {
+    try {
+      const text = sha === "HEAD" ? fs.readFileSync(path.join(repoRoot, file), "utf8") : run(repoRoot, ["show", `${sha}:${file}`]);
+      for (const name of ruleNamesIn(text)) names.add(name);
+    } catch (e) {
+      return { ok: false, reason: `the shared rules (${file}) cannot be read at ${where} (${saidBy(e)})` };
+    }
+  }
+  return names.size > 0 ? { ok: true, names } : { ok: false, reason: `the shared rules at ${where} name no rule` };
+}
+
+const dayText = (day) => new Date(day * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The last day a caller may lack each rule: `{ due, undated }`. `due` is a map of the rule name to
+ * that day (days since 1970, UTC): the rule's day plus RULE_GRACE_DAYS. `undated` names, sorted,
+ * each rule of `names` whose day in `ruleDays` (`{ "YYYY-MM-DD": [names] }`) is missing, is no real
+ * day, is given twice or lies after core's HEAD commit (`headTime`, seconds): such a rule has no
+ * readable age, and the rule for the callers fails.
+ */
+export function ruleDueDays({ names, ruleDays, headTime }) {
+  const days = new Map();
+  for (const [text, listed] of Object.entries(ruleDays)) {
+    const at = /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) / 86_400_000 : NaN;
+    const day = Number.isInteger(at) && dayText(at) === text && at <= Math.floor(headTime / 86_400) ? at : null;
+    for (const name of listed) days.set(name, days.has(name) ? null : day);
+  }
+  const due = new Map();
+  const undated = [];
+  for (const name of names) {
+    const day = days.get(name) ?? null;
+    if (day === null) undated.push(name);
+    else due.set(name, day + RULE_GRACE_DAYS);
+  }
+  return { due, undated: undated.sort() };
+}
 
 /** The properties a pack can miss, in the order they are reported. */
 export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too-old"]);
@@ -1411,11 +1487,14 @@ export function conformanceCallerJobs(doc) {
 /**
  * The missing properties of ONE caller job: `not-enforcing` unless `with.enforce` is the boolean
  * true, or when the job's `if:` can keep it from running for a pull request or a push to the default
- * branch (callerJobIfSkips; `reason` then says so); `pin-too-old` when its pinned commit's committer
- * date is more than PIN_MAX_AGE_DAYS before `headTime` (seconds). `commitTime(sha)` returns
- * `{ ok: true, time }` or `{ ok: false, reason }`; an unknown date is `{ error: reason }`, never a pass.
+ * branch (callerJobIfSkips; `reason` then says so); `pin-too-old` when the shared rules at its
+ * pinned commit lack a rule whose last day (`due`, ruleDueDays) lies before the day of core's HEAD
+ * commit (`headTime`, seconds); `overdue` lists them as `{ name, due }`. The age of the pinned commit
+ * alone is no gap. `commitTime(sha)` returns `{ ok: true, time }` and `rulesAt(sha)` `{ ok: true,
+ * names }`, or `{ ok: false, reason }`; a commit or rules that cannot be read are `{ error: reason }`,
+ * never a pass.
  */
-export function callerGaps(job, { headTime, commitTime }) {
+export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
   const pin = callerPin(job);
   if (pin === null) return { gaps: ["no-caller"] };
   const gaps = [];
@@ -1425,20 +1504,26 @@ export function callerGaps(job, { headTime, commitTime }) {
   if (!at || at.ok !== true || !Number.isFinite(at.time)) {
     return { error: at?.reason ?? `the date of the pinned commit ${pin.slice(0, 12)} of core was not read`, pin };
   }
-  const ageDays = (headTime - at.time) / 86_400;
-  if (ageDays > PIN_MAX_AGE_DAYS) gaps.push("pin-too-old");
-  return { gaps, pin, ageDays, ...(skipped === null ? {} : { reason: skipped }) };
+  const rules = rulesAt(pin);
+  if (!rules || rules.ok !== true) return { error: rules?.reason ?? `the shared rules at the pinned commit ${pin.slice(0, 12)} of core were not read`, pin };
+  const today = Math.floor(headTime / 86_400);
+  const overdue = [...due]
+    .filter(([name, last]) => today > last && !rules.names.has(name))
+    .map(([name, last]) => ({ name, due: last }))
+    .sort((a, b) => a.due - b.due || (a.name < b.name ? -1 : 1));
+  if (overdue.length > 0) gaps.push("pin-too-old");
+  return { gaps, pin, ageDays: (headTime - at.time) / 86_400, overdue, ...(skipped === null ? {} : { reason: skipped }) };
 }
 
 /**
  * The rule over the packs. Each pack carries `workflowsAtPin`, the result of readWorkflowFilesAtPin.
- * Returns `packs: [{ id, kind, sha, gaps, pin, ageDays }]` for every pack that could be judged (gaps
+ * Returns `packs: [{ id, kind, sha, gaps, pin, ageDays, overdue }]` for every pack that could be judged (gaps
  * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
  * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
  * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
  * commit has no known date. Both sorted by id. Every pack is read, whatever its kind.
  */
-export function scanConformanceCallers(packages, { headTime, commitTime }) {
+export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due }) {
   const packs = [];
   const unreadable = [];
   for (const p of packages) {
@@ -1479,7 +1564,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
       packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null, ...(filtered === null ? {} : { reason: filtered }) });
       continue;
     }
-    const judged = jobs.map((j) => callerGaps(j, { headTime, commitTime }));
+    const judged = jobs.map((j) => callerGaps(j, { headTime, commitTime, rulesAt, due }));
     const ok = judged.filter((j) => !j.error);
     const best = ok.sort((a, b) => a.gaps.length - b.gaps.length || a.gaps.join().localeCompare(b.gaps.join()))[0];
     const error = judged.find((j) => j.error);
@@ -1487,18 +1572,31 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
       unreadable.push({ ...base, reason: error.error });
       continue;
     }
-    packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, ...(best.reason ? { reason: best.reason } : {}) });
+    packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, overdue: best.overdue, ...reasonOf(best) });
   }
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
   return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
+}
+
+const MAX_NAMED = 8;
+/** The overdue rules of one or more callers as text: each rule once, with its last day. */
+const overdueText = (rules) => {
+  const named = [...new Map(rules.map((r) => [r.name, r.due]))].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1));
+  const shown = named.slice(0, MAX_NAMED).map(([name, due]) => `${name} (due ${dayText(due)})`).join(", ");
+  return `${shown}${named.length > MAX_NAMED ? `, and ${named.length - MAX_NAMED} more` : ""}`;
+};
+/** The reason of a judged caller: why its job is skipped, and the rules it lacks past their last day. */
+function reasonOf({ reason, overdue = [] }) {
+  const parts = [...(reason ? [reason] : []), ...(overdue.length > 0 ? [`its pinned shared rules lack ${overdueText(overdue)}`] : [])];
+  return parts.length > 0 ? { reason: parts.join("; ") } : {};
 }
 
 const GAP_TEXT = {
   "no-caller":
     `no job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
     `with ${CONFORMANCE_INPUT}: <the same commit> and ${CONFORMANCE_ENFORCE_INPUT}: true, and runs on pull_request and on push to ${CALLER_DEFAULT_BRANCH}`,
-  "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true`,
-  "pin-too-old": `its caller pins a commit of core more than ${PIN_MAX_AGE_DAYS} days older than core's HEAD commit`,
+  "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true, or its job's if: can keep it from running for a pull request or a push`,
+  "pin-too-old": `its caller pins a commit of core whose shared rules lack a rule that core has had for more than ${RULE_GRACE_DAYS} days`,
 };
 
 /** How many of the judged packs lack each property: `{ "no-caller": n, "not-enforcing": n, "pin-too-old": n }`. */
@@ -1508,7 +1606,6 @@ export function countCallerGaps(packs) {
   return totals;
 }
 
-const MAX_NAMED = 8;
 const namedPacks = (ids) => `${ids.slice(0, MAX_NAMED).join(", ")}${ids.length > MAX_NAMED ? `, and ${ids.length - MAX_NAMED} more (the run's report names them all)` : ""}`;
 
 /**
@@ -1518,9 +1615,19 @@ const namedPacks = (ids) => `${ids.slice(0, MAX_NAMED).join(", ")}${ids.length >
  * excuses it; while a pack is unreadable its gaps are unknown, so a count that looks lower is then not
  * reported (the unreadable pack already fails the rule).
  */
-export function judgeConformanceCallers({ packages, recorded, headTime, commitTime }) {
-  const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime });
+export function judgeConformanceCallers({ packages, recorded, headTime, commitTime, rulesAt, coreRules, ruleDays = RULE_DAYS }) {
   const findings = [];
+  const { due, undated } = ruleDueDays({ names: coreRules, ruleDays, headTime });
+  if (undated.length > 0) {
+    findings.push({
+      kind: "caller-rule-day",
+      slug: "RULE_DAYS",
+      message:
+        `${undated.length} shared rule(s) have no readable day in RULE_DAYS of ${SHARED_RULE_FILES[0]}: ${undated.slice(0, MAX_NAMED).join(", ")}${undated.length > MAX_NAMED ? `, and ${undated.length - MAX_NAMED} more` : ""}. ` +
+        `The last day a caller may lack such a rule is unknown, so the rule fails. Write the day the rule came to core (YYYY-MM-DD, once, not after this commit).`,
+    });
+  }
+  const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
   for (const u of unreadable) {
     findings.push({
       kind: "caller-unreadable",
@@ -1535,14 +1642,16 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
     const have = totals[gap];
     const want = recorded?.[gap];
     if (!Number.isInteger(want)) continue;
-    const lacking = packs.filter((p) => p.gaps.includes(gap)).map((p) => p.id);
+    const having = packs.filter((p) => p.gaps.includes(gap));
+    const lacking = having.map((p) => p.id);
+    const missingRules = gap === "pin-too-old" ? ` The missing rule(s): ${overdueText(having.flatMap((p) => p.overdue))}.` : "";
     if (have > want) {
       findings.push({
         kind: "caller-gap",
         slug: gap,
         message:
           `${have} pinned pack(s) have the gap ${gap} (${GAP_TEXT[gap]}); ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. ` +
-          `A pack gained it (a new pack without a caller, or a pack that lost one): ${namedPacks(lacking)} (cinatra#3828). ` +
+          `A pack gained it (a new pack without a caller, or a pack that lost one): ${namedPacks(lacking)} (cinatra#3828).${missingRules} ` +
           `Advance the pack's pin to a commit that has it; the number only goes down.`,
       });
     } else if (have < want && unreadable.length === 0) {
@@ -1749,12 +1858,13 @@ export function countConformanceCallers({ packs, unreadable }) {
 
 /**
  * The rule as the gate runs it: the recorded numbers and their base comparison, the workflows of every
- * pack at its pin, core's commit dates, the verdict. No packs: nothing is read (the suites' own
+ * pack at its pin, core's commit dates and shared rules, the verdict. No packs: nothing is read (the suites' own
  * zero-packages finding fails that run). `packRoot` holds `dir` of each package; `gateRoot` is the
  * checkout of this script (the list, its base, and core's history). `commitTime(sha | "HEAD")`
- * is injectable; by default readCommitTime in `gateRoot`, once per commit.
+ * and `rulesAt(sha | "HEAD")` are injectable; by default readCommitTime and readSharedRules in
+ * `gateRoot`, once per commit.
  */
-export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_ROOT, env = process.env, read = readWorkflowFilesAtPin, commitTime }) {
+export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_ROOT, env = process.env, read = readWorkflowFilesAtPin, commitTime, rulesAt, ruleDays }) {
   const empty = { findings: [], lines: [], total: 0, recorded: null, totals: null, packs: [], unreadable: [], counts: {} };
   if (packages.length === 0) return empty;
   const memo = new Map();
@@ -1764,6 +1874,13 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
       if (!memo.has(sha)) memo.set(sha, readCommitTime({ repoRoot: gateRoot, sha, fetch: (o) => fetchCoreCommit({ ...o, env }) }));
       return memo.get(sha);
     });
+  const rulesMemo = new Map();
+  const rulesOf =
+    rulesAt ??
+    ((sha) => {
+      if (!rulesMemo.has(sha)) rulesMemo.set(sha, readSharedRules({ repoRoot: gateRoot, sha }));
+      return rulesMemo.get(sha);
+    });
   const list = checkConformanceCallerList({ repoRoot: gateRoot, env });
   const head = timeOf("HEAD");
   const findings = [];
@@ -1772,7 +1889,15 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
     findings.push({
       kind: "caller-head-date",
       slug: "HEAD",
-      message: `the committer date of core's HEAD commit cannot be read (${head?.reason ?? "no reason given"}): the age of no caller's pin can be judged, so the rule fails.`,
+      message: `the committer date of core's HEAD commit cannot be read (${head?.reason ?? "no reason given"}): no caller's rules can be judged, so the rule fails.`,
+    });
+  }
+  const core = rulesOf("HEAD");
+  if (!core?.ok) {
+    findings.push({
+      kind: "caller-core-rules",
+      slug: "HEAD",
+      message: `${core?.reason ?? "core's shared rules were not read"}: no caller's rules can be judged, so the rule fails.`,
     });
   }
   const withWorkflows = packages.map((p) => ({ ...p, workflowsAtPin: read({ pkgDir: path.join(packRoot, p.dir), sha: p.sha }) }));
@@ -1782,6 +1907,9 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
     recorded: list.recorded,
     headTime,
     commitTime: (sha) => (head?.ok ? timeOf(sha) : { ok: false, reason: "core's HEAD commit has no readable date" }),
+    rulesAt: rulesOf,
+    coreRules: core?.ok ? core.names : new Set(),
+    ...(ruleDays ? { ruleDays } : {}),
   });
   findings.push(...verdict.findings);
   return {
