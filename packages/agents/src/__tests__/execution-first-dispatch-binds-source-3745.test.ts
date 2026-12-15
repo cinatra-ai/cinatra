@@ -657,13 +657,30 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
   });
 
-  it("a final answer whose segment receipt is not stored records no end: its work cannot be claimed yet", async () => {
+  it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
     const { persistSegmentReceipt } = await import("../regenerate-segment");
-    vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("dropped" as never);
+    vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("not-stored");
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(persistSegmentReceipt).toHaveBeenCalled();
     expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a final answer that carries a malformed receipt records the end: it proves no work, now or later
+  // red-first-pin: a final answer that carries two receipts records the end: it proves no work, now or later
+  it.each([
+    ["a malformed receipt", ["nope"]],
+    ["two receipts", [{ step: "a", artifactNode: "b" }, { step: "a", artifactNode: "b" }]],
+  ])("a final answer that carries %s records the end: it proves no work, now or later", async (_name, claims) => {
+    const { persistSegmentReceipt, SEGMENT_RECEIPT_METADATA_KEY } = await import("../regenerate-segment");
+    const history = claims.map((claim) => ({
+      kind: "message", messageId: "m", role: "agent", parts: [], metadata: { [SEGMENT_RECEIPT_METADATA_KEY]: claim },
+    }));
+    sendTask.mockImplementationOnce(async () => ({ ...(failedAnswer() as object), history }) as never);
+    await run();
+    const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
+    expect(await Promise.all(answers)).toEqual(["dropped"]);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing

@@ -2034,8 +2034,8 @@ export type HandleWayflowTaskStateArgs = {
   fromStatus: AgentRunStatus;
   /** cinatra#4245: the claim token of a resume's send; see the resync below. */
   pauseClaimToken?: string;
-  /** cinatra#5961: called when the answer carried a segment receipt that is not stored. */
-  onSegmentReceiptDropped?: () => void;
+  /** cinatra#5961: called when the answer carried a valid segment receipt whose write failed. */
+  onSegmentReceiptNotStored?: () => void;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2314,11 +2314,12 @@ export function declaredOutputsResponseText(
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
  */
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number }): Promise<void> {
-  let receiptDropped = false;
-  await handleWayflowTaskState({ ...args, onSegmentReceiptDropped: () => { receiptDropped = true; } });
-  // cinatra#5961: work whose receipt is not stored cannot be claimed by its repair, so this leg did not end with
-  // nothing: no end is recorded, and the repair stays open.
-  if (receiptDropped) return;
+  let receiptNotStored = false;
+  await handleWayflowTaskState({ ...args, onSegmentReceiptNotStored: () => { receiptNotStored = true; } });
+  // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
+  // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
+  // never will, so it does not keep the leg open.
+  if (receiptNotStored) return;
   // cinatra#5961: the end of the HANDLING of the first dispatch's leg (the column comment in ./schema.ts defines it),
   // recorded only when the handler RETURNED on a final answer: every return has written the leg's produced work and
   // decided its status move (a terminal or parked status written, a recorded hold, a compare-and-set lost to another
@@ -2426,7 +2427,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     orgId: run.orgId,
     history: (task as { history?: ReadonlyArray<{ role?: unknown; metadata?: unknown }> }).history,
   });
-  if (receipt === "dropped") args.onSegmentReceiptDropped?.();
+  if (receipt === "not-stored") args.onSegmentReceiptNotStored?.();
 
   // Defensive resync (idempotent if unchanged): persist task.id / contextId so
   // the next resume's reverse-lookup by a2aTaskId still finds the run if
