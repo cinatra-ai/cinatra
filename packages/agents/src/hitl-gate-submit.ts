@@ -16,7 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { ComponentStep, FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
@@ -1256,6 +1256,55 @@ export function readSchemaFieldGateForm(gate: {
     description: drawsHeading && description ? description : null,
     fields,
   };
+}
+
+/** The keys of a step's component declaration: all of them, and no other. */
+const COMPONENT_DECLARATION_KEYS: readonly string[] = ["name", "props"];
+
+/**
+ * A gate that asks for a custom component of the host's surface catalogue
+ * (cinatra#5649), or null. This is where it is decided whether a paused step
+ * is such a step, and which field the component answers.
+ *
+ * `component` is the step's declaration (`metadata.cinatra.component`; the
+ * flow compiler does not pass it yet): an object of exactly `name` (a text,
+ * the catalogue name) and `props` (an object: the component's properties, as
+ * data the surface carries). The gate's form is read as
+ * `readSchemaFieldGateForm` reads it, so the same gates are refused (a setup
+ * question, a schema or field key outside its allowlist, a bookkeeping key, a
+ * hidden field, a value the input does not hold). The form must have exactly
+ * one field that a component answers as the generic form would:
+ *  - a text field (short or long) that is not required: the surface holds no
+ *    check on a component, so it could not hold the submit while the text is
+ *    blank, and no constraint is dropped;
+ *  - or a yes/no field (it always holds an answer; the form needs its value).
+ * A number field gives none, as `readSchemaFieldGateForm` gives no form for a
+ * gate with one.
+ *
+ * Whether the catalogue declares the name and its schemas accept the
+ * properties and the start value is the surface reader's judgement, when it
+ * builds the surface (`translateComponentStepToA2Ui`).
+ */
+export function readSchemaFieldGateComponentStep(gate: {
+  schema: unknown;
+  values: unknown;
+  reviewTaskId: string;
+  component: unknown;
+}): ComponentStep | null {
+  const declaration = gate.component;
+  if (!isPlainSchemaObject(declaration)) return null;
+  const keys = Object.keys(declaration);
+  if (keys.length !== COMPONENT_DECLARATION_KEYS.length || COMPONENT_DECLARATION_KEYS.some((key) => !keys.includes(key))) {
+    return null;
+  }
+  const name = ownValue(declaration, "name");
+  const props = ownValue(declaration, "props");
+  if (typeof name !== "string" || !isPlainSchemaObject(props)) return null;
+  const form = readSchemaFieldGateForm(gate);
+  if (form === null || form.fields.length !== 1) return null;
+  const field = form.fields[0]!;
+  if (field.kind !== "boolean" && field.required) return null;
+  return { component: { name, props }, field };
 }
 
 /**

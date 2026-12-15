@@ -367,6 +367,21 @@ export type FormStepReader = (gate: {
   reviewTaskId: string;
 }) => FormStep | null;
 
+/**
+ * A step that asks for a custom component of the host's surface catalogue
+ * (cinatra#5649), as the host decided it: the component the step names, with
+ * its properties as the step gives them (data the surface carries), and the
+ * one field of the step's form the component answers (a text field that is
+ * not required, or a yes/no field), as the host reads that form. The surface
+ * reader's module builds the step's surface from it and reads its answer
+ * (`translateComponentStepToA2Ui`, `readComponentStepAnswer`): the catalogue,
+ * which only that module reads, judges the component.
+ */
+export type ComponentStep = {
+  component: { name: string; props: Readonly<Record<string, unknown>> };
+  field: FormStepField;
+};
+
 const isTextWithin = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
 const isOptionalText = (v: unknown): boolean => v === null || isTextWithin(v, FORM_TEXT_MAX);
 
