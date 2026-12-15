@@ -486,12 +486,14 @@
   }
   /* A field label sets its own gap and leading, so the stock runs of the
      label are not in its class list. No call site sets a class on a field
-     label, and the call site test holds that. */
-  :where([data-theme="retro"] [data-slot="field-label"]).text-sm {
+     label, and the call site test holds that. A field title has the slot
+     name of the field label in the stock file, but it is not a label
+     element: it keeps the stock text. */
+  :where([data-theme="retro"] [data-slot="field-label"]:is(label)).text-sm {
     font-size: var(--text-xs);
     line-height: var(--tw-leading, var(--text-xs--line-height));
   }
-  :where([data-theme="retro"] [data-slot="field-label"]).font-medium {
+  :where([data-theme="retro"] [data-slot="field-label"]:is(label)).font-medium {
     --tw-font-weight: var(--font-weight-semibold);
     font-weight: var(--font-weight-semibold);
   }
@@ -738,11 +740,27 @@
   :where([data-theme="retro"] [data-slot="input-group"]).duration-200 {
     transition-duration: 150ms;
   }
+  /* In an input group the sizes `sm` and `icon-sm` are the default button.
+     They take the corner, the text and the icon of the default size, not
+     those of the small button. */
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"], [data-size="icon-sm"])).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"])).text-sm {
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--text-sm--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="sm"])).\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*="size-"]) {
+    width: calc(var(--spacing) * 4);
+    height: calc(var(--spacing) * 4);
+  }
   /* A small button in a retro input group has a corner 3px below the radius. */
   :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="xs"], [data-size="icon-xs"])).rounded-xl {
     border-radius: calc(var(--radius) - 3px);
   }
-  :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible) {
+  /* The focus ring. The rule states both conditions of the stock class, so
+     that it has the strength of the stock class. */
+  :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible):not(:has([popover] [data-slot="input-group-control"]:focus-visible)) {
     --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
   }
 

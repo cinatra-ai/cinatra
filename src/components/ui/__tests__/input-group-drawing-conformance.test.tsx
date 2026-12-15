@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 
-import { retroRemap } from "./retro-stylesheet-rules";
+import { retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -112,6 +112,19 @@ describe('clause: "surface-strong" / "line-strong border" / "7px radius"', () =>
   });
 });
 
+describe("a button in the group: the sizes sm and icon-sm are the default button", () => {
+  it("gives them the corner, the text and the icon of the default size, not those of the small button", () => {
+    // The group passes its own size name to the button as `data-size`. The
+    // retro rules of the small button read that attribute, so the group
+    // states the values of the default button after them.
+    const key = '[data-slot="input-group"] .group\\/button';
+    expect(retroRemapOn(`${key}:is([data-size="sm"], [data-size="icon-sm"])`, "rounded-2xl")).toBe(
+      "border-radius: var(--radius-lg);",
+    );
+    expect(retroRemapOn(`${key}:is([data-size="sm"])`, "text-sm")).toContain("font-size: var(--text-sm);");
+  });
+});
+
 describe('clause: "focus = ring indigo"', () => {
   it("raises the indigo ring on the GROUP when the inner control takes focus", () => {
     const { group } = renderGroup();
@@ -121,7 +134,7 @@ describe('clause: "focus = ring indigo"', () => {
     expect(classes).toContain(`${FOCUS}:ring-ring/30`);
     expect(classes).toContain(`${FOCUS}:border-ring`);
     expect(
-      retroRemap("input-group", `${FOCUS}:ring-ring/30`, ':has([data-slot="input-group-control"]:focus-visible)'),
+      retroRemap("input-group", `${FOCUS}:ring-ring/30`, ':has([data-slot="input-group-control"]:focus-visible):not(:has([popover] [data-slot="input-group-control"]:focus-visible))'),
     ).toBe("--tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);");
   });
 
