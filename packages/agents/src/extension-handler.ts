@@ -71,6 +71,8 @@ async function registerSkillsFromPackage(
   version: string | undefined,
   anchorOrgId: string | null,
 ): Promise<void> {
+  // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+  // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
   const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
   const payload = await resolveFinalizedStorePayload({
     packageName,
