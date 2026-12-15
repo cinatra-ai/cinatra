@@ -1,0 +1,9 @@
+{
+  "seq": "0142",
+  "file": "core/core__0142_agent-run-execution-leg-ended.mjs",
+  "summary": "The record that a run's first leg of execution has ended (cinatra#5961). TWO additive nullable columns on agent_runs: (1) execution_leg integer, raised by 1 by the status compare-and-set on every edge into running (a dispatch or a resume claim starts one leg); null reads as 0. (2) execution_leg_ended_at timestamptz, written on ONE road only, the worker's first dispatch of a run, once the runtime answered that leg's task in a final state and the answer was handled with nothing of the leg still owed, only while execution_leg is still that leg's number, and cleared by every edge into running. Every other road (every resume, its replays, the external dispatch, the recovery of an unrecorded hold) never writes it, so after any resume it stays NULL. It does not mean the run is terminal, and it is never written for a worker that died or a send that failed or timed out. Nothing reads either column yet; no behaviour changes. No backfill, no default, no constraint: every existing row reads NULL. up runs outside a transaction with lock_timeout 5 s (set first, reset last), so an ALTER queued behind a long reader fails (55P03) and replays instead of stalling the table; each add is catalog-only. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (the execution_leg and execution_leg_ended_at lines in src/lib/drizzle-store.ts), shipped in the SAME change. down() drops the two columns and what they hold. SEQ 0142: 0141 is the highest sequence on main (2026-12-15).",
+  "destructive": false,
+  "tables": [
+    "agent_runs"
+  ]
+}

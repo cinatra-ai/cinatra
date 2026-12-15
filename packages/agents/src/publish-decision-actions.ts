@@ -1084,6 +1084,8 @@ export async function releasedPublishAwaitsResume(
 /**
  * The call-site check of the model bridge and the passthrough road (A6): may this call of `run` go on? `verifiedStepId`
  * is the step the runtime signed for the call, or undefined when the call carries no verified step.
+ *   - cinatra#5983: a call under a decision is served only while the run is `running`, read under the run row's lock in
+ *     the same transaction that claims the call, so a stop that committed first refuses it, nothing claimed.
  *   - A verified step with a decision row is served only while that row (its newest) reads `released` and the review
  *     fence of its attempt still holds (reviewFenceHolds, read under the run row's lock, cinatra#4762): an output of the
  *     attempt written after the release, or a review of it opened since, refuses the call until it is approved. In the
@@ -1123,7 +1125,10 @@ export async function publishCallAllowed(
       // read with no generation included) and moved the run to a newer attempt, whose own approval it is not. Under the
       // lock the decision is read again; only that reading decides, and it must still be the same released row.
       const claimed = await withRunRowLock(run.id, async (tx, locked) => {
-        if (!locked) return false;
+        // cinatra#5983: only a run that is still running publishes. The status is read under the run row's lock, in
+        // the transaction that claims the call: a stop either committed before (seen here: refused, nothing claimed)
+        // or waits for this claim and lands after it (the call was admitted while the run ran). Not a read-then-act.
+        if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;

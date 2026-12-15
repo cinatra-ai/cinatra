@@ -385,20 +385,21 @@ export type RunRowLockTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * output of the run is in flight: each writer that began writing before the lock committed first (its event is
  * visible to every statement of `fn`), and any other waits for this transaction to end before its first write. With
  * the review orchestration switched off no event is written and no writer takes the lock. `run` is the locked row's
- * org and reset generation, or null when the run is gone.
+ * org, reset generation and status (cinatra#5983: read under the same lock, so a status change, a stop's included,
+ * waits for this transaction and is either seen here or comes after it), or null when the run is gone.
  */
 export async function withRunRowLock<T>(
   runId: string,
-  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number } | null) => Promise<T>,
+  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number; status: string } | null) => Promise<T>,
 ): Promise<T> {
   const id = requireText(runId, "runId");
   return db.transaction(async (tx) => {
     const [run] = await tx
-      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration })
+      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration, status: agentRuns.status })
       .from(agentRuns)
       .where(eq(agentRuns.id, id))
       .for("update");
-    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration } : null);
+    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration, status: run.status } : null);
   });
 }
 
