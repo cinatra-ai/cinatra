@@ -24,7 +24,8 @@ import { FieldGroup, Field, FieldLabel } from "@/components/ui/field";
 export const metadata: Metadata = { title: "Setup: Secrets" };
 import { getNangoSettings, getNangoSettingsEnvManaged, getNangoStatus } from "@/lib/nango-system";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
-import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
+import { requireActorContext } from "@/lib/auth-session";
+import { isOrgAdmin } from "@/lib/connector-policy";
 
 type SetupSecretsPageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -34,10 +35,10 @@ type SetupSecretsPageProps = {
 // (codes-only). The former inline ?error/?saved <Alert>s duplicated that wizard
 // toast and are retired here.
 export default async function SetupSecretsPage({ searchParams }: SetupSecretsPageProps) {
-  // Before this page reads a setting: only an administrator sees the stored values, as only an administrator may save
-  // them. Anyone else is told so in place. (The step list around the page reads on its own which steps are done.) A redirect would loop, because the shell leads an unfinished setup back here.
-  const session = await requireAuthSession();
-  if (!isPlatformAdmin(session)) {
+  // Before this page reads a setting: the stored values are for the people who may save them, by the rule the save
+  // action asks (an owner or admin of the organization, or a platform admin). Anyone else is told so in place. (The step list around the page reads on its own which steps are done.) A redirect would loop, because the shell leads an unfinished setup back here.
+  const actor = await requireActorContext();
+  if (!isOrgAdmin(actor)) {
     return (
       <section>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>

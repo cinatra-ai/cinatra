@@ -29,9 +29,9 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/auth-session", () => ({
-  requireAuthSession: vi.fn().mockResolvedValue({ user: { id: "operator", role: "admin" } }),
-  isPlatformAdmin: () => true,
+  requireActorContext: vi.fn().mockResolvedValue({ platformRole: "platform_admin" }),
 }));
+vi.mock("@/lib/connector-policy", () => ({ isOrgAdmin: () => true }));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),
 }));
