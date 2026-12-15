@@ -16,13 +16,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   getListConfigCookieName,
   getListViewCookieName,
@@ -406,7 +401,7 @@ export function ListControls({
               <SlidersHorizontal className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
+          <BoundedDropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
             <DropdownMenuItem onClick={() => replaceUrl({ direction: "asc" })}>
               <ArrowUpAZ />
               <span className="flex-1">Ascending</span>
@@ -444,7 +439,7 @@ export function ListControls({
               <Columns3Cog />
               <span className="flex-1">Columns</span>
             </DropdownMenuItem>
-          </DropdownMenuContent>
+          </BoundedDropdownMenuContent>
         </DropdownMenu>
       </div>
 

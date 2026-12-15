@@ -51,6 +51,8 @@ const REGIONS = [".lifecycle-fields-subordinate"];
 const LAYERS = [
   '[data-slot="tooltip-content"]',
   '[data-slot="popover-content"]:not([class*="z-["])',
+  '[data-slot="dropdown-menu-content"]:not([class*="z-["])',
+  '[data-slot="dropdown-menu-sub-content"]:not([class*="z-["])',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
 ];

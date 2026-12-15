@@ -15,7 +15,7 @@ import {
 import { ThemeSwitch } from "@/components/theme-switch";
 import { IconButton } from "@/components/icon-button";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { BoundedDropdownMenuContent, BoundedPopoverContent } from "@/components/bounded-overlays";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -47,12 +47,7 @@ import {
 } from "@/lib/breadcrumb-contributions";
 import { Building2, FolderKanban, MessageSquare, Play, Plus, TriangleAlert, UsersRound, Wrench } from "lucide-react";
 import { toast } from "@/lib/cinatra-toast";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -1100,7 +1095,7 @@ export function AppShell({
                   <Plus className="h-5 w-5" />
                 </IconButton>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="z-[200] w-44">
+              <BoundedDropdownMenuContent align="end" className="z-[200] w-44">
                 <DropdownMenuItem asChild>
                   <Link href="/chat" className="flex items-center gap-2">
                     <MessageSquare className="h-4 w-4" />
@@ -1153,7 +1148,7 @@ export function AppShell({
                     Create organization
                   </DropdownMenuItem>
                 ) : null}
-              </DropdownMenuContent>
+              </BoundedDropdownMenuContent>
             </DropdownMenu>
             <CreateOrganizationDialog
               open={createOrganizationOpen}

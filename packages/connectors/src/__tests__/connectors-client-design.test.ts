@@ -251,7 +251,9 @@ describe("ConnectorsClient design-system contract", () => {
       // text-success-foreground — not the variant's default soft bg-success/10
       // tint (the shared badge.tsx primitive itself is untouched — it is
       // vendored into 5 extension repos).
-      expect(BADGE_SRC).toMatch(/<Badge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
+      // The stock badge has no success variant (cinatra#5902): the status
+      // tone comes from the host component StatusBadge.
+      expect(BADGE_SRC).toMatch(/<StatusBadge[^>]*variant="success"[^>]*bg-success text-success-foreground/);
     });
 
     it("renders the disconnected state as a SOLID red/destructive-background badge (cinatra#1014)", () => {

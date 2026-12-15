@@ -247,6 +247,15 @@
         var(--line-strong) 7px);
   }
 
+  /* Dropdown menu: the hairline border of the panel and the medium weight
+     of a label. */
+  [data-theme="retro"] [data-slot="dropdown-menu-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="dropdown-menu-label"] {
+    font-weight: var(--font-weight-medium);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -998,6 +1007,43 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Dropdown menu: the retro panel (corner, ring, shadow), the compact
+     item, the label and the full separator line. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  /* A call site that states its own gap keeps it. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"])).gap-2 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).py-1\.5 {
+    padding-block: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]).pl-2 {
+    padding-left: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-label"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-separator"]).bg-border\/50 {
+    background-color: var(--border);
   }
 
   /* Sheet: the light scrim, the shadow of the panel, the close button in the

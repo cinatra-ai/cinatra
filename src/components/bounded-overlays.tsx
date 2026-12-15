@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { DropdownMenuContent } from "@/components/ui/dropdown-menu"
 import { PopoverContent } from "@/components/ui/popover"
 import { overlayCollisionPadding } from "@/lib/overlay-collision"
 
@@ -29,4 +30,16 @@ function BoundedPopoverContent({
   )
 }
 
-export { BoundedPopoverContent }
+function BoundedDropdownMenuContent({
+  collisionPadding,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuContent>) {
+  return (
+    <DropdownMenuContent
+      collisionPadding={collisionPadding ?? overlayCollisionPadding()}
+      {...props}
+    />
+  )
+}
+
+export { BoundedDropdownMenuContent, BoundedPopoverContent }

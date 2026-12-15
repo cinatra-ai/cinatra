@@ -76,7 +76,7 @@
     "dropdown-menu": {
       "source": "c38c746c16e948fa60bd92ab9cc3f2be276905b1865e5eeb3d003292d47d707d",
       "body": "cf3ef0446afdc8efdb9b7be564cebb48bb588a966d600b85eb503f44c0474d5b",
-      "state": "differs"
+      "state": "same"
     },
     "empty": {
       "source": "df3711e509e2d0916c6f8f1f94b83a1d8c2718cdf22deab77624a662cc357964",
