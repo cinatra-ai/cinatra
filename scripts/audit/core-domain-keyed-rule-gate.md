@@ -54,12 +54,11 @@ local const that reads it, or a same-file function that reads it). A `&&` chain
 requires the id when one of its parts does.
 
 An item records `readsFieldName`, the sorted `literals` it compares with and the
-number of `comparisons`. On main: `makeGmailSenderCondition`
-(`packages/agents/src/gmail-sender-condition.ts`, wired through the kind table's
-`makeCondition`); the whitelist it reads through the package entry is part of
-its literals. The other five conditions read on main are strict-id
-(`conditionFor`, the fallback registration, `isGroupedSetupFormField`,
-`isPersonalSkillField`, `isSkillSelectorField`).
+number of `comparisons`. On main there is none: all six conditions read are
+strict-id (`conditionFor`, the fallback registration,
+`isGroupedSetupFormField`, `isPersonalSkillField`, `isSkillSelectorField` and
+`makeGmailSenderCondition`, which also needs a connected provider with
+addresses).
 
 Caught: a new registration whose condition reads the field name or compares with
 a literal; a new condition module of that kind; widening a listed condition (a
