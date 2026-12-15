@@ -69,6 +69,7 @@ function mockResolve(state: LifecycleCardState, body: VerificationSummaryBody | 
 }
 
 describe("the review page reuses the ONE §VII core", () => {
+  // lifecycle-card-raised: verification_summary by read author none (cinatra#5941: the page's read of the audit row yields core's VerificationSummaryCard; the run states no audit moment today)
   it("draws the same card, with the same anchors, on the page's own host", async () => {
     mockResolve({ state: "advisory" });
     const { container } = render(

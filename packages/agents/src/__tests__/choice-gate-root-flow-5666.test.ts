@@ -372,6 +372,7 @@ describe("cinatra#5666 — every other place of a choice is a compile error", ()
     expect(error).toContain("request payloads included); rename the gate");
   });
 
+  // lifecycle-step-misuse: context (cinatra#5941: a context gate cannot also carry a step's own choice)
   it("refuses a gate whose inputs carry the context-selector signature", async () => {
     const error = await refusal(flow("root", "pick_gate", {
       pick_gate: gate("pick_gate", declaration, { inputs: ["candidates", "slotMeta", "selectedRefs"] }),
@@ -379,6 +380,7 @@ describe("cinatra#5666 — every other place of a choice is a compile error", ()
     expect(error).toContain(at("CHOICE_GATE_CONTEXT_SELECTOR"));
   });
 
+  // lifecycle-card-misuse: artifact_review_gate (cinatra#5941: a review gate cannot also carry a step's own choice)
   it("refuses a gate that also declares an artifact review", async () => {
     const error = await refusal(flow("root", "pick_gate", {
       pick_gate: gate("pick_gate", declaration, { cinatra: { artifactReview: { targetsInput: "candidates" } } }),

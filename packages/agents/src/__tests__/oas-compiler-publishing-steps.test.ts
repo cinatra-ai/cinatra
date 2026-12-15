@@ -205,6 +205,7 @@ describe("cinatra#4150 — a malformed flag refuses the compile", () => {
 });
 
 describe("cinatra#4150 — a misplaced flag refuses the compile", () => {
+  // lifecycle-card-misuse: publish_decision (cinatra#5941: a flag on a node that cannot be the publishing action is refused)
   it("publishes: true on the StartNode", async () => {
     const error = await compileError(buildFlow({ start: startNode({ publishes: true }), middle: [apiNode("draft")] }));
     expect(error).toMatch(/^PUBLISHES_MISPLACED: .*"start"/);
@@ -247,6 +248,7 @@ describe("cinatra#4150 — a misplaced flag refuses the compile", () => {
 });
 
 describe("cinatra#4150 — the gate prefix is reserved for the host", () => {
+  // lifecycle-card-misuse: publish_decision (cinatra#5941: an author's node cannot take the name of the host's publish gate)
   it("a top-level node id with the prefix is refused", async () => {
     const error = await compileError(buildFlow({ middle: [apiNode("cinatra_publish_gate__publish")] }));
     expect(error).toMatch(/^RESERVED_NODE_ID: .*"cinatra_publish_gate__publish"/);
