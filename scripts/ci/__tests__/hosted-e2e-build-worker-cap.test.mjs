@@ -1028,3 +1028,133 @@ describe("scripts/ci/hosted-build-memory-cap.sh, run against a stand-in cgroup t
     }
   });
 });
+
+// ---- the time limit of the required-only build (cinatra#6011) ----
+//
+// That build sometimes hangs until its job limit and the job ends cancelled
+// with no log. For that one job the script runs the build under `timeout`:
+// stopped at the limit, the step fails with one error line and a few reads,
+// and is not run again. Here the limit is 1 s and the kill-after 1 s.
+
+const LIMIT = { CINATRA_BUILD_STALL_SECONDS: "1", CINATRA_MEMCAP_KILL_AFTER_SECONDS: "1" };
+const TIME_LIMIT_JOB = { GITHUB_WORKFLOW_REF: "cinatra-ai/cinatra/.github/workflows/build-image.yml@refs/heads/main", GITHUB_JOB: "presence-degraded-build" };
+
+/** A process that runs and is not a zombie (Linux reads /proc; else kill 0). */
+function running(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return true;
+  }
+}
+
+const errorLines = (r) => r.stdout.split("\n").filter((l) => l.startsWith("::error"));
+// The command prints the name of the program that started it.
+const PARENT = 'echo "parent=$(ps -o comm= -p $PPID)"';
+
+describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), against a stand-in cgroup tree", () => {
+  afterEach(() => {
+    for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("stops a build that runs past the limit, with its child: one error naming the issue, the reads, exit 124", () => {
+    const m = machine();
+    const child = path.join(m.dir, "child.pid");
+    const started = Date.now();
+    const r = capScript(m, ["run", "bash", "-c", `sleep 30 & echo $! >"${child}"; sleep 30`], LIMIT);
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const errors = errorLines(r);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBe("::error title=build time limit::the build ran longer than 1 s and was stopped; it is not run again (cinatra#6011)");
+    expect(r.stdout).toContain("build time limit diagnostics (cinatra#6011):");
+    expect(r.stdout).toContain("MemTotal:");
+    expect(running(Number(fs.readFileSync(child, "utf8")))).toBe(false);
+  }, 30_000);
+
+  it("kills a build that ignores SIGTERM after the kill-after, and reports it the same way", () => {
+    const m = machine();
+    const r = capScript(m, ["run", "bash", "-c", "trap '' TERM; sleep 30"], LIMIT);
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(errorLines(r)).toHaveLength(1);
+    expect(errorLines(r)[0]).toContain("::error title=build time limit::");
+  }, 30_000);
+
+  it("returns the own exit code of a build that fails fast, with no time-limit text", () => {
+    for (const code of [7, 124, 137]) {
+      const m = machine();
+      const r = capScript(m, ["run", "bash", "-c", `exit ${code}`], { ...LIMIT, CINATRA_BUILD_STALL_SECONDS: "5" });
+      expect(r.status, `${code} ${r.stdout}${r.stderr}`).toBe(code);
+      expect(r.stdout).not.toContain("time limit");
+    }
+  }, 30_000);
+
+  it("leaves a build under the limit alone, run under timeout for the one job only", () => {
+    const m = machine();
+    const r = capScript(m, ["run", "bash", "-c", `sleep 1; ${PARENT}`], TIME_LIMIT_JOB);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("parent=timeout");
+    expect(r.stdout).not.toContain("time limit");
+  }, 30_000);
+
+  it("runs every other caller without the limit, exactly as before; a bad limit refuses the build", () => {
+    for (const env of [
+      { ...TIME_LIMIT_JOB, GITHUB_JOB: "e2e-rbac" },
+      { ...TIME_LIMIT_JOB, GITHUB_WORKFLOW_REF: "cinatra-ai/cinatra/.github/workflows/e2e-app-suites.yml@refs/heads/main" },
+      {},
+      { ...TIME_LIMIT_JOB, CINATRA_BUILD_STALL_SECONDS: "0" },
+    ]) {
+      const m = machine();
+      const r = capScript(m, ["run", "bash", "-c", `${PARENT}; exit 3`], env);
+      expect(r.status, JSON.stringify(env) + r.stderr).toBe(3);
+      expect(r.stdout, JSON.stringify(env)).toContain("parent=bash");
+      expect(r.stdout, JSON.stringify(env)).not.toContain("time limit");
+    }
+    for (const bad of ["14m", "0840"]) {
+      const m = machine();
+      const r = capScript(m, ["run", ...markerBuild(m)], { CINATRA_BUILD_STALL_SECONDS: bad });
+      expectOneRefusal(r, "is not a whole number of seconds");
+      expect(fs.existsSync(path.join(m.dir, MARKER)), bad).toBe(false);
+    }
+  }, 30_000);
+
+  it("runs the build without the limit, with one notice, when there is no timeout program", () => {
+    const m = machine();
+    const r = capScript(m, ["run", "bash", "-c", "sleep 2; exit 5"], { ...LIMIT, CINATRA_MEMCAP_TIMEOUT: "no-such-timeout-program" });
+    expect(r.status, r.stdout + r.stderr).toBe(5);
+    const notices = r.stdout.split("\n").filter((l) => l.startsWith("::notice title=build time limit::"));
+    expect(notices).toEqual([
+      "::notice title=build time limit::no `no-such-timeout-program` program, so the build runs without its time limit (cinatra#6011)",
+    ]);
+    expect(errorLines(r)).toEqual([]);
+  }, 30_000);
+
+  it("ends a stopped build well inside the job limit of the one job, which has no step limit", () => {
+    const script = fs.readFileSync(MEMCAP_SCRIPT, "utf8");
+    const limit = Number(script.match(/^STALL_DEFAULT_SECONDS=(\d+)$/m)?.[1]);
+    const killAfter = Number(script.match(/^STALL_KILL_AFTER_SECONDS="\$\{CINATRA_MEMCAP_KILL_AFTER_SECONDS:-(\d+)\}"$/m)?.[1]);
+    const read = Number(script.match(/^DIAG_READ_SECONDS=(\d+)$/m)?.[1]);
+    const reads = script.split("\n").filter((l) => l.includes('"$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS"')).length;
+    expect([limit, killAfter, read, reads]).toEqual([840, 30, 3, 6]);
+    const worst = limit + killAfter + reads * read;
+    expect(worst).toBe(888);
+    const text = fs.readFileSync(path.join(WORKFLOW_DIR, "build-image.yml"), "utf8").split("\n");
+    const start = text.indexOf("  presence-degraded-build:");
+    expect(start).toBeGreaterThan(-1);
+    let end = start + 1;
+    while (end < text.length && !/^  [A-Za-z0-9_-]+:\s*$/.test(text[end])) end += 1;
+    const block = text.slice(start, end);
+    const timeouts = block.filter((l) => /^\s*timeout-minutes:/.test(l));
+    expect(timeouts).toHaveLength(1);
+    expect(timeouts[0]).toMatch(/^    timeout-minutes: \d+\s*$/);
+    expect(block.some((l) => MEMCAP_RUN.test(l))).toBe(true);
+    // the build plus 2 minutes of setup (the measured p95 is 1 minute)
+    expect(worst + 120).toBeLessThanOrEqual(Number(timeouts[0].match(/(\d+)/)[1]) * 60);
+  });
+});
