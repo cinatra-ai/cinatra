@@ -86,8 +86,9 @@ the `SkillDeliveryAdapter` seam (`selectSkillDeliveryAdapter`):
   Skill delivery via function tools / `shell` / `read_skill` is a forbidden
   standing invariant — the adapter fails closed
   (`assertNoFunctionToolSkillDelivery` → `AnthropicFunctionToolSkillError`).
-- **Gemini**: skill content inlined into the system prompt
-  (`GeminiInlineSkillDelivery`; avoids the extra function-call round-trip)
+- **Gemini**: skill content inlined into the system prompt by core itself
+  (`deliverInjectedSkillsInline`, before any adapter is chosen); an inline
+  provider takes no `SkillDeliveryAdapter`, and the switch refuses one
 
 ## Anthropic MCP mode
 
