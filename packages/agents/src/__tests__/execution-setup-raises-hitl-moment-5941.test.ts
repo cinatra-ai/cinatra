@@ -10,10 +10,14 @@
  * and the grouped setup form. The coordinator's entry is observed; the rest is
  * the product's own code.
  *
- * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` names
- * these tests in its table of proofs. Each test asserts what only its branch
- * does: the per-field road asks for one field by its name; the grouped road
- * asks for every pending field under the grouped renderer.
+ * A run whose start inputs are all answered parks at its schedule step: the
+ * executor states the `schedule` moment (`stateRunScheduleMoment`).
+ *
+ * Each test asserts what only its branch does: the per-field road asks for one
+ * field by its name; the grouped road asks for every pending field under the
+ * grouped renderer. This file is the proof unit `agents:run-start`: each proof
+ * records at its end that it ran, and the file's closing check fails the run
+ * when one did not.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -94,13 +98,24 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   };
 });
 
-const coordinator = vi.hoisted(() => ({ onAgentHitl: vi.fn(async () => undefined) }));
+const coordinator = vi.hoisted(() => ({
+  onAgentHitl: vi.fn(async () => undefined),
+  stateRunScheduleMoment: vi.fn(async () => undefined),
+}));
 vi.mock("../lifecycle-coordinator", async (orig) => ({
   ...(await orig<typeof import("../lifecycle-coordinator")>()),
   ...coordinator,
 }));
 
 import { runAgentBuilderExecutionJob } from "../execution";
+import {
+  expectEveryLifecycleCardProved,
+  provedLifecycleCard,
+} from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
+
+// Proof unit agents:run-start: when this file's tests are done, every proof of
+// the unit must have run (cinatra#5941).
+expectEveryLifecycleCardProved("agents:run-start");
 
 const RUN_ID = "run-made-up-setup-5941";
 const ORG_ID = "org-made-up-setup";
@@ -191,6 +206,7 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     expect(input.run).toEqual({ id: RUN_ID, orgId: ORG_ID, status: "pending_approval" });
     expect(input.screenRef).toBe(`setup-${RUN_ID}`);
     expect(LIFECYCLE_MOMENT_CARD_KIND.hitl).toBe("agent_hitl_screen");
+    provedLifecycleCard("agent_hitl_screen", "a per-field setup question states the hitl moment");
   });
 
   // red-first-pin: the grouped setup form states the hitl moment once the park wins
@@ -213,6 +229,7 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     expect(coordinator.onAgentHitl).toHaveBeenCalledTimes(1);
     const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [{ screenRef: string }];
     expect(input.screenRef).toBe(`setup-${RUN_ID}`);
+    provedLifecycleCard("agent_hitl_screen", "the grouped setup form states the hitl moment");
   });
 
   // red-first-pin: a park that lost its race states no moment
@@ -227,5 +244,26 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-made-up-setup-3");
 
     expect(coordinator.onAgentHitl).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a run whose start inputs are answered states the schedule moment at its schedule step
+  it("a run whose start inputs are answered states the schedule moment at its schedule step", async () => {
+    storeMock.readAgentRunById.mockResolvedValue({ ...makeRun(), inputParams: { topic: "a made-up topic" } });
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ topic: { type: "string" } }));
+
+    await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup: true }, "job-made-up-setup-4");
+
+    // The run parks at its schedule step, and only there: no setup question is asked.
+    expect(coordinator.onAgentHitl).not.toHaveBeenCalled();
+    expect(coordinator.stateRunScheduleMoment).toHaveBeenCalledTimes(1);
+    const [input] = coordinator.stateRunScheduleMoment.mock.calls[0] as unknown as [{ run: { id: string } }];
+    expect(input.run.id).toBe(RUN_ID);
+    const edges = storeMock.transitionRunStatus.mock.calls.map((call) => {
+      const args = call as unknown as unknown[];
+      return `${String(args[1])}->${String(args[2])}`;
+    });
+    expect(edges).toEqual(["queued->pending_trigger"]);
+    expect(LIFECYCLE_MOMENT_CARD_KIND.schedule).toBe("trigger_schedule_proposal");
+    provedLifecycleCard("trigger_schedule_proposal", "the executor states the schedule moment");
   });
 });

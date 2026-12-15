@@ -15,8 +15,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 //     durable record, so it is no road of this file.
 // Each case asserts what only its branch does: a first pause moves the run to
 // pending_approval, a pause seen again while the run already waits moves
-// nothing. The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs`
-// names these tests in its table of proofs.
+// nothing. This file is the proof unit `agents:wayflow-pause`: each proof
+// records at its end that it ran, and the file's closing check fails the run
+// when one did not.
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -108,6 +109,14 @@ vi.mock("../lifecycle-coordinator", async (orig) => ({
 
 import { handleWayflowTaskState } from "../execution";
 import type { AgentRunRecord } from "../store";
+import {
+  expectEveryLifecycleCardProved,
+  provedLifecycleCard,
+} from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
+
+// Proof unit agents:wayflow-pause: when this file's tests are done, every proof
+// of the unit must have run (cinatra#5941).
+expectEveryLifecycleCardProved("agents:wayflow-pause");
 
 const AUTHORITY = { orgId: "org-made-up", can: () => true };
 const RUN_ID = "run-made-up-5941";
@@ -243,6 +252,7 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     // Only the first pause moves the run to pending_approval.
     expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
     expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[]).slice(0, 3)).toEqual([RUN_ID, "running", "pending_approval"]);
+    provedLifecycleCard("artifact_review_gate", "a first review pause states the review moment");
   });
 
   // red-first-pin: a review gate seen again while the run already waits states the review moment again
@@ -260,6 +270,7 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
 
     expect(coordinator.onRunStoppedAtReviewGate).toHaveBeenCalledTimes(1);
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    provedLifecycleCard("artifact_review_gate", "a review pause seen again states the review moment");
   });
 
   // red-first-pin: a pause that asks which context to use states the hitl moment, whose card is core's agent input card
@@ -297,6 +308,8 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     expect(call[5]).toBeUndefined();
     // Only the first pause moves the run to pending_approval.
     expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
+    provedLifecycleCard("agent_hitl_screen", "a first context ask states the hitl moment");
+    provedLifecycleCard("context_step", "a context ask pauses on core's context selector");
   });
 
   // red-first-pin: a context ask seen again while the run already waits states the hitl moment again
@@ -321,6 +334,7 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [{ screenRef: string }];
     expect(input.screenRef).toBe("wayflow-task-made-up-5941");
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
+    provedLifecycleCard("agent_hitl_screen", "a context ask seen again states the hitl moment");
   });
 
   // red-first-pin: an ordinary gate states neither moment here

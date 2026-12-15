@@ -135,8 +135,8 @@ export const LIFECYCLE_MOMENT_CARD_KIND = {
  *            from the decision its host-inserted gate parks; the verification
  *            card from the audit row the review page reads.
  *
- * A declaration only: nothing in the product branches on it. The tests named
- * by `scripts/audit/lifecycle-card-raised-gate.mjs` hold each row true.
+ * A declaration only: nothing in the product branches on it. The proof units
+ * below hold each row true.
  */
 export const LIFECYCLE_CARD_ROAD = {
   artifact_review_gate: "moment",
@@ -146,6 +146,46 @@ export const LIFECYCLE_CARD_ROAD = {
   agent_hitl_screen: "moment",
   publish_decision: "read",
 } as const satisfies Record<LifecycleCardKind, "moment" | "read">;
+
+/**
+ * The lifecycle screens core raises that carry no card kind of the closed set
+ * (cinatra#5941). The context step pauses through the agent input card, so it
+ * has no kind of its own, but it is core's screen and is proved like a card.
+ */
+export const LIFECYCLE_SCREENS_WITHOUT_CARD_KIND = ["context_step"] as const;
+export type LifecycleScreenWithoutCardKind = (typeof LIFECYCLE_SCREENS_WITHOUT_CARD_KIND)[number];
+
+/**
+ * The proof units (cinatra#5941): each is ONE test file that drives core's own
+ * code for a made-up agent and records, at the end of each proof, that the
+ * proof ran. The file's closing check fails the run when a proof mapped to it
+ * did not run (skipped, filtered, removed, or under a false condition). The
+ * `agents:` units run in the agents package suite, the `app:` unit in the
+ * application's root suite.
+ */
+export const LIFECYCLE_PROOF_UNITS = [
+  "agents:wayflow-pause",
+  "agents:run-start",
+  "agents:coordinator",
+  "agents:run-panel-publish",
+  "app:review-page",
+] as const;
+export type LifecycleProofUnit = (typeof LIFECYCLE_PROOF_UNITS)[number];
+
+/**
+ * Which proof units prove each card kind and each screen without a card kind.
+ * Exhaustive: a new kind does not compile until its proof units are named.
+ * A declaration only: nothing in the product reads it.
+ */
+export const LIFECYCLE_PROOF_UNITS_OF = {
+  artifact_review_gate: ["agents:wayflow-pause", "agents:coordinator"],
+  verification_summary: ["app:review-page"],
+  recommendation_hold: ["agents:coordinator"],
+  trigger_schedule_proposal: ["agents:run-start", "agents:coordinator"],
+  agent_hitl_screen: ["agents:wayflow-pause", "agents:run-start", "agents:coordinator"],
+  publish_decision: ["agents:run-panel-publish"],
+  context_step: ["agents:wayflow-pause"],
+} as const satisfies Record<LifecycleCardKind | LifecycleScreenWithoutCardKind, readonly LifecycleProofUnit[]>;
 
 /**
  * Does this moment PARK the run?

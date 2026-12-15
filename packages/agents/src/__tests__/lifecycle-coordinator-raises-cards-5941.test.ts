@@ -10,8 +10,8 @@
  *     shared table (`LIFECYCLE_MOMENT_CARD_KIND`) onto the row: the review, the
  *     agent's input and the schedule.
  *
- * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` names
- * these tests in its table of proofs.
+ * This file is the proof unit `agents:coordinator`: each proof records at its
+ * end that it ran, and the file's closing check fails the run when one did not.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -72,6 +72,14 @@ import {
   onRunStoppedAtReviewGate,
   stateRunScheduleMoment,
 } from "../lifecycle-coordinator";
+import {
+  expectEveryLifecycleCardProved,
+  provedLifecycleCard,
+} from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
+
+// Proof unit agents:coordinator: when this file's tests are done, every proof
+// of the unit must have run (cinatra#5941).
+expectEveryLifecycleCardProved("agents:coordinator");
 
 const AUTHORITY = { kind: "system" } as never;
 
@@ -134,6 +142,7 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     expect(row.lifecycleCardKind).toBe("recommendation_hold");
     expect(row.lifecycleCardRef).toBe("park-made-up-1");
     expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
+    provedLifecycleCard("recommendation_hold", "a held launch writes core's recommendation card onto the run");
   });
 
   // red-first-pin: a launch the skills question does not hold states no recommendation moment
@@ -167,6 +176,7 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.review);
     expect(row.lifecycleCardKind).toBe("artifact_review_gate");
     expect(row.lifecycleCardRef).toBe("gate-made-up");
+    provedLifecycleCard("artifact_review_gate", "the review moment writes core's review card onto the run");
   });
 
   // red-first-pin: the agent input moment writes core's agent input card onto the run
@@ -181,6 +191,7 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.hitl);
     expect(row.lifecycleCardKind).toBe("agent_hitl_screen");
     expect(row.lifecycleCardRef).toBe("screen-made-up");
+    provedLifecycleCard("agent_hitl_screen", "the hitl moment writes core's agent input card onto the run");
   });
 
   // red-first-pin: the schedule moment writes core's schedule card onto a run waiting at its trigger choice
@@ -195,5 +206,6 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.schedule);
     expect(row.lifecycleCardKind).toBe("trigger_schedule_proposal");
     expect(row.lifecycleCardRef).toBe("trigger-made-up");
+    provedLifecycleCard("trigger_schedule_proposal", "the schedule moment writes core's schedule card onto the run");
   });
 });
