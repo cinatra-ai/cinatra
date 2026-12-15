@@ -80,21 +80,33 @@
 //     JSX tag.
 //     FORWARDED CONTENT (stage 3, cinatra#6004): a value in any of the positions
 //     above that names a PARAMETER of a function of the module (a function
-//     declaration, or an arrow function or function expression held by a
-//     `const`) is read where the module gives that parameter its value. The
-//     parameter is a whole positional parameter (`body`), a property of a
-//     destructured first-level pattern (`{ aside }`) or a property read of a
-//     plain parameter (`p.body`). What the module gives it: the parameter's own
-//     default (`{ aside = <Card /> }`); at every JSX use of the function in the
-//     module (an application wrapper component: its first parameter is the
-//     props), the attribute of that prop name, and for `children` also the
-//     nested children; at every direct call of the function in the module, the
-//     argument at the parameter's position, or for a prop the member of an
-//     object-literal argument. When the call reading (stage 2) reads the
-//     function, only that call is its use. A value given there that is itself a
-//     parameter of the function around it is followed the same way (a chain of
-//     wrappers inside the module). Each use site, or default, whose value
-//     contains an application element is ONE CROSSING.
+//     declaration, an arrow function or a function expression, wherever it
+//     stands) is read where the module gives that parameter its value. The
+//     parameter is a whole positional parameter (`body`, also optional
+//     `body?`), a property of a destructured first-level pattern (`{ aside }`)
+//     or a property read of a plain parameter (`p.body`, `p?.body`,
+//     `p["body"]`); a leading TypeScript `this` parameter is erased and takes
+//     no position. What the module gives it:
+//       - the parameter's own default (`{ aside = <Card /> }`), for EVERY
+//         function, also one written as the argument of a call such as
+//         `memo(...)` or `forwardRef(...)`: a default that gives application
+//         content to an SDK setup element is a crossing whoever wraps it;
+//       - the uses of the function in the module, read only for a function
+//         declaration or a function held directly by a `const` (a use of a
+//         wrapped function names the call's result, not the function): at
+//         every JSX use (an application wrapper component: its first parameter
+//         is the props), the attribute of that prop name, and for `children`
+//         also the nested children; at every direct call, the argument at the
+//         parameter's position, or for a prop the member of an object-literal
+//         argument. A value written as absent (`undefined`, `void 0`) is no
+//         value: JavaScript applies the default.
+//     When the call reading (stage 2) reads the function, only that call is its
+//     use; an absent value there reads the default in that call, so a default
+//     that names another parameter (`(a, b = a)`) reads that call's value. A
+//     value given at a use that is itself a parameter of the function around
+//     it is followed the same way (a chain of wrappers inside the module).
+//     Each use site, or default, whose value contains an application element
+//     is ONE CROSSING.
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count: one for each
@@ -111,10 +123,16 @@
 //     `createElement` calls; a component passed as a prop and drawn as a tag
 //     (`<Body />` where `Body` is a parameter); a setup page drawn without the
 //     SDK modules.
-//     STATED LIMITS: of a forwarded parameter, a rest parameter or a parameter
-//     after one, a nested destructuring pattern, a function wrapped in a call
-//     (`memo(...)`, `forwardRef(...)`), a spread attribute or a spread argument
-//     at a use site, and a use through an alias of the function are not read.
+//     STATED LIMITS: of a forwarded parameter, these are not read: a rest
+//     parameter or a parameter after one; a nested destructuring pattern; the
+//     default of a whole destructured parameter (`{ aside } = { aside: … }`);
+//     the USES of a function wrapped in a call (`memo(...)`, `forwardRef(...)`;
+//     its defaults are read); a spread attribute or a spread argument at a use
+//     site; a use through an alias of the function; a value that is undefined
+//     only at run time (only `undefined` and `void` written as such are
+//     absent); and, outside the call reading, another parameter a default
+//     names (`(a, b = a)`): there the default is read once on its own, not per
+//     use, so that parameter has no value.
 //     Of a call, only a direct call of a function declaration
 //     or a `const` arrow function of the module is read: a `const` function
 //     expression, a function reached through an alias or held in a property
@@ -403,8 +421,10 @@ function moduleBindings(sf) {
   const forwardOf = (parameter, propName, initializer) => {
     const fn = parameter.parent;
     if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
-    const index = fn.parameters.indexOf(parameter);
-    if (index < 0 || fn.parameters.slice(0, index + 1).some((p) => p.dotDotDotToken)) return null;
+    // A leading TypeScript `this` parameter is erased: it takes no argument and no position.
+    const own = ownParameters(fn);
+    const index = own.indexOf(parameter);
+    if (index < 0 || own.slice(0, index + 1).some((p) => p.dotDotDotToken)) return null;
     const key = `${parameter.pos}|${propName ?? ""}`;
     if (!forwards.has(key)) forwards.set(key, { fn, index, propName, initializer });
     return forwards.get(key);
@@ -421,8 +441,10 @@ function moduleBindings(sf) {
      * The parameter a content value names, or null (stage 3, the forwarded
      * reading): a whole parameter (`body`, positional), a property of a
      * destructured first-level pattern (`{ aside }`, prop `aside`) or a
-     * property read of a plain parameter (`p.body`, prop `body`), of a
-     * function declaration, an arrow function or a function expression.
+     * property read of a plain parameter (`p.body`, `p?.body`, `p["body"]`,
+     * prop `body`), of a function declaration, an arrow function or a
+     * function expression wherever it stands (also as the argument of a call
+     * such as `memo(...)`). A leading TypeScript `this` parameter is skipped.
      * Returns { fn, index, propName, initializer }: `propName` is null for a
      * whole parameter; `initializer` is the parameter's own default, read as
      * content the module gives.
@@ -447,17 +469,32 @@ function moduleBindings(sf) {
         }
         return null;
       }
-      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+      // `p.body`, `p?.body` and `p["body"]` of a plain parameter.
+      const propertyName = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : null;
+      if (propertyName !== null && ts.isIdentifier(node.expression)) {
         const decls = valueDeclarationsOf(node.expression);
         if (decls.length !== 1) return null;
         const decl = decls[0];
         if (ts.isParameter(decl) && ts.isIdentifier(decl.name) && !decl.dotDotDotToken) {
-          return forwardOf(decl, node.name.text, null);
+          return forwardOf(decl, propertyName, null);
         }
       }
       return null;
     },
   };
+}
+
+/** The parameters of a function that take arguments: a leading TypeScript `this` parameter is erased. */
+function ownParameters(fn) {
+  const params = fn.parameters;
+  const first = params[0];
+  return first && ts.isIdentifier(first.name) && first.name.text === "this"
+    ? params.slice(1)
+    : params;
 }
 
 /**
@@ -761,7 +798,7 @@ function callContainsApplicationElement(call, ctx, seen) {
   if (!fn) return false;
   ctx.readingCall = { fn, call };
   try {
-    return anyContains(ownReturnedValues(fn), ctx, seen);
+    return withBoundUse(ctx, fn, call, () => anyContains(ownReturnedValues(fn), ctx, seen));
   } finally {
     ctx.readingCall = null;
   }
@@ -812,16 +849,22 @@ function valuesAtUseSite(site, forward) {
     const args = site.arguments.slice(0, forward.index + 1);
     if (args.length <= forward.index || args.some((a) => ts.isSpreadElement(a))) return [];
     const arg = args[forward.index];
-    if (forward.propName === null) return [arg];
+    if (forward.propName === null) return isAbsentValue(arg) ? [] : [arg];
     const literal = unwrapExpression(arg);
     if (!literal || !ts.isObjectLiteralExpression(literal)) return [];
     const member = objectLiteralMember(literal, forward.propName);
-    return member && !ts.isMethodDeclaration(member) ? [member] : [];
+    return member && !ts.isMethodDeclaration(member) && !isAbsentValue(member) ? [member] : [];
   }
   if (forward.index !== 0 || forward.propName === null) return [];
   const values = [];
   for (const attribute of site.attributes.properties) {
-    if (ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && attribute.name.text === forward.propName && attribute.initializer) {
+    if (
+      ts.isJsxAttribute(attribute) &&
+      ts.isIdentifier(attribute.name) &&
+      attribute.name.text === forward.propName &&
+      attribute.initializer &&
+      !isAbsentValue(attribute.initializer)
+    ) {
       values.push(attribute.initializer);
     }
   }
@@ -830,32 +873,68 @@ function valuesAtUseSite(site, forward) {
 }
 
 /**
+ * Is a given value written as an absent one: the identifier `undefined`, a
+ * `void` expression (`void 0`) or an empty JSX expression? JavaScript then
+ * applies the parameter's default, as for an argument that is not given. A
+ * value that is undefined only at run time is not told (stated limit).
+ */
+function isAbsentValue(node) {
+  if (ts.isJsxExpression(node) && !node.expression) return true;
+  const expr = unwrapExpression(ts.isJsxExpression(node) ? node.expression : node);
+  if (!expr) return true;
+  return (ts.isIdentifier(expr) && expr.text === "undefined") || ts.isVoidExpression(expr);
+}
+
+/** Read `read()` with the function `fn` bound to one use `site` (null: no use, so its parameters have no value). */
+function withBoundUse(ctx, fn, site, read) {
+  ctx.bound ??= new Map();
+  const had = ctx.bound.has(fn);
+  const before = ctx.bound.get(fn);
+  ctx.bound.set(fn, site);
+  try {
+    return read();
+  } finally {
+    if (had) ctx.bound.set(fn, before);
+    else ctx.bound.delete(fn);
+  }
+}
+
+/**
  * The forwarded reading (stage 3): a content value that names a parameter of
  * a function of the module is read where the MODULE gives that parameter its
  * value: the parameter's own default, and every use of the function in the
- * module (a JSX use or a direct call; valuesAtUseSite). When the function is
- * the one the call reading is reading, only that call is its use. Each use
- * site (or default) whose value contains an application element is recorded in
- * `ctx.sites`, one crossing each; a value that is itself a parameter of the
- * function around it is followed the same way (a chain of wrappers). The value
- * of the parameter is never direct content: this returns false.
+ * module (a JSX use or a direct call; valuesAtUseSite). The default is read
+ * for every function, also one written as the argument of a call such as
+ * `memo(...)`; the uses only of a function declaration or of a function held
+ * directly by a `const` (namesFunction). When the function is bound to one use
+ * (the call reading reads that call), only that use gives it values, and an
+ * absent value there (not given, `undefined`, `void 0`) reads the default in
+ * that use, so a default that names another parameter reads that use's value.
+ * The default read on its own is bound to no use: another parameter it names
+ * has no value there. Each use site (or default) whose value contains an
+ * application element is recorded in `ctx.sites`, one crossing each; a value
+ * that is itself a parameter of the function around it is followed the same
+ * way (a chain of wrappers). The value of the parameter is never direct
+ * content: this returns false.
  */
 function readForwardedParameter(expr, ctx, seen) {
   if (!ctx.sites || !ctx.bindings.parameterOf) return false;
   const forward = ctx.bindings.parameterOf(expr);
   if (!forward) return false;
+  ctx.bound ??= new Map();
   followOnce(seen, forward, () => {
     const give = (site, value) => {
       if (containsApplicationElement(value, ctx, seen)) ctx.sites.add(site);
     };
-    if (ctx.readingCall && ctx.readingCall.fn === forward.fn) {
-      const call = ctx.readingCall.call;
-      const values = valuesAtUseSite(call, forward);
-      if (values.length) for (const value of values) give(call, value);
-      else if (forward.initializer) give(call, forward.initializer);
+    if (ctx.bound.has(forward.fn)) {
+      const site = ctx.bound.get(forward.fn);
+      if (!site) return false;
+      const values = valuesAtUseSite(site, forward);
+      if (values.length) for (const value of values) give(site, value);
+      else if (forward.initializer) give(site, forward.initializer);
       return false;
     }
-    if (forward.initializer) give(forward.initializer, forward.initializer);
+    if (forward.initializer) withBoundUse(ctx, forward.fn, null, () => give(forward.initializer, forward.initializer));
     ctx.useSites ??= useSitesOfModule(forward.fn.getSourceFile());
     for (const site of ctx.useSites) {
       const name = ts.isCallExpression(site) ? site.expression : site.tagName;
@@ -914,7 +993,7 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
         followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
     );
   }
-  if (ts.isPropertyAccessExpression(expr)) return readForwardedParameter(expr, ctx, seen);
+  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) return readForwardedParameter(expr, ctx, seen);
   return false;
 }
 
@@ -941,7 +1020,7 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
   if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
   const sf = parse(rel, text);
   const bindings = moduleBindings(sf);
-  const ctx = { bindings, workspacePackages, readingCall: null, sites: null, useSites: null };
+  const ctx = { bindings, workspacePackages, readingCall: null, sites: null, useSites: null, bound: new Map() };
   const visit = (node) => {
     let opening = null;
     let children = [];

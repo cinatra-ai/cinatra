@@ -1062,7 +1062,7 @@ describe("T-A12 class 4 — content a module forwards into an SDK setup element 
     `import { ConnectorSetupPage } from "${PAGE}";`,
     `import { ConnectorSetupColumns } from "${COLUMNS}";`,
     `import { Library, Tabs, TabsContent } from "example-library";`,
-    `import { memo } from "react";`,
+    `import { forwardRef, memo } from "react";`,
     `function LocalForm() { return null; }`,
   ];
   const columnsKey = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
@@ -1166,6 +1166,94 @@ describe("T-A12 class 4 — content a module forwards into an SDK setup element 
 
   it.each([
     [
+      "the default of a function wrapped in memo",
+      [`export const Shell = memo(({ status = <LocalForm /> }) => <ConnectorSetupColumns fields={null} aside={status} />);`],
+    ],
+    [
+      "the default of a function expression wrapped in forwardRef",
+      [`export const Shell = forwardRef(function Inner({ status = <LocalForm /> }, ref) { return <ConnectorSetupColumns fields={null} aside={status} />; });`],
+    ],
+    [
+      "the default of a wrapped function, while its use is not read (one crossing, not two)",
+      [
+        `const Shell = memo(({ status = <LocalForm /> }) => <ConnectorSetupColumns fields={null} aside={status} />);`,
+        `export const v = <Shell status={<input />} />;`,
+      ],
+    ],
+    [
+      "an explicit undefined argument of the call reading reads the default",
+      [`const pass = (x = <LocalForm />) => x;`, `export const v = <ConnectorSetupColumns fields={pass(undefined)} aside={null} />;`],
+    ],
+    [
+      "a void 0 argument of the call reading reads the default",
+      [`const pass = (x = <LocalForm />) => x;`, `export const v = <ConnectorSetupColumns fields={pass(void 0)} aside={null} />;`],
+    ],
+    [
+      "an undefined object-literal member of the call reading reads the default",
+      [`const pick = ({ body = <LocalForm /> }) => body;`, `export const v = <ConnectorSetupColumns fields={pick({ body: undefined })} aside={null} />;`],
+    ],
+    [
+      "a JSX use with status={undefined}: the default is the one crossing, the use adds none",
+      [
+        `function Shell({ status = <LocalForm /> }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`,
+        `export const a = <Shell status={undefined} />;`,
+        `export const b = <Shell status={void 0} />;`,
+      ],
+    ],
+    [
+      "a default that names another parameter, in the call reading, reads that call's value",
+      [`const pick = (a, b = a) => b;`, `export const v = <ConnectorSetupColumns fields={pick(<LocalForm />)} aside={null} />;`],
+    ],
+    [
+      "a TypeScript this parameter before the props (JSX use)",
+      [
+        `function Shell(this: void, { status }: { status?: unknown }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`,
+        `export const v = <Shell status={<LocalForm />} />;`,
+      ],
+    ],
+    [
+      "a TypeScript this parameter before a positional parameter (direct call)",
+      [`function columns(this: void, body: unknown) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
+    ],
+    [
+      "a TypeScript this parameter before a parameter with a default",
+      [`export function Shell(this: void, { status = <LocalForm /> }: { status?: unknown }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`],
+    ],
+    [
+      "an optional positional parameter",
+      [`function columns(body?: unknown) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
+    ],
+    [
+      "an optional property read of the props (p?.body)",
+      [`function Shell(p) { return <ConnectorSetupColumns fields={p?.body} aside={null} />; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    ],
+    [
+      "an element read of the props with a literal key (p[\"body\"])",
+      [`function Shell(p) { return <ConnectorSetupColumns fields={p["body"]} aside={null} />; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    ],
+  ])("review 1: %s is one crossing", (_name, lines) => {
+    control();
+    const rel = "src/w/review.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(1);
+  });
+
+  it("a JSX use with an application value beside a default is two crossings; null at a use with a default is one", () => {
+    const shell = `function Shell({ status = <LocalForm /> }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`;
+    const two = "src/w/default-and-use.tsx";
+    expect(scanOne(two, [shell, `export const v = <Shell status={<input />} />;`])[columnsKey(two)]).toBe(2);
+    const one = "src/w/default-and-null.tsx";
+    expect(scanOne(one, [shell, `export const v = <Shell status={null} />;`])[columnsKey(one)]).toBe(1);
+  });
+
+  it("null given to a parameter with a default, in the call reading, is a value: the default is not read", () => {
+    control();
+    const rel = "src/w/null-is-a-value.tsx";
+    const lines = [`const pass = (x = <LocalForm />) => x;`, `export const v = <ConnectorSetupColumns fields={pass(null)} aside={null} />;`];
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+
+  it.each([
+    [
       "a component that forwards children to an element that is not an SDK setup element",
       [`function Card({ children }) { return <div>{children}</div>; }`, `export const v = <Card><LocalForm /></Card>;`, `export const c = <ConnectorSetupColumns fields={null} aside={null} />;`],
     ],
@@ -1228,8 +1316,20 @@ describe("T-A12 class 4 — content a module forwards into an SDK setup element 
       [`function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`, `export const v = <Shell {...{ status: <LocalForm /> }} />;`],
     ],
     [
-      "a wrapper made by a call (memo)",
+      "the use of a wrapper made by a call (memo; it names the call's result)",
       [`const Shell = memo(({ status }) => <ConnectorSetupColumns fields={null} aside={status} />);`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    [
+      "a default that names another parameter, outside the call reading",
+      [`function columns(a, b = a) { return <ConnectorSetupColumns fields={b} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
+    ],
+    [
+      "a value that is undefined only at run time",
+      [`const pass = (x = <LocalForm />) => x;`, `const nothing = undefined;`, `export const v = <ConnectorSetupColumns fields={pass(nothing)} aside={null} />;`],
+    ],
+    [
+      "the default of a whole destructured parameter",
+      [`function Shell({ status } = { status: <LocalForm /> }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`],
     ],
     [
       "a parameter after a rest parameter's position (a rest parameter)",
