@@ -167,6 +167,20 @@
     font-family: var(--font-display);
   }
 
+  /* Pagination link: the mono face on the page ground; the ground of a
+     control in dark mode. The link of the current page has the page ground
+     as its text colour. */
+  [data-theme="retro"] [data-slot="pagination-link"] {
+    font-family: var(--font-mono);
+    background-color: var(--background);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"]:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"][data-active="true"] {
+    color: var(--background);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -801,6 +815,48 @@
     margin-bottom: 0;
   }
 
+  /* Pagination. The links are close together and have a 13px text. A link
+     to another page is the retro outline button: the border and the ground
+     of a control. The link of the current page is filled with the text
+     colour and has the strong stroke. */
+  :where([data-theme="retro"] [data-slot="pagination-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent {
+    border-color: var(--border);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).bg-background {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:bg-transparent:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:bg-muted:hover {
+    background-color: color-mix(in oklab, var(--foreground) 90%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--foreground) 90%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:text-foreground:hover {
+    color: var(--background);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -844,6 +900,11 @@
   }
   :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
+  }
+  /* Pagination, the link of the current page in dark mode: the focus border
+     is the ring colour, as on a filled button. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--ring);
   }
   /* The table lays the page ground under its rows in dark mode: the band of
      the even rows is the surface colour there, and a table on a surface

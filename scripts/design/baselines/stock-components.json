@@ -116,7 +116,7 @@
     "pagination": {
       "source": "a2356c30020e1716a8ce607139dc15e08b3daa038371719944a3dd1bb19feb28",
       "body": "c992e00f2016c66233b6d8a44f6beb71fc11b9e1699b53f43fb1b292ddf524ca",
-      "state": "differs"
+      "state": "same"
     },
     "popover": {
       "source": "5caa97cf800d31fc14e8af26eeaff6d22c6c52ace48c4aecbb5fa581d67185b2",

@@ -88,9 +88,9 @@ import {
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { PaginatedTable } from "@/components/ui/paginated-table";
+import { PaginationCaption } from "@/components/pagination-caption";
 import {
   Pagination,
-  PaginationCaption,
   PaginationContent,
   PaginationEllipsis,
   PaginationItem,

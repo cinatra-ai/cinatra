@@ -125,6 +125,8 @@ const COMPONENTS = {
   '[data-slot="avatar-group-count"]': { file: "avatar", tags: ["AvatarGroupCount"] },
   '[data-slot="alert"]': { file: "alert", tags: ["Alert", "StatusAlert"] },
   '[data-slot="alert-title"]': { file: "alert", tags: ["AlertTitle"] },
+  '[data-slot="pagination-content"]': { file: "pagination", tags: ["PaginationContent"] },
+  '[data-slot="pagination-link"]': { file: "button", tags: ["PaginationLink", "PaginationPrevious", "PaginationNext"] },
   '[data-slot="alert-description"]': { file: "alert", tags: ["AlertDescription"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
