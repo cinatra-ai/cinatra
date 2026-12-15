@@ -30,7 +30,14 @@ import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { captureHitlPromptForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
-import { claimPause, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import {
+  claimPause,
+  keepPauseSendAlive,
+  PauseClaimReleaseError,
+  releasePauseClaim,
+  settlePauseSend,
+  type PauseSendKeeper,
+} from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
 import { transitionRunStatus } from "./store";
 
@@ -54,17 +61,20 @@ export async function failPreSendStep(
 }
 
 /** Settle a send's lease; the text that names a failure, or null. Call right
- * after the fence for `fencedAt`: the row's expiry is the database clock's. */
+ * after the fence for `fencedAt`: the row's expiry is the database clock's. A
+ * send whose lease was kept alive (cinatra#5983) passes its stopped keeper: its
+ * lease then ends at the keeper's last renewal, not at the fence's. */
 export async function settleSendOrDescribe(
   ref: ClaimRef,
   authority: OrgWriteAuthority | undefined,
   fencedAt: number,
+  keeper?: PauseSendKeeper,
 ): Promise<string | null> {
   try {
     await settlePauseSend(ref, authority);
     return null;
   } catch (err) {
-    const until = new Date(fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000).toISOString();
+    const until = new Date(keeper ? keeper.leaseEndsAt() : fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000).toISOString();
     return `its claim on the pause could not be settled (${message(err)}); it frees itself at ${until}`;
   }
 }
@@ -212,19 +222,29 @@ export async function resumeWayflowUnderPauseClaim(args: {
   });
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
+  // cinatra#5983: the send's lease is kept alive while the runtime answers.
+  const sendLease = keepPauseSendAlive(ref, authority, fencedAt);
   try {
     const task = (await client.sendTask({
       message: resumeMessage,
       configuration: { acceptedOutputModes: ["text"] },
     } as never)) as WayflowTask;
-    // The fence moved the row to `running`, so the handler's edges start there.
-    const { handleWayflowTaskState } = await import("./execution");
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
+    // A sender whose lease was taken from it hands nothing to the handler, as the
+    // resume delivery does; the handler would not apply it either (its claimed
+    // leg no longer binds). The answer to the caller stays as before.
+    if (await sendLease.fence()) {
+      // The fence moved the row to `running`, so the handler's edges start there.
+      const { handleWayflowTaskState } = await import("./execution");
+      await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
+    } else {
+      console.warn(`[resumeWayflowUnderPauseClaim] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
+    }
     finalState = task.status?.state;
   } catch (error) {
     failure = { error };
   }
-  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt);
+  await sendLease.stop();
+  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt, sendLease);
   if (failure) {
     if (settleFailure === null) throw failure.error;
     throw new Error(`${message(failure.error)}; ${settleFailure}`, { cause: failure.error });

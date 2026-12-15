@@ -56,7 +56,13 @@ vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "membe
 const sendWayflowResume = vi.hoisted(() => vi.fn());
 const prepareWayflowResume = vi.hoisted(() => vi.fn());
 vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
-const claims = vi.hoisted(() => ({ claimPause: vi.fn(), releasePauseClaim: vi.fn(), settlePauseSend: vi.fn() }));
+const claims = vi.hoisted(() => ({
+  claimPause: vi.fn(),
+  releasePauseClaim: vi.fn(),
+  settlePauseSend: vi.fn(),
+  // cinatra#5983: a send lease that always holds (its renewals are read in send-lease-kept-alive-5983.test.ts).
+  keepPauseSendAlive: () => ({ fence: async () => true, stop: async () => undefined, leaseEndsAt: () => 0 }),
+}));
 vi.mock("../run-pause-claim", () => claims);
 vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: async () => undefined }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: (pkg: string) => `http://wayflow.test/${pkg}` }));

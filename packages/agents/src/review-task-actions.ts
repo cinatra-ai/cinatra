@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
-import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
+import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError, type LeaseKeeper } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
@@ -30,7 +30,7 @@ import {
   // setup- branch already runs through `resumeRunFromSetupApproval`.
   transitionRunStatus,
 } from "./store";
-import { claimPause } from "./run-pause-claim";
+import { claimPause, keepPauseSendAlive, type PauseSendKeeper } from "./run-pause-claim";
 import { failPreSendStep, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
 import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
@@ -1088,6 +1088,7 @@ export async function approveReviewTaskInternal(
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
     let dispatchStarted = false;
     let fencedAt = 0;
+    let sendLease: PauseSendKeeper | undefined;
     let settled = false;
     let capturedPromptId: string | null = null;
     try {
@@ -1247,6 +1248,8 @@ export async function approveReviewTaskInternal(
       // context and the canonical state handler from `running` (the fence moved the
       // row there), under this answer's claim token. `onDispatch` marks the answer
       // on the wire.
+      // cinatra#5983: the send's lease is kept alive while the runtime answers.
+      sendLease = keepPauseSendAlive(claimRef, resumeAuthority, fencedAt);
       const task = await sendWayflowResume({
         run,
         contextId: run.a2aContextId,
@@ -1255,6 +1258,7 @@ export async function approveReviewTaskInternal(
         prepared,
         pauseClaimToken: claim.token,
         onDispatch: () => { dispatchStarted = true; },
+        sendLease,
       });
 
       const state=task.status?.state;
@@ -1275,11 +1279,13 @@ export async function approveReviewTaskInternal(
         resultState: task.status?.state,
       });
       settled = true;
-      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
+      await sendLease.stop();
+      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, sendLease);
       if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
       return;
     } catch (e) {
       if (settled) throw e;
+      await sendLease?.stop();
       if (!dispatchStarted) {
         // cinatra#4150: a publish-hold refusal gives the claim back and is the answer; a release that fails
         // too is logged with no run, no task and no raw error.
@@ -1287,7 +1293,7 @@ export async function approveReviewTaskInternal(
         return await failPreSendStep({ ...claimRef, expiresAt: claim.expiresAt }, resumeAuthority, e);
       }
       // A failed send is not given back (WayFlow may hold the message): it is settled.
-      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt);
+      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, sendLease);
       if (settleFailure === null) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)}; ${settleFailure}`, { cause: e });
     }
@@ -1366,6 +1372,8 @@ export async function sendWayflowResume(args: {
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
   onDispatch?: () => void;
+  /** cinatra#5983: the caller's keeper of this send's lease (keepPauseSendAlive), started right before this call. */
+  sendLease?: LeaseKeeper;
 }) {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
   const { client } = prepared;
@@ -1383,6 +1391,13 @@ export async function sendWayflowResume(args: {
     configuration: { acceptedOutputModes: ["text"], blocking: true },
   }, { timeoutMs: Math.max(1, deadline - Date.now()) });
   const task = await awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
+  // cinatra#5983: a sender whose lease was taken from it hands nothing to the handler, as the resume delivery does.
+  // The handler would make no transition for it either (its token write finds no row); this also keeps the step
+  // snapshots and the segment receipt of that answer out. The caller answers as before.
+  if (args.sendLease && !(await args.sendLease.fence())) {
+    console.warn(`[sendWayflowResume] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
+    return task;
+  }
   // The task goes through the canonical handler, never an unconditional move to
   // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
   // `running` because the caller's fence moved the row off `pending_approval`.

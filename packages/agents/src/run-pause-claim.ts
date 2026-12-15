@@ -5,7 +5,13 @@ import type { OrgWriteAuthority, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-
 import { db } from "./db";
 import { agentRuns } from "./schema";
 import { guardedRunWrite, type GuardedRunTx } from "./org-write-run-seam";
-import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import {
+  keepLeaseAlive,
+  PAUSE_CLAIM_LEASE_SECONDS,
+  PAUSE_SEND_KEEPALIVE_SECONDS,
+  PAUSE_SEND_LEASE_SECONDS,
+  type LeaseKeeper,
+} from "./run-status";
 
 // ---------------------------------------------------------------------------
 // THE PAUSE CLAIM (cinatra#4245): one generation-stamped lease per pause.
@@ -281,6 +287,89 @@ export async function settlePauseSend(
   opts?: Pick<PauseClaimWriteOptions, "db">,
 ): Promise<"settled" | "already-cleared"> {
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
+}
+
+/**
+ * cinatra#5983 — extend this token's `sending` lease to `seconds` from now. Lands only while the token still holds the
+ * row in the `sending` phase, whether or not the lease has run out: a lease that ran out with nobody acting on it is
+ * still this sender's, and the renewal takes it up again. A status change (a stop, the sender's own handling, a
+ * retry's reset) clears the claim, and then the renewal is refused: false. One guarded statement, run.execute, org
+ * scoped. A database error throws. Reached only through keepPauseSendAlive.
+ */
+async function renewPauseSend(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  seconds: number,
+  authority: OrgWriteAuthority | undefined,
+  opts?: Pick<PauseClaimWriteOptions, "db">,
+): Promise<boolean> {
+  assertToken(ref.runId, ref.token);
+  return guardedRunWrite(
+    authority,
+    { orgId: ref.orgId, runId: ref.runId, capability: "run.execute", db: opts?.db },
+    async (tx) => {
+      const dtx = tx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({ pauseClaimExpiresAt: leaseFromNow(seconds) })
+        .where(
+          and(
+            eq(agentRuns.id, ref.runId),
+            eq(agentRuns.orgId, ref.orgId),
+            eq(agentRuns.pauseClaimToken, ref.token),
+            eq(agentRuns.pauseClaimPhase, "sending"),
+          ),
+        )
+        .returning({ id: agentRuns.id });
+      return rows.length === 1;
+    },
+  );
+}
+
+/** A `sending` lease kept alive while its sender waits for the runtime (keepPauseSendAlive). */
+export type PauseSendKeeper = LeaseKeeper & {
+  /** When the lease ends if nothing renews or clears it again (the sender's clock): the fence's own lease end until
+   *  the first renewal landed, then the last landed renewal plus PAUSE_SEND_KEEPALIVE_SECONDS. */
+  leaseEndsAt(): number;
+};
+
+/**
+ * cinatra#5983 — keep a fenced send's `sending` lease alive while the sender waits for the runtime. Started right
+ * after the fence, it renews the lease at once and then every third of PAUSE_SEND_KEEPALIVE_SECONDS, so the lease
+ * ends PAUSE_SEND_KEEPALIVE_SECONDS after the sender stopped renewing (its process ended, or it hung) instead of at
+ * the end of the fence's whole-send lease. While the sender is alive nothing changes: the lease stays live, and a stop
+ * is refused during the send as before (the status seam's rule 4).
+ *
+ * The sender calls `fence()` once more after the runtime answered and BEFORE it hands the answer to the handler: a
+ * refused renewal means the token no longer holds the row (another writer changed the status), so the answer is not
+ * applied, as the resume delivery does with its intent lease. `stop()` before the settle. Used by the resume tool
+ * (run-resume-under-claim.ts) and by the shared WayFlow resume of the review actions and the publish card's Allow
+ * (review-task-actions.ts sendWayflowResume, publish-decision-actions.ts).
+ */
+export function keepPauseSendAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+  fencedAt: number,
+  opts?: Pick<PauseClaimWriteOptions, "db">,
+): PauseSendKeeper {
+  let endsAt = fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000;
+  const renewOnce = async (): Promise<boolean> => {
+    const at = Date.now();
+    const ok = await renewPauseSend(ref, PAUSE_SEND_KEEPALIVE_SECONDS, authority, opts);
+    if (ok) endsAt = at + PAUSE_SEND_KEEPALIVE_SECONDS * 1000;
+    return ok;
+  };
+  const keeper = keepLeaseAlive(
+    renewOnce,
+    PAUSE_SEND_KEEPALIVE_SECONDS * 1000,
+    (err: unknown) => {
+      console.warn(
+        `[run-pause-claim] run=${ref.runId} the send lease could not be renewed (${err instanceof Error ? err.name : "error"}); retried on the next tick`,
+      );
+    },
+    // The first renewal at once: it replaces the fence's whole-send lease with the short one.
+    { renewAtStart: true },
+  );
+  return { ...keeper, leaseEndsAt: () => endsAt };
 }
 
 /** Why a change request may not end the pause; the caller rolls its transaction back. */

@@ -363,6 +363,79 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  answer. Written as a number so this module stays dependency-free; a unit test
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
+/** cinatra#5983: the `sending` lease a sender that keeps it alive holds (keepPauseSendAlive, run-pause-claim.ts): it
+ *  renews it every third of this length while it waits for the runtime, so the lease ends this long after the sender
+ *  stopped renewing (its process ended, or it hung). A road that does not keep it alive keeps the fence's lease above. */
+export const PAUSE_SEND_KEEPALIVE_SECONDS = 300;
+
+/** A lease kept alive while its holder waits (keepLeaseAlive). */
+export type LeaseKeeper = {
+  /** An awaited renewal: true while the holder still holds the lease; false once a renewal was refused (and ever
+   *  after). Called before every action the holder may take only while it holds the lease. */
+  fence(): Promise<boolean>;
+  /** Stops the renewals and waits for every renewal a tick already started (bounded by one lease length). */
+  stop(): Promise<void>;
+};
+
+/**
+ * Renew a lease every third of its length while its holder waits (cinatra#3745, lifted from the resume delivery's
+ * intent lease for cinatra#5983, so the delivery's intent lease and a fenced send's pause lease share one timer).
+ * `renewOnce` answers true while the holder still holds the lease, false when the renewal was refused: the timer then
+ * stops and every later `fence()` answers false. A renewal that throws is reported through `onRenewalError` and tried
+ * again on the next tick. Dependency-free, like the rest of this module: the renewal itself is the caller's.
+ *
+ * `stop()` clears the timer AND waits for every renewal a tick already started, so no renewal writes after the holder
+ * returned. Every started renewal is tracked, not only the newest: a renewal slower than the interval is still waited
+ * for. The wait is bounded by one lease length (a stalled connection must not hold the holder); a renewal still pending
+ * then can only extend the lease once more. The timer is unref'd: it never keeps a process alive.
+ */
+export function keepLeaseAlive(
+  renewOnce: () => Promise<boolean>,
+  leaseMs: number,
+  onRenewalError: (err: unknown) => void,
+  opts?: { readonly renewAtStart?: boolean },
+): LeaseKeeper {
+  let lost = false;
+  let stopped = false;
+  const inFlight = new Set<Promise<void>>();
+  const renew = async (): Promise<boolean> => {
+    if (lost) return false;
+    const ok = await renewOnce();
+    if (!ok) lost = true;
+    return ok;
+  };
+  const tickOnce = (): void => {
+    if (stopped) return;
+    const tick: Promise<void> = renew().then(
+      (ok) => {
+        if (!ok) clearInterval(timer);
+      },
+      onRenewalError,
+    ).finally(() => inFlight.delete(tick));
+    inFlight.add(tick);
+  };
+  const timer = setInterval(tickOnce, Math.max(250, Math.floor(leaseMs / 3)));
+  (timer as { unref?: () => void }).unref?.();
+  // A tick at once, tracked like every other tick (so stop() waits for it too).
+  if (opts?.renewAtStart) tickOnce();
+  return {
+    fence: renew,
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+      if (inFlight.size === 0) return;
+      let bound: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all([...inFlight]),
+        new Promise<void>((resolve) => {
+          bound = setTimeout(resolve, Math.max(1000, leaseMs));
+          (bound as { unref?: () => void }).unref?.();
+        }),
+      ]);
+      clearTimeout(bound);
+    },
+  };
+}
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
  *  this generation (seam rule 3). */

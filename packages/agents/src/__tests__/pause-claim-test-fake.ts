@@ -8,4 +8,6 @@ export const pauseClaimFake = {
   fencePauseInPlace: vi.fn(async () => "fenced"),
   releasePauseClaim: vi.fn(async () => "released"),
   settlePauseSend: vi.fn(async () => "settled"),
+  // cinatra#5983: a send lease that always holds; its renewals are read in send-lease-kept-alive-5983.test.ts.
+  keepPauseSendAlive: vi.fn(() => ({ fence: async () => true, stop: async () => undefined, leaseEndsAt: () => 0 })),
 };

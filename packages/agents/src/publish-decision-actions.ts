@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepPauseSendAlive, releasePauseClaim, settlePauseSend, type PauseSendKeeper } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -764,6 +764,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#4245: everything that can fail before the send comes before the fence and gives the claim back; past the
   // fence every failure counts as possibly sent, so the send's lease is settled and nothing is given back.
   let stage: "before-fence" | "fence-lost" | "fenced" = "before-fence";
+  let sendLease: PauseSendKeeper | undefined;
   const settle = () => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).then(() => undefined, (err: unknown) => {
     // The lease frees itself when it ends.
     console.warn(`[publish-decision] the claim of a sent publish could not be settled: ${nameOf(err)}`);
@@ -780,13 +781,17 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    // cinatra#5983: the send's lease is kept alive while the runtime answers.
+    sendLease = keepPauseSendAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority, Date.now());
+    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, sendLease });
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
+    await sendLease?.stop();
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });
     else if (stage === "fenced") await settle();
     throw Object.assign(new Error("The publish is approved, but the run could not go on."), { code: PUBLISH_RESUME_FAILED });
   }
+  await sendLease.stop();
   await settle();
   return { ok: true, resumed: true };
 }

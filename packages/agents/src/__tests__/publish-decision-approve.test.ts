@@ -67,6 +67,8 @@ const claims = vi.hoisted(() => ({
   claimPause: vi.fn(),
   releasePauseClaim: vi.fn(),
   settlePauseSend: vi.fn(),
+  // cinatra#5983: a send lease that always holds (its renewals are read in send-lease-kept-alive-5983.test.ts).
+  keepPauseSendAlive: () => ({ fence: async () => true, stop: async () => undefined, leaseEndsAt: () => 0 }),
 }));
 vi.mock("../run-pause-claim", () => claims);
 const CLAIMED = { kind: "claimed" as const, token: "tok-1", generation: 4, expiresAt: new Date("2026-11-01T00:01:00Z") };

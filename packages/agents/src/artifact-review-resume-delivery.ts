@@ -60,6 +60,7 @@ import {
 import type { AgentRunRecord } from "./agent-run-record";
 import type { ResumeGateIdentity } from "./run-transition";
 import { claimPause, PauseClaimReleaseError, releasePauseClaim } from "./run-pause-claim";
+import { keepLeaseAlive } from "./run-status";
 import { failPreSendStep, givePauseBackOnHoldFault, recheckPublishHoldUnderClaim, settleSendOrDescribe } from "./run-resume-under-claim";
 import {
   WAYFLOW_A2A_TIMEOUT_MS,
@@ -767,45 +768,14 @@ type ResumeLeaseKeeper = { fence(): Promise<boolean>; stop(): Promise<void> };
  * renewal still pending then can only extend the lease once more, as before.
  */
 function keepResumeIntentLease(gateId: string, leaseToken: string, leaseMs: number): ResumeLeaseKeeper {
-  let lost = false;
-  let stopped = false;
-  const inFlight = new Set<Promise<void>>();
-  const renew = async (): Promise<boolean> => {
-    if (lost) return false;
-    const ok = await renewResumeIntentLease(gateId, leaseToken, leaseMs);
-    if (!ok) lost = true;
-    return ok;
-  };
-  const timer = setInterval(() => {
-    if (stopped) return;
-    const tick: Promise<void> = renew().then(
-      (ok) => {
-        if (!ok) clearInterval(timer);
-      },
-      (err: unknown) => {
-        console.warn(`[artifact-review-resume] gate=${gateId} lease renewal failed (${errorLabel(err)}); retried on the next tick`);
-      },
-    ).finally(() => inFlight.delete(tick));
-    inFlight.add(tick);
-  }, Math.max(250, Math.floor(leaseMs / 3)));
-  (timer as { unref?: () => void }).unref?.();
-  return {
-    fence: renew,
-    stop: async () => {
-      stopped = true;
-      clearInterval(timer);
-      if (inFlight.size === 0) return;
-      let bound: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.all([...inFlight]),
-        new Promise<void>((resolve) => {
-          bound = setTimeout(resolve, Math.max(1000, leaseMs));
-          (bound as { unref?: () => void }).unref?.();
-        }),
-      ]);
-      clearTimeout(bound);
+  // The renewal timer is the one every lease keeper shares (run-status.ts keepLeaseAlive, cinatra#5983).
+  return keepLeaseAlive(
+    () => renewResumeIntentLease(gateId, leaseToken, leaseMs),
+    leaseMs,
+    (err: unknown) => {
+      console.warn(`[artifact-review-resume] gate=${gateId} lease renewal failed (${errorLabel(err)}); retried on the next tick`);
     },
-  };
+  );
 }
 
 /** What `releaseClaimedRun` did. */

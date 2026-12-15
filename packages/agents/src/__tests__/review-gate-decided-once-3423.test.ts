@@ -59,6 +59,8 @@ vi.mock("../run-pause-claim", () => ({
   },
   releasePauseClaim: async () => { lease.holder = null; return "released"; },
   settlePauseSend: async () => { lease.holder = null; return "settled"; },
+  // cinatra#5983: a send lease that always holds (its renewals are read in send-lease-kept-alive-5983.test.ts).
+  keepPauseSendAlive: () => ({ fence: async () => true, stop: async () => undefined, leaseEndsAt: () => 0 }),
   PauseClaimReleaseError: class extends Error {},
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({

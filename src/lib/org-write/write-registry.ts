@@ -444,6 +444,24 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   //   `claimed` lease it still holds. No road fences in place since then, so
   //   fencePauseInPlace has no production caller and is banned outright (an
   //   empty allowlist, the total-ban form of the dead write exports below).
+  //   keepPauseSendAlive (cinatra#5983) renews a fenced send's `sending` lease
+  //   while the sender waits for the runtime; the three roads that send under
+  //   a `sending` lease import it (the MCP resume, the review page's Continue
+  //   and Publish).
+  {
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "keepPauseSendAlive",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [
+      "packages/agents/src/run-resume-under-claim.ts",
+      "packages/agents/src/review-task-actions.ts",
+      "packages/agents/src/publish-decision-actions.ts",
+    ],
+  },
   {
     module: "packages/agents/src/run-pause-claim.ts",
     exportName: "claimPause",
