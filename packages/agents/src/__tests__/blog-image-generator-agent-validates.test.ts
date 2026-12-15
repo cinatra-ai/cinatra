@@ -87,8 +87,28 @@ const oasPath = path.resolve(
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
 
-// The context slots this agent declares, in the order its pauses run (the brand voice pauses first).
-const DECLARED_SLOTS = ["brandVoice", "imagePromptContext"];
+// The context slots this agent declares, whole and in the order its pauses run (the brand voice
+// pauses first). Every field is written out: `selectionMode` decides whether a person is asked or the
+// run preselects (autonomous preselects, interactive waits), `resolutionMode`, the bounds and the
+// accepted artifact types decide what the screen offers and how many picks it takes.
+const DECLARED_SLOTS = [
+  {
+    slotId: "brandVoice",
+    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "override",
+    minItems: 0,
+    maxItems: 1,
+  },
+  {
+    slotId: "imagePromptContext",
+    acceptedArtifactExtensions: ["@cinatra-ai/blog-post-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
 const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
 
 describe("blog-image-generator-agent OAS validates against agent schema and metadata scans", () => {
@@ -103,9 +123,13 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
   // The flow carries no copy of the context step: the declaration is all there is, so a pin that
   // drops or empties it would remove the context pauses while every other check stays green. The
   // loader chains the injected steps in the order the slots are declared.
-  // red-first-expect: expected [ 'imagePromptContext', 'brandVoice' ] to deeply equal [ 'brandVoice', 'imagePromptContext' ]
+  // red-first-expect: expected [ { …(6) }, …(1) ] to deeply equal [ Array(2) ]
   it("declares exactly the context slots core's loader adds a context step for: brandVoice, imagePromptContext", () => {
-    expect(readAgentContextSlotsFromOas(oas).map((s) => s.slotId)).toEqual(DECLARED_SLOTS);
+    // The flow's own declaration, whole, and the same declaration read through core's reader (a strict
+    // schema that adds no default: an absent optional field stays absent), so neither hides a change.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(declared).toEqual(DECLARED_SLOTS);
+    expect(readAgentContextSlotsFromOas(oas)).toEqual(DECLARED_SLOTS);
   });
 
   // red-first-expect: imagePromptContext resolve_context: expected { slotId: 'imagePromptContext'
@@ -113,7 +137,7 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
     // The server's re-anchor of an attested context node reads the loader's own rule: the generated id
     // `ctx-<slot>-<kind>` is anchored to the declaration only when the slot is declared exactly once,
     // no marker (author-placed or injected) exists for it and no generated id collides with the file.
-    for (const slotId of DECLARED_SLOTS) {
+    for (const { slotId } of DECLARED_SLOTS) {
       for (const [suffix, kind] of [
         ["resolve_context", "resolve"],
         ["finalize_interactive", "finalize"],

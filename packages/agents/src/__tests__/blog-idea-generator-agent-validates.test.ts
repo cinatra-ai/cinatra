@@ -41,8 +41,20 @@ const oasPath = path.resolve(
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
 
-// The context slots this agent declares, in the order its pauses run.
-const DECLARED_SLOTS = ["ideaContext"];
+// The context slots this agent declares, whole and in the order its pauses run. Every field is
+// written out: `selectionMode` decides whether a person is asked or the run preselects (autonomous
+// preselects, interactive waits), `resolutionMode`, the bounds and the accepted artifact types decide
+// what the screen offers and how many picks it takes.
+const DECLARED_SLOTS = [
+  {
+    slotId: "ideaContext",
+    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
 
 describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and required+hidden scanners", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
@@ -57,7 +69,11 @@ describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and 
   // drops or empties it would remove the context pause while every other check stays green.
   // red-first-pin: declares exactly the context slots core's loader adds a context step for: ideaContext
   it("declares exactly the context slots core's loader adds a context step for: ideaContext", () => {
-    expect(readAgentContextSlotsFromOas(oas).map((s) => s.slotId)).toEqual(DECLARED_SLOTS);
+    // The flow's own declaration, whole, and the same declaration read through core's reader (a strict
+    // schema that adds no default: an absent optional field stays absent), so neither hides a change.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(declared).toEqual(DECLARED_SLOTS);
+    expect(readAgentContextSlotsFromOas(oas)).toEqual(DECLARED_SLOTS);
   });
 
   // red-first-pin: core's loader adds the context step for each declared slot: a declaration-only slot, no copy, no marker
@@ -65,7 +81,7 @@ describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and 
     // The server's re-anchor of an attested context node reads the loader's own rule: the generated id
     // `ctx-<slot>-<kind>` is anchored to the declaration only when the slot is declared exactly once,
     // no marker (author-placed or injected) exists for it and no generated id collides with the file.
-    for (const slotId of DECLARED_SLOTS) {
+    for (const { slotId } of DECLARED_SLOTS) {
       for (const [suffix, kind] of [
         ["resolve_context", "resolve"],
         ["finalize_interactive", "finalize"],
