@@ -256,7 +256,6 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the run parked behind a repair that e
     const { transitionRunStatus } = await import("../run-transition");
     const { handleFirstDispatchTaskState } = await import("../execution");
     const { readAgentRunById } = await import("../store");
-    const { mintAgentRunExecutionAuthority } = await import("@/lib/org-write/agent-run-authority-mint");
     const { buildReviewApproveEnvelope } = await import("@/lib/artifacts/artifact-review-rejection");
     const T = (table: string) => `"${q(TEST_SCHEMA)}"."${table}"`;
 
@@ -312,7 +311,8 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the run parked behind a repair that e
       `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','queued')`,
       [repairRunId, templateId, ORG, USER],
     );
-    const authority = mintAgentRunExecutionAuthority(ORG);
+    // The run's write permission, as the other integration suites state it: only the worker may take the real one.
+    const authority = { orgId: ORG, can: () => true };
     let leg: number | undefined;
     await transitionRunStatus(
       repairRunId, "queued", "running",

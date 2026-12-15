@@ -676,6 +676,7 @@ describe("the receipt", () => {
     );
   });
 
+  // red-first-expect: expected 'dropped' to be 'not-stored'
   it("a store fault is told apart from a dropped receipt, an ambiguous row is dropped, and neither throws", async () => {
     const agent = { role: "agent", metadata: { [SEGMENT_RECEIPT_METADATA_KEY]: receiptFor(RUN) } };
     const throwing = vi.fn(async () => {
