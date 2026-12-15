@@ -1115,6 +1115,64 @@ describe("T-A12 class 4 stage 3 — content a wrapper component of the module fo
     expect(diffGrown({ [columnsKey(two)]: 1 }, found)).toContain(`${columnsKey(two)} (1 -> 2)`);
   });
 
+  it.each([
+    [
+      "the inner name of a named function expression used inside it",
+      [`const Shell = function Shell({ status, depth }) { return depth ? ${aside("status")} : <Shell status={<LocalForm />} depth={1} />; };`],
+    ],
+    [
+      "a function declaration that uses itself",
+      [`function Shell({ status, depth }) { return depth ? ${aside("status")} : <Shell status={<LocalForm />} depth={1} />; }`],
+    ],
+    [
+      "a finite recursion that forwards the prop to itself (the cycle guard ends it)",
+      [`function Shell({ status, depth }) { return depth ? <Shell status={status} depth={depth - 1} /> : ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} depth={2} />;`],
+    ],
+    [
+      "an inner parameter of the same name that is written does not hide the prop",
+      [`function Shell({ status }) { const clear = (status) => { status = null; return status; }; void clear; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    [
+      "a catch variable of the same name that is written does not hide the prop",
+      [`function Shell({ status }) { try { void 0; } catch (status) { status = null; } return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    ["a component given by export default", [`export default function Shell({ status }) { return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+  ])("read (bindings): %s is one crossing", (_name, lines) => {
+    control();
+    const rel = "src/w/bindings.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(1);
+  });
+
+  it("a named function expression is used through both its names", () => {
+    const rel = "src/w/two-names.tsx";
+    const lines = [
+      `const Outer = function Inner({ status, depth }) { return depth ? ${aside("status")} : <Inner status={<LocalForm />} depth={1} />; };`,
+      `export const v = <Outer status={<input />} depth={1} />;`,
+    ];
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(2);
+  });
+
+  it.each([
+    ["the wrapper assigns null to the binding before the SDK element", [`function Shell({ status }) { status = null; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a logical assignment", [`function Shell({ status }) { status ??= null; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a destructuring assignment", [`function Shell({ status }) { ({ status } = { status: null }); return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a for-of head", [`function Shell({ status }) { for (status of [null]) { void 0; } return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a write in a nested closure", [`function Shell({ status }) { const reset = () => { status = null; }; void reset; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a var that declares the same name again", [`function Shell({ status }) { var status = null; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    [
+      "the wrapper assigns application content and the use gives nothing (not found: next stage)",
+      [`function Shell({ status }) { status = <LocalForm />; return ${aside("status")}; }`, `export const v = <Shell status={null} />;`],
+    ],
+    [
+      "a function declaration the module assigns again",
+      [shell, `function Other() { return null; }`, `Shell = Other;`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+  ])("stated limit (written again): %s is not read", (_name, lines) => {
+    control();
+    const rel = "src/w/written.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+
   it("the same prop bound twice: each bound name that reaches an SDK element is followed", () => {
     const rel = "src/w/bound-twice.tsx";
     const lines = [

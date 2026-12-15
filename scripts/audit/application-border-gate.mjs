@@ -86,11 +86,18 @@
 //     template without substitution, `{ ["status"]: s }`; each bound name is
 //     followed, also when the same prop is bound twice; a default on the
 //     property does not stop the reading of the uses, and the default itself
-//     is next stage; a leading TypeScript `this` parameter is skipped) is read
-//     at every JSX USE of that component in the module whose tag is an
-//     identifier bound to the component (a function declaration, or a `const`
-//     whose initializer is the arrow function or function expression, through
-//     parentheses and casts): the LAST attribute of that prop name (as
+//     is next stage; a leading TypeScript `this` parameter is skipped), and
+//     that the function never WRITES again (no assignment, compound or
+//     logical assignment, `++`, `--`, destructuring assignment or `for…in`/
+//     `for…of` head targets it anywhere in the function, nested closures
+//     included; told by the compiler's symbol, so a shadowing inner parameter
+//     or `catch` variable of the same name is neither a use nor a write), is
+//     read at every JSX USE of that component in the module whose tag is an
+//     identifier bound to the component (a function declaration, also inside
+//     its own body; a `const` whose initializer is the arrow function or
+//     function expression, through parentheses and casts; and the inner name
+//     of a named function expression, so `const Outer = function Inner() {}`
+//     is used through both names): the LAST attribute of that prop name (as
 //     JavaScript builds the props; a boolean attribute has no value and a
 //     string is no element, so neither is a finding), and for `children`
 //     also the nested children, each judged by the content reading above. A
@@ -98,7 +105,8 @@
 //     never numeric, so it gives no finding; its sibling properties are read.
 //     A value there that
 //     is itself such a prop of the component around the use is followed the
-//     same way (a chain of components in the module). Each such JSX use whose
+//     same way (a chain of components in the module; a component that uses
+//     itself is read once, the cycle guard ends it). Each such JSX use whose
 //     value contains an application element is ONE CROSSING.
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
@@ -113,7 +121,8 @@
 //     a whole-parameter default); a DIRECT CALL of the component and an
 //     object-literal argument and its members; `p.name` and `p["name"]` of a
 //     plain props parameter; a positional parameter; a component wrapped in a
-//     call (`memo(...)`, `forwardRef(...)`); a value written as `undefined`;
+//     call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
+//     again; a value written as `undefined`;
 //     any other value that is not a JSX element (strings, numbers, calls of
 //     imported functions such as a factory, imported values, string
 //     concatenation); an awaited call; `createElement` calls; a setup page
@@ -122,7 +131,11 @@
 //     pattern (`{ a: { status } }`), a rest element (`{ ...rest }`), a
 //     computed key that is not a string literal or a template without
 //     substitution (`{ [k]: s }`), a use through an alias of the component or
-//     a namespaced tag, and spread attributes at its use are not read.
+//     a namespaced tag, and spread attributes at its use are not read. A
+//     binding the function writes again is not read in either direction: a
+//     wrapper that sets it to `null` gives no finding, and one that sets it to
+//     application content is not found (next stage). A function declaration
+//     the module assigns again (`Shell = Other`) is not followed.
 //     Of a call, only a direct call of a function declaration
 //     or a `const` arrow function of the module is read: a `const` function
 //     expression, a function reached through an alias or held in a property
@@ -353,6 +366,8 @@ function entryOfDeclaration(decl) {
     return { kind: "namespace", specifier: decl.parent.parent.moduleSpecifier.text, typeOnly: decl.parent.isTypeOnly };
   }
   if (ts.isFunctionDeclaration(decl) || ts.isClassDeclaration(decl)) return { kind: "declared", node: decl };
+  // The inner name of a named function expression is bound to that same function.
+  if (ts.isFunctionExpression(decl) && decl.name) return { kind: "declared", node: decl };
   if (
     ts.isVariableDeclaration(decl) &&
     ts.isIdentifier(decl.name) &&
@@ -398,13 +413,28 @@ function moduleBindings(sf) {
   const checker = ts.createProgram({ rootNames: [fileName], options, host }).getTypeChecker();
   // One entry object per declaration, so the cycle guard sees the same binding again.
   const entries = new Map();
-  const valueDeclarationsOf = (identifier) => {
+  const symbolOf = (identifier) => {
     const parent = identifier.parent;
-    const symbol =
-      parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
-        ? checker.getShorthandAssignmentValueSymbol(parent)
-        : checker.getSymbolAtLocation(identifier);
-    return (symbol?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+    return parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+      ? checker.getShorthandAssignmentValueSymbol(parent)
+      : checker.getSymbolAtLocation(identifier);
+  };
+  const valueDeclarationsOf = (identifier) =>
+    (symbolOf(identifier)?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+  // Is the binding `name` (an identifier that declares it) written anywhere in
+  // `scope` (nested closures included)? The writes are read by the compiler's
+  // symbols, so a shadowing inner declaration of the same name is not one.
+  const written = new Map();
+  const isWrittenIn = (name, scope) => {
+    const symbol = checker.getSymbolAtLocation(name);
+    if (!symbol) return true;
+    const key = `${symbol.escapedName}|${name.pos}|${scope.pos}`;
+    if (!written.has(key)) {
+      let found = false;
+      for (const target of writeTargetsOf(scope)) if (symbolOf(target) === symbol) found = true;
+      written.set(key, found);
+    }
+    return written.get(key);
   };
   return {
     get(identifier) {
@@ -440,9 +470,60 @@ function moduleBindings(sf) {
       const computed = Boolean(raw) && ts.isComputedPropertyName(raw);
       const key = computed ? unwrapExpression(raw.expression) : raw;
       if (!key || !(ts.isStringLiteralLike(key) || (!computed && ts.isIdentifier(key)))) return null;
+      // A binding the function writes again does not hold the use's value: it
+      // is not read (stated limit; next stage). Nor is a function declaration
+      // the module assigns again: its name may no longer be this component.
+      if (!ts.isIdentifier(decl.name) || isWrittenIn(decl.name, fn)) return null;
+      if (ts.isFunctionDeclaration(fn) && fn.name && isWrittenIn(fn.name, fn.getSourceFile())) return null;
       return { fn, propName: key.text, decl };
     },
   };
+}
+
+/**
+ * The identifiers a scope writes: the target of an assignment (`=`, a
+ * compound or logical assignment), of `++` and `--`, of a destructuring
+ * assignment (object and array patterns, their defaults and rest elements),
+ * and of a `for…in` or `for…of` head that is not a declaration; read through
+ * parentheses and casts.
+ */
+function writeTargetsOf(scope) {
+  const targets = [];
+  const addTarget = (node) => {
+    const expr = unwrapExpression(node);
+    if (!expr) return;
+    if (ts.isIdentifier(expr)) targets.push(expr);
+    else if (ts.isObjectLiteralExpression(expr)) {
+      for (const prop of expr.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) targets.push(prop.name);
+        else if (ts.isPropertyAssignment(prop)) addTarget(prop.initializer);
+        else if (ts.isSpreadAssignment(prop)) addTarget(prop.expression);
+      }
+    } else if (ts.isArrayLiteralExpression(expr)) {
+      for (const element of expr.elements) addTarget(ts.isSpreadElement(element) ? element.expression : element);
+    } else if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      addTarget(expr.left);
+    }
+  };
+  const visit = (node) => {
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    ) {
+      addTarget(node.left);
+    } else if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+    ) {
+      addTarget(node.operand);
+    } else if ((ts.isForInStatement(node) || ts.isForOfStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      addTarget(node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(scope);
+  return targets;
 }
 
 /** The first parameter that takes an argument: a leading TypeScript `this` parameter is erased. */

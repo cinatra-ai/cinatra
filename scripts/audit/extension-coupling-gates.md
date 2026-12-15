@@ -844,10 +844,17 @@ with the TypeScript compiler API and refuses a new occurrence of:
    substitution, `{ ["status"]: s }`; each bound name is followed, also when
    the same prop is bound twice; a default on the property does not stop the
    reading of the uses, and the default itself is the next stage; a leading
-   TypeScript `this` parameter is skipped) is read at every JSX use of that
-   component in the module whose tag is an identifier bound to the component
-   (a function declaration, or a `const` whose initializer is the arrow
-   function or function expression, through parentheses and casts). At the
+   TypeScript `this` parameter is skipped), and that the function never
+   writes again (no assignment, compound or logical assignment, `++`, `--`,
+   destructuring assignment or `for…in`/`for…of` head targets it anywhere in
+   the function, nested closures included; told by the compiler's symbol, so
+   a shadowing inner parameter or `catch` variable of the same name is
+   neither a use nor a write), is read at every JSX use of that component in
+   the module whose tag is an identifier bound to the component (a function
+   declaration, also inside its own body; a `const` whose initializer is the
+   arrow function or function expression, through parentheses and casts; and
+   the inner name of a named function expression, so
+   `const Outer = function Inner() {}` is used through both names). At the
    use, the last attribute of that prop name is read, as JavaScript builds
    the props; a boolean attribute has no value and a string is no element,
    so neither is a finding. A numeric key (`{ 0: s }`) names no prop, because
@@ -856,10 +863,11 @@ with the TypeScript compiler API and refuses a new occurrence of:
 
    | the parameter is written | the last attribute of that prop name at a JSX use | nested children at a JSX use (prop `children`) |
    |---|---|---|
-   | first parameter destructured, `{ status }`, `{ status: s }`, `{ "status": s }`, `{ ["status"]: s }` (also after a `this` parameter) | read | read |
+   | first parameter destructured, `{ status }`, `{ status: s }`, `{ "status": s }`, `{ ["status"]: s }` (also after a `this` parameter), a binding the function never writes again | read | read |
 
    A value there that is itself such a prop of the component around the use
-   is followed the same way (a chain of components in the module). Each such
+   is followed the same way (a chain of components in the module; a
+   component that uses itself is read once, the cycle guard ends it). Each such
    JSX use whose value contains an application element is one crossing.
    Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
@@ -880,7 +888,8 @@ with the TypeScript compiler API and refuses a new occurrence of:
    and a whole-parameter default); a direct call of the component, an
    object-literal argument and its members; `p.name` and `p["name"]` of a
    plain props parameter; a positional parameter; a component wrapped in a
-   call (`memo(...)`, `forwardRef(...)`); a value written as `undefined`; any
+   call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
+   again; a value written as `undefined`; any
    other value that is not a JSX element (strings, numbers, calls of imported
    functions such as a factory, imported values, string concatenation); an
    awaited call; `createElement` calls; a setup page drawn without the SDK
@@ -889,7 +898,10 @@ with the TypeScript compiler API and refuses a new occurrence of:
    pattern, a rest element, a computed key that is not a string literal or a
    template without substitution (`{ [k]: s }`), a use through an alias of
    the component or a namespaced tag, and spread attributes at its use are
-   not read. Of a call, only a direct call of a function
+   not read. A binding the function writes again is not read in either
+   direction: a wrapper that sets it to `null` gives no finding, and one that
+   sets it to application content is not found (next stage). A function
+   declaration the module assigns again (`Shell = Other`) is not followed. Of a call, only a direct call of a function
    declaration or a `const` arrow function of the module is read (a `const`
    function expression, a function reached through an alias or held in a
    property or a parameter, and an array method such as `.map`, `.flatMap`
