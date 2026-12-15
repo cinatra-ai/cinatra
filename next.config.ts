@@ -329,6 +329,12 @@ const nextConfig: NextConfig = {
     ...(buildCpus !== undefined ? { cpus: buildCpus } : {}),
   },
   serverExternalPackages: [
+    // cinatra#3828: the TypeScript parser the install road's UI imports rule reads
+    // code with (src/lib/extension-kind-role-install-gate.ts imports it by name, on
+    // the first install of an agent, a skill or a workflow). External, so the
+    // build traces the one installed copy and loads it from node_modules at run
+    // time instead of bundling it. Nothing loads it at boot.
+    "typescript",
     // Crawlee packages use native binaries and must stay external.
     "@crawlee/cheerio",
     "@crawlee/http",

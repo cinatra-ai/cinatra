@@ -249,3 +249,47 @@ describe("install road × the effective kind (cinatra#3828)", () => {
     expect(r2.begun).toBe(0);
   });
 });
+
+// cinatra#3828: the UI imports rule and the program file rule at install.
+describe("install road × the UI imports rule and the program file rule (cinatra#3828)", () => {
+  it("refuses a skill whose code imports a UI package, with the rule named", async () => {
+    const dir = madeUpPackage(base(NAME, "skill"), { "src/view.ts": 'import React from "react";\nexport const v = React;\n' });
+    const r = await install(dir, NAME);
+    expect((r.error as Error)?.message).toContain("[roles.ui-import-in-agent-skill-or-workflow]");
+    expect(r.begun).toBe(0);
+  });
+
+  it("a connector may import a UI package and installs", async () => {
+    const r = await install(madeUpPackage(base(NAME, "connector"), { "src/view.tsx": 'import React from "react";\nexport const V = () => <div />;\n' }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("refuses an agent that ships a program file, declared or not", async () => {
+    const dir = madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n", "cinatra/tools/run.mjs": "export default () => 1;\n" });
+    const r = await install(dir, NAME);
+    expect((r.error as Error)?.message).toContain("[roles.program-file-in-agent]");
+    expect(r.begun).toBe(0);
+  });
+
+  it("the files a declared tool module and renderer component name install with them; another program file beside them is refused", async () => {
+    const cinatra = {
+      tools: [{ name: "made_up", module: "./tools/tally.mjs" }],
+      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./renderers/pick", propsApiVersion: 1 } }],
+    };
+    const files = { "cinatra/oas.json": "{}\n", "tools/tally.mjs": "export const t = 1;\n", "renderers/pick.ts": "export default function P() { return null; }\n" };
+    const ok = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
+    expect(ok.error).toBeNull();
+    expect(ok.begun).toBe(1);
+    const extra = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, { ...files, "tools/other.mjs": "export {};\n" }), NAME);
+    expect((extra.error as Error)?.message).toContain("[roles.program-file-in-agent] tools/other.mjs");
+    expect(extra.begun).toBe(0);
+  });
+
+  it("a code file that does not parse refuses the install, never passes it", async () => {
+    const r = await install(madeUpPackage(base(NAME, "workflow"), { "src/broken.ts": "export const = ;\n" }), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toMatch(/does not parse/);
+    expect(r.begun).toBe(0);
+  });
+});
