@@ -1173,7 +1173,7 @@ describe("cinatra#5983: the first publishing call's time", () => {
     expect(Object.keys(set)).toEqual(["callsInFlight"]);
   });
 
-  // red-first-expect: not to have property
+  // red-first-expect: to not have property "firstCallAt"
   it("a decision read back does not carry the first call's time", async () => {
     answers.select = async () => [stored({ status: "released", firstCallAt: new Date("2026-12-15T10:00:00Z") })];
     const row = await readDecisionForRunNode("run-1", "publish");
