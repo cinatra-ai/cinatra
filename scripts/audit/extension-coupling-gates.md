@@ -524,7 +524,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
-| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; a call of `resolve` is the item whatever it draws (a core card that makes no such call, the review card or the publish card, has no item; the context selector resolves there and is an item, a stated limit under cinatra#5941; the grouped setup form's `resolve` call is recorded as an item too, and what the start form is, and so whether that record is right, is open under cinatra#5941, including whether the start form's list part resolves through it); and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -1684,13 +1684,21 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
-- **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
-  artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
-  review card and is not counted. A publishing step
-  (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
-  raises its publish card in front of it, and the check does not read it. Both
-  are told apart by the step's own declaration. A context selection gate asks
-  the person which context to use and counts.
+- **Lifecycle pauses (cinatra#5941).** The rule: a lifecycle screen (the review
+  hand-off, the publish decision, the context step) is core's own card and
+  never a step surface. The run keeps a review hand-off, a publish decision and
+  a context ask out of the surface path (`execution.ts`); this check does not
+  hold that. It leaves out only what a step's own declaration shows. An
+  InputMessageNode that declares an artifact review
+  (`metadata.cinatra.artifactReview.targetsInput`) is core's review card and is
+  not counted. A publishing step (`metadata.cinatra.publishes: true`) is never
+  an InputMessageNode; core raises its publish card in front of it, and the
+  check does not read it. Stated limits (no change is promised here): the
+  check counts a context selection gate, and the recorded list holds such
+  gates, although by the rule the context step is core's own card and not an
+  item of this check. It also counts the required start inputs, and the
+  recorded list holds them; what the start form is, and so whether this count
+  is right, is open under cinatra#5941.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
   compiler compiles it; a gate listed in the `nodes` of the Flow that a root
   FlowNode embeds as its `subflow`; each start input that `required` names and

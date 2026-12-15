@@ -38,9 +38,16 @@
  * readable rows, with an empty list of rows and with as many made-up rows as
  * its minimum asks (at least one); all three must read `ok`.
  *
- * WHAT IS AN INPUT, AND WHAT IS NOT (lifecycle pauses). An item is only an
- * input the AGENT asks a person for. Core's own lifecycle cards are not
- * counted, and the check tells them apart by the step's own declaration:
+ * WHAT IS AN INPUT, AND WHAT IS NOT (lifecycle pauses; the border of
+ * cinatra#5941). The rule: a lifecycle screen (the review hand-off, the
+ * publish decision, the context step) is core's own card and never a step
+ * surface; a surface of step data fills only the body of the agent input
+ * card. The run, not this check, keeps all three of them out of the
+ * surface path (packages/agents/src/execution.ts): a publish decision parks
+ * before any adapter is called (`holdRunAtPublishGate`), and a review
+ * hand-off and a context ask are emitted through an adapter whose surface
+ * half publishes nothing (`lifecyclePauseAdapter`). This check reads flow
+ * files and leaves out only what a step's own declaration shows:
  *   - An InputMessageNode that declares an artifact review
  *     (`metadata.cinatra.artifactReview.targetsInput`, a non-empty string, read
  *     by the product's `readArtifactReviewTargetsInput`,
@@ -55,11 +62,19 @@
  *     start inputs, so it never counts one.
  *   - The run's other pauses (a trigger wait, a hold for produced output) are
  *     no InputMessageNode and not read.
- * Everything else that pauses for a person is an input: a plain gate, a gate
- * with its own renderer, a gate that reviews the agent's own output without
- * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration; it asks the person which
- * context to use, so it counts).
+ * Everything else that this check reads is an input, and it is an item when
+ * the adapter publishes no catalogue surface for it: a plain gate, a gate with
+ * its own renderer, a gate that reviews the agent's own output without
+ * declaring an artifact review, a context selection gate and a required start
+ * input.
+ * STATED LIMITS (cinatra#5941; no change is promised here).
+ *   - The check counts a context selection gate (the runtime tells that one
+ *     from its message, not from its declaration, and this check does not read
+ *     the message), and the recorded list holds such gates. By the rule above
+ *     the context step is core's own card and not an item of this check.
+ *   - The check counts the required start inputs, and the recorded list holds
+ *     them. What the start form is, and so whether this count is right, is
+ *     open under cinatra#5941.
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own

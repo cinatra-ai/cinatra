@@ -40,16 +40,26 @@
 //     line number is never part of the record, so moving unrelated lines does
 //     not change it.
 //
-// HOW IT TELLS AN AGENT'S INPUT FROM CORE'S LIFECYCLE CARDS. The registry draws
-// only fields an agent declares: a gate's field, a start input, a sub-field of
-// the setup form. Core's own lifecycle cards (the artifact review card, the
-// publish and confirmation cards, any other pause core raises itself) are core
-// components that do not resolve through the registry. So the item is the
-// resolution itself; the check names no agent, no kind and no card, and never
-// asks a file to mount the surface renderer. A file that mounts a lifecycle
-// card and resolves nothing has no item. Another registry (the result
-// renderers of artifact views, the UI override registry) is not this export
-// and is not read.
+// WHAT IT READS ABOUT LIFECYCLE SCREENS (the border of cinatra#5941). The
+// rule: a lifecycle screen (the review hand-off, the publish decision, the
+// context step) is core's own card and never an A2UI step surface. This check
+// does not tell a card from an agent's input. It reads one thing, a call of
+// `resolve` on the registry, and that call is the item whatever the field
+// belongs to. The check names no agent, no kind and no card, and never asks a
+// file to mount the surface renderer. A file that mounts a core card and makes
+// no such call (the review card, the publish card) has no item.
+// STATED LIMITS (cinatra#5941; no change is promised here).
+//   - The context step does resolve through the registry, and its resolutions
+//     are items like any other: the context selector is a registered renderer
+//     (kind `context-selector`, register-default-renderers.ts) that the shared
+//     step card and the step panels resolve for a context ask.
+//   - The check records the `resolve` call of the grouped setup form
+//     (grouped-setup-form-renderer.tsx) as an item. What the start form is, and
+//     so whether this record is right, is open under cinatra#5941; that
+//     includes whether the start form's list part resolves through the
+//     registry.
+// Another registry (the result renderers of artifact views, the UI override
+// registry) is not this export and is not read.
 //
 // THE RULE `mounts` (stages 3 and 4). A screen that mounts a component whose
 // own code resolves through the registry draws the input through the registry

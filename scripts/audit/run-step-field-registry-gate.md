@@ -143,13 +143,26 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
 
 ## Agent inputs and core's lifecycle cards
 
-The check tells the two apart by the road, not by a name. The field renderer registry draws
-only fields that an agent declares: the field of a gate, a start input, a sub-field of the
-setup form. Core's own lifecycle cards (the artifact review card, the publish and
-confirmation cards, and any other pause that core raises itself) are core components. They
-do not resolve through the registry, and they are not asked to mount the surface renderer.
-So a file that mounts a lifecycle card and resolves nothing has no item. The check names no
-agent, no kind and no card.
+The rule (cinatra#5941): a lifecycle screen (the review hand-off, the publish decision, the
+context step) is core's own card and never an A2UI step surface.
+
+The check does not tell a card from an agent's input. It reads one thing: a call of
+`resolve` on the field renderer registry. That call is the item, whatever field it draws.
+A file that mounts a core card (the artifact review card, the publish card) and makes no
+such call has no item, and no card is asked to mount the surface renderer. The check names
+no agent, no kind and no card.
+
+Stated limits (cinatra#5941; no change is promised here).
+
+- The context step does resolve through the registry, and its resolutions are items like
+  any other. The context selector is a registered renderer (kind `context-selector`,
+  `packages/agents/src/register-default-renderers.ts`) that the shared step card and the
+  step panels resolve for a context ask.
+- The check records the `resolve` call of the grouped setup form
+  (`packages/agents/src/grouped-setup-form-renderer.tsx`) as an item, on the recorded list
+  below. What the start form is, and so whether this record is right, is open under
+  cinatra#5941; that includes whether the start form's list part resolves through the
+  registry.
 
 Other registries are not this export and are not read: the result renderers of the artifact
 views and the UI override registry, for example.
