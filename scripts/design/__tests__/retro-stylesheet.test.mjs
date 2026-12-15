@@ -85,6 +85,23 @@ function runsOf(keys) {
   return [...keys.matchAll(/\[class\*="([^"]+ [^"]+)"\]/g)].map((run) => run[1]);
 }
 
+/**
+ * True when the classes of the run stand in the stock class list in the order
+ * of the run, next to each other or not. The last part of a run may be the
+ * start of a class (`[` for an arbitrary variant).
+ */
+function holdsInOrder(list, run) {
+  const stock = list.split(/\s+/);
+  const parts = run.split(" ");
+  let from = 0;
+  return parts.every((part, index) => {
+    const last = index === parts.length - 1;
+    const at = stock.findIndex((name, position) => position >= from && (name === part || (last && name.startsWith(part))));
+    from = at + 1;
+    return at !== -1;
+  });
+}
+
 /** The rule on the retro root itself: values for the theme, no drawing. */
 const isPack = (rule) => rule.selector.trim() === '[data-theme="retro"]';
 
@@ -314,7 +331,10 @@ describe("the retro stylesheet", () => {
     // call site sets moves to the end of the list. The stock run (the class
     // with its neighbours, in the order of the stock file) is then gone, and
     // the rule does not match. The run must be a part of one class list of
-    // the stock file, and it must hold the class of the rule.
+    // the stock file, and it must hold the class of the rule. A call site can
+    // also take the neighbours away (its own alignment class replaces the
+    // stock one), so a run may name classes that stand in this order in the
+    // stock list with other classes between them.
     const withRun = remapRules().filter((rule) => runsOf(REMAP.exec(rule.selector)[1]).length > 0);
     expect(withRun.length).toBeGreaterThan(0);
     for (const rule of withRun) {
@@ -325,7 +345,7 @@ describe("the retro stylesheet", () => {
         for (const run of runsOf(keys)) {
           expect(run.split(" "), `${run} does not hold ${stockClass}`).toContain(stockClass);
           expect(run.split(" ").length, `${run} names no neighbour`).toBeGreaterThan(1);
-          expect(lists.some((list) => list.includes(run)), `${target.file}.tsx holds no class list with the run ${run}`).toBe(true);
+          expect(lists.some((list) => list.includes(run) || holdsInOrder(list, run)), `${target.file}.tsx holds no class list with the run ${run}`).toBe(true);
         }
       }
     }

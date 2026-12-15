@@ -473,7 +473,7 @@
      the two rules matches a stock run of classes only (the class with its
      left or its right neighbour): a class that a call site sets keeps its
      stock value, as it did. */
-  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"])).font-medium {
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"], [class*="font-medium text-foreground ["])).font-medium {
     --tw-font-weight: var(--font-weight-bold);
     font-weight: var(--font-weight-bold);
   }
