@@ -16,7 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
@@ -1152,18 +1152,19 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
  * whose generic input is the browser's own number input.
  */
 const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
-  ["string", ["type", "title", "description", "format", "x-multiline", "x-required"]],
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required", "readOnly", "enum", "x-enum-titles"]],
   ["boolean", ["type", "title", "description", "x-required"]],
 ]);
 
 const isAbsentOrText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+const hasAnyKey = (o: Record<string, unknown>, keys: readonly string[]): boolean => keys.some((k) => Object.prototype.hasOwnProperty.call(o, k));
 
 function readGateFormField(
   name: string,
   sub: Record<string, unknown>,
   required: boolean,
   value: unknown,
-): FormStepField | null {
+): FormStepEntry | null {
   const type = ownValue(sub, "type");
   const allowed = FORM_GATE_FIELD_KEYS.get(type);
   if (allowed === undefined || Object.keys(sub).some((key) => !allowed.includes(key))) return null;
@@ -1178,6 +1179,24 @@ function readGateFormField(
   };
   const seed = value === undefined || value === null ? null : value;
   if (type === "boolean") return typeof seed === "boolean" ? { ...common, kind: "boolean", seed } : null;
+  // A READ-ONLY FACT (Lifecycle cards V.1): `readOnly: true`, drawn as its label
+  // over the value the gate gives it, as text. It is never answered.
+  if (ownValue(sub, "readOnly") !== undefined) {
+    if (ownValue(sub, "readOnly") !== true || hasAnyKey(sub, ["format", "x-multiline", "x-required", "enum", "x-enum-titles"])) return null;
+    if (seed !== null && typeof seed !== "string") return null;
+    return { ...common, required: false, kind: "fact", seed: typeof seed === "string" ? seed : "" };
+  }
+  // AN EXACT-ANSWER DECISION (Lifecycle cards V.1): `enum` of the answers' values
+  // with `x-enum-titles`, one label each, as the generic form reads them.
+  // Required, with no answer given in advance: nothing is chosen for the person.
+  if (ownValue(sub, "enum") !== undefined || ownValue(sub, "x-enum-titles") !== undefined) {
+    const values = ownValue(sub, "enum");
+    const titles = ownValue(sub, "x-enum-titles");
+    if (!required || seed !== null || hasAnyKey(sub, ["format", "x-multiline"])) return null;
+    if (!Array.isArray(values) || !Array.isArray(titles) || values.length !== titles.length) return null;
+    if (!values.every((v) => typeof v === "string") || !titles.every((t) => typeof t === "string")) return null;
+    return { ...common, kind: "oneOf", seed: null, options: values.map((v, i) => ({ value: v as string, label: titles[i] as string })) };
+  }
   const format = ownValue(sub, "format");
   const multiline = ownValue(sub, "x-multiline");
   if (format !== undefined && format !== "multiline") return null;
@@ -1202,6 +1221,10 @@ function readGateFormField(
  *  - each field is a string or a boolean carrying only its
  *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
  *    a `format` of `multiline` only (a number gives no form);
+ *  - a required string with `enum` and one `x-enum-titles` label per value,
+ *    and no value given for it, is an exact-answer decision; a string with
+ *    `readOnly: true` is a read-only fact drawn from the text the gate gives
+ *    it (Lifecycle cards V.1, cinatra#5851); facts come first;
  *  - the value the gate gives a field (`values`, which the generic form
  *    starts its fields with) is one its input holds: a text for a string
  *    (none or null: empty), and a boolean for a boolean. A boolean's value
@@ -1236,8 +1259,11 @@ export function readSchemaFieldGateForm(gate: {
   if (reading.fields.length !== Object.keys(properties).length) return null;
   const values = isPlainSchemaObject(gate.values) ? gate.values : {};
   const required = reading.renderSchema.required as string[];
-  const order = [...required, ...reading.fields.filter((name) => !required.includes(name))];
-  const fields: FormStepField[] = [];
+  // The facts first, read before anything is asked (Lifecycle cards V.1), then the generic form's order.
+  const isFact = (name: string) => ownValue(ownValue(properties, name) as Record<string, unknown>, "readOnly") === true;
+  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
+  const fields: FormStepEntry[] = [];
   for (const name of order) {
     const field = readGateFormField(
       name,

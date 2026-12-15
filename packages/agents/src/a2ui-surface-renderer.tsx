@@ -191,7 +191,8 @@ const TEXT_CLASS = {
   h4: "text-sm font-semibold",
   h5: "text-sm font-semibold",
   caption: "text-xs text-muted-foreground",
-  body: "text-sm",
+  // A body text keeps the line breaks it carries (a read-only fact of several lines, cinatra#5851).
+  body: "text-sm whitespace-pre-line",
 } as const;
 const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, caption: null, body: null } as const;
 const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
