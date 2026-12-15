@@ -2,12 +2,13 @@
  * Input step surface check (cinatra#5850, first stage; epic cinatra#5056).
  *
  * THE RULE. When an agent needs input from a person, it asks through a declared
- * step that core draws as a surface of catalogue components (A2UI). Today only
- * a declared choice (`metadata.cinatra.choice` on a gate of the root flow) is
- * drawn that way; a plain human-input step and every required start input are
- * drawn by core's generic schema form. This check lists every such input over
- * the pinned extensions. It fails on main, so it starts with a RECORDED LIST
- * that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
+ * step that core draws as a surface of catalogue components (A2UI). Today the
+ * run publishes such a surface for a declared choice (`metadata.cinatra.choice`
+ * on a gate of the root flow) and for a plain step of the root flow whose form
+ * asks exactly fields the catalogue draws; any other human-input step and every
+ * required start input are drawn by core's generic schema form or a renderer of
+ * their own. This check lists every such input over the pinned extensions. It
+ * fails on main, so it starts with a RECORDED LIST that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
  *
  * HOW IT DECIDES, WITHOUT NAMES. The check reads the product's own result,
  * never a name:
@@ -20,7 +21,8 @@
  *      A root gate's step passes its compiled `xRenderer`, `inputMessageSchema`,
  *      `inputMessageField` and `choice` (oas-compiler.ts, the InputMessageNode
  *      branch); the adapter publishes a choice surface only for a step with a
- *      choice (a2ui-adapter.ts, the `if (choice)` branch). A start input passes
+ *      choice (a2ui-adapter.ts, the `if (choice)` branch). A plain step of the
+ *      root flow is read as the run reads it, see PLAIN STEPS. A start input passes
  *      what setup passes (packages/agents/src/execution.ts, the per-field and
  *      the grouped setup interrupt). The mid-run translator resolver is built
  *      the way the host builds it (`buildA2UiMidRunTranslatorResolver`,
@@ -37,6 +39,33 @@
  * surface the reader refuses. A declared choice is read three times, with no
  * readable rows, with an empty list of rows and with as many made-up rows as
  * its minimum asks (at least one); all three must read `ok`.
+ *
+ * PLAIN STEPS. The run gives the adapter of a flow's pause the host's reader of
+ * a step's form, `readSchemaFieldGateForm`
+ * (packages/agents/src/hitl-gate-submit.ts; execution.ts, where the adapter of
+ * the input-required leg is built). For a root gate that declares no choice and
+ * that the generic schema form draws, the check gives the adapter that same
+ * function, and calls it with the schema and the values the run would pass:
+ *   - The schema is enriched first by the product's `enrichSchemaWithResolvedData`,
+ *     as the run does, for a person who has sender addresses: a sender field then
+ *     carries a list of addresses, which the reader refuses.
+ *   - The values. The reader refuses a value the field's input cannot hold, so
+ *     the check passes, for each field, the values the run can give it
+ *     (execution.ts, `enrichedValues`), by the DECLARED type of their source:
+ *     `stepNumber`, the compiled step's number; `output`, a text or no value; a
+ *     key the step surfaces (`surfaceGateInputKeys`), a value of the declared
+ *     input's type or none (the runtime writes null for an empty one); a start
+ *     input of the same name, a value of its type, and also none when a run may
+ *     start without it: setup does not ask for it, and the product's own check
+ *     before a run starts (`assertUnsatisfiableHiddenInputs`,
+ *     packages/agents/src/input-schema-resolver.ts) accepts a run that leaves it
+ *     out, as it does for an input with a default; any other field, no value.
+ *     Every reading must give a surface.
+ * A declared choice is published before the schema and the values are read, so
+ * neither counts for it. The setup adapters are built without the form reader, so
+ * a start input is read without it here. A gate of a child flow (P2) is read
+ * without it too: the compiler copies no schema of the child's gate into the
+ * parent's step, so the run has no form to read.
  *
  * WHAT IS AN INPUT, AND WHAT IS NOT (lifecycle pauses). An item is only an
  * input the AGENT asks a person for. Core's own lifecycle cards are not
@@ -55,11 +84,30 @@
  *     start inputs, so it never counts one.
  *   - The run's other pauses (a trigger wait, a hold for produced output) are
  *     no InputMessageNode and not read.
+ *   - A CONTEXT ASK (core's context step) is told by the run from the values
+ *     its pause carries at run time (execution.ts, `gateAsksForContext`:
+ *     `isContextSelectorInterruptPayload`), which no reading of the flow file
+ *     reproduces. The check does not try: a gate whose pause may be a context
+ *     ask counts as an item, and is recorded. Next stage: read it through the
+ *     compiler's own context marker (cinatra#5996).
+ *
+ * THE BORDER (cinatra#5941). A surface of step data fills only the body of the
+ * agent input card. Every other lifecycle card (the review, the publish
+ * decision, the context step, the skill recommendation, the schedule, the
+ * verification) is core's own and no item here, and this list reaches zero
+ * without one of them being drawn from step data. The run keeps them out of the
+ * surface path: packages/agents/src/__tests__/lifecycle-pause-publishes-no-surface-5941.test.ts
+ * holds that. A flow cannot put a step of its own in a card's place: the
+ * compiler refuses a choice on a review and a misplaced or reserved publishing
+ * step, and this check refuses a gate whose `metadata.cinatra.artifactReview`
+ * is there and names no readable `targetsInput`. The run takes such a gate for
+ * an ordinary step, so a step's form would stand where core's review card
+ * belongs. That finding has no recorded list.
+ * Whether a required start input is the agent's input or a screen of core's is
+ * open under cinatra#5850; until that is decided it counts.
  * Everything else that pauses for a person is an input: a plain gate, a gate
- * with its own renderer, a gate that reviews the agent's own output without
- * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration; it asks the person which
- * context to use, so it counts).
+ * with its own renderer, and a gate that reviews the agent's own output without
+ * declaring an artifact review.
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own
@@ -67,26 +115,35 @@
  *     compiler's step order: the nodes reachable from the start node in
  *     breadth-first order, `readFlowControlTopology`, then the other listed
  *     nodes in list order). Item `<package>: <flow file> <node id>`.
- *   - P2, a gate of an embedded child flow: an InputMessageNode listed in the
- *     `nodes` of the Flow that a FlowNode of the root flow's own `nodes` names
- *     as its `subflow` (by `$component_ref` into the root's
- *     `$referenced_components`, or inline). The child's references resolve in
- *     the child's own `$referenced_components` first, then in the root's. The
- *     compiler admits no choice on such a gate (CHOICE_GATE_NOT_IN_ROOT_FLOW),
- *     so the adapter is called with the gate's own renderer as the compiler
- *     takes it for a root gate (`inputRenderers[<field>]`, else `renderer`,
- *     else the schema field fallback) and no choice. Item
- *     `<package>: <flow file> <FlowNode id>/<node id>`.
+ *   - P2, a gate of an embedded flow at any depth. The compiler reads the whole
+ *     flow a FlowNode embeds, however deep a gate sits in it
+ *     (`subflowFiresNonContextRuntimeGate`, oas-compiler.ts), and the run
+ *     pauses at such a gate; the check goes down the same way. From each node
+ *     the root flow lists that embeds a Flow (`subflow` of a FlowNode or a
+ *     MapNode, `subflows` of a ParallelFlowNode; by `$component_ref` or inline)
+ *     it reads the nodes that Flow lists, and goes on into each of those that
+ *     embeds a Flow itself. A reference resolves in the
+ *     `$referenced_components` of the Flow that holds it first, then in those
+ *     of the flows around it, out to the root's. A flow that embeds itself is
+ *     not entered again. The run draws the pause of such a gate by the compiled
+ *     step of the ROOT node that embeds it (its renderer, through a positional
+ *     gate index: oas-compiler.ts, the FlowNode branch; execution.ts, the
+ *     renderer-gate walk), never by the gate's own renderer or schema, and the
+ *     check cannot reproduce that. So such a gate is an item (fail closed).
+ *     A review declared on it
+ *     is not read by the run (only a root gate's review is compiled), so it is
+ *     no lifecycle pause. Item `<package>: <flow file> <node id>/<node
+ *     id>`, one part for each level; a branch of `subflows` is named by its
+ *     place, `<node id>[<n>]/<node id>`.
  *   - Start inputs: each input of the compiled `inputSchema` that `required`
  *     names and whose property is not `x-hidden` (the filter of setup's
  *     `pendingFields`, execution.ts). Item `<package>: <flow file> <input name>`.
  *     With two or more such inputs and one of them on the grouped setup form
  *     renderer, setup asks them in one grouped form, and the check calls the
  *     adapter once for all of them as setup does.
- * NOT READ (next stage): an InputMessageNode in a Flow embedded below P2 (a
- * FlowNode inside a child flow), in the branches of a MapNode or a
- * ParallelFlowNode, in a tool flow, or one that no listed node names. Their
- * number is reported on every run. Also not read: a value the run's message
+ * NOT READ: an InputMessageNode in a tool flow, or one that no flow lists in its
+ * `nodes` (the run never reaches it; the compiler, which reads the embedded
+ * flow's text, counts it). Their number is reported on every run. Also not read: a value the run's message
  * carries (the `presentation` road of the adapter), an optional start input
  * that the grouped setup form shows beside the required ones, and a flow
  * assembled at run time.
@@ -97,12 +154,22 @@
  * scripts/audit/agent-extension-code-gate.mjs). A file whose root object is
  * not a Flow (`component_type` "Flow") is not a flow and is not compiled.
  *
- * STATED LIMITS. The adapter is called with empty run values; a surface that
- * appears only for a value the run supplies is not seen. The sibling
+ * STATED LIMITS. Except for the fields of a plain step, the adapter is called
+ * with empty run values; a surface that appears only for a value the run supplies
+ * is not seen. For a plain step, the keys of a JSON object that an earlier step
+ * of the flow sends as its message are not read: they can reach a field of the
+ * same name at run time, and no declaration names them. The same holds for what
+ * the caller who starts a run sends (`agent_run`, the API): any key, declared or
+ * not, and for a declared one a value of another type. The run lays those values
+ * into the step's fields too (execution.ts, `gateRunInputs`), and a value the
+ * field cannot hold then gives the generic form instead of a surface. Any name
+ * can come that way, so no flow could be told apart by it: the check judges a
+ * step by what its flow declares. The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
- * depth-1 checkout at the pinned commit). The schema enrichment setup applies
- * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
- * values to a field, not a surface.
+ * depth-1 checkout at the pinned commit). For a START INPUT the schema
+ * enrichment of setup (`enrichSchemaWithResolvedData`) is not applied; it adds
+ * values to a field, not a surface. For a plain step it is applied, see PLAIN
+ * STEPS.
  *
  * AN ABSENT PACK. A pack pinned only by the dev lock or `cinatra.devExtensions`
  * that is not checked out is not read: it is named on the run, and its
@@ -148,13 +215,16 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-adapter.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
+    import("../../packages/agents/src/hitl-gate-submit.ts"),
+    import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
+    import("../../packages/agents/src/input-schema-resolver.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -167,25 +237,90 @@ export async function loadProduct() {
     readA2UiFrame: messages.readA2UiFrame,
     a2uiGateSurfaceId: messages.a2uiGateSurfaceId,
     readA2UiSurface: reader.readA2UiSurface,
+    readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
+    enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
+    assertUnsatisfiableHiddenInputs: inputs.assertUnsatisfiableHiddenInputs,
   };
 }
 
 const RUN_ID = "input-step-surface-check";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+/** A person with a sender address: the enrichment then gives each sender field its list of addresses. */
+const PERSON_WITH_SENDERS = Object.freeze({
+  userId: "input-step-surface-check",
+  resolveEmailSendProviders: () => [{ listFromAddresses: async () => [{ email: "sender@example.invalid" }] }],
+});
+
+/** One value of each declared type. A type that is not one of these gives an object, which no drawn field holds. */
+const SAMPLES = Object.freeze({ string: "text", boolean: true, number: 1, integer: 1, array: [], object: {}, null: null });
+const samplesOf = (type) => (Array.isArray(type) && type.length > 0 ? type : [type]).map((t) => (typeof t === "string" && hasOwn(SAMPLES, t) ? SAMPLES[t] : {}));
+
+/**
+ * The start inputs a run may reach a step without: setup does not ask for them,
+ * and the product's check before a run starts accepts a run that has every
+ * other input but leaves this one out.
+ */
+export async function startInputsThatMayBeAbsent(product, parsed, inputSchema, packageName) {
+  const properties = isPlainObject(inputSchema?.properties) ? inputSchema.properties : {};
+  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  const declared = (Array.isArray(parsed?.inputs) ? parsed.inputs : []).map((i) => i?.title).filter((t) => typeof t === "string");
+  const all = Object.fromEntries([...Object.keys(properties), ...declared].map((name) => [name, null]));
+  const out = new Set();
+  for (const name of Object.keys(properties)) {
+    if (required.includes(name) && !properties[name]?.["x-hidden"]) continue;
+    const { [name]: _left, ...alreadySupplied } = all;
+    const accepted = await product.assertUnsatisfiableHiddenInputs({ properties, alreadySupplied, packageName, readOas: async () => parsed }).then(() => true, () => false);
+    if (accepted) out.add(name);
+  }
+  return out;
+}
+
+/**
+ * The readings of the values the run can give the fields of a plain step (see
+ * PLAIN STEPS above); `mayBeAbsent` holds the start inputs a run may lack. The
+ * form reader reads each field by itself, so reading n gives every field its
+ * nth possible value (its last one when it has fewer).
+ */
+export function plainStepValues(step, gate, inputSchema, mayBeAbsent) {
+  const fields = isPlainObject(step.inputMessageSchema?.properties) ? Object.keys(step.inputMessageSchema.properties) : [];
+  const surfaced = new Set(step.surfaceGateInputKeys ?? []);
+  const started = isPlainObject(inputSchema?.properties) ? inputSchema.properties : {};
+  const possible = fields.map((f) => {
+    if (f === "stepNumber") return [step.stepNumber];
+    if (f === "output") return [undefined, ...samplesOf("string")];
+    if (surfaced.has(f)) return [undefined, ...samplesOf(gate.inputs.find((i) => i?.title === f)?.type)];
+    if (!hasOwn(started, f)) return [undefined];
+    return [...(mayBeAbsent.has(f) ? [undefined] : []), ...samplesOf(started[f]?.type)];
+  });
+  return Array.from({ length: Math.max(1, ...possible.map((v) => v.length)) }, (_, n) =>
+    Object.fromEntries(fields.map((f, i) => [f, possible[i][Math.min(n, possible[i].length - 1)]])),
+  );
+}
+
+/** True when the adapter publishes a catalogue surface for a plain root step, with every reading of its values. */
+async function plainStepYieldsSurface(product, resolver, step, gate, inputSchema, mayBeAbsent) {
+  const schema = await product.enrichSchemaWithResolvedData(step.inputMessageSchema, PERSON_WITH_SENDERS);
+  for (const values of plainStepValues(step, gate, inputSchema, mayBeAbsent)) {
+    if (!(await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: step.xRenderer, field: step.inputMessageField, values, formReader: product.readSchemaFieldGateForm }))) return false;
+  }
+  return true;
+}
+
 /**
  * True when the adapter, called as the run calls it, publishes a surface the
- * surface reader accepts. `choice` is the compiled declaration or undefined.
+ * surface reader accepts. `choice` is the compiled declaration or undefined;
+ * `formReader` is the host's reader of a step's form where the run gives one.
  */
-export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice }) {
+export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, values = {}, formReader }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
   for (const [n, rows] of rowsVariants.entries()) {
     const reviewTaskId = `gate-${n}`;
     const published = [];
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, formReader);
+    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, values, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);
@@ -228,13 +363,52 @@ function allInputNodes(doc) {
 const listedIds = (flow) => (Array.isArray(flow?.nodes) ? flow.nodes.map((n) => n?.$component_ref).filter((r) => typeof r === "string") : []);
 const refsOf = (flow) => (isPlainObject(flow?.$referenced_components) ? flow.$referenced_components : {});
 
+/** The component `value` is, or the one its `$component_ref` names in the nearest of `scopes` that holds it. */
+function resolveComponent(value, scopes) {
+  const ref = isPlainObject(value) ? value.$component_ref : undefined;
+  if (typeof ref !== "string") return value;
+  return scopes.find((s) => hasOwn(s, ref))?.[ref];
+}
+
+/** The Flows a node embeds: its `subflow`, and each branch of its `subflows`, which is named by its place. */
+function embeddedFlows(node, id, scopes) {
+  const named = [[id, node.subflow], ...(Array.isArray(node.subflows) ? node.subflows.map((s, n) => [`${id}[${n}]`, s]) : [])];
+  return named.map(([path, value]) => ({ path, flow: resolveComponent(value, scopes) })).filter(({ flow }) => isPlainObject(flow) && flow.component_type === "Flow");
+}
+
+/**
+ * The gates of every Flow the root flow's nodes embed, at any depth, in list
+ * order, each as `{ itemId, id, gate }`. `around` holds the flows on the way
+ * down, so a flow that embeds itself is not entered again.
+ */
+function embeddedGates(parsed) {
+  const out = [];
+  const readFlow = (flow, prefix, outerScopes, around) => {
+    const scopes = [refsOf(flow), ...outerScopes];
+    for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
+      const node = resolveComponent(entry, scopes);
+      const id = entry?.$component_ref ?? node?.id;
+      if (!isPlainObject(node) || typeof id !== "string") continue;
+      const itemId = `${prefix}${id}`;
+      if (node.component_type === "InputMessageNode" && around.length > 1) out.push({ itemId, id, gate: node });
+      for (const sub of embeddedFlows(node, itemId, scopes)) if (!around.includes(sub.flow)) readFlow(sub.flow, `${sub.path}/`, scopes, [...around, sub.flow]);
+    }
+  };
+  readFlow(parsed, "", [], [parsed]);
+  return out;
+}
+
+/** A gate that carries a review declaration core cannot read: the run would take it for an ordinary step. */
+const reviewIsUnreadable = (product, gate) => gate.metadata?.cinatra?.artifactReview !== undefined && product.readArtifactReviewTargetsInput(gate) === undefined;
+
 /**
  * The items of one compiled flow. `label` is `<package>: <flow file>`. Returns
- * `{ steps, startInputs, lifecycle, read }`: the item ids, the ids of the
- * lifecycle pauses left out, and the InputMessageNode objects read (P1 and P2).
+ * `{ steps, startInputs, lifecycle, unreadableReviews, read }`: the item ids,
+ * the ids of the lifecycle pauses left out, the gates whose review declaration
+ * core cannot read, and the InputMessageNode objects read (P1 and P2).
  */
 export async function flowItems(product, resolver, parsed, compiled, label) {
-  const out = { steps: [], startInputs: [], lifecycle: [], read: new Set() };
+  const out = { steps: [], startInputs: [], lifecycle: [], unreadableReviews: [], read: new Set() };
   const refs = refsOf(parsed);
   const arrayIds = listedIds(parsed);
 
@@ -247,42 +421,32 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   if (gateSteps.length !== gateIds.length) {
     throw new ScannerError(`${label}: the compiler gives ${gateSteps.length} gate step(s) for ${gateIds.length} root InputMessageNode(s); the check cannot pair them`);
   }
+  const mayBeAbsent = await startInputsThatMayBeAbsent(product, parsed, compiled.inputSchema, packOf(label));
   for (const [i, id] of gateIds.entries()) {
     const s = gateSteps[i];
     out.read.add(refs[id]);
+    if (reviewIsUnreadable(product, refs[id])) out.unreadableReviews.push(id);
     if (typeof s.artifactReviewTargetsInput === "string" && s.artifactReviewTargetsInput.length > 0) {
       out.lifecycle.push(id);
       continue;
     }
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
+    const plain = s.choice === undefined && s.xRenderer === product.fallbackRendererId;
+    const ok = plain
+      ? await plainStepYieldsSurface(product, resolver, s, refs[id], compiled.inputSchema, mayBeAbsent)
+      : await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
     if (!ok) out.steps.push(id);
   }
 
-  // P2: the gates of a Flow that a root FlowNode embeds as its subflow.
-  for (const flowNodeId of arrayIds) {
-    const node = hasOwn(refs, flowNodeId) ? refs[flowNodeId] : undefined;
-    if (node?.component_type !== "FlowNode") continue;
-    const sub = isPlainObject(node.subflow) && typeof node.subflow.$component_ref === "string" ? refs[node.subflow.$component_ref] : node.subflow;
-    if (!isPlainObject(sub) || sub.component_type !== "Flow") continue;
-    const subRefs = refsOf(sub);
-    for (const id of listedIds(sub)) {
-      const gate = hasOwn(subRefs, id) ? subRefs[id] : hasOwn(refs, id) ? refs[id] : undefined;
-      if (gate?.component_type !== "InputMessageNode") continue;
-      out.read.add(gate);
-      const itemId = `${flowNodeId}/${id}`;
-      if (product.readArtifactReviewTargetsInput(gate) !== undefined) {
-        out.lifecycle.push(itemId);
-        continue;
-      }
-      const cin = isPlainObject(gate.metadata) && isPlainObject(gate.metadata.cinatra) ? gate.metadata.cinatra : {};
-      const out0 = Array.isArray(gate.outputs) && isPlainObject(gate.outputs[0]) ? gate.outputs[0] : {};
-      const field = out0.title ?? out0.id ?? id;
-      const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
-      const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
-      const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
-      if (!ok) out.steps.push(itemId);
-    }
+  // P2: the gates of the flows the root flow's nodes embed, at any depth. The
+  // run draws such a pause by the compiled ROOT step and a positional gate
+  // index, never by the gate itself, so the check cannot reproduce what it
+  // publishes: every such gate is an item (fail closed). A review declared on
+  // it is not read by the run (only a root gate's is compiled), so it is no
+  // lifecycle pause either.
+  for (const { itemId, gate } of embeddedGates(parsed)) {
+    out.read.add(gate);
+    if (reviewIsUnreadable(product, gate)) out.unreadableReviews.push(itemId);
+    out.steps.push(itemId);
   }
 
   // Start inputs: what setup asks for (execution.ts, `pendingFields` and the grouped opt-in).
@@ -344,6 +508,7 @@ export async function scan(root, product) {
   }
   const resolver = translatorResolver(product, packs.map((p) => p.pkg));
   const found = { steps: [], startInputs: [] };
+  const unreadableReviews = [];
   const counts = { packsRead: packs.length, flowsRead: 0, lifecyclePauses: 0, inputNodesNotRead: 0 };
   for (const { name, sha, dir, rel, entries } of packs) {
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
@@ -355,12 +520,13 @@ export async function scan(root, product) {
       const items = await flowItems(product, resolver, parsed, result.value, label);
       counts.flowsRead += 1;
       counts.lifecyclePauses += items.lifecycle.length;
+      unreadableReviews.push(...items.unreadableReviews.map((id) => `${label} ${id}`));
       for (const node of allInputNodes(parsed)) if (!items.read.has(node)) counts.inputNodesNotRead += 1;
       for (const k of KINDS) found[k].push(...items[k].map((id) => `${label} ${id}`));
     }
   }
   for (const k of KINDS) found[k].sort();
-  return { found, notRead: notRead.sort(), counts };
+  return { found, unreadableReviews, notRead: notRead.sort(), counts };
 }
 
 /** Parse the recorded list: `steps` and `startInputs`, each a sorted array of distinct strings. Throws otherwise. */
@@ -425,8 +591,12 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
-  const { found, notRead, counts } = scanned;
+  const { found, unreadableReviews, notRead, counts } = scanned;
   let ok = true;
+  if (unreadableReviews.length) {
+    ok = false;
+    lines.push(`${TAG} FAIL — steps that declare an artifact review core cannot read, so a step's form would stand where core's review card belongs (cinatra#5941). Name the input that carries the review targets in metadata.cinatra.artifactReview.targetsInput:`, ...unreadableReviews.map((i) => `  ! ${i}`));
+  }
 
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
   let guardOk = guard.ok;

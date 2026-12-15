@@ -1737,22 +1737,54 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
+- **Plain steps.** A gate the root flow lists, that declares no choice and that
+  the generic schema form draws, is read with the run's own form reader
+  (`readSchemaFieldGateForm`), over the schema as the run enriches it for a
+  person with sender addresses, and with each value the run can give a field by
+  the declared type of its source: the step's number, a text for `output`, an
+  input the step surfaces, a start input of the same name. A start input counts
+  as absent only when a run may start without it: setup does not ask for it and
+  the product's own check before a run starts (`assertUnsatisfiableHiddenInputs`)
+  accepts a run that leaves it out, for example for its default. Stated limit:
+  a caller may send any key and any value with a run (`agent_run`, the API), and
+  the run lays them into a field of the same name; no flow declares that, so the
+  check judges a step by what its flow declares. So a step that asks
+  exactly text fields is no item; a step with a number, a list of options, a
+  default, a sender field, a field whose value has another type, or no field is
+  one, and so is a yes or no field with no given value. A start input and a gate
+  of a child flow are read without the form reader, because the run publishes no
+  form for them.
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
   (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
-  raises its publish card in front of it, and the check does not read it. Both
-  are told apart by the step's own declaration. A context selection gate asks
-  the person which context to use and counts.
+  raises its publish card in front of it, and the check does not read it. A
+  context ask is core's context step, but the run tells it from the values its
+  pause carries at run time, which no reading of the flow file reproduces. So a
+  gate whose pause may be a context ask counts as an item and is recorded. Next
+  stage: read context asks through the compiler's own context marker
+  (cinatra#5996).
+- **The border (cinatra#5941).** A surface of step data fills only the body of
+  the agent input card; every other lifecycle card is core's own, and the list
+  reaches zero without one being drawn from step data. A gate whose
+  `metadata.cinatra.artifactReview` is there and names no readable
+  `targetsInput` fails and cannot be recorded: the run takes it for an ordinary
+  step, so a step's form would stand where core's review card belongs. Whether a
+  required start input is the agent's input or a screen of core's is open under
+  cinatra#5850; until that is decided it counts.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
-  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
-  FlowNode embeds as its `subflow`; each start input that `required` names and
-  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
-  setup form).
-- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
-  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
-  flow; a surface that depends on a value of the run's message (the
-  `presentation` road); the optional inputs the grouped setup form shows. The
+  compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
+  node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
+  ParallelFlowNode), at any depth, for the compiler reads the whole embedded
+  flow too. Such an embedded gate is an item: the run draws it by the compiled
+  root step and a positional gate index, which the check cannot reproduce (fail
+  closed), and it does not read a review declared on it. Each start input that `required` names and that is not `x-hidden`
+  (what setup asks for, one at a time or in the grouped setup form).
+- **Not read.** A gate in a tool flow, or one no flow lists in its `nodes` (the
+  run never reaches it); a surface that depends on a value of the run's message (the
+  `presentation` road); a key of a JSON object an earlier step sends as its
+  message, which can reach a plain step's field of the same name; the optional
+  inputs the grouped setup form shows. The
   run reports how many input steps it did not read.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named on the run and its recorded items are not judged; a pack of the

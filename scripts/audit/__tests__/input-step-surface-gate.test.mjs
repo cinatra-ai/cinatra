@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: input-step-surface-gate
+// red-first-expect: expected [ Array(1) ] to deeply equal []
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -130,20 +130,186 @@ describe("what is an item", () => {
     expect(r.counts.lifecyclePauses).toBe(1);
   }, 120_000);
 
-  it("a plain step of a child flow a root FlowNode embeds is an item; a review gate there is not", async () => {
+  it("every gate of a child flow is an item, a review gate there too: the run draws it by the root step and reads no review on it", async () => {
     const child = flow("child_flow", ["ask", "review"], { ask: plainGate("ask"), review: reviewGate("review") });
     const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
-    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
-    expect(r.counts.lifecyclePauses).toBe(1);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask", "@example-org/nest-agent: cinatra/oas.json child/review"]);
+    expect(r.counts.lifecyclePauses).toBe(0);
   }, 120_000);
 
-  it("a step of a child flow below the first embedding (out of scope, the next stage) is not counted, and is reported as not read", async () => {
-    const grand = flow("grand_flow", ["deep"], { deep: plainGate("deep") });
-    const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow"), grand_flow: grand });
-    const r = await check(makeRoot({ packs: { "deep-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+});
+
+describe("a step of a flow inside an embedded flow is read at any depth, as the compiler reads it", () => {
+  /** A flow whose node `level-1` embeds a flow, and so on down to `depth`; the deepest flow lists `nodes`. */
+  function nested(depth, nodes, refs) {
+    let inner = flow(`flow_${depth}`, nodes, refs);
+    for (let n = depth; n >= 1; n -= 1) inner = flow(n === 1 ? "f" : `flow_${n - 1}`, [`level-${n}`], { [`level-${n}`]: flowNode(`level-${n}`, `flow_${n}`), [`flow_${n}`]: inner });
+    return inner;
+  }
+  const checkFlow = async (oas, list) => check(makeRoot({ packs: { "deep-agent": oas }, list }));
+
+  it.each([
+    [1, "level-1/ask"],
+    [2, "level-1/level-2/ask"],
+    [3, "level-1/level-2/level-3/ask"],
+  ])("a plain step %i flow(s) deep fails as a new item, and passes once it is recorded", async (depth, path) => {
+    const item = `@example-org/deep-agent: cinatra/oas.json ${path}`;
+    const oas = nested(depth, ["ask"], { ask: plainGate("ask") });
+    const r = await checkFlow(oas);
+    expect(r.found?.steps, text(r)).toEqual([item]);
+    expect(r.counts.inputNodesNotRead).toBe(0);
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${item}`);
+    const recorded = await checkFlow(oas, { steps: [item] });
+    expect(recorded.ok, text(recorded)).toBe(true);
+  }, 120_000);
+
+  it("a review gate two flows deep is an item: the run reads no review declared below the root", async () => {
+    const r = await checkFlow(nested(2, ["review"], { review: reviewGate("review") }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/level-2/review"]);
+    expect(r.counts.lifecyclePauses).toBe(0);
+  }, 120_000);
+
+  it("a gate two flows deep that asks plain text is an item: the check cannot reproduce what the run publishes for it", async () => {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } });
+    const r = await checkFlow(nested(2, ["ask"], { ask }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/level-2/ask"]);
+  }, 120_000);
+
+  it("a flow and a step that only an outer flow holds are found from the inner one; the nearest holder wins", async () => {
+    const grand = flow("grand_flow", ["outer-ask", "near"], { near: plainGate("near") });
+    const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow") });
+    const oas = flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child, grand_flow: grand, "outer-ask": plainGate("outer-ask"), near: reviewGate("near") });
+    const r = await checkFlow(oas);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json child/inner/near", "@example-org/deep-agent: cinatra/oas.json child/inner/outer-ask"]);
+  }, 120_000);
+
+  it("a step in a branch of a parallel node inside an embedded flow is an item, named by the branch's place", async () => {
+    const branch = (id, ask) => flow(id, [ask], { [ask]: plainGate(ask) });
+    const split = { component_type: "ParallelFlowNode", id: "split", name: "split", subflows: [{ $component_ref: "left_flow" }, { $component_ref: "right_flow" }] };
+    const r = await checkFlow(nested(1, ["split"], { split, left_flow: branch("left_flow", "ask"), right_flow: branch("right_flow", "ask") }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/split[0]/ask", "@example-org/deep-agent: cinatra/oas.json level-1/split[1]/ask"]);
+  }, 120_000);
+
+  it("a step no flow lists in its nodes is never reached: it is no item, and is reported as not read", async () => {
+    const r = await checkFlow(nested(2, [], { unused: plainGate("unused") }));
     expect(r.found?.steps, text(r)).toEqual([]);
     expect(r.counts.inputNodesNotRead).toBe(1);
     expect(r.ok).toBe(true);
+  }, 120_000);
+});
+
+describe("the border: a lifecycle pause is no input step, and no step takes a card's place (cinatra#5941)", () => {
+  // A context ask is told by the run from the values its pause carries at run time; the check does not
+  // reproduce that, so such a gate counts and is recorded (next stage: the compiler's context marker, cinatra#5996).
+  // red-first-pin: a gate sent the context message counts as an item, in the root flow and in a child flow
+  it("a gate sent the context message counts as an item, in the root flow and in a child flow", async () => {
+    const inputs = [["candidates", "array"], ["slotMeta", "object"], ["selectedRefs", "array"]];
+    const say = (id) => ({ component_type: "OutputMessageNode", id, name: id, inputs: inputs.map(([title, type]) => ({ title, type })), message: '{"candidates":{{ candidates | tojson }},"slotMeta":{{ slotMeta | tojson }},"selectedRefs":{{ selectedRefs | tojson }}}' });
+    const child = flow("child_flow", ["say", "pick"], { say: say("say"), pick: plainGate("pick") });
+    const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["say", "pick"], { say: say("say"), pick: plainGate("pick") }), "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/pick", "@example-org/root-agent: cinatra/oas.json pick"]);
+    expect(r.counts.lifecyclePauses).toBe(0);
+  }, 120_000);
+
+  it("a step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {
+    const form = { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } };
+    for (const artifactReview of [{ targetsInput: "" }, { targetsInput: 42 }, {}, null]) {
+      const asked = gate("review", { ...form, artifactReview });
+      const child = flow("child_flow", ["review"], { review: asked });
+      const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["review"], { review: asked }), "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+      expect(r.counts, text(r)).not.toBeNull();
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain("where core's review card belongs");
+      expect(text(r)).toContain("! @example-org/root-agent: cinatra/oas.json review");
+      expect(text(r)).toContain("! @example-org/nest-agent: cinatra/oas.json child/review");
+    }
+  }, 120_000);
+});
+
+describe("a plain step is read as the run reads it", () => {
+  const ITEM = ["@example-org/ask-agent: cinatra/oas.json ask"];
+  /** The steps found for a flow whose one gate asks `properties`; `start` holds typed start inputs, `required` those setup asks for, `defaults` their declared defaults. */
+  async function stepsFor(properties, { cinatra = {}, gateInputs = [], start = {}, required = [], hidden = [], defaults = {} } = {}) {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties }, ...cinatra });
+    ask.inputs = gateInputs;
+    const oas = flow("f", ["ask"], { ask }, { inputs: Object.keys(start), required });
+    const startNode = oas.$referenced_components["f-start"];
+    startNode.metadata.cinatra.hidden = hidden;
+    for (const input of [...oas.inputs, ...startNode.inputs]) {
+      const byDefault = input.title in defaults ? { default: defaults[input.title] } : {};
+      Object.assign(input, { type: start[input.title], ...byDefault }, input.json_schema ? { json_schema: { type: start[input.title], ...byDefault } } : {});
+    }
+    const r = await check(makeRoot({ packs: { "ask-agent": oas } }));
+    expect(r.counts, text(r)).not.toBeNull();
+    return r.found.steps;
+  }
+
+  it("a step that asks exactly text fields is not an item", async () => {
+    expect(await stepsFor({ answer: { type: "string", title: "Your answer" } })).toEqual([]);
+    expect(await stepsFor({ answer: { type: "string" }, notes: { type: "string", "x-multiline": true } })).toEqual([]);
+  }, 120_000);
+
+  it("a step the form reader refuses stays an item", async () => {
+    for (const field of [{ type: "number" }, { type: "string", enum: ["a", "b"] }, { type: "string", default: "x" }, { type: "boolean" }]) {
+      expect(await stepsFor({ answer: field }), JSON.stringify(field)).toEqual(ITEM);
+    }
+    expect(await stepsFor({}), "no field").toEqual(ITEM);
+    expect(await stepsFor({ answer: { type: "string" } }, { cinatra: { renderer: "@example-org/made-up:screen" } }), "a renderer of its own").toEqual(ITEM);
+  }, 120_000);
+
+  it("a sender field stays an item: the run gives it the person's addresses as a list", async () => {
+    expect(await stepsFor({ sender: { type: "string" } })).toEqual(ITEM);
+  }, 120_000);
+
+  it("a choice is not an item when the step's schema also names the choice's rows", async () => {
+    const cinatra = { surfaceGateInputs: true, choice, inputMessageSchema: { type: "object", properties: { candidates: { type: "array" } } } };
+    expect(await stepsFor({}, { cinatra, gateInputs: [{ title: "candidates", type: "array" }] })).toEqual([]);
+  }, 120_000);
+
+  it("a text field named output is not an item: the run gives it a text or nothing; one named stepNumber is, for the run gives it a number", async () => {
+    expect(await stepsFor({ output: { type: "string" } })).toEqual([]);
+    expect(await stepsFor({ stepNumber: { type: "string" } })).toEqual(ITEM);
+  }, 120_000);
+
+  it("a field a start input of the same name fills is judged by that input's type", async () => {
+    expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "string" } }), "a text").toEqual([]);
+    expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "array" } }), "a list").toEqual(ITEM);
+    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" }, required: ["agree"] }), "a yes or no that setup asks for").toEqual([]);
+  }, 120_000);
+
+  it("a start input counts as absent only when the product starts a run without it", async () => {
+    const agree = { agree: { type: "boolean" } };
+    const start = { agree: "boolean" };
+    // The product refuses to start a run that leaves these out, so the step always has the value.
+    expect(await stepsFor(agree, { start }), "shown, not asked for, no default").toEqual([]);
+    expect(await stepsFor(agree, { start, hidden: ["agree"] }), "hidden, no default").toEqual([]);
+    expect(await stepsFor(agree, { start, required: ["agree"], hidden: ["agree"] }), "hidden and named as required, no default").toEqual([]);
+    expect(await stepsFor(agree, { start: { ...start, other: "string" } }), "beside another input of the same kind").toEqual([]);
+    // With a default the run starts, and the step has no value: the yes or no field has none to show.
+    expect(await stepsFor(agree, { start, defaults: { agree: true } }), "shown, with a default").toEqual(ITEM);
+    expect(await stepsFor(agree, { start, defaults: { agree: false }, hidden: ["agree"] }), "hidden, with a default").toEqual(ITEM);
+    expect(await stepsFor({ runId: { type: "string" } }, { start: { runId: "string" }, hidden: ["runId"] }), "the run's own id, a text or none").toEqual([]);
+  }, 120_000);
+
+  it("a stated limit: what a caller sends beyond the declarations is not read", async () => {
+    // Any caller may send any key, so a text field of any name could get a number; the step is judged by its flow.
+    expect(await stepsFor({ answer: { type: "string" } }, { start: { topic: "string" } })).toEqual([]);
+  }, 120_000);
+
+  it("a field the step's own surfaced input fills is judged by that input's type, not by a start input's", async () => {
+    const cinatra = { surfaceGateInputs: true };
+    const start = { draft: "array" };
+    expect(await stepsFor({ draft: { type: "string" } }, { cinatra, start, gateInputs: [{ title: "draft", type: "string" }] }), "a text").toEqual([]);
+    expect(await stepsFor({ draft: { type: "string" } }, { cinatra, gateInputs: [{ title: "draft", type: "array" }] }), "a list").toEqual(ITEM);
+  }, 120_000);
+
+  it("a text step of a child flow and a text start input stay items: the run publishes no form for them", async () => {
+    const child = flow("child_flow", ["ask"], { ask: gate("ask", { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } }) });
+    const oas = flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }, { inputs: ["topic"], required: ["topic"] });
+    const r = await check(makeRoot({ packs: { "nest-agent": oas } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
+    expect(r.found.startInputs).toEqual(["@example-org/nest-agent: cinatra/oas.json topic"]);
   }, 120_000);
 });
 
