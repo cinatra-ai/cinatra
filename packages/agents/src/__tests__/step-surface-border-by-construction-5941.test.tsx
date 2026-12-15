@@ -11,7 +11,7 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { readA2UiFrame, withStepSurfacePauseFacts, type StepSurfacePauseFacts } from "@cinatra-ai/agent-ui-protocol";
+import { readA2UiFrame, readStepSurfacePause, withStepSurfacePauseFacts, type StepSurfacePauseFacts } from "@cinatra-ai/agent-ui-protocol";
 import {
   translateChoiceGateToA2Ui,
   type FormStep,
@@ -36,9 +36,23 @@ const RUN = "run-5941-border";
 const STEP = "wayflow-task-1";
 const OUTPUT_RENDERER = "@example-org/made-up-agent:output";
 
-const agentQuestion = (xRenderer: string): submit.PauseSurfaceFacts => ({ reviewTaskId: STEP, xRenderer });
 /** The facts the run records for an agent's own question. */
 const AGENT_INPUT: StepSurfacePauseFacts = { asksForContext: false, reviewsArtifact: false, publishGate: false };
+/**
+ * A pause as every reader gets it: the facts written into the pause's schema
+ * with the run's own writer, then read back with the one reader. Never built by hand.
+ */
+const recordedPause = (xRenderer: string, facts: StepSurfacePauseFacts, reviewTaskId = STEP): submit.PauseSurfaceFacts => {
+  const pause = readStepSurfacePause({ schema: withStepSurfacePauseFacts({ type: "object" }, facts), reviewTaskId, xRenderer });
+  expect(pause).toBeDefined();
+  return pause!;
+};
+/** Records that are not whole: a fact missing, a fact that is no boolean, no record at all. */
+const BROKEN_RECORDS: Record<string, unknown> = {
+  "a record that misses a fact": { asksForContext: false, reviewsArtifact: false },
+  "a record whose fact is no boolean": { asksForContext: false, reviewsArtifact: false, publishGate: "false" },
+  "a record that is no object": "agent input",
+};
 /** The pauses core keeps for its own cards: never a surface of step data. */
 const DENIED = {
   "a context ask": { asksForContext: true },
@@ -108,6 +122,17 @@ async function publishedOn(path: StepSurfacePath, facts: StepSurfacePauseFacts |
   return messages.length;
 }
 
+/** The same, for a pause whose stored record is `record` as it stands (stored JSON is read, not trusted). */
+async function publishedWithStoredRecord(path: StepSurfacePath, record: unknown): Promise<number> {
+  const messages: unknown[] = [];
+  const row = PATHS[path];
+  const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), row.resolver, row.reader, submit.pauseMayCarryStepSurface);
+  row.fire(adapter, (schema) => ({ ...schema, "x-gate-pause-facts": record }));
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  return messages.length;
+}
+
 afterEach(() => cleanup());
 
 describe("every publishing path asks core's ruling (behaviour, core's real ruling)", () => {
@@ -129,7 +154,28 @@ describe("every publishing path asks core's ruling (behaviour, core's real rulin
     it(`${path}: a pause the run recorded no facts for publishes nothing`, async () => {
       expect(await publishedOn(path, undefined)).toBe(0);
     });
+
+    for (const [name, record] of Object.entries(BROKEN_RECORDS)) {
+      it(`${path}: ${name} publishes nothing`, async () => {
+        expect(await publishedWithStoredRecord(path, record)).toBe(0);
+      });
+    }
   }
+
+  it("the reader gives a pause only for a whole record of boolean facts", () => {
+    const read = (record: unknown) => readStepSurfacePause({ schema: { type: "object", "x-gate-pause-facts": record }, reviewTaskId: STEP, xRenderer: OUTPUT_RENDERER });
+    expect(read({ asksForContext: false, reviewsArtifact: true, publishGate: false })).toEqual({
+      reviewTaskId: STEP,
+      xRenderer: OUTPUT_RENDERER,
+      asksForContext: false,
+      reviewsArtifact: true,
+      publishGate: false,
+    });
+    for (const record of Object.values(BROKEN_RECORDS)) expect(read(record)).toBeUndefined();
+    expect(read(null)).toBeUndefined();
+    expect(read(Object.create({ asksForContext: false, reviewsArtifact: false, publishGate: false }))).toBeUndefined();
+    expect(readStepSurfacePause({ schema: { type: "object" }, reviewTaskId: STEP, xRenderer: OUTPUT_RENDERER })).toBeUndefined();
+  });
 
   it("the run's own frames are published with core's run-frame answer", async () => {
     const messages: unknown[] = [];
@@ -164,13 +210,13 @@ describe("the shared mount asks core's ruling (behaviour)", () => {
   const drawn = () => document.querySelector("[data-a2ui-gate-surface]") !== null;
 
   it("draws an agent's question", () => {
-    mount(agentQuestion(SCHEMA_FIELD_FALLBACK_RENDERER_ID));
+    mount(recordedPause(SCHEMA_FIELD_FALLBACK_RENDERER_ID, AGENT_INPUT));
     expect(drawn()).toBe(true);
   });
 
   for (const [name, facts] of Object.entries(DENIED)) {
     it(`draws nothing for ${name}`, () => {
-      mount({ ...agentQuestion(SCHEMA_FIELD_FALLBACK_RENDERER_ID), ...facts });
+      mount(recordedPause(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...AGENT_INPUT, ...facts }));
       expect(drawn()).toBe(false);
     });
   }
@@ -185,7 +231,7 @@ describe("core's ruling", () => {
   });
 
   it("a setup question is the agent's own input", () => {
-    expect(submit.pauseMayCarryStepSurface({ reviewTaskId: `setup-${RUN}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID }, "groupedInputs")).toBe(true);
+    expect(submit.pauseMayCarryStepSurface(recordedPause(GROUPED_SETUP_FORM_RENDERER_ID, AGENT_INPUT, `setup-${RUN}`), "groupedInputs")).toBe(true);
   });
 });
 
@@ -206,4 +252,18 @@ export function typeLevelBorder(pause: submit.PauseSurfaceFacts): void {
   // @ts-expect-error the mount cannot be drawn without the pause's facts
   void (<shared.GateSurfaceMount surface={{ kind: "choice", frames: [] }} gate={{ reviewTaskId: STEP, xRenderer: "x" }} submitting={false} onSend={() => {}} />);
   void [forged, computed, plainRuling];
+}
+
+// The recorded facts are complete or absent, and only the reader makes them:
+// these lines must not compile either. The first two hold by the facts being
+// required; the third, a hand-built complete record, holds by the brand of
+// `StepSurfacePause` and becomes a typecheck error once that brand is weakened.
+export function typeLevelRecordedFacts(): void {
+  const gate = { reviewTaskId: STEP, xRenderer: "x", fieldName: null };
+  // @ts-expect-error an incomplete record is no recorded pause
+  void (<shared.GateSurfaceMount surface={{ kind: "choice", frames: [] }} gate={gate} pause={{ reviewTaskId: STEP, xRenderer: "x" }} submitting={false} onSend={() => {}} />);
+  // @ts-expect-error an empty object is no recorded pause
+  submit.pauseMayCarryStepSurface({}, "choice");
+  // @ts-expect-error a complete record built by hand is no recorded pause: only the reader makes one
+  submit.pauseMayCarryStepSurface({ reviewTaskId: STEP, xRenderer: "x", asksForContext: false, reviewsArtifact: false, publishGate: false }, "choice");
 }

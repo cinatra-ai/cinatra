@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: gatePauseFacts is not a function
+// red-first-expect: input-step-surface-gate
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,6 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { GATE_REL, LIST_REL, REPO_ROOT, loadProduct, runCheck } from "../input-step-surface-gate.mjs";
-import * as gateModule from "../input-step-surface-gate.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
@@ -122,17 +121,6 @@ describe("what is an item", () => {
     const r = await check(makeRoot({ packs: { "start-agent": oas } }));
     expect(r.found?.startInputs, text(r)).toEqual(["@example-org/start-agent: cinatra/oas.json topic"]);
     expect(r.found.steps).toEqual([]);
-  }, 120_000);
-
-  // cinatra#5941: the probe asks core's real ruling with the facts the run
-  // records. A context gate (its inputs carry the context-selector signature)
-  // never counts as having a surface, even where the same surface counts for
-  // an agent's own step.
-  it("a context gate is no surface where the same surface of an agent's step is one", async () => {
-    const probe = (g) =>
-      gateModule.yieldsCatalogueSurface(product, () => undefined, { schema: { type: "object" }, xRenderer: product.fallbackRendererId, field: "answer", choice, facts: gateModule.gatePauseFacts(product, g) });
-    expect(await probe(gate("ask", {}, ["candidates"]))).toBe(true);
-    expect(await probe(gate("ctx", {}, ["slotMeta", "candidates", "selectedRefs"]))).toBe(false);
   }, 120_000);
 
   it("a review gate and a publishing step are not items; a plain input step next to them is", async () => {

@@ -246,22 +246,30 @@ export type ChoiceStepDeclaration = {
   errorText: string;
 };
 
+// The brand of a pause's recorded facts (cinatra#5941). Declared and never
+// exported: no module can write a value of `StepSurfacePause` without a cast.
+// The reader of the facts the run recorded with the pause
+// (`readStepSurfacePause`, a2ui-messages.ts) is the one place that makes one.
+declare const recordedPauseFactsBrand: unique symbol;
+
 /**
- * What the run knows about a pause, read by the run's own predicates and never
- * from the step's data (cinatra#5941): its review task and renderer, and
- * whether it is a context ask, an artifact review or a host-inserted publish
- * gate. A surface of step data is published or drawn for it only when core's
- * ruling (`StepSurfaceRuling`) says yes.
+ * What the run recorded about a pause, complete (cinatra#5941): its review task
+ * and renderer, and whether it is a context ask, an artifact review or a
+ * host-inserted publish gate, each fact present. A value exists only as the
+ * reading of a whole record the run wrote; an incomplete record has no value,
+ * and a surface of step data is published or drawn for a pause only with this
+ * value and core's ruling's yes (`StepSurfaceRuling`).
  */
 export type StepSurfacePause = {
-  reviewTaskId: string;
-  xRenderer: string;
+  readonly reviewTaskId: string;
+  readonly xRenderer: string;
   /** The run read the gate's message as a context ask. */
-  asksForContext?: boolean;
+  readonly asksForContext: boolean;
   /** The step declares an artifact review. */
-  reviewsArtifact?: boolean;
+  readonly reviewsArtifact: boolean;
   /** The pause is a host-inserted publish gate. */
-  publishGate?: boolean;
+  readonly publishGate: boolean;
+  readonly [recordedPauseFactsBrand]: true;
 };
 
 /**

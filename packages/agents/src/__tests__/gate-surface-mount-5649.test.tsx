@@ -14,7 +14,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 
-import { buildChatGateSubmitPayload } from "../hitl-gate-submit";
+import { buildChatGateSubmitPayload, type PauseSurfaceFacts } from "../hitl-gate-submit";
 import * as shared from "../agent-hitl-screen-card";
 import { HITL_FIELDS_REGION_CLASS, hitlFieldPresentationFor } from "../agent-hitl-screen-card";
 
@@ -46,6 +46,11 @@ const otherFrames = (reviewTaskId: string) => [
   readA2UiFrame({ version: "v0.9", createSurface: { surfaceId: id(reviewTaskId), catalogId: "cinatra-default" } }, RUN),
 ];
 const gate = (reviewTaskId: string, xRenderer = "made-up:list-picker") => ({ reviewTaskId, xRenderer, fieldName: null });
+// cinatra#5941: the recorded facts of an agent's own question for the mount.
+// Only the facts' reader makes one in production; this mount test hands one in
+// with a cast (the reading itself is tested in step-surface-border-by-construction-5941).
+const agentInputPause = (g: { reviewTaskId: string; xRenderer: string }) =>
+  ({ reviewTaskId: g.reviewTaskId, xRenderer: g.xRenderer, asksForContext: false, reviewsArtifact: false, publishGate: false }) as unknown as PauseSurfaceFacts;
 
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const continueOf = (): HTMLButtonElement | undefined =>
@@ -99,7 +104,7 @@ describe("GateSurfaceMount", () => {
   it("draws the surface in the run card's field region, disabled while sending, and hands the answer to the screen", async () => {
     const onSend = vi.fn();
     const surface = { kind: "choice" as const, frames: choiceFrames("step-c") };
-    const view = render(<shared.GateSurfaceMount surface={surface} gate={gate("step-c")} pause={gate("step-c")} submitting={true} onSend={onSend} />);
+    const view = render(<shared.GateSurfaceMount surface={surface} gate={gate("step-c")} pause={agentInputPause(gate("step-c"))} submitting={true} onSend={onSend} />);
     const r = region()!;
     expect(r.getAttribute("data-conformance-id")).toBe("hitl-screen-fields");
     expect(r.getAttribute("data-field-presentation")).toBe(hitlFieldPresentationFor("run_card"));
@@ -107,7 +112,7 @@ describe("GateSurfaceMount", () => {
     expect(r.querySelector('[data-conformance-id="run-list-step-multi-pick"]')).toBeTruthy();
     await waitFor(() => expect(continueOf()).toBeTruthy());
     expect(continueOf()!.disabled).toBe(true);
-    view.rerender(<shared.GateSurfaceMount surface={surface} gate={gate("step-c")} pause={gate("step-c")} submitting={false} onSend={onSend} />);
+    view.rerender(<shared.GateSurfaceMount surface={surface} gate={gate("step-c")} pause={agentInputPause(gate("step-c"))} submitting={false} onSend={onSend} />);
     fireEvent.click(boxOf("Quill two")!);
     await waitFor(() => expect(continueOf()!.disabled).toBe(false));
     fireEvent.click(continueOf()!);
@@ -119,14 +124,14 @@ describe("GateSurfaceMount", () => {
 
   it("draws the blocked state in place of the surface when the step is gone", () => {
     const surface = { kind: "choice" as const, frames: choiceFrames("step-b") };
-    render(<shared.GateSurfaceMount surface={surface} gate={gate("step-b")} pause={gate("step-b")} submitting={false} blocked="no-longer-pending" onSend={vi.fn()} />);
+    render(<shared.GateSurfaceMount surface={surface} gate={gate("step-b")} pause={agentInputPause(gate("step-b"))} submitting={false} blocked="no-longer-pending" onSend={vi.fn()} />);
     expect(document.querySelector('[data-a2ui-surface="drawn"]')).toBeNull();
     expect(region()?.textContent ?? "").not.toBe("");
   });
 
   it("starts a surface created again under the same id without the person's picks", async () => {
     const g = gate("step-again");
-    const draw = (frames: unknown[]) => <shared.GateSurfaceMount surface={{ kind: "choice", frames }} gate={g} pause={g} submitting={false} onSend={vi.fn()} />;
+    const draw = (frames: unknown[]) => <shared.GateSurfaceMount surface={{ kind: "choice", frames }} gate={g} pause={agentInputPause(g)} submitting={false} onSend={vi.fn()} />;
     // The frames arrive one per render, as the run stream hook hands them on.
     const first = choiceFrames("step-again");
     const view = render(draw(first.slice(0, 1)));

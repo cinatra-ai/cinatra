@@ -310,3 +310,25 @@ describe("a choice step paused before the run recorded facts", () => {
     expect(gateSend.approveReviewTask.mock.calls[0]![0]).toBe(pause.reviewTaskId);
   });
 });
+
+describe("a choice step whose stored record of facts is not whole", () => {
+  // The record comes from stored JSON: a fact missing, or a fact that is no
+  // boolean, is no record, and the panel draws no surface for it.
+  it.each([
+    ["a fact missing", { asksForContext: false, reviewsArtifact: false }],
+    ["a fact that is no boolean", { asksForContext: false, reviewsArtifact: false, publishGate: "false" }],
+  ])("%s: no surface, and the card's ordinary screen is drawn and can be answered", async (_name, record) => {
+    const pause = await pauseTheRun(undefined);
+    expect(pause.frames).toHaveLength(3);
+    await renderPanel({ ...pause, schema: { ...pause.schema, "x-gate-pause-facts": record } });
+    await tl.waitFor(() => expect(document.querySelector("[data-run-progress-panel]")).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(region()).toBeNull();
+    const continues = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) => (b.textContent ?? "").trim() === "Continue");
+    expect(continues).toHaveLength(1);
+    await tl.waitFor(() => expect(continues[0]!.disabled).toBe(false));
+    tl.fireEvent.click(continues[0]!);
+    await tl.waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect(gateSend.approveReviewTask.mock.calls[0]![0]).toBe(pause.reviewTaskId);
+  });
+});

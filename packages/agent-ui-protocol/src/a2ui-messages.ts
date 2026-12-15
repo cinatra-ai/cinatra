@@ -283,6 +283,9 @@ export function a2uiSerialisedBytes(text: string, stopAbove: number): number {
   return bytes;
 }
 
+// The recorded facts' type (type-only: erased, no module of the route graph).
+import type { StepSurfacePause } from "./a2ui-choice-translator";
+
 // ---------------------------------------------------------------------------
 // THE FACTS OF A PAUSE, RECORDED ONCE (cinatra#5941). The run decides a
 // pause's facts where it records the pause and writes them into the pause's
@@ -330,22 +333,28 @@ export function withStepSurfacePauseFacts(
 
 /**
  * The pause's facts as the run recorded them in its schema, with the pause's
- * review task and renderer; undefined when the schema carries no whole record
- * of them (a pause recorded before the run wrote them). A reader draws or
- * publishes no surface of step data for such a pause: core's ruling is asked
- * only with recorded facts.
+ * review task and renderer: the ONE producer of a `StepSurfacePause`
+ * (cinatra#5941). The record comes from stored JSON, so it is validated here:
+ * every fact must be the record's own key and a boolean. Undefined when there
+ * is no record (a pause recorded before the run wrote them), or the record is
+ * not an object, misses a fact or holds a fact that is no boolean. A reader
+ * draws or publishes no surface of step data without this value.
  */
 export function readStepSurfacePause(gate: {
   schema: unknown;
   reviewTaskId: string;
   xRenderer: string;
-}): ({ reviewTaskId: string; xRenderer: string } & StepSurfacePauseFacts) | undefined {
+}): StepSurfacePause | undefined {
+  const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
   const schema = gate.schema;
   if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return undefined;
-  if (!Object.prototype.hasOwnProperty.call(schema, GATE_PAUSE_FACTS)) return undefined;
+  if (!own(schema, GATE_PAUSE_FACTS)) return undefined;
   const facts = (schema as Record<string, unknown>)[GATE_PAUSE_FACTS];
   if (facts === null || typeof facts !== "object" || Array.isArray(facts)) return undefined;
+  if (!own(facts, "asksForContext") || !own(facts, "reviewsArtifact") || !own(facts, "publishGate")) return undefined;
   const { asksForContext, reviewsArtifact, publishGate } = facts as Record<string, unknown>;
   if (typeof asksForContext !== "boolean" || typeof reviewsArtifact !== "boolean" || typeof publishGate !== "boolean") return undefined;
-  return { reviewTaskId: gate.reviewTaskId, xRenderer: gate.xRenderer, asksForContext, reviewsArtifact, publishGate };
+  if (typeof gate.reviewTaskId !== "string" || typeof gate.xRenderer !== "string") return undefined;
+  // The one cast to the recorded facts' type: a whole record, read.
+  return { reviewTaskId: gate.reviewTaskId, xRenderer: gate.xRenderer, asksForContext, reviewsArtifact, publishGate } as StepSurfacePause;
 }

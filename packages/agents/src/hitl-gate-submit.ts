@@ -103,11 +103,11 @@ export const STEP_SURFACE_PATH_RULING = {
   midRunTranslator: true,
 } as const satisfies Record<StepSurfacePath, boolean>;
 
-/** What the run knows about a pause, read by its own predicates. */
-// The facts are the protocol's own type: the surface adapter receives this
-// ruling and asks it with them. The run reads them with its own predicates
-// (the review marker of the step's declaration, the context ask predicate, the
-// publish gate's node); a screen reads them from what core put on the gate.
+/** What the run recorded about a pause, complete: the protocol's own type. */
+// The run decides the facts with its own predicates (the review marker of the
+// step's declaration, the context ask predicate, the publish gate's node) and
+// writes them into the pause's schema; every reader gets a value of this type
+// only from `readStepSurfacePause` (a whole, valid record), never by hand.
 export type PauseSurfaceFacts = StepSurfacePause;
 
 /**
@@ -138,9 +138,10 @@ function answerOf(yes: boolean): StepSurfaceAnswer {
 function rulesStepSurface(pause: PauseSurfaceFacts, path: StepSurfacePath): boolean {
   if (!STEP_SURFACE_MOMENT_RULING.hitl || !STEP_SURFACE_CARD_RULING.agent_hitl_screen) return false;
   if (STEP_SURFACE_PATH_RULING[path] !== true) return false;
-  if (pause.publishGate === true) return false;
-  if (pause.reviewsArtifact === true) return false;
-  if (pause.asksForContext === true) return false;
+  // Each fact must be recorded as false: anything else is no agent input.
+  if (pause.publishGate !== false) return false;
+  if (pause.reviewsArtifact !== false) return false;
+  if (pause.asksForContext !== false) return false;
   return true;
 }
 

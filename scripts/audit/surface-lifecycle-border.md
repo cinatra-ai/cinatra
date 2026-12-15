@@ -40,6 +40,12 @@ its closed set.
   schema brought. Every reader reads them from there and derives nothing: the surface adapter
   (`readStepSurfacePause` in `onInterrupt`) and the run panel, which hands them to the shared
   mount. A pause recorded without them gets no surface and keeps the card's ordinary screen.
+- The facts are complete or absent, never partial. `StepSurfacePause` holds all three facts,
+  required, and carries a brand declared and never exported: its one producer is
+  `readStepSurfacePause`, which validates the stored record (each fact the record's own key and
+  a boolean) and otherwise gives nothing. The ruling, the adapter and the mount take only that
+  value, so a hand-built or incomplete object does not compile, and the ruling admits a pause
+  only where each fact is recorded as false.
 - The shared mount (`GateSurfaceMount`) takes the pause's facts as a required prop and draws
   nothing unless core's ruling says yes. The run panel chooses the mount only where core's
   ruling admits the recorded facts, so a refused pause keeps its ordinary screen.
@@ -58,12 +64,18 @@ and nothing for the three denied pauses. `choice-gate-root-flow-5666.test.ts` sh
 run builds its adapter with core's ruling and records the pause's facts in its schema.
 `pause-facts-recorded-once-5941.test.tsx` goes end to end: a compiled step, the real run's
 recording, the real adapter and the real run panel; a pause recorded without facts keeps an
-ordinary screen that can be answered. The input step check
-(`scripts/audit/input-step-surface-gate.mjs`) builds the adapter with core's ruling and the
-facts as the run records them, so a context gate never counts as having a surface there.
+ordinary screen that can be answered.
 
 ## Stated limits
 
-A cast to `StepSurfaceAnswer` or `StepSurfaceRuling` outside core's ruling module, or a
-surface published around the adapter through another channel, is deliberate and visible in
-review; neither the type nor the tests stop it.
+A cast to `StepSurfaceAnswer`, `StepSurfaceRuling` or `StepSurfacePause` outside its one
+producer, or a surface published around the adapter through another channel, is deliberate
+and visible in review; neither the type nor the tests stop it.
+
+The input step check (`scripts/audit/input-step-surface-gate.mjs`) has no run, and so no values
+to classify a pause by: it builds the adapter with core's ruling and hands the facts of an
+agent's question for every step it reads, so its result is the one it had before. It does not
+judge whether a step is one of the host's lifecycle pauses: a context step that carries a
+translator would be read as carrying a surface, as before. The next stage is cinatra#5988 (a
+step of an agent that names the host's context selector is refused at compile time); the count
+of context steps goes to zero with cinatra#5944.
