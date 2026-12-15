@@ -55,11 +55,20 @@
  *     start inputs, so it never counts one.
  *   - The run's other pauses (a trigger wait, a hold for produced output) are
  *     no InputMessageNode and not read.
- * Everything else that pauses for a person is an input: a plain gate, a gate
- * with its own renderer, a gate that reviews the agent's own output without
+ * Everything else that pauses for a person is read as an input: a plain gate, a
+ * gate with its own renderer, a gate that reviews the agent's own output without
  * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration; it asks the person which
- * context to use, so it counts).
+ * that one from its message, not from its declaration).
+ * THE BORDER (cinatra#5941). A lifecycle pause is not an item of this list, and
+ * the list reaches zero without one being redrawn as a surface: a surface of step
+ * data fills only the agent input card (scripts/audit/surface-lifecycle-border-gate.mjs,
+ * `pauseMayCarryStepSurface`). The context ask is core's lifecycle step: core's
+ * loader injects its sub-flow from the author's `contextSlots`; a context gate
+ * listed here is a legacy hand-copied sub-flow, and it leaves the list when its
+ * pack is released again on the injected sub-flow, not by a surface. A required
+ * start input is the agent asking (the run states its setup question as the
+ * `hitl` moment and core shows it in the agent input card), so it stays an item
+ * and leaves the list by a surface in that card.
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own

@@ -18,6 +18,7 @@
 
 import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import type { LifecycleCardKind, LifecycleMoment } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
@@ -43,6 +44,67 @@ import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelop
  */
 export function isSetupGateTaskId(reviewTaskId: string): boolean {
   return isSetupInterruptTaskId(reviewTaskId);
+}
+
+// ---------------------------------------------------------------------------
+// Which pause may carry a surface of step data (cinatra#5941)
+// ---------------------------------------------------------------------------
+//
+// The lifecycle is core's: a closed set of card kinds and moments
+// (packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts). A
+// surface of step data (the choice or form surface an agent's flow declares)
+// fills only the body of one card, the agent input card, at the moment the
+// agent pauses to ask. Every kind and moment is ruled on here; a kind or moment
+// added to the closed set without a ruling does not compile, and the border
+// check (scripts/audit/surface-lifecycle-border-gate.mjs) fails on it.
+
+/** The lifecycle card kinds whose body a surface of step data may fill. */
+export const STEP_SURFACE_CARD_RULING = {
+  artifact_review_gate: false,
+  verification_summary: false,
+  recommendation_hold: false,
+  trigger_schedule_proposal: false,
+  agent_hitl_screen: true,
+  publish_decision: false,
+} as const satisfies Record<LifecycleCardKind, boolean>;
+
+/** The lifecycle moments at which a surface of step data may be published. */
+export const STEP_SURFACE_MOMENT_RULING = {
+  recommendation: false,
+  schedule: false,
+  hitl: true,
+  review: false,
+  audit: false,
+} as const satisfies Record<LifecycleMoment, boolean>;
+
+/** What the run knows about a pause, read by its own predicates. */
+export type PauseSurfaceFacts = {
+  reviewTaskId: string;
+  xRenderer: string;
+  /** The gate's message reads as a context ask (`isContextSelectorInterruptPayload`, on the run's message or a screen's gate values). */
+  asksForContext?: boolean;
+  /** The step declares an artifact review (`cinatra.artifactReview.targetsInput`); a screen reads the review's lifecycle card ref on the gate. */
+  reviewsArtifact?: boolean;
+  /** The pause is a host-inserted publish gate (`cinatra_publish_gate__<node>`). */
+  publishGate?: boolean;
+};
+
+/**
+ * May this pause carry a surface of step data? Only the agent's own input
+ * moment may (the agent input card): a mid-run step, and a setup question (a
+ * required start input the agent declares; the run states it as the `hitl`
+ * moment itself). A context ask (core's context step), an artifact review
+ * (core's review card) and a host-inserted publish gate (core's publish card)
+ * never do, whatever surface exists for them. Asked where the run publishes
+ * and where a screen mounts a surface; core keeps the card's frame and
+ * Continue either way.
+ */
+export function pauseMayCarryStepSurface(pause: PauseSurfaceFacts): boolean {
+  if (!STEP_SURFACE_MOMENT_RULING.hitl || !STEP_SURFACE_CARD_RULING.agent_hitl_screen) return false;
+  if (pause.publishGate === true) return false;
+  if (pause.reviewsArtifact === true) return false;
+  if (pause.asksForContext === true) return false;
+  return true;
 }
 
 /**

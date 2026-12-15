@@ -1556,6 +1556,7 @@ export function AgenticRunPanel({
         reviewTaskId: effectiveHitlContext.reviewTaskId,
         xRenderer: effectiveHitlContext.xRenderer,
         fieldName: effectiveHitlContext.fieldName,
+        values: effectiveHitlContext.currentValues,
       }
     : null;
   const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });

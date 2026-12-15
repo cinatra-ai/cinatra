@@ -573,7 +573,7 @@ import {
 } from "./field-renderer-bindings.server";
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
-import { readSchemaFieldGateForm } from "./hitl-gate-submit";
+import { pauseMayCarryStepSurface, readSchemaFieldGateForm, type PauseSurfaceFacts } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -593,7 +593,7 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 // enums resolve registration-driven.
 import { resolveEmailSendProviders } from "@/lib/email-send-providers";
 import { mintRunToken, CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY, verifyGateNodeClaim } from "@/lib/agent-run-token";
-import { holdRunAtPublishGate } from "./publish-decision-actions";
+import { holdRunAtPublishGate, PUBLISH_GATE_NODE_PREFIX } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -2511,9 +2511,22 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
-        readSchemaFieldGateForm,
+        // cinatra#5941: a form surface only for a pause that may carry a
+        // surface of step data (the agent's own input moment), read by the
+        // run's own predicates when the pause is emitted.
+        (form) => (pauseMayCarryStepSurface(stepSurfaceFacts(form.reviewTaskId)) ? readSchemaFieldGateForm(form) : null),
       ),
     );
+    // The facts of this pause as the run reads them (cinatra#5941). Read when a
+    // surface is about to be published, after the run classified the pause; a
+    // publish gate never reaches here (held above), and its prefix is read too.
+    const stepSurfaceFacts = (reviewTaskId: string): PauseSurfaceFacts => ({
+      reviewTaskId,
+      xRenderer: wayflowXRenderer,
+      asksForContext: gateAsksForContext,
+      reviewsArtifact: typeof wayflowArtifactReviewTargetsInput === "string" && wayflowArtifactReviewTargetsInput.length > 0,
+      publishGate: signedPauseNode !== null && signedPauseNode.startsWith(PUBLISH_GATE_NODE_PREFIX),
+    });
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
     // HITL renderers resolve campaignId via context.runId (passed
@@ -3244,9 +3257,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         reviewTaskId: wayflowGateId,
       }),
       emitInterrupt: (artifact) => {
-        if (pauseChoice) {
+        if (pauseChoice && pauseMayCarryStepSurface(stepSurfaceFacts(artifact.reviewTaskId))) {
           // cinatra#5666: a step that declares a choice also gets its surface,
           // with the rows of the gate's own signed message (pauseChoiceRows).
+          // cinatra#5941: only at the agent's own input moment.
           adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
           return;
         }
