@@ -99,10 +99,13 @@
  * surface path: packages/agents/src/__tests__/lifecycle-pause-publishes-no-surface-5941.test.ts
  * holds that. A flow cannot put a step of its own in a card's place: the
  * compiler refuses a choice on a review and a misplaced or reserved publishing
- * step, and this check refuses a gate whose `metadata.cinatra.artifactReview`
+ * step, and this check refuses a ROOT gate whose `metadata.cinatra.artifactReview`
  * is there and names no readable `targetsInput`. The run takes such a gate for
  * an ordinary step, so a step's form would stand where core's review card
- * belongs. That finding has no recorded list.
+ * belongs. That finding has no recorded list. An embedded gate's review
+ * declaration is not read by the product at all (only a root gate's review is
+ * compiled), so an embedded gate is never refused for it: it is an item like
+ * any other embedded gate, and recordable.
  * Whether a required start input is the agent's input or a screen of core's is
  * open under cinatra#5850; until that is decided it counts.
  * Everything else that pauses for a person is an input: a plain gate, a gate
@@ -398,7 +401,7 @@ function embeddedGates(parsed) {
   return out;
 }
 
-/** A gate that carries a review declaration core cannot read: the run would take it for an ordinary step. */
+/** A root gate that carries a review declaration core cannot read: the run would take it for an ordinary step. */
 const reviewIsUnreadable = (product, gate) => gate.metadata?.cinatra?.artifactReview !== undefined && product.readArtifactReviewTargetsInput(gate) === undefined;
 
 /**
@@ -445,7 +448,6 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   // lifecycle pause either.
   for (const { itemId, gate } of embeddedGates(parsed)) {
     out.read.add(gate);
-    if (reviewIsUnreadable(product, gate)) out.unreadableReviews.push(itemId);
     out.steps.push(itemId);
   }
 

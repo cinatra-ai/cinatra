@@ -1766,10 +1766,12 @@ start input name>`).
   (cinatra#5996).
 - **The border (cinatra#5941).** A surface of step data fills only the body of
   the agent input card; every other lifecycle card is core's own, and the list
-  reaches zero without one being drawn from step data. A gate whose
+  reaches zero without one being drawn from step data. A root gate whose
   `metadata.cinatra.artifactReview` is there and names no readable
   `targetsInput` fails and cannot be recorded: the run takes it for an ordinary
-  step, so a step's form would stand where core's review card belongs. Whether a
+  step, so a step's form would stand where core's review card belongs. An
+  embedded gate's review declaration is not read by the product at all, so an
+  embedded gate is never refused for it: it is an ordinary, recordable item. Whether a
   required start input is the agent's input or a screen of core's is open under
   cinatra#5850; until that is decided it counts.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the

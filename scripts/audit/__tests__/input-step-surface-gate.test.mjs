@@ -212,17 +212,28 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
     expect(r.counts.lifecyclePauses).toBe(0);
   }, 120_000);
 
-  it("a step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {
+  it("a root step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {
     const form = { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } };
     for (const artifactReview of [{ targetsInput: "" }, { targetsInput: 42 }, {}, null]) {
       const asked = gate("review", { ...form, artifactReview });
-      const child = flow("child_flow", ["review"], { review: asked });
-      const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["review"], { review: asked }), "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+      const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["review"], { review: asked }) } }));
       expect(r.counts, text(r)).not.toBeNull();
       expect(r.ok).toBe(false);
       expect(text(r)).toContain("where core's review card belongs");
       expect(text(r)).toContain("! @example-org/root-agent: cinatra/oas.json review");
-      expect(text(r)).toContain("! @example-org/nest-agent: cinatra/oas.json child/review");
+    }
+  }, 120_000);
+
+  it("an embedded gate whose review declaration core cannot read is an ordinary, recordable item: the product reads no review below the root", async () => {
+    const form = { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } };
+    for (const artifactReview of [{ targetsInput: "" }, { targetsInput: 42 }, {}, null]) {
+      const child = flow("child_flow", ["review"], { review: gate("review", { ...form, artifactReview }) });
+      const item = "@example-org/nest-agent: cinatra/oas.json child/review";
+      const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) }, list: { steps: [item] } }));
+      expect(r.counts, text(r)).not.toBeNull();
+      expect(text(r)).not.toContain("where core's review card belongs");
+      expect(r.found.steps).toEqual([item]);
+      expect(r.ok, "an embedded gate's unread review declaration is a recordable item").toBe(true);
     }
   }, 120_000);
 });
