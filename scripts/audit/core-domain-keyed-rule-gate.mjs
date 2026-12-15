@@ -35,7 +35,9 @@
 //       object-literal table.
 //   (d) kind literals: every string literal (also a template literal without a
 //       substitution) whose text is a kind item of (b), outside the key position of the
-//       tables (b) reads; and every string literal inside a value of such a table (for
+//       tables (b) reads and outside a module specifier (static and dynamic import,
+//       export-from, import type, import-equals, `require`, `require.resolve`, a
+//       `declare module` name); and every string literal inside a value of such a table (for
 //       example a kind's bare aliases). A literal is keyed by its file, the declaration
 //       or function that holds it, and its text, with the number of times it stands there.
 //
@@ -61,7 +63,8 @@
 //   reading tells it from a generic message check); a register call's `condition` written
 //   as a shorthand, a method, a ternary, a logical expression or a property-access factory
 //   call; a kind that is not a key of a table (b) reads; a literal built at run time;
-//   deliberate disguise.
+//   deliberate disguise (for example a kind's text spelled with escapes, which the raw-text
+//   prefilter of (d) does not see).
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -998,6 +1001,30 @@ function literalWhere(n) {
 }
 
 /**
+ * Is string literal `n` a module specifier: it names a module, not a kind. The module
+ * syntax forms are those that `moduleSpecifiersOf` in scripts/ci/core-extension-border-gate.mjs
+ * reads (static `import … from` and `export … from`, `import x = require("…")`, a dynamic
+ * `import("…")`, an `import("…")` type), plus the first argument of a call of `require` or
+ * `require.resolve` and the name of a `declare module "…"` declaration. A string in
+ * `new URL("…", import.meta.url)` is not a module specifier and stays read.
+ */
+function isModuleSpecifier(n) {
+  const p = n.parent;
+  if (!p) return false;
+  if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === n) return true;
+  if (ts.isExternalModuleReference(p) && p.expression === n) return true;
+  if (ts.isLiteralTypeNode(p) && p.parent && ts.isImportTypeNode(p.parent) && p.parent.argument === p) return true;
+  if (ts.isModuleDeclaration(p) && p.name === n) return true;
+  if (ts.isCallExpression(p) && p.arguments[0] === n) {
+    const callee = p.expression;
+    if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
+    if (ts.isIdentifier(callee) && callee.text === "require") return true;
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "require" && callee.name.text === "resolve") return true;
+  }
+  return false;
+}
+
+/**
  * The kind literals of one file into `out` (a Map keyed `file :: where :: literal`):
  * a string literal whose text is in `kindKeys`, outside the key position of a drawing
  * table (`skipNodes`), and every string literal inside a value of a drawing table of
@@ -1028,13 +1055,7 @@ function collectKindLiterals(rel, sf, kindKeys, tables, out) {
   if (!kindKeys.size) return;
   const visit = (n) => {
     if (skip.has(n)) return;
-    // A module specifier names a file, not a kind.
-    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier) {
-      if (n.importClause) visit(n.importClause);
-      if (n.exportClause) visit(n.exportClause);
-      return;
-    }
-    if (isStr(n) && kindKeys.has(n.text)) add(literalWhere(n), n.text);
+    if (isStr(n) && kindKeys.has(n.text) && !isModuleSpecifier(n)) add(literalWhere(n), n.text);
     ts.forEachChild(n, visit);
   };
   visit(sf);

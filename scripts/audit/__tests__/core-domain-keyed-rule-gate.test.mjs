@@ -383,7 +383,6 @@ describe("(d) a kind literal", () => {
   const lit = (file, where, literal, count = 1) => ({ file, where, literal, count, issue: ISSUE });
 
   it("RED: a kind's text written outside the drawing tables fails as a new item, in each written form", async () => {
-    // red-first-expect: a kind literal outside the tables is an item
     const code = {
       [KINDS]: kindTable(["made-up-review", "made-up-pick"]),
       "packages/agents/src/mcp/made-up-handler.ts":
@@ -403,7 +402,6 @@ describe("(d) a kind literal", () => {
   });
 
   it("RED: a string in a value of a drawing table (a kind's bare alias) is an item, whatever its text; a new alias of a listed kind fails", async () => {
-    // red-first-expect: a string in a value of a drawing table is an item
     const g = await load();
     const code = { [KINDS]: kindTable(["made-up-review"], { "made-up-review": ["made-up-review"] }) };
     expect(g.scan(tree(baseFiles({ code }))).kindLiterals, "a string in a value of a drawing table is an item").toEqual([
@@ -433,6 +431,39 @@ describe("(d) a kind literal", () => {
     const gone = await check({ code: { [KINDS]: kindTable(["made-up-review"]) }, recorded });
     expect(gone.ok).toBe(false);
     expect(failText(gone)).toContain(`kindLiterals ${handler} :: f :: made-up-review`);
+  });
+
+  it.each([
+    ["a static import", `import { x } from "made-up-review";\nexport const y = x;\n`],
+    ["an export from", `export { x } from "made-up-review";\n`],
+    ["an import-equals declaration", `import x = require("made-up-review");\nexport const y = x;\n`],
+    ["a dynamic import", `export const load = () => import("made-up-review");\n`],
+    ["an import type", `export type T = import("made-up-review").T;\n`],
+    ["a call of require", `const x = require("made-up-review");\nexport const y = x;\n`],
+    ["a call of require.resolve", `export const p = require.resolve("made-up-review");\n`],
+    ["a declare module name", `declare module "made-up-review" {\n  export const x: number;\n}\n`],
+  ])("a module specifier equal to a kind's text is NOT an item: %s", async (_form, text) => {
+    // red-first-expect: a module specifier is not a kind literal
+    const g = await load();
+    const code = { [KINDS]: kindTable(["made-up-review"]), "packages/agents/src/specifier.ts": text };
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals, "a module specifier is not a kind literal").toEqual([]);
+  });
+
+  it("a string equal to a kind's text is an item where it is not a module specifier: new URL, an object key, a className, a data attribute, a translation key", async () => {
+    const g = await load();
+    const code = {
+      [KINDS]: kindTable(["made-up-review"]),
+      "packages/agents/src/url.ts": `export const u = new URL("made-up-review", import.meta.url);\n`,
+      "packages/agents/src/labels.ts": `export const LABELS = { "made-up-review": "Review" };\n`,
+      "packages/agents/src/view.tsx": `export function V() {\n  return <div className="made-up-review" data-kind="made-up-review" />;\n}\n`,
+      "packages/agents/src/text.ts": `declare function t(key: string): string;\nexport const s = t("made-up-review");\n`,
+    };
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals).toEqual([
+      { file: "packages/agents/src/labels.ts", where: "LABELS", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/text.ts", where: "s", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/url.ts", where: "u", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/view.tsx", where: "V", literal: "made-up-review", count: 2 },
+    ]);
   });
 
   it("the table's own keys, a catalogue component's name, an import path, a comment and other strings are NOT items", async () => {
@@ -499,7 +530,6 @@ describe("the recorded list", () => {
   });
 
   it("RED: against the base branch, the change that introduces a section may record what stands; a later change may not add to it", async () => {
-    // red-first-expect: a later change may not add to the section
     const kindsFile = "packages/agents/src/kinds.ts";
     // The made-up catalogue module's id is "made-up", so the kind here has another text.
     const table = `import type { FieldRendererProps } from "./field-renderer-registry";\nexport const T: Record<string, (p: FieldRendererProps) => null> = { "made-up-kind": () => null };\n`;

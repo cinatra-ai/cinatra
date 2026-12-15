@@ -149,8 +149,15 @@ What is read, in the same files:
   text is a kind item of (b): a key of a drawing table that is not a catalogue
   component. It is read wherever it stands (a `const`, a comparison, a `case`
   label, a list or `new Set([...])`, a call argument, a property name written
-  as a string, a JSX attribute), except the key position of the tables that (b)
-  reads and a module specifier of an `import` or `export ... from`;
+  as a string in any object, a JSX attribute such as `className` or `data-*`,
+  the first argument of `new URL(…, import.meta.url)`), except the key position
+  of the tables that (b) reads and a module specifier. A module specifier names
+  a module, not a kind; these positions are one: the module syntax forms that
+  `moduleSpecifiersOf` in `scripts/ci/core-extension-border-gate.mjs` reads
+  (static `import … from` and `export … from`, `import x = require("…")`, a
+  dynamic `import("…")`, an `import("…")` type), the first argument of a call
+  of `require` or `require.resolve`, and the name of a `declare module "…"`
+  declaration;
 - every string literal inside a value of a table that (b) reads, whatever its
   text (on main: the `bareAliases` of the kind table, the unscoped ids a kind
   also matches).
@@ -256,6 +263,12 @@ It has no workflow step of its own.
 - In (d), a kind that is not a key of a table that (b) reads (for example one
   that only an extension declares), a literal built at run time or split and
   joined, and a map keyed by identifier names (`{ madeUp: … }`) are not read.
-  A string that only happens to equal a kind's text is an item; there is none
-  on main.
-- Deliberate disguise.
+  A string that only happens to equal a kind's text is an item wherever it
+  stands, for example a CSS class in `className`, a `data-*` attribute value or
+  a translation key: no structural reading tells such a string from a kind use
+  without a list of names. There is none on main. A key of an unrelated object
+  written as a string and equal to a kind's text is an item too: an object keyed
+  by a kind's text is a kind use.
+- Deliberate disguise, for example a kind's text spelled with escapes
+  (`"cta"`): (d) first looks for a kind's text in a file's raw source and
+  does not read a file that does not hold it.
