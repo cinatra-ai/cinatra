@@ -29,6 +29,7 @@ import { StatusAlert } from "@/components/status-alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { avatarAccentProps } from "@/lib/user-avatar";
 import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -133,12 +134,12 @@ export function PrimitiveWaveConformanceFixtures() {
           Neutral
         </Badge>
         {STATUS_VARIANTS.map((variant) => (
-          <Badge key={variant} variant={variant} data-wave-variant={variant}>
+          <StatusBadge key={variant} variant={variant} data-wave-variant={variant}>
             <svg data-icon="inline-start" viewBox="0 0 24 24">
               <polygon points="6 3 20 12 6 21 6 3" fill="currentColor" />
             </svg>
             Approved
-          </Badge>
+          </StatusBadge>
         ))}
       </div>
 

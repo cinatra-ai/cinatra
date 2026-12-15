@@ -32,7 +32,6 @@ const UNSCOPED: Record<string, string> = {
   "sidebar-container": "sidebar",
   "command-input-wrapper": "command",
   "dialog-overlay": "dialog",
-  badge: "badge",
 };
 
 /**

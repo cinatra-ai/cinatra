@@ -876,6 +876,12 @@
     color: var(--background);
   }
 
+  /* Badge: the retro pill corner. A call site that sets the chip corner
+     keeps it. */
+  :where([data-theme="retro"] [data-slot="badge"]:not([class*="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-4xl);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
