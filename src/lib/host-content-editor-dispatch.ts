@@ -605,6 +605,10 @@ export async function dispatchContentEditorViaA2A(
   // under the attempt this claim mints, so a failed claim sends nothing, fails
   // the still-queued carrier run (or, when the claim did commit, the running
   // one) and rethrows.
+  // cinatra#5961: this edge starts an execution leg of the carrier run, but this
+  // road does not record its end: the record stays NULL, which reads as a run
+  // that may still write. See the column comment of
+  // agentRuns.executionLegEndedAt in packages/agents/src/schema.ts.
   if (runId && dispatchAuthority) {
     try {
       await transitionRunStatus(runId, "queued", "running", {

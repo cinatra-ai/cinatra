@@ -317,6 +317,10 @@ export async function sendAgentBuilderMessage(input: {
 
     // Re-inject the already-consumed first event at the head of the stream,
     // then hand the whole iterator to the SSE proxy (fire-and-forget).
+    // cinatra#5961: NOT a road that records the end of an execution leg. This
+    // run is never moved into `running`, so no leg starts (execution_leg stays
+    // NULL) and none is recorded: it reads as a run that may still write. See
+    // the column comment of agentRuns.executionLegEndedAt in ./schema.ts.
     const peeked = firstEvent;
     async function* resumeStream(): AsyncGenerator<A2AStreamEventData, void, undefined> {
       yield peeked!;

@@ -362,15 +362,32 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // (a dispatch or a resume claim) and sends one task to the runtime.
   // `execution_leg` counts those starts: the status CAS raises it by 1 on every
   // edge into `running`, in the same statement, and clears
-  // `execution_leg_ended_at`. The leg's worker writes `execution_leg_ended_at`
-  // once the runtime has answered that leg's task in a final state (completed,
-  // failed, canceled, rejected, or paused for input) and the worker has handled
-  // the answer; the write lands only while `execution_leg` is still that leg's
-  // number, so an older leg never marks a newer one.
+  // `execution_leg_ended_at`. On the roads that record it (listed below) the
+  // leg's worker writes `execution_leg_ended_at` once the runtime has answered
+  // that leg's task in a final state (completed, failed, canceled, rejected, or
+  // paused for input) and the worker has handled the answer with nothing of the
+  // leg still owed; the write lands only while `execution_leg` is still that
+  // leg's number, so an older leg never marks a newer one.
   // It means: the leg that last started has ended, and its task writes nothing
   // more. It does NOT mean the run is terminal (a paused run's leg has ended
   // too), and it does NOT cover a worker that died or a send that failed or
   // timed out: then no answer was handled and the column stays NULL.
+  // THE ROADS THAT RECORD IT: the worker's first dispatch (execution.ts) and
+  // its external dispatch when the peer's stream ends cleanly in a final state;
+  // the recovery of a review hold that could not be recorded (for the leg whose
+  // answer it finishes, when the hold was raised on a handled final answer);
+  // the review-gate resume delivery and its two replays
+  // (artifact-review-resume-delivery.ts); the resume under a pause claim the
+  // resume tool takes (run-resume-under-claim.ts); the review actions' resume
+  // (review-task-actions.ts); the publish card's Allow
+  // (publish-decision-actions.ts).
+  // THE ROADS THAT DO NOT (the column stays NULL, which reads as "the run may
+  // still write"): the in-chat send to an external agent
+  // (a2a-actions.ts sendAgentBuilderMessage: its run is never moved into
+  // `running`, so no leg starts and none is recorded); the host content editor
+  // carrier (host-content-editor-dispatch.ts: a leg starts, its end is not
+  // recorded); the operator's resume of a stopped orchestrator
+  // (orchestrator-actions.ts: a leg starts, its answer is not handled here).
   // Nothing reads it yet; no behaviour for a person changes.
   // Migration: migrations/core/core__0139 (operator twin of the
   // src/lib/drizzle-store.ts bootstrap lines).

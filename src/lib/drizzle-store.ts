@@ -2200,7 +2200,7 @@ $body$` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS reset_generation integer NOT NULL DEFAULT 0` },
     // execution_leg: cinatra#5961 — raised by 1 by the status compare-and-set on every edge into `running` (one leg of the run's execution starts). Additive and nullable (NULL reads as 0), its own NEW line. Operator-upgrade twin in migrations/core/core__0139.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_leg integer` },
-    // execution_leg_ended_at: cinatra#5961 — written by a leg's worker once the runtime answered that leg's task in a final state and the answer was handled, only while execution_leg is still that leg's number; cleared by every edge into `running`. Nothing reads it yet. Additive and nullable, its own NEW line. Operator-upgrade twin in migrations/core/core__0139.
+    // execution_leg_ended_at: cinatra#5961 — written, on the roads the column comment in packages/agents/src/schema.ts lists (the others leave it NULL), by a leg's worker once the runtime answered that leg's task in a final state and the answer was handled, only while execution_leg is still that leg's number; cleared by every edge into `running`. Nothing reads it yet. Additive and nullable, its own NEW line. Operator-upgrade twin in migrations/core/core__0139.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_leg_ended_at timestamptz` },
     // a2a_context_id: fasta2a conversation context ID for WayFlow resume.
     // Resume sends a new message into the same context so the flow continues from

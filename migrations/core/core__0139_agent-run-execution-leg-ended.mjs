@@ -9,11 +9,13 @@
 //   - `execution_leg` (integer): the status compare-and-set raises it by 1 on
 //     every edge into `running` (a dispatch or a resume claim starts one leg of
 //     the run's execution). null reads as 0.
-//   - `execution_leg_ended_at` (timestamptz): written by a leg's worker once the
+//   - `execution_leg_ended_at` (timestamptz): written, on the roads the column
+//     comment in packages/agents/src/schema.ts lists, by a leg's worker once the
 //     runtime answered that leg's task in a final state and the answer was
 //     handled, only while `execution_leg` is still that leg's number; cleared by
 //     every edge into `running`. It does not mean the run is terminal, and it is
-//     never written for a worker that died or a send that failed or timed out.
+//     never written for a worker that died, a send that failed or timed out, or
+//     a road that does not record it (those leave it NULL).
 // Nothing reads either column yet; no behaviour changes.
 //
 // NO BACKFILL AND NO STORED VALUE CHANGES. No default, no constraint: every

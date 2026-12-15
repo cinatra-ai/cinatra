@@ -332,6 +332,10 @@ export async function resumeStoppedOrchestratorAction(
   // to the attempt (`carryBoundStepToolPolicy`). The prior attempt is the locked run
   // row's, so a binding held by any other attempt is refused. A failure here
   // commits nothing and sends nothing; a run still `queued` is put back to `stopped`.
+  // cinatra#5961: this edge starts an execution leg, but this road does not
+  // record its end (the runtime's answer is not handled here): the record stays
+  // NULL, which reads as a run that may still write. See the column comment of
+  // agentRuns.executionLegEndedAt in ./schema.ts.
   const attemptId = randomUUID();
   try {
     await transitionRunStatus(runId, "queued", "running", {
