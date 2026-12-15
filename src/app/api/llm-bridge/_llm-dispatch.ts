@@ -60,23 +60,43 @@ import {
 //     level up in route.ts.
 // ---------------------------------------------------------------------------
 
-/** What core reads from an adapter's `mediaInput` statement. */
+/**
+ * What core reads from an adapter's `mediaInput` statement: ONE answer, read
+ * whole, that both the native-URL decision and the type check take.
+ */
 export type MediaInputStatement = {
   readonly mimeTypes: ReadonlySet<string>;
   readonly urlHosts: ReadonlySet<string>;
 };
 
-function readStringList(value: unknown): ReadonlySet<string> {
-  if (!Array.isArray(value)) return new Set();
-  return new Set(value.filter((entry): entry is string => typeof entry === "string"));
+const NOTHING_STATED: MediaInputStatement = { mimeTypes: new Set(), urlHosts: new Set() };
+
+// A list as the contract states it: an array whose every entry is a non-empty
+// string without whitespace. Anything else is no list (null).
+function readEntryList(value: unknown): ReadonlySet<string> | null {
+  if (!Array.isArray(value)) return null;
+  const entries = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.length === 0 || /\s/.test(entry)) return null;
+    entries.add(entry);
+  }
+  return entries;
 }
 
 /**
- * Read the media input an adapter states (cinatra#5113). Adapters are outside
- * code, so the reading fails closed: an adapter that states nothing, or a
- * statement that is not plain lists of strings, reads as "no media type
- * accepted, no URL read by the provider itself"; an entry that is not a string
- * is left out.
+ * Read the media input an adapter states (cinatra#5113), following the SDK
+ * contract's `LlmMediaInputSurface`: `mimeTypes` is a REQUIRED list of media
+ * types, `urlHosts` an OPTIONAL list of host names ("absent or empty ⇒ the
+ * provider reads no URL itself"). Adapters are outside code, so the statement
+ * is valid as a whole or refused as a whole:
+ *   - no object, a reading that throws, `mimeTypes` missing or not a valid
+ *     list, or `urlHosts` present but not a valid list ⇒ refused: no media type
+ *     accepted AND no URL read by the provider itself;
+ *   - `urlHosts` absent ⇒ the stated types, and no URL read natively.
+ * A valid list is an array whose every entry is a non-empty string without
+ * whitespace; any other string that breaks the contract's format (an uppercase
+ * host, a scheme, a path, a type with parameters) is kept and simply never
+ * matches.
  */
 export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
   try {
@@ -84,14 +104,17 @@ export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
       adapter !== null && typeof adapter === "object"
         ? (adapter as { mediaInput?: unknown }).mediaInput
         : undefined;
-    if (statement === null || typeof statement !== "object") {
-      return { mimeTypes: new Set(), urlHosts: new Set() };
-    }
+    if (statement === null || typeof statement !== "object") return NOTHING_STATED;
     const { mimeTypes, urlHosts } = statement as { mimeTypes?: unknown; urlHosts?: unknown };
-    return { mimeTypes: readStringList(mimeTypes), urlHosts: readStringList(urlHosts) };
+    const types = readEntryList(mimeTypes);
+    if (types === null) return NOTHING_STATED;
+    if (urlHosts === undefined) return { mimeTypes: types, urlHosts: new Set() };
+    const hosts = readEntryList(urlHosts);
+    if (hosts === null) return NOTHING_STATED;
+    return { mimeTypes: types, urlHosts: hosts };
   } catch {
     // A statement whose reading throws (a getter, a proxy) states nothing.
-    return { mimeTypes: new Set(), urlHosts: new Set() };
+    return NOTHING_STATED;
   }
 }
 
