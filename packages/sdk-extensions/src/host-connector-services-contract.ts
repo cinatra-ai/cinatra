@@ -1440,9 +1440,8 @@ export type WordPressContentConverterOutputShape = {
 
 /**
  * The blog facade surface the blog-connector registers for HOST consumers
- * (src/lib/blog/*): draft-payload build, image materialization, and the
- * legacy WP content-converter lookup. Absence degrades the host's blog
- * features per call.
+ * (src/lib/blog/*): draft-payload build and the legacy WP content-converter
+ * lookup. Absence degrades the host's blog features per call.
  */
 export const BLOG_SYSTEM_CAPABILITY = "blog-system";
 export type BlogSystemProvider = {
@@ -1450,7 +1449,8 @@ export type BlogSystemProvider = {
     input: BlogDraftBuildInput,
     opts?: { connectorId?: string; instanceBlogConnectorId?: string },
   ): Promise<BlogDraftPayload>;
-  materializeBlogImage(
+  /** Optional: the host neither calls nor requires it. The agent that makes an image files it (cinatra#4529). */
+  materializeBlogImage?(
     input: BlogImageMaterializeInputShape,
   ): Promise<BlogImageMaterializeResultShape>;
   getWordPressContentConverter(

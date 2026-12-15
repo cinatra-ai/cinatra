@@ -48,12 +48,9 @@ import {
   requireEmailSystemFacade,
 } from "@/lib/email-transport-provider";
 
+// No image member: the host neither calls nor requires one (cinatra#4529).
 const BLOG_IMPL = {
   buildDraftPayload: vi.fn(async () => ({ createPayload: { title: "t" } })),
-  materializeBlogImage: vi.fn(async () => ({
-    artifactId: "art-1",
-    representationRevisionId: "rev-1",
-  })),
   getWordPressContentConverter: vi.fn(() => null),
 };
 
@@ -71,7 +68,8 @@ describe("blog-system resolution", () => {
     expect(() => requireBlogSystem()).toThrow(/Blog system unavailable/);
   });
 
-  it("resolves the structurally-valid registered facade and skips invalid impls", async () => {
+  // red-first-expect: Blog system unavailable
+  it("resolves the structurally-valid registered facade and skips invalid impls", () => {
     registerCapabilityProvider("blog-system", {
       packageName: "@v/not-a-blog-system",
       impl: { buildDraftPayload: "nope" },
@@ -80,14 +78,15 @@ describe("blog-system resolution", () => {
       packageName: "@v/blog-connector",
       impl: BLOG_IMPL,
     });
-    const system = requireBlogSystem();
-    const result = await system.materializeBlogImage({
-      imageBase64: "aGk=",
-      imageMimeType: "image/png",
-      title: "t",
-    });
-    expect(result).toEqual({ artifactId: "art-1", representationRevisionId: "rev-1" });
-    expect(BLOG_IMPL.materializeBlogImage).toHaveBeenCalledTimes(1);
+    expect(requireBlogSystem()).toBe(BLOG_IMPL);
+  });
+
+  // red-first-pin: a facade that still carries the older image member resolves the same
+  it("a facade that still carries the older image member resolves the same", () => {
+    const older = { ...BLOG_IMPL, materializeBlogImage: vi.fn() };
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: older });
+    expect(requireBlogSystem()).toBe(older);
+    expect(older.materializeBlogImage).not.toHaveBeenCalled();
   });
 
   it("converter lookup degrades like 'no converter registered' (the WP convert primitive's passthrough)", () => {
