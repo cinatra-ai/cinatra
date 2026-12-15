@@ -94,7 +94,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
     adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();
     expect(messages).toEqual(translateChoiceStepToA2Ui(SURFACE, { declaration, rows: null }));
-    expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "failed", rows: [] });
+    expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: declaration.selection, read: "failed", rows: [] });
     const texts = (messages[1] as { updateComponents: { components: Array<{ text?: string }> } }).updateComponents.components.map((c) => c.text);
     expect(texts).toContain("Plinths unreadable.");
   });

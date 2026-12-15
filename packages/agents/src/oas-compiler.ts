@@ -54,10 +54,13 @@ import {
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
+  collectListBindNodesFromOasDocument,
+  collectSaveManyListNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
   findOtherPassthroughUrlForms,
+  forEachNestedObject,
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
@@ -250,6 +253,26 @@ function readChoiceDeclaration(
     return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
   }
   return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
+ * components, or undefined. No run moves into a wait for a trigger or records
+ * one, and nothing releases it, so such a step would park the run as a question
+ * nobody can answer.
+ *
+ * The components are the ones `forEachNestedObject` (artifact-binding) walks:
+ * the root flow's nodes, nested flows and subflows, and `$referenced_components`
+ * at every level, through the component-bearing keys only. A node's payload
+ * (an ApiNode's `data`, metadata, templates) is never entered, so an object that
+ * only looks like a component there is not a step and is not refused.
+ */
+function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
+  let found: { id: unknown } | undefined;
+  forEachNestedObject(doc, (value) => {
+    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
+  });
+  return found;
 }
 
 /**
@@ -852,6 +875,8 @@ export async function readSiblingCinatraJson(
 
 async function readSiblingPackageJson(
   oasSourcePath: string,
+  /** cinatra#5630: the manifest text, read in place of the file beside the source. */
+  manifestText?: string,
 ): Promise<{
   packageName: string | null;
   packageVersion: string | null;
@@ -884,7 +909,7 @@ async function readSiblingPackageJson(
   // (cinatra#4920: a flat `<slug>/agent.json` layout is not loaded).
   const pkgPath = join(dirname(oasSourcePath), "..", "package.json");
   try {
-    const raw = await readFile(pkgPath, "utf8");
+    const raw = manifestText ?? (await readFile(pkgPath, "utf8"));
     const parsed = JSON.parse(raw) as {
       name?: unknown;
       version?: unknown;
@@ -1325,6 +1350,10 @@ export type CompiledAgentOasStep = {
   // runtime signed as that node's own). Absent leaves the gate byte-identical.
   choice?: CompiledChoiceDeclaration;
   choiceGateNode?: string;
+  // cinatra#5291: ONLY on a root InputMessageNode gate whose node id no other
+  // pause can be signed with; a pause signed with this node is placed on this
+  // step (placePauseByNode). Absent: the pause is placed by position.
+  pauseNode?: string;
 };
 
 export type CompiledAgentOas = {
@@ -1941,6 +1970,11 @@ export async function compileOasAgentJson(opts: {
   // regenerate check read. Off by default: every other caller's result is
   // unchanged.
   reportSiblingLifecycle?: boolean;
+  // cinatra#5630: the package manifest's text, read as the sibling package.json
+  // instead of the file beside `oasSourcePath`. The run dispatch passes the
+  // manifest the runtime mounted with the source, so the compile of that source
+  // checks and keeps its artifact bindings as the install compile does.
+  packageManifest?: string;
 }): Promise<CompileOasResult> {
   if (!opts.packageName) {
     return { ok: false, error: "packageName is required" };
@@ -2165,6 +2199,16 @@ export async function compileOasAgentJson(opts: {
       comp?.component_type === "FlowNode"
     );
   });
+  // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
+  // waits for it and nothing releases it), so a flow that holds one is refused.
+  const triggerWait = findTriggerWaitNode(parsed);
+  if (triggerWait) {
+    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
+    return {
+      ok: false,
+      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
@@ -2183,9 +2227,11 @@ export async function compileOasAgentJson(opts: {
   // carries the gate's id under an `id` or `$component_ref` key is refused too
   // (the author renames the gate). Any other choice is a compile error.
   const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  const gateText = readChoiceGateText(parsed);
+  const rootPositionRefs = readRootPositionRefs(parsed);
   {
-    const text = readChoiceGateText(parsed);
-    const rootRefs = text.gates.length > 0 ? readRootPositionRefs(parsed) : [];
+    const text = gateText;
+    const rootRefs = rootPositionRefs;
     for (const gateNode of text.gates) {
       const gateId = gateNode["id"];
       const where = (code: string) =>
@@ -2226,6 +2272,21 @@ export async function compileOasAgentJson(opts: {
       choiceByNode.set(key, { choice: read.value, gateNode: gateId });
     }
   }
+  // cinatra#5291: the node a root gate's pause is signed with (the runtime signs
+  // the id of the step that paused). Stamped as `pauseNode` only under the
+  // choice rule above: the gate is listed in the root flow's own nodes by its
+  // own id, that id is the value of one "id" key in the whole document, and no
+  // "$component_ref" names it outside the root flow's nodes and edges. Then no
+  // other pause can be signed with that node. Any other gate has no stamp, and
+  // the host places its pause by position, as before.
+  const rootGatePauseNode = (id: string): string | undefined => {
+    if (!arrayNodeIds.includes(id) || !hasOwn(localRefs, id)) return undefined;
+    const gateId = (localRefs[id] as { id?: unknown } | null)?.id;
+    if (typeof gateId !== "string" || gateId === "" || gateId !== id) return undefined;
+    if (gateText.ids.get(gateId) !== 1) return undefined;
+    if (gateText.refs.get(gateId) !== rootPositionRefs.filter((r) => r === gateId).length) return undefined;
+    return gateId;
+  };
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -2287,6 +2348,7 @@ export async function compileOasAgentJson(opts: {
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
       const choice = choiceByNode.get(id);
+      const pauseNode = rootGatePauseNode(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2302,6 +2364,7 @@ export async function compileOasAgentJson(opts: {
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
         ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
+        ...(pauseNode ? { pauseNode } : {}),
       };
     }
 
@@ -2856,7 +2919,7 @@ export async function compileOasAgentJson(opts: {
   }
 
   // 10. Load sibling package.json
-  const sibling = await readSiblingPackageJson(oasSourcePath);
+  const sibling = await readSiblingPackageJson(oasSourcePath, opts.packageManifest);
   const cinatraConfig = await readSiblingCinatraJson(oasSourcePath);
 
   // 10a. The produces MIRROR may not disagree with the manifest (cinatra#3095).
@@ -2957,6 +3020,30 @@ export async function compileOasAgentJson(opts: {
         error:
           `artifact_materialize node validation failed for ${opts.packageName}:\n` +
           materializeResult.errors.join("\n"),
+      };
+    }
+  }
+
+  // 10d. `list_bind` passthrough nodes (cinatra#5278): the step's input follows
+  // the one grammar the host's dispatch reads, so an unknown option is refused here.
+  {
+    const listBindErrors = collectListBindNodesFromOasDocument(parsed).errors;
+    if (listBindErrors.length > 0) {
+      return {
+        ok: false,
+        error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
+      };
+    }
+  }
+
+  // 10e. `objects_save_many` passthrough nodes in the list form (cinatra#5278,
+  // step three): the same rule for the form that saves one object per entry.
+  {
+    const listSaveErrors = collectSaveManyListNodesFromOasDocument(parsed).errors;
+    if (listSaveErrors.length > 0) {
+      return {
+        ok: false,
+        error: `objects_save_many list form validation failed for ${opts.packageName}:\n` + listSaveErrors.join("\n"),
       };
     }
   }

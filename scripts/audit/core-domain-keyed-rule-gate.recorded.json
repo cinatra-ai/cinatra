@@ -1,0 +1,75 @@
+{
+  "note": "The rules on main when the check landed (cinatra#5849) that draw an agent input by the field's name, a literal or a domain kind, found by structure (see core-domain-keyed-rule-gate.md). This list only shrinks: an item not on it fails, a listed item that is gone or reads less must be removed or lowered, and against the base branch a new or widened entry fails. Each entry of conditions, kinds and propertyKeyed names the issue it is recorded under; the product work that removes those rules is tracked under cinatra#5649. Each entry of kindLiterals (recorded when that section was introduced) names the open issue whose work removes that literal.",
+  "conditions": [
+    {
+      "file": "packages/agents/src/gmail-sender-condition.ts",
+      "name": "makeGmailSenderCondition",
+      "readsFieldName": true,
+      "literals": [
+        "email",
+        "from",
+        "fromaddress",
+        "fromemail",
+        "gmail",
+        "replyto",
+        "sender",
+        "senderaddress",
+        "senderemail",
+        "string"
+      ],
+      "comparisons": 4,
+      "issue": "cinatra#5849"
+    }
+  ],
+  "kinds": [
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "drafts-output", "issue": "cinatra#5849" },
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "recipients-output", "issue": "cinatra#5849" },
+    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "send-output", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "blog-idea-selection", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "campaign-recipients-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "cta", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "email-drafts-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "final-list-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "follow-up-cadence", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "gmail-sender", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "linkedin-draft-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "list-picker", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "scrape-schema-review", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "send-confirmation", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "test-delivery-input", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wordpress-draft-confirm", "issue": "cinatra#5849" }
+  ],
+  "propertyKeyed": [
+    {
+      "file": "packages/agent-ui-protocol/src/schema-enricher.ts",
+      "name": "isWhitelistedSenderProperty",
+      "literals": ["from", "fromaddress", "fromemail", "replyto", "sender", "senderaddress", "senderemail"],
+      "lookups": 1,
+      "issue": "cinatra#5849"
+    }
+  ],
+  "kindLiterals": [
+    { "file": "packages/agents/src/execution.ts", "where": "handleWayflowTaskState", "literal": "context-selector", "count": 1, "issue": "cinatra#5962" },
+    {
+      "file": "packages/agents/src/field-renderer-registry.ts",
+      "where": "SETUP_FORM_BINDING_KINDS",
+      "literal": "wayflow-setup-form",
+      "count": 1,
+      "issue": "cinatra#5649",
+      "note": "The set of setup form kinds and its kind are deleted with the deletions step of the plan of cinatra#5649, once the required start inputs are one form."
+    },
+    { "file": "packages/agents/src/mcp/drafts-persist-handler.ts", "where": "DRAFTS_REVIEW_RENDERER_KIND", "literal": "email-drafts-review", "count": 1, "issue": "cinatra#4888" },
+    { "file": "packages/agents/src/mcp/recipients-persist-handler.ts", "where": "RECIPIENTS_REVIEW_RENDERER_KIND", "literal": "campaign-recipients-review", "count": 1, "issue": "cinatra#4888" },
+    { "file": "packages/agents/src/mcp/test-delivery-handlers.ts", "where": "TEST_DELIVERY_RENDERER_KIND", "literal": "test-delivery-input", "count": 1, "issue": "cinatra#5649" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.campaign-recipients-review", "literal": "campaign-recipients-review", "count": 1, "issue": "cinatra#4852" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.context-selector", "literal": "context-selector", "count": 1, "issue": "cinatra#5962" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.cta", "literal": "cta", "count": 1, "issue": "cinatra#5649" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.email-drafts-review", "literal": "email-drafts-review", "count": 1, "issue": "cinatra#4852" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.follow-up-cadence", "literal": "follow-up-cadence", "count": 1, "issue": "cinatra#4852" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.gmail-sender", "literal": "gmail-sender", "count": 1, "issue": "cinatra#5649" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.list-picker", "literal": "list-picker", "count": 1, "issue": "cinatra#5649" },
+    { "file": "packages/agents/src/register-default-renderers.ts", "where": "RENDERER_KIND_TABLE.send-confirmation", "literal": "send-confirmation", "count": 1, "issue": "cinatra#4852" }
+  ]
+}

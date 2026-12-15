@@ -152,6 +152,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      grown list fails, except a new object type key (and the ceiling its module
      then needs) whose file is byte-identical at the base; a section the base
      list does not hold yet is not compared.
+   - `scripts/audit/core-domain-keyed-rule-gate.mjs` (cinatra#5849). It reads,
+     by structure and from core alone, the field renderer conditions that read
+     the field name or compare with a literal (strict-id conditions excepted),
+     the keys of the drawing tables (typed with `FieldRendererProps`,
+     `FieldRendererCondition` or `MidRunTranslator`) that are not components of
+     the surface reader's catalogue, the enrichers that select a schema
+     property by its name, and the string literals that name such a kind
+     outside the tables or stand in a table's value. It runs as a unit test in the job "Perpetual core
+     invariants (loops, ratchets, unit tiers)"; it has no workflow step of its
+     own. List: `scripts/audit/core-domain-keyed-rule-gate.recorded.json`; an
+     unlisted item, a gone or narrowed entry and a widened rule fail, and the
+     list is compared with the base. Not held yet: the limits stated in
+     `scripts/audit/core-domain-keyed-rule-gate.md`.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -310,26 +323,172 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      files at its pinned commit and counts the pinned extensions that have no
      calling job and, for the best caller of each, those whose caller does not
      enforce and those whose caller pins a commit more than 30 days older than
-     core's HEAD. Each count must equal the recorded number,
-     and the recorded numbers may not grow against the base. List:
-     `scripts/ci/extension-conformance-caller-baseline.json`.
+     core's HEAD. A caller job whose job-level `if:` can keep it from running
+     for a pull request or a push to the default branch does not enforce. The
+     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
+     the expression; never runs), and a comparison of `github.event_name`
+     with a single-quoted string (`==` or `!=`, either way round), alone or
+     joined by `&&` and `||` when every part is such a comparison, evaluated
+     for `pull_request` and for `push`. The lexical rules are GitHub's: the
+     keywords `true` and `false`, the context name and the compared strings
+     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
+     white space is free around the operators and inside `${{ }}`; an
+     operator inside a quoted string is no operator. The YAML reader is the
+     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
+     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
+     quoted spelling are strings. Any other form (another context, an indexed
+     context such as `github['event_name']`, `!`, parentheses, a function,
+     `needs.*`, a literal mixed with a comparison, a string with an escaped
+     quote) is not read and counts as it did before: the job runs (next
+     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     to the default branch (for example only `workflow_dispatch` or a
+     schedule) is read already: it has no caller (`no-caller`). `needs` and a
+     matrix are not read. One pack that gains a gap while another loses one
+     in the same change passes, because each count is a number (a stated
+     limit); core keeps no list that names a pack. Each count must equal the
+     recorded number, and the recorded numbers may not grow against the base.
+     List: `scripts/ci/extension-conformance-caller-baseline.json`.
    - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
      `src/lib/extension-install-pipeline.ts`. It refuses a package that breaks
-     one of the six kind role rules of `checkKindRoles` in
+     one of the seven kind role rules of `checkKindRoles` in
      `scripts/extensions/lib/conformance-rules.mjs` (artifact display, artifact
      claim, dashboard contribution, setup surface, setup page files, setup page
-     exports). A store directory without `package.json` is left to the
+     exports, step screen component). A store directory without `package.json`
+     is left to the
      skill-packaging verdict. It is a run-time refusal, not a CI job. It does
      not run the agent role rule or the UI imports rule yet.
-   - The same six decisions also run in core's CI over the pinned extensions,
-     as unit tests in the job "Perpetual core invariants (loops, ratchets, unit
-     tiers)": `scripts/audit/extension-artifact-display-gate.mjs`,
-     `scripts/audit/extension-artifact-claim-gate.mjs`,
-     `scripts/audit/extension-dashboard-contribution-gate.mjs`,
-     `scripts/audit/extension-setup-surface-gate.mjs`,
-     `scripts/audit/extension-setup-page-files-gate.mjs` and
-     `scripts/audit/extension-setup-page-exports-gate.mjs`. Each keeps its list
-     in the file of the same name with the ending `.baseline.json`.
+   - The step screen component rule (`roles.step-screen-component-declared`,
+     cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
+     An agent's step is never drawn by a screen component an extension ships:
+     core draws it from the data the step emits. It reads the manifest's
+     `cinatra.fieldRenderers` array, the entries that carry a `component` (the
+     product's own test, `component !== undefined`), through the reader the
+     agent rule uses, and reports each as a finding keyed by the renderer's id
+     (`cinatra.fieldRenderers["<id>"]`); a `cinatra.fieldRenderers` that is
+     present and is not an array is a form not read yet, a finding. It reads a
+     package of every kind but two: kind `agent`, whose own rule
+     (`roles.host-run-code-declared-in-agent`) reads the same entries with
+     findings and keys unchanged, and kind `artifact`, NOT READ YET. Of the 118
+     pinned packages on 2026-12-15, 12 entries with a component exist: 3 in two
+     packages of kind agent and 9 in one package of kind artifact; no connector
+     or skill package holds one (no workflow package is pinned). The shared
+     rules have no mode that holds a package that keeps findings of a new rule
+     (the list of known findings may not grow for a rule, and core keeps no list
+     that names a package), so the artifact kind joins when those components
+     are gone (the A2UI work, cinatra#5290 and cinatra#5291) by deleting the
+     line that skips the kind. It does not read `cinatra.artifact.ui` (the
+     views of an artifact), a flow's reference to a component, or a file. Core's
+     own rule of cinatra#5289 (`stepRendererComponents` in
+     `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
+     recorded items are gone.
+   - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
+     them over the pinned extensions in the enforcing workflow
+     `.github/workflows/extension-conformance-gate.yml`, which a change to
+     either lock file or to the root `package.json` starts. Their core-only
+     copies and lists are removed (cinatra#3828). The setup page files rule
+     reads every regular file of the package tree, published or not, and a
+     folder at one of the three page paths (`src/setup-page.tsx`,
+     `src/settings-page.tsx`, `src/skills-settings-page.tsx`) that holds an
+     entry; the setup page exports rule reads the three subpath keys
+     `./setup-page`, `./settings-page` and `./skills-settings-page` (the
+     first two are the SDK's export contract, the third is the one the
+     manifest generator loads that the contract does not list; a test
+     compares the rule's list with the subpaths `emitConnectorSetupPages`
+     loads). The rule does not read an `exports` value with a reading of its
+     own: it runs a PORT of Node's own steps, `nodePackageExportsResolve` in
+     `conformance-rules.mjs`, function for function and in Node's order from
+     `lib/internal/modules/esm/resolve.js` of Node 24.20.0 (the copy inside
+     the binary; the same functions are in Node 22.23.2): the two
+     invalid-segment patterns, `resolvePackageTargetString` (the `./` start,
+     the forbidden `.`, `..` and `node_modules` segments in any case and in
+     their percent-encoded forms, the URL that must stay under the package),
+     `resolvePackageTarget` (a string; an array with its last-exception and
+     null rules: it skips an `ERR_INVALID_PACKAGE_TARGET` and rethrows every
+     other error, so an object with an integer-like key, which throws
+     `ERR_INVALID_PACKAGE_CONFIG` before any of its conditions are read, ends
+     the whole resolution; an object, whose first key that is `default` or a
+     matching condition decides unless it gives no match; `null`), then
+     `patternKeyCompare` and `packageExportsResolve` (an exact key wins; else
+     the best pattern). It answers, for a request and a set of conditions: a
+     target is named, nothing is exported (Node's null and undefined), or the
+     error code Node throws. It leaves out what exports never use (`internal`,
+     the bare-specifier branch), the deprecation warnings (Node goes on after
+     them, the port too), and the files of a target (Node looks for the file
+     after this; the rule reads the manifest). The conditions are Node's:
+     `node`, `import`, `module-sync`, `node-addons` for `import()`, and `node`,
+     `require`, `module-sync`, `node-addons` for `require.resolve`; a page is
+     served when either reaches a target. A key whose value serves nothing is
+     not a finding, because nothing is exported. A forbidden segment follows
+     Node (it is refused: `./node_modules/a.js`, `./../a.js` and their
+     case and percent-encoded forms serve nothing); the rule is not stricter
+     there.
+     The rule reads only a value whose every condition key it knows
+     (`import`, `require`, `node`, `default`, `module-sync`, `node-addons`,
+     `types`, and an integer-like key, which Node refuses); for such a value it
+     equals Node. A value that holds any other condition key (`browser`,
+     `module`, `webpack`, `development`, `unused` ...), at any depth and inside
+     an array too, is not resolved at all: it is a form not read yet (never a
+     pass). The page is a literal import that the host's bundler resolves, and
+     a bundler is not Node: which of its conditions are active, and so which
+     key it takes, is not something the rule can model (`{"unused": null,
+     "webpack": "./page.js"}` gives no target if every unknown key is taken as
+     active, and a target if only `webpack` is). This is the next stage, below.
+     The rule differs from Node in one more named way, for keys Node never
+     selects: a key with more than one `*` matches no path in Node, and Node 17
+     and later does not read a folder mapping (`"./"`, `"./lib/"`); an older or
+     another bundler may. Such a key whose value may serve (the port run on it
+     as on an exact key; a value with an unknown condition may) stays a form
+     not read yet, as before; a folder mapping counts only when a page path
+     starts with it. A test generates
+     3000 values from a grammar with a fixed seed (3828; strings: valid
+     targets and targets with each forbidden segment, bare names and empty;
+     `null`, booleans, numbers; arrays and objects to depth 3; object keys from
+     the known conditions, `types`, `default`, unknown conditions and
+     integer-like keys, in every order), puts each as an exact page key and as
+     a selected pattern, and compares the port's outcome with real Node's
+     `import()` and `require.resolve` on every one: they are equal. Where the
+     value holds only known conditions the rule gives a finding if and only if
+     Node serves the path; where it holds an unknown condition the rule always
+     gives a form not read yet finding. It reads
+     `exports` that is `null`, a string or an array as the package root only
+     (no subpath key), and reports a number or a boolean, a pattern that could
+     match one of the three keys, and a folder mapping that could match one, as
+     a form not read yet while their value may serve. Only a connector package
+     passes either rule.
+     Stated limits: a link at a page path is not read (whether the product
+     takes it depends on its target); a page made at build time (a file the
+     package's build writes, not in the pinned tree) is not read; an empty
+     folder at a page path is not read: git tracks no empty folder, so it can
+     be in a scan only as a submodule entry of the pinned commit that is not
+     checked out (the clone does not update submodules), and the generator
+     loads a page for a connector only (`generate-extension-manifest.mjs`,
+     `emitConnectorSetupPages`), so such a folder in another kind makes no
+     page the product loads (it sets the `hasSetupPage` field of the
+     generated record, which no product code reads).
+     The rule asks the question per page path, because only all keys of
+     `exports` together decide what Node serves at a path. It reads the
+     top-level subpath keys of `exports` (no other position holds one). For
+     each of the three page paths the port selects the key (an exact key wins
+     over every pattern; among patterns the longest text before the `*`, then
+     the longest key) and resolves its value, unless the value holds an
+     unknown condition (a form not read yet). When it names a target the
+     finding is an item for an exact key
+     and a form not read yet for a pattern; otherwise nothing is exported and
+     there is no finding, whatever other key also could match
+     (`{"./*": "./dist/*.js", "./*-page": null}` exports no page). A pattern
+     that Node selects for no page path gives no finding. Tests also hold
+     explicit tables: every value form alone, in combination (as an item of an
+     array before and after a valid target, under `import`, `default`,
+     `require` and `node` beside a valid sibling), and packages of several
+     keys (broad and specific patterns in both key orders, an exact key beside
+     a pattern, equal prefixes with different suffixes, a pattern that matches
+     no page path).
+     Next stage (not read yet): a value with a condition the rule does not
+     know (`browser`, `module`, `webpack`): which bundler conditions are
+     active and whether the value then serves a page; the files of a target (a
+     `./` string whose file the package does not hold); the exports of a path
+     other than the three page paths; what a bundler does with a key Node
+     never selects.
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
@@ -365,6 +524,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -673,22 +833,76 @@ with the TypeScript compiler API and refuses a new occurrence of:
    and that declaration is an import, a function or class declaration, or a
    `const` with an initializer; a `let` or `var` binding, a destructured name,
    a parameter, a catch variable, a global and a value name declared more
-   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
+   than once give no finding, because the gate cannot tell their value, with
+   one exception, the wrapper component below. The bookkeeping of followed constants only stops a
    cycle: a binding read as a bare value is still judged as a JSX tag
-   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   (`fields={MaybeForm && <MaybeForm />}`).
+   **A wrapper component of the module** (stage 3, cinatra#6004), the one
+   form read: a name in any of those positions that is bound by a property
+   of the destructured props pattern that is the first parameter of a
+   component (`{ status }`, renamed `{ status: s }`, quoted `{ "status": s }`,
+   or a computed key that is a string literal or a template without
+   substitution, `{ ["status"]: s }`; each bound name is followed, also when
+   the same prop is bound twice; a default on the property does not stop the
+   reading of the uses, and the default itself is the next stage; a leading
+   TypeScript `this` parameter is skipped), and that the function never
+   writes again (no assignment, compound or logical assignment, `++`, `--`,
+   destructuring assignment or `for…in`/`for…of` head targets it anywhere in
+   the function, nested closures included; told by the compiler's symbol, so
+   a shadowing inner parameter or `catch` variable of the same name is
+   neither a use nor a write), is read at every JSX use of that component in
+   the module whose tag is an identifier bound to the component (a function
+   declaration, also inside its own body; a `const` whose initializer is the
+   arrow function or function expression, through parentheses and casts; and
+   the inner name of a named function expression, so
+   `const Outer = function Inner() {}` is used through both names). At the
+   use, the last attribute of that prop name is read, as JavaScript builds
+   the props; a boolean attribute has no value and a string is no element,
+   so neither is a finding. A numeric key (`{ 0: s }`) names no prop, because
+   a JSX attribute name is never numeric, so it gives no finding; its sibling
+   properties are read. The value is judged by the same content reading:
+
+   | the parameter is written | the last attribute of that prop name at a JSX use | nested children at a JSX use (prop `children`) |
+   |---|---|---|
+   | first parameter destructured, `{ status }`, `{ status: s }`, `{ "status": s }`, `{ ["status"]: s }` (also after a `this` parameter), a binding the function never writes again | read | read |
+
+   A value there that is itself such a prop of the component around the use
+   is followed the same way (a chain of components in the module; a
+   component that uses itself is read once, the cycle guard ends it). Each such
+   JSX use whose value contains an application element is one crossing.
+   Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
-   Key `file :: setup :: export`, with its count. The floor holds the page shell of the
+   Key `file :: setup :: export`, with its count: one for each element given
+   application content in place, plus one for each JSX use of a wrapper
+   component that gives it application content (a second ordinary use of a
+   wrapper raises the count). The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column, and (stage 2) the columns the
-   schema-config form fills with `renderGroup(...)`. **Next stage** (not
-   read): any other value that is not a JSX element (strings, numbers, calls
-   of imported functions such as a factory, props and parameters, imported
-   values, string concatenation), an awaited call, `createElement` calls, and
-   content passed through an application wrapper component or forwarded
-   through a parameter (the status column of
-   `src/components/extensions/schema-config-connector-form.tsx`).
-   **Stated limits:** of a call, only a direct call of a function
+   schema-config form fills with `renderGroup(...)`. Stage 3 records nothing
+   new on main: none of the three recorded modules has a wrapper component
+   used in the same module. **Next stage** (not read): a forwarded prop whose
+   component is used in another module (bindings followed across files: the
+   status column of
+   `src/components/extensions/schema-config-connector-form.tsx`, whose `aside`
+   the setup shape gives, cinatra#5468); every default (a property's default
+   and a whole-parameter default); a direct call of the component, an
+   object-literal argument and its members; `p.name` and `p["name"]` of a
+   plain props parameter; a positional parameter; a component wrapped in a
+   call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
+   again; a value written as `undefined`; any
+   other value that is not a JSX element (strings, numbers, calls of imported
+   functions such as a factory, imported values, string concatenation); an
+   awaited call; `createElement` calls; a setup page drawn without the SDK
+   modules.
+   **Stated limits:** of the wrapper component, a name bound inside a nested
+   pattern, a rest element, a computed key that is not a string literal or a
+   template without substitution (`{ [k]: s }`), a use through an alias of
+   the component or a namespaced tag, and spread attributes at its use are
+   not read. A binding the function writes again is not read in either
+   direction: a wrapper that sets it to `null` gives no finding, and one that
+   sets it to application content is not found (next stage). A function
+   declaration the module assigns again (`Shell = Other`) is not followed. Of a call, only a direct call of a function
    declaration or a `const` arrow function of the module is read (a `const`
    function expression, a function reached through an alias or held in a
    property or a parameter, and an array method such as `.map`, `.flatMap`
@@ -699,8 +913,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    alias of an SDK component, spread attributes (also
    `{...{ fields: <Form /> }}`; an object literal and its spread are not
    read), a
-   dynamic import or `require` of the SDK modules, a setup page drawn without
-   the SDK modules, a `let` or `var` binding, and an SDK module path spelled
+   dynamic import or `require` of the SDK modules, a `let` or `var` binding, and an SDK module path spelled
    with an escaped character (the gate searches the module text for the plain
    path before parsing it), and a registry reached through an alias (a
    registry base must be a `const` initialized directly to an object literal;
@@ -1378,7 +1591,28 @@ connector's code is not judged here).
    the first stage's metadata reading, which reads every `cinatra/*.json`
    (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
    every object in it; the same rule in `extension-kind-gate.mjs` and on
-   the install road.
+   the install road. **Fourth stage (cinatra#5848):** `asks` is also true
+   when core hands a field to the binding's component by a condition of its
+   own. Core registers each binding with strict id equality unless the kind's
+   entry in `RENDERER_KIND_TABLE`
+   (`packages/agents/src/register-default-renderers.ts`) carries
+   `makeCondition`. The check reads that file in the working tree: the object
+   literal of the table, and per kind a `makeCondition` member (inline, or an
+   identifier declared in that file or imported by name from a relative or
+   `@/` module). A kind counts when its condition can hold without the
+   binding being named: every result of the condition that can be true must
+   be `<ids>.includes(...)` on the factory's first parameter (narrowed by
+   `&&` only), or `true` under an `if` with that test; a test of the field's
+   name, its schema's type or format, or the context alone counts. A binding
+   whose manifest `kind` is such a kind reads `asks: true`. A missing file or
+   table, a spread, computed or non-object member and a file that no longer
+   reads `.makeCondition` are scanner errors; a factory the check cannot read
+   counts. No kind or extension name is in the check. **Stated limits:** the
+   argument of `includes` is not read; a condition written in a disguised
+   form (a copied list, a value held in a variable) is read by the same
+   rule. **Next stage:** a flow that names a kind's bare alias instead of
+   the id; the default branch of `conditionFor`; a condition given to a
+   binding anywhere but the kind table.
    On the day it landed: 12 items in 3 packages (9 in the email artifacts
    package, 3 in 2 agent packages), 9 of them `asks: true`.
 
@@ -1484,6 +1718,54 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
 
+## An agent asks a person through a surface of catalogue components (cinatra#5850)
+
+When an agent needs input from a person, it asks through a declared step that
+core draws as a surface of catalogue components (A2UI). The check
+`scripts/audit/input-step-surface-gate.mjs` lists every input over the pinned
+extensions that is no such surface. It fails on main, so it keeps a list that
+may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`
+(`steps` and `startInputs`, each item `<package>: <flow file> <step id or
+start input name>`).
+
+- **How it decides, without names.** It compiles each flow file with the
+  product's compiler (`compileOasAgentJson`), calls the product's A2UI adapter
+  (`A2UiAdapter.onInterrupt`) with the arguments a run passes for each input,
+  and reads the frames with the product's frame and surface readers
+  (`readA2UiFrame`, `readA2UiSurface`). The catalogue is the surface reader:
+  it accepts only the components the renderer draws. An input is an item when
+  the adapter publishes no surface for it, or one the reader refuses. A
+  declared choice is read with no readable rows, with no rows and with made-up
+  rows; all three must read.
+- **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
+  artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
+  review card and is not counted. A publishing step
+  (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
+  raises its publish card in front of it, and the check does not read it. Both
+  are told apart by the step's own declaration. A context selection gate asks
+  the person which context to use and counts.
+- **Positions read.** A gate the root flow lists in its own `nodes`, as the
+  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
+  FlowNode embeds as its `subflow`; each start input that `required` names and
+  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
+  setup form).
+- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
+  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
+  flow; a surface that depends on a value of the run's message (the
+  `presentation` road); the optional inputs the grouped setup form shows. The
+  run reports how many input steps it did not read.
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named on the run and its recorded items are not judged; a pack of the
+  required lock that is missing is a scanner error. The same list holds for the
+  full pinned set and for the required set alone.
+- **Where it runs.** The check imports the product's TypeScript sources, so it
+  runs in the root vitest suite (`pnpm test:root`, job "Perpetual core
+  invariants (loops, ratchets, unit tiers)", step "Root Vitest suite") through
+  its test of record in `scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
+  Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
@@ -1508,6 +1790,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
+| `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
 
 The rules the helper holds for every gate:
 

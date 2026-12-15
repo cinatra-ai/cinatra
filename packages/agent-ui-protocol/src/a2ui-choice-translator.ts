@@ -4,7 +4,10 @@
 // Pure function. No side effects. No server-only constraint.
 // Builds one surface that asks a question over a list of rows and lets the
 // user pick one or several of them, with the A2UI ChoicePicker.
-// Every text on the surface comes from the input; this file adds none.
+// Every text on the choice surface comes from the input; this file adds none.
+// It also builds the form surface of a plain input step from the step's fields
+// as the host decided them (cinatra#5649, below); its only texts of its own are
+// the host's submit and required messages.
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/choice-translator` (its own
 // subpath, not the server entry, so routes that import that entry do not
@@ -12,9 +15,12 @@
 // ---------------------------------------------------------------------------
 
 import type {
+  A2UiCheckRule,
   A2UiMessage,
+  CheckBoxComponent,
   ChoicePickerComponent,
   ComponentDefinition,
+  TextFieldComponent,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
 
@@ -146,7 +152,9 @@ function actionButton(
  * the retry Button's context is empty. Both are the spec's DataBinding form.
  * With a picker the minimum is data (`/minSelected`); the consumer enforces it.
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
- * with no picker (no rows, or a failed read) only `{ read, rows: [] }`.
+ * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
+ * the step's selection stays so the host words its waiting pill for one pick or
+ * several, and it is not a requirement (cinatra#5785).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   checkChoice(input);
@@ -191,7 +199,8 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
 
   // The translator builds each row object itself from the checked values, so
   // no caller text becomes a key of the data model. Without a picker the model
-  // states no requirement: no minimum, no selection.
+  // states no requirement: no minimum, no picks. The step's selection mode is
+  // kept: the host words its waiting pill from it (one pick or several).
   const dataModel: Record<string, unknown> = drawsPicker
     ? {
         selection: input.selection,
@@ -202,7 +211,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
           row.detail === undefined ? { id: row.id, title: row.title } : { id: row.id, title: row.title, detail: row.detail },
         ),
       }
-    : { read: input.read, rows: [] };
+    : { selection: input.selection, read: input.read, rows: [] };
 
   return [
     {
@@ -282,4 +291,256 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
     read: rows === null ? "failed" : "ok",
     submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
   });
+}
+
+// ---------------------------------------------------------------------------
+// THE FORM OF A PLAIN INPUT STEP (cinatra#5649)
+//
+// A pure builder. The host decides, from a step's schema and values, whether
+// its generic schema form asks exactly fields the catalogue draws, and which:
+// their names, kinds, labels, descriptions, requiredness and start values, in
+// the order the generic form draws them (FormStep). This file reads no schema.
+// From that list it builds one form surface: per field a TextField (short
+// text or long text) or a CheckBox, and one submit button. It enforces
+// only the surface reader's rules: every id, drawn text and data string within
+// the reader's bounds, every check answerable, every start value one its input
+// holds. A list outside them gives no surface, and the step keeps the generic
+// schema form.
+// ---------------------------------------------------------------------------
+
+/** Data-model place of the inputs' values, one per field, in the form's order. */
+export const FORM_VALUES_PATH = "/values";
+/** Data-model place of the field names, in the same order (the submit carries it). */
+export const FORM_NAMES_PATH = "/names";
+/** Event name of the form's submit button. */
+export const FORM_SUBMIT_EVENT = "submit";
+/** The submit button's text: the host's word for going on with a run. */
+export const FORM_SUBMIT_LABEL = "Continue";
+/** The context key of the submit under which the field names come back. */
+export const FORM_NAMES_KEY = "names";
+/** The binding path of the input of the field at `index`. */
+export const formValuePath = (index: number): string => `${FORM_VALUES_PATH}/${index}`;
+
+/** The most fields a form draws (each takes up to two children of the form's column). */
+const FORM_MAX_FIELDS = 50;
+/** The surface reader's bound of a drawn text and of a data model string. */
+const FORM_TEXT_MAX = 2000;
+/** The surface reader's bound of an id, the surface id among them. */
+const FORM_ID_MAX = 128;
+/** The message of a required field's check. */
+const FORM_REQUIRED_TEXT = "Required";
+
+const FORM_KINDS: readonly string[] = ["shortText", "longText", "boolean"];
+
+/**
+ * One field of a step's form, as the host decided it.
+ *  - `kind`: the input it is drawn with.
+ *  - `required`: a blank answer (empty once trimmed) is no answer. A yes/no
+ *    field always holds an answer, so nothing is held on it.
+ *  - `seed`: the value its input starts with: a text for a text field (null:
+ *    empty), a boolean for a yes/no field.
+ */
+export type FormStepField = {
+  name: string;
+  kind: "shortText" | "longText" | "boolean";
+  label: string;
+  description: string | null;
+  required: boolean;
+  seed: string | boolean | null;
+};
+
+/** A step's form: its heading and description (null: none drawn) and its fields in the order they are drawn. */
+export type FormStep = {
+  heading: string | null;
+  description: string | null;
+  fields: readonly FormStepField[];
+};
+
+/**
+ * What the host gives the adapter to read a paused step its generic schema
+ * form draws: the step's form, or null when that form is not one of catalogue
+ * fields (or the step is not one a form surface is for).
+ */
+export type FormStepReader = (gate: {
+  schema: Record<string, unknown>;
+  values: Record<string, unknown>;
+  reviewTaskId: string;
+}) => FormStep | null;
+
+const isTextWithin = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+const isOptionalText = (v: unknown): boolean => v === null || isTextWithin(v, FORM_TEXT_MAX);
+
+/** Whether a text holds a character its field does not show as it is (a long text keeps tabs and line breaks), as the reader judges it. */
+function holdsUnshownCharacter(s: string, long: boolean): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (long && (code === 9 || code === 10)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/** The value a field's input starts with (a text, or a boolean for a yes/no field), or null when its seed is not one its input holds. */
+function startValue(field: FormStepField): string | boolean | null {
+  const seed = field.seed;
+  if (field.kind === "boolean") return typeof seed === "boolean" ? seed : null;
+  if (seed === null) return "";
+  if (!isTextWithin(seed, FORM_TEXT_MAX) || holdsUnshownCharacter(seed, field.kind === "longText")) return null;
+  return seed;
+}
+
+/**
+ * The start values of a step's fields, in order, or null when the surface
+ * reader would not read the step's surface whole: a heading, description,
+ * label or data string above the text bound; no field, or more than
+ * FORM_MAX_FIELDS; a name that repeats; an unknown kind; a seed its input does
+ * not hold. A required text field has one check, `required`, which every
+ * value within the text bound but the empty one answers.
+ */
+function formStartValues(step: FormStep): (string | boolean)[] | null {
+  if (!isOptionalText(step.heading) || !isOptionalText(step.description)) return null;
+  const fields = step.fields;
+  if (!Array.isArray(fields) || fields.length === 0 || fields.length > FORM_MAX_FIELDS) return null;
+  const names = new Set<string>();
+  const out: (string | boolean)[] = [];
+  for (const field of fields as readonly FormStepField[]) {
+    if (!isTextWithin(field.name, FORM_TEXT_MAX) || names.has(field.name)) return null;
+    names.add(field.name);
+    if (!FORM_KINDS.includes(field.kind) || typeof field.required !== "boolean") return null;
+    if (!isTextWithin(field.label, FORM_TEXT_MAX) || !isOptionalText(field.description)) return null;
+    const start = startValue(field);
+    if (start === null) return null;
+    out.push(start);
+  }
+  return out;
+}
+
+/** The checks of an input: `required` on a required text field, none otherwise. */
+function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
+  if (field.kind === "boolean" || !field.required) return [];
+  return [{ condition: { call: "required", args: { value: { path } } }, message: FORM_REQUIRED_TEXT }];
+}
+
+/**
+ * Build a step's form surface from its fields as the host decided them:
+ * createSurface + updateComponents + updateDataModel, or null when the surface
+ * reader would not read it whole (formStartValues) or the surface id is above
+ * the id bound. The heading and description, when given, head the form. Per
+ * field, in order: a TextField (short text or long text) or a CheckBox
+ * with its label, starting with its seed, and its description below it as a
+ * caption. One primary Button submits; its context carries the field names
+ * (FORM_NAMES_KEY); the inputs' values come back as the action's fields
+ * (formValuePath). The test of this file reads every surface it builds with
+ * the surface reader.
+ */
+export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2UiMessage[] | null {
+  if (!isTextWithin(surfaceId, FORM_ID_MAX)) return null;
+  const values = formStartValues(step);
+  if (values === null) return null;
+  const fields = step.fields;
+  const components: ComponentDefinition[] = [];
+  const rootChildren: string[] = [];
+  if (step.heading !== null) {
+    components.push({ id: "form-title", component: "Text", text: step.heading, variant: "h4" });
+    rootChildren.push("form-title");
+  }
+  if (step.description !== null) {
+    components.push({ id: "form-description", component: "Text", text: step.description, variant: "body" });
+    rootChildren.push("form-description");
+  }
+  fields.forEach((field, i) => {
+    const id = `field-${i}`;
+    const path = formValuePath(i);
+    if (field.kind === "boolean") {
+      const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
+      components.push(box);
+    } else {
+      const input: TextFieldComponent = { id, component: "TextField", label: field.label, value: { path }, variant: field.kind };
+      const checks = formChecks(field, path);
+      components.push(checks.length > 0 ? { ...input, checks } : input);
+    }
+    rootChildren.push(id);
+    if (field.description !== null) {
+      components.push({ id: `${id}-help`, component: "Text", text: field.description, variant: "caption" });
+      rootChildren.push(`${id}-help`);
+    }
+  });
+  components.push(
+    ...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
+      [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH },
+    }),
+  );
+  rootChildren.push("submit-btn");
+  const dataModel = { names: fields.map((f) => f.name), values };
+  return [
+    { version: VERSION, createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+    {
+      version: VERSION,
+      updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: rootChildren }, ...components] },
+    },
+    { version: VERSION, updateDataModel: { surfaceId, path: "/", value: dataModel } },
+  ];
+}
+
+/**
+ * What is wrong with a given value of a form field, or null. A value of a kind
+ * its input does not hold, as the surface reader judges it; then a blank value
+ * of a required field (the empty text, and also one that is blank once
+ * trimmed).
+ */
+function formValueProblem(field: FormStepField, raw: unknown): string | null {
+  const what = `the value of "${field.label}"`;
+  if (field.kind === "boolean") return typeof raw === "boolean" ? null : `${what} is not a yes or no`;
+  if (typeof raw !== "string") return `${what} is not a text`;
+  if (raw.length > FORM_TEXT_MAX) return `${what} is longer than ${FORM_TEXT_MAX} characters`;
+  if (holdsUnshownCharacter(raw, field.kind === "longText")) return `${what} holds a character its field does not show`;
+  return field.required && raw.trim() === "" ? `${what} is required` : null;
+}
+
+export type FormStepAnswerRead = { ok: true; answer: Record<string, unknown> } | { ok: false; reason: string };
+
+/**
+ * The answer of a form surface's submit, read with the step's fields the
+ * surface was built from: each answered field under its name (a text as typed,
+ * a checkbox as a boolean); a text blank once trimmed is left out. `action` is
+ * a resolved action of the surface (the surface reader's `resolveA2UiAction`).
+ *
+ * It refuses, with its reason: fields that give no form; another action; other
+ * field names; a value for a path the form does not bind, a value given twice
+ * or one missing; a value of a kind its input does not hold; a blank value of
+ * a required field.
+ */
+export function readFormStepAnswer(
+  step: FormStep,
+  action: { name: string; context: { key: string; value: unknown }[]; fields: { path: string; value: unknown }[] },
+): FormStepAnswerRead {
+  if (formStartValues(step) === null) return { ok: false, reason: "the step's fields give no form" };
+  const fields = step.fields;
+  if (action.name !== FORM_SUBMIT_EVENT) return { ok: false, reason: "the action is not the form's submit" };
+  const names = action.context.find((e) => e.key === FORM_NAMES_KEY)?.value;
+  if (!Array.isArray(names) || names.length !== fields.length || fields.some((f, i) => names[i] !== f.name)) {
+    return { ok: false, reason: "the action names other fields than the form" };
+  }
+  const given = new Map<string, unknown>();
+  const paths = fields.map((_, i) => formValuePath(i));
+  for (const f of action.fields) {
+    if (!paths.includes(f.path)) return { ok: false, reason: "a value is given for a path the form does not bind" };
+    if (given.has(f.path)) return { ok: false, reason: "a value is given twice" };
+    given.set(f.path, f.value);
+  }
+  const answer = Object.create(null) as Record<string, unknown>;
+  for (const [i, field] of fields.entries()) {
+    const set = (v: unknown) => Object.defineProperty(answer, field.name, { value: v, enumerable: true, writable: true, configurable: true });
+    if (!given.has(paths[i]!)) return { ok: false, reason: `the value of "${field.label}" is missing` };
+    const raw = given.get(paths[i]!);
+    const problem = formValueProblem(field, raw);
+    if (problem !== null) return { ok: false, reason: problem };
+    if (field.kind === "boolean") set(raw);
+    else if ((raw as string).trim() !== "") set(raw);
+  }
+  // A plain object again (the answer was built without a prototype, so a
+  // field named `__proto__` stays an own property), as the generic form gives it.
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(answer)) Object.defineProperty(out, key, { value: answer[key], enumerable: true, writable: true, configurable: true });
+  return { ok: true, answer: out };
 }

@@ -74,6 +74,85 @@ export type ChoicePickerComponent = {
 };
 
 // ---------------------------------------------------------------------------
+// CheckBox (cinatra#5649), mirrored from the same basic catalog in the same
+// way: a closed type alias with the properties the catalog declares
+// (ComponentCommon's `id`, the catalog's `weight`, Checkable's `checks`, and
+// its own), optional where the catalog does not require them. A test compares
+// its key list with the installed schema. Not modelled: `accessibility`
+// (ComponentCommon), and the function calls of a check other than the five
+// validation functions of the catalog (required, regex, length, numeric,
+// email), which are mirrored below by their argument names. The mirror is the
+// message shape only: the surface reader reads no check on a checkbox.
+//
+// TextField is mirrored the same way. The mirror holds what the catalog
+// declares (its `validationRegexp` and the `regex` check included); the
+// surface reader refuses a publisher's pattern and the `obscured` variant.
+//
+// DateTimeInput is mirrored the same way. The mirror holds what the catalog
+// declares (a time, and a label that may be absent); the surface reader reads
+// a date only (`enableDate` true, no time) and requires the label.
+// ---------------------------------------------------------------------------
+
+export type A2UiDynamicBoolean = boolean | { path: string };
+
+/**
+ * The bounds of a length or numeric check: at least one of `min` and `max`, as
+ * the catalog's schema requires (`"anyOf": [{ "required": ["min"] }, { "required": ["max"] }]`).
+ * For `length` each bound is also an integer of at least 0 (`"type": "integer",
+ * "minimum": 0`), which this type cannot say; the surface reader refuses any
+ * other. For `numeric` a bound is any number (`"type": "number"`).
+ */
+export type A2UiCheckBounds = { min: number; max?: number } | { min?: number; max: number };
+
+/** A validation function call of the basic catalog, by its name and arguments. */
+export type A2UiCheckCall =
+  | { call: "required"; args: { value: unknown }; returnType?: "boolean" }
+  | { call: "regex"; args: { value: A2UiDynamicString; pattern: string }; returnType?: "boolean" }
+  | { call: "length"; args: { value: A2UiDynamicString } & A2UiCheckBounds; returnType?: "boolean" }
+  | { call: "numeric"; args: { value: number | { path: string } } & A2UiCheckBounds; returnType?: "boolean" }
+  | { call: "email"; args: { value: A2UiDynamicString }; returnType?: "boolean" };
+
+/** One rule of Checkable's `checks` (the spec's CheckRule): a condition and the message shown when it fails. */
+export type A2UiCheckRule = { condition: A2UiDynamicBoolean | A2UiCheckCall; message: string };
+
+export type CheckBoxComponent = {
+  id: string;
+  component: "CheckBox";
+  label: A2UiDynamicString;
+  value: A2UiDynamicBoolean;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type TextFieldComponent = {
+  id: string;
+  component: "TextField";
+  label: A2UiDynamicString;
+  value?: A2UiDynamicString;
+  variant?: "longText" | "number" | "shortText" | "obscured";
+  validationRegexp?: string;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+export type DateTimeInputComponent = {
+  id: string;
+  component: "DateTimeInput";
+  /** An ISO 8601 date and/or time; an empty string while it is not set. */
+  value: A2UiDynamicString;
+  enableDate?: boolean;
+  enableTime?: boolean;
+  min?: A2UiDynamicString;
+  max?: A2UiDynamicString;
+  label?: A2UiDynamicString;
+  checks?: A2UiCheckRule[];
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+// ---------------------------------------------------------------------------
 // Message variants
 // ---------------------------------------------------------------------------
 
@@ -138,6 +217,15 @@ export type A2UiFrame = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The id of the surface a paused gate of a run publishes (a2ui-adapter.ts), so
+ * the browser finds a gate's surface among the run's by the same rule
+ * (cinatra#5785).
+ */
+export function a2uiGateSurfaceId(runId: string, reviewTaskId: string): string {
+  return `${runId}:hitl:${reviewTaskId}`;
 }
 
 export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {

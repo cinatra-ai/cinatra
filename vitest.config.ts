@@ -43,19 +43,6 @@ export default defineConfig({
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
       },
-      // src/__tests__/a2a-dev-auto-connect.test.ts imports from
-      // @cinatra-ai/nango-connector. The real package pulls in @/lib/nango +
-      // auth + DB access that the dev-auto-connect tests mock via vi.mock(),
-      // so we redirect to a minimal stub. The bare specifier only: the
-      // package's `/register` server entry stays real, so the activation test
-      // (extension-border-tool-names) can run its registration.
-      {
-        find: /^@cinatra-ai\/nango-connector$/,
-        replacement: path.join(
-          __dirname,
-          "tests/__stubs__/connector-nango.ts",
-        ),
-      },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
       // pull @cinatra-ai/llm and other modules that aren't

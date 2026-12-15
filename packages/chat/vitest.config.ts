@@ -59,6 +59,13 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/handshake.ts",
       ),
+      // cinatra#5785 — the run panel draws a gate's choice surface with the
+      // A2UI renderer, which reads the surface through this subpath. Above the
+      // bare package key for the prefix reason stated there.
+      "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(
+        root,
+        "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
+      ),
       // The bare protocol barrel (AG_UI_EVENT_TYPES etc.) — light leaves only.
       "@cinatra-ai/agent-ui-protocol": path.join(
         root,

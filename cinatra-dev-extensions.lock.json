@@ -30,7 +30,7 @@
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
       "repo": "cinatra-ai/blog-draft-writer-agent",
-      "resolvedSha": "8def6e7598ab2908f6f37713a6917dabc9ffd91a"
+      "resolvedSha": "e5c07a2efecf7e2639ef20b95898457ff3f93d80"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-artifact",
@@ -45,7 +45,7 @@
     {
       "packageName": "@cinatra-ai/blog-idea-generator-agent",
       "repo": "cinatra-ai/blog-idea-generator-agent",
-      "resolvedSha": "377ff00e5d5f50b33df38a52ba257a7aa6d5518b"
+      "resolvedSha": "8c11b2a494e35b988ba023edc0eb9520948c3b94"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-matcher-skill",
@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "70a41c5c62d99c49447e8d8864d76d66ac0dff9a"
+      "resolvedSha": "f4aea1736485082f58c7055870287b7c6db9e2de"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -70,7 +70,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-prompt-agent",
       "repo": "cinatra-ai/blog-image-prompt-agent",
-      "resolvedSha": "57d88a5a85558d1ff9541b887f870774ae005b65"
+      "resolvedSha": "82be4ba7f2c7d56f9c1529b13c7d7705f56f0e8d"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
@@ -200,7 +200,7 @@
     {
       "packageName": "@cinatra-ai/email-body-matcher-skill",
       "repo": "cinatra-ai/email-body-matcher-skill",
-      "resolvedSha": "c322a7f37dbd0d03435f1cdc26a56a96367d554f"
+      "resolvedSha": "e39c988a01890134373b720e309e4328711fe293"
     },
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
@@ -235,7 +235,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "fb48660cf6938f5672cd32b6a5181f6b2c810685"
+      "resolvedSha": "4a1402cd50c135eba1fac6d94cfcc7d6c6fb9584"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -280,12 +280,12 @@
     {
       "packageName": "@cinatra-ai/list-curation-skill",
       "repo": "cinatra-ai/list-curation-skill",
-      "resolvedSha": "0d3342e3cb88636409862a448ebf06a55fcfe4eb"
+      "resolvedSha": "f24aa7f0344a60f6aa4a24b144403a044774c211"
     },
     {
       "packageName": "@cinatra-ai/list-curator-agent",
       "repo": "cinatra-ai/list-curator-agent",
-      "resolvedSha": "d4d56c44f3e48d505fb1e9ef477a66baccc762ce"
+      "resolvedSha": "8bde4675159c848c5e046e87868f8686466b69e7"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-artifact",
@@ -340,7 +340,7 @@
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "652498fb4535e3b20e633e421c5a6266ec24ff7e"
+      "resolvedSha": "1c97dbaee5edb0081606fdaede5180edb6254481"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",

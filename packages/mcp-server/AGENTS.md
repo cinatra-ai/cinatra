@@ -85,7 +85,7 @@ This is intentional OAuth 2.0 design. Better Auth provides no `defaultAudience` 
 
 ### Credentials storage
 
-`writeLlmMcpCredentials` / `getLlmMcpCredentials` in `src/llm-credentials.ts` store per-provider `{ clientId, clientSecret, scope, blockedToolPatterns }` in the database under the `llm_mcp_access` administration key.
+`writeLlmMcpCredentials` / `getLlmMcpCredentials` in `src/llm-credentials.ts` store per-provider `{ clientId, clientSecret, clientName, scope }` in the database under the `llm_mcp_access` administration key.
 
 ### revalidatePath in background callbacks
 

@@ -146,21 +146,21 @@ export type InjectedSkillDrop = {
 // ---------------------------------------------------------------------------
 
 /**
- * The reviewer lanes the creation-review orchestration may bind. The lane is
- * ALWAYS bound server-side by the orchestration; it is never read off a request
- * payload.
+ * A reviewer lane the creation-review orchestration may bind: the lane id an
+ * agent declares in its manifest (`cinatra.newAgentReview`, kebab case, 1 to
+ * 64 characters). The lane is ALWAYS bound server-side by the orchestration;
+ * it is never read off a request payload.
  */
-export const REVIEWER_LANES = [
-  "security-reviewer",
-  "code-reviewer",
-  "planner",
-] as const;
-export type ReviewerLane = (typeof REVIEWER_LANES)[number];
+export type ReviewerLane = string;
+
+const REVIEWER_LANE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function isReviewerLane(value: unknown): value is ReviewerLane {
   return (
     typeof value === "string" &&
-    (REVIEWER_LANES as readonly string[]).includes(value)
+    value.length >= 1 &&
+    value.length <= 64 &&
+    REVIEWER_LANE_PATTERN.test(value)
   );
 }
 

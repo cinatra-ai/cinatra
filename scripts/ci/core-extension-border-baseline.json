@@ -40,7 +40,11 @@
     "pack-slug-in-core-manifest-json",
     "pack-slug-in-core-yaml",
     "pack-slug-in-core-build-text",
-    "vendor-short-name-decision-in-core-screen"
+    "vendor-short-name-decision-in-core-screen",
+    "vendor-short-name-decision-in-core-code",
+    "vendor-short-name-lookup-in-core",
+    "vendor-short-name-includes-in-core",
+    "vendor-short-name-call-in-core"
   ],
   "entries": [
     {
@@ -719,11 +723,6 @@
       "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
     },
     {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "vitest.config.ts::pack-slug-in-core-regex: nango-connector (@cinatra-ai/nango-connector)",
-      "reason": "The root test config replaces the Nango connector's bare package name with a stub for the tests that mock it. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
       "rule": "pack-named-core-tool-table",
       "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
       "reason": "Core registers this draft-edit primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
@@ -746,11 +745,6 @@
     {
       "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
-      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
-      "key": "src/lib/blog/mcp/registry.ts::blog_wordpress_content_convert",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
@@ -855,17 +849,17 @@
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
         "src/lib/blog/application/use-cases.ts": 180,
-        "src/lib/blog/generation.ts": 761,
-        "src/lib/blog/index.ts": 14,
+        "src/lib/blog/generation.ts": 739,
+        "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
         "src/lib/blog/integration/blog-content-adapters.ts": 122,
         "src/lib/blog/integration/module.ts": 19,
         "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/client/deterministic-client.ts": 67,
-        "src/lib/blog/mcp/handlers.ts": 115,
-        "src/lib/blog/mcp/registry.ts": 75,
-        "src/lib/blog/mcp/schemas.ts": 70,
+        "src/lib/blog/mcp/client/deterministic-client.ts": 46,
+        "src/lib/blog/mcp/handlers.ts": 37,
+        "src/lib/blog/mcp/registry.ts": 58,
+        "src/lib/blog/mcp/schemas.ts": 47,
         "src/lib/blog/member-post-draft-projection.ts": 163,
         "src/lib/blog/ports/blog-content.ts": 132,
         "src/lib/blog/store.ts": 1605,
@@ -876,11 +870,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/agents/src/agent-creation-review.ts::code-reviewer, planner, security-reviewer (object keys)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1126,16 +1115,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/index.ts::code-reviewer, planner, security-reviewer (array literal)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/ports.ts::code-reviewer, planner, security-reviewer (union type)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -4438,6 +4417,81 @@
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic vs providerRaw (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/agents/src/preflight-agent-creation.ts::openai vs providerRaw (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/llm/src/errors.ts::anthropic vs readStringField(err,\"provider\") (comparison)",
+      "reason": "Core recognizes one provider's skill-delivery errors by its short name. cinatra#5117 moves that skill sync into its connector and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "packages/metric-cost-api/src/event-subscriber.ts::apollo vs event.source (comparison)",
+      "reason": "Core prices the usage events of one connector by its short name. cinatra#5066 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 4)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 5)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison) (occurrence 6)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs stored (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs bound (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-code",
+      "key": "src/lib/knowledge-graph-indexing.ts::openai vs stored (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
       "rule": "vendor-short-name-decision-in-core-screen",
       "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
       "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
@@ -6601,6 +6655,16 @@
       "rule": "vendor-short-name-in-core-table",
       "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_sync carries anthropic",
       "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-includes-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::anthropic vs h (includes argument)",
+      "reason": "A core screen picks one LLM provider's brand icon by its short name in the assistant handle. cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-short-name-includes-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::openai vs h (includes argument)",
+      "reason": "A core screen picks one LLM provider's brand icon by its short name in the assistant handle. cinatra#4517 removes it."
     }
   ]
 }

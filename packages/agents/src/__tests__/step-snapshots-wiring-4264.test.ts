@@ -91,6 +91,10 @@ import { mintResumeRunTokenMetadata } from "../wayflow-run-token-carrier";
 import { CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY, CINATRA_RUN_TOKEN_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { CINATRA_SNAPSHOT_NODES_METADATA_KEY, CINATRA_SNAPSHOT_RUN_METADATA_KEY } from "../step-snapshots";
 
+/** cinatra#5989: the mark every resume's metadata carries beside the run token (src/lib/agent-run-token.ts
+ *  CINATRA_ANSWER_MESSAGE_KEY). */
+const ANSWER_MARK = "__cinatra_answer__";
+
 beforeEach(() => {
   h.order.length = 0;
   h.persist.mockReset();
@@ -137,13 +141,13 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
     expect(typeof metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
-  it("is the token alone without a declaration, and on a repair run", async () => {
+  it("is the token and the answer mark alone without a declaration, and on a repair run", async () => {
     h.readRun.mockResolvedValue({ id: "R1", templateId: "tmpl-1", sourceType: "agent_builder" });
     h.readTemplate.mockResolvedValue({ lifecycleConfig: JSON.stringify({ review: {} }) });
-    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY]);
+    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY, ANSWER_MARK]);
     h.readRun.mockResolvedValue({ id: "R1", templateId: "tmpl-1", sourceType: "lifecycle_repair" });
     h.readTemplate.mockResolvedValue({ lifecycleConfig: LIFECYCLE });
-    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY]);
+    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY, ANSWER_MARK]);
   });
 
   it("each of the four resume callers sends that function's result as the message metadata", () => {
@@ -184,11 +188,11 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
     expect(typeof metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
     for (const executionAttemptId of [null, "", 7]) {
       h.readRun.mockResolvedValue({ id: "R1", templateId: "tmpl-1", sourceType: "agent_builder", executionAttemptId });
-      expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY]);
+      expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY, ANSWER_MARK]);
     }
     // A read fault names no attempt (the leg then signs no source) and still mints the token.
     h.readRun.mockRejectedValue(new Error("db down"));
-    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY]);
+    expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY, ANSWER_MARK]);
   });
 
   // cinatra#3745 pre-2 finding 1: the stopped-orchestrator resume names the attempt ITS claim minted, never

@@ -1,4 +1,9 @@
-import { mintRunToken, CINATRA_RUN_TOKEN_MESSAGE_KEY, CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY } from "@/lib/agent-run-token";
+import {
+  mintRunToken,
+  CINATRA_ANSWER_MESSAGE_KEY,
+  CINATRA_RUN_TOKEN_MESSAGE_KEY,
+  CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
+} from "@/lib/agent-run-token";
 import { setAgentRunTokenHash } from "./store";
 import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
 import { readSnapshotNodesMetadataForRun } from "./step-snapshots";
@@ -88,6 +93,13 @@ export type ResumeRunTokenMetadata = { [key: string]: unknown };
  * minted: a segment runs in one leg, and a resumed leg would carry no segment
  * request, pass no capability fence and sign no receipt. The throw fails the
  * resume on every road, as a token-store fault does.
+ *
+ * cinatra#5989: and for the same reason it marks the message as an ANSWER
+ * (CINATRA_ANSWER_MESSAGE_KEY), last, so every resume road carries the mark and a
+ * first dispatch (which never calls this) does not. A runtime that has no
+ * conversation for the run's context (it restarted, or the agent was installed
+ * again, while the run waited) refuses an answer instead of starting the flow
+ * from its beginning.
  */
 export async function mintResumeRunTokenMetadata(
   runId: string,
@@ -100,7 +112,7 @@ export async function mintResumeRunTokenMetadata(
   const attempt = claimed
     ? await confirmClaimedExecutionAttemptForRun(runId, claimed.executionAttemptId)
     : await readExecutionAttemptMetadataForRun(runId);
-  return { ...snapshotNodes, ...attempt, [CINATRA_RUN_TOKEN_MESSAGE_KEY]: runToken.token };
+  return { ...snapshotNodes, ...attempt, [CINATRA_RUN_TOKEN_MESSAGE_KEY]: runToken.token, [CINATRA_ANSWER_MESSAGE_KEY]: true };
 }
 
 /**

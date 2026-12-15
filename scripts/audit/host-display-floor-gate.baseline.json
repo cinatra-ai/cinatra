@@ -161,12 +161,6 @@
     "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":scrape-schema-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":setup-form\"": {
-      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
-    },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":setup-form\" #2": {
-      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
-    },
     "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \"-output\"": {
       "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
     },
@@ -181,9 +175,6 @@
     },
     "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":scrape-schema-review\"": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":setup-form\"": {
-      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
     },
     "id-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: endsWith \"-output\"": {
       "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
@@ -227,9 +218,6 @@
     "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :scrape-schema-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     },
-    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :setup-form": {
-      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
-    },
     "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: -output": {
       "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
     },
@@ -244,9 +232,6 @@
     },
     "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :scrape-schema-review": {
       "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :setup-form": {
-      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
     },
     "suffix-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: -output": {
       "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"

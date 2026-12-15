@@ -23,6 +23,7 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 import type { ActorRoleHints } from "./auth-policy";
+import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { publishRowKind } from "./publish-decision-card";
 import { publishCardRowsOf, publishRowItemsShown, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
@@ -33,6 +34,9 @@ export type PublishDecisionIslandSubject = {
   orgId: string;
   decided: boolean;
   targets: ArtifactReviewTarget[];
+  /** cinatra#5649: present only when the subject read admitted targets the run did not make (a run with no review of
+   *  its own, every item approved by a person in an earlier run); absent when the run made every target. */
+  itemsFrom?: "earlier-reviews";
 };
 
 const ID_MAX = 128;
@@ -84,10 +88,16 @@ export async function readPublishDecisionIslandSubject(input: {
     if (!card || card.decision.id !== input.decisionId) return null;
     const { run, decision, declared } = card;
     // 4.-5. The row's items, through the ONE answer the release action asks too (publishRowItemsShown): the declared
-    //    artifacts row, its frozen targets, and every target made by this run.
-    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input });
+    //    artifacts row, its frozen targets, and every target made by this run, or (cinatra#5649) for a run with no
+    //    review of its own, every target on the card approved by a person in an earlier run of its organization, read
+    //    afresh here. No one answers the card by drawing it: the reader's own read access is applied by the review core
+    //    the island prepares the set through, and the releaser's at Allow and at the call.
+    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
+      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
+        items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });
     if (!shown.shown) return null;
-    return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets };
+    return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,
+      ...(shown.from === "earlier-reviews" ? { itemsFrom: "earlier-reviews" as const } : {}) };
   } catch {
     return null;
   }

@@ -49,11 +49,19 @@ export type {
   A2UiDynamicString,
   ChoicePickerOption,
   ChoicePickerComponent,
+  A2UiDynamicBoolean,
+  A2UiCheckBounds,
+  A2UiCheckCall,
+  A2UiCheckRule,
+  CheckBoxComponent,
+  TextFieldComponent,
+  DateTimeInputComponent,
 } from "./a2ui-messages";
 
 export {
   A2UI_MESSAGE_TYPES,
   A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
   a2uiSerialisedBytes,
   readA2UiFrame,
 } from "./a2ui-messages";

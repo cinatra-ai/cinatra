@@ -323,11 +323,6 @@ function formatServerLabel(serverLabel: string): string {
 }
 
 const TOOL_ACTION_LABELS: Record<string, string> = {
-  // The generic, per-instance governed forwarding primitives (cinatra#2022) —
-  // `toolName` alone doesn't carry which underlying site ability a call
-  // dispatched, so these labels stay ability-agnostic on purpose.
-  "wordpress_site_tool_call": "WordPress action performed",
-  "wordpress_site_tools_list": "WordPress tools loaded",
   "agent_source_list": "Agent sources loaded",
   "agent_source_read": "Agent source read",
   "agent_source_write": "Agent source written",
@@ -337,8 +332,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   "agent_source_publish": "Agent source published",
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
-  "blog_project_create": "Blog project created",
-  "wordpress_content_editor_run":  "WordPress post edited",
 };
 
 function deriveResultLabel(

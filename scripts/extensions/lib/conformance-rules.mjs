@@ -470,10 +470,6 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
  * turns it green. A test of record pins the exact lines.
  */
 export const CONNECTOR_KNOWN_FINDINGS_FLOOR = Object.freeze({
-  "@cinatra-ai/anthropic-connector:src/telemetry.ts:fs-ban.direct-filesystem-access":
-    "fs-ban.direct-filesystem-access — removed by cinatra#3828",
-  "@cinatra-ai/openai-connector:src/adapter/openai-adapter.ts:env-ban.direct-process-env-access":
-    "env-ban.direct-process-env-access — removed by cinatra#3828",
   "@cinatra-ai/plane-connector:src/dev-setup.ts:env-ban.direct-process-env-access":
     "env-ban.direct-process-env-access — removed by cinatra#3828",
 });
@@ -508,16 +504,13 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 // ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
-// parsed package.json and, for the page files, the list of its published
-// files (relative paths inside the package's `files` scope). The decisions are
-// those of the core-only checks over the pinned packs
-// (scripts/audit/extension-artifact-display-gate.mjs,
-// extension-artifact-claim-gate.mjs, extension-dashboard-contribution-gate.mjs,
-// extension-setup-surface-gate.mjs, extension-setup-page-files-gate.mjs,
-// extension-setup-page-exports-gate.mjs), so an extension's own repository
-// meets them too. Where a core check stops with "form not read yet", the
-// shared check reports a finding of the same rule: never a pass. No rule names
-// an extension; the kind is the manifest's `cinatra.kind`, spelled exactly.
+// parsed package.json and, for the page files, the list of its files (relative
+// paths: every regular file of the package's tree, published or not). An
+// extension's own repository meets them, and core's run over the pinned packs
+// is this same check. All seven rules live only here: core keeps no second copy
+// (cinatra#3828). A form not read yet is a finding of its rule here: never a
+// pass. No rule names an extension; the kind is the manifest's `cinatra.kind`,
+// spelled exactly.
 // ---------------------------------------------------------------------------
 
 export const ROLE_RULES = Object.freeze({
@@ -527,6 +520,7 @@ export const ROLE_RULES = Object.freeze({
   setupSurface: "roles.setup-surface-outside-connector",
   setupPageFiles: "roles.setup-page-file-outside-connector",
   setupPageExports: "roles.setup-page-export-outside-connector",
+  stepScreenComponent: "roles.step-screen-component-declared",
 });
 
 const ARTIFACT_KIND = "artifact";
@@ -536,7 +530,19 @@ export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"
 /** The exact page file paths the manifest generator looks for (`entryFlags` in generate-extension-manifest.mjs). */
 export const SETUP_PAGE_FILES = Object.freeze(["src/setup-page.tsx", "src/settings-page.tsx", "src/skills-settings-page.tsx"]);
 /** The connector subpaths of EXTENSION_PACKAGE_EXPORT_CONTRACTS (packages/sdk-extensions/src/register.ts). */
-export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+export const CONTRACT_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+/**
+ * The connector subpaths the manifest generator loads that the contract does not
+ * list (`emitConnectorSetupPages` in generate-extension-manifest.mjs, cinatra#3828).
+ */
+export const GENERATOR_CONNECTOR_EXPORT_SUBPATHS = Object.freeze(["./skills-settings-page"]);
+/** Every subpath only a connector exports: the setup page exports rule reads exactly these keys. */
+export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze([...CONTRACT_CONNECTOR_EXPORT_SUBPATHS, ...GENERATOR_CONNECTOR_EXPORT_SUBPATHS]);
+/** The contract's other subpaths, each with the reason the setup page exports rule does not read it. */
+export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
+  "./register": "the one universal contract: every kind exposes it",
+  "./mcp-module": "for every MCP-capability kind, not for connectors only",
+});
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
@@ -594,30 +600,268 @@ export function setupSurfaceFindings(pkg) {
 }
 
 /**
- * Only a connector ships setup page files: a published file at one of the
- * exact SETUP_PAGE_FILES paths, or a published file under a directory of that
- * name. `publishedFiles` lists the package's published regular files.
+ * Only a connector ships setup page files: a file at one of the exact
+ * SETUP_PAGE_FILES paths, or an entry under a directory of that name (the
+ * generator tests presence with `existsSync`, which is true for both).
+ * `files` lists the package's regular files, published or not (the generator
+ * reads the package folder, not its packlist), and `<path>/` for a directory
+ * at one of the exact paths that holds an entry. A link at an exact path is
+ * not in it: whether the product takes one depends on its target.
  */
-export function setupPageFileFindings(pkg, publishedFiles) {
+export function setupPageFileFindings(pkg, files) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
-  return SETUP_PAGE_FILES.filter((path) => publishedFiles.some((rel) => rel === path || rel.startsWith(`${path}/`))).map((path) =>
+  return SETUP_PAGE_FILES.filter((path) => files.some((rel) => rel === path || rel.startsWith(`${path}/`))).map((path) =>
     finding(ROLE_RULES.setupPageFiles, path, `a package of kind ${kindLabel(pkg)} ships the setup page file "${path}"; only a connector package ships setup or settings pages.`),
   );
 }
 
-function exportsPatternMatch(key) {
-  const star = key.indexOf("*");
-  const base = key.slice(0, star);
-  const trailer = key.slice(star + 1);
-  return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
+// ---------------------------------------------------------------------------
+// A PORT of how Node resolves an entry of `exports` (cinatra#3828).
+//
+// Source: lib/internal/modules/esm/resolve.js of Node 24.20.0 (the copy inside the binary, read with
+// process.binding("natives")); the same functions, line for line apart from comments and code this
+// port does not need, are in Node 22.23.2 (a diff of the two files differs only in unrelated places). It
+// is one resolver for both loaders: `import()` calls packageExportsResolve with the conditions
+// `node`, `import`, and `require.resolve` of the CommonJS loader calls the same function with `node`,
+// `require` (`module-sync` and `node-addons` are in both sets on Node 22.12 and later and 24).
+// Ported, in Node's order: invalidSegmentRegEx and deprecatedInvalidSegmentRegEx, patternRegEx,
+// resolvePackageTargetString, isArrayIndex, resolvePackageTarget (with the array's last-exception
+// and null rules and the conditions loop with its integer-key check and `default`),
+// patternKeyCompare and packageExportsResolve (exact key, then the best pattern).
+// What the port leaves out, for a reason each:
+//   - `internal`, `base` and the branch of a bare specifier: they serve `imports` ("#..."), never `exports`;
+//   - the deprecation warnings Node emits (DEP0166 for an empty segment, DEP0155 for a trailing slash):
+//     Node goes on after them, so the port goes on, silently;
+//   - `isPathMap` is only read to decide whether to warn, so it is not carried;
+//   - the files of a target: Node looks for the file after this function; the rule reads the manifest.
+// The URL of the package is a made-up constant (file:///package/package.json): Node resolves a target
+// against it and checks that the result stays under the package folder; any base would do.
+// The result of the port is an OUTCOME: "served" (a URL: a target is named), "not-exported" (Node's
+// null and undefined results, which packageExportsResolve both turns into ERR_PACKAGE_PATH_NOT_EXPORTED),
+// or the code of the error Node throws (ERR_INVALID_PACKAGE_TARGET, ERR_INVALID_PACKAGE_CONFIG,
+// ERR_INVALID_MODULE_SPECIFIER). A test compares it with real Node on thousands of generated values.
+// ---------------------------------------------------------------------------
+
+class NodePackageError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS. */
+const NODE_INVALID_SEGMENT_RE = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)/i;
+const NODE_DEPRECATED_INVALID_SEGMENT_RE = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))(\\|\/|$)/i;
+const NODE_PATTERN_RE = /\*/g;
+const NODE_PACKAGE_JSON_URL = new URL("file:///package/package.json");
+
+function nodeResolvePackageTargetString(target, subpath, match, pattern) {
+  if (subpath !== "" && !pattern && target[target.length - 1] !== "/") throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (!target.startsWith("./")) throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (NODE_INVALID_SEGMENT_RE.exec(target.slice(2)) !== null) {
+    if (NODE_DEPRECATED_INVALID_SEGMENT_RE.exec(target.slice(2)) === null) {
+      // Node emits a deprecation warning here and goes on.
+    } else {
+      throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+    }
+  }
+
+  const resolved = new URL(target, NODE_PACKAGE_JSON_URL);
+  const resolvedPath = resolved.pathname;
+  const packagePath = new URL(".", NODE_PACKAGE_JSON_URL).pathname;
+
+  if (!resolvedPath.startsWith(packagePath)) throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (subpath === "") return resolved;
+
+  if (NODE_INVALID_SEGMENT_RE.exec(subpath) !== null) {
+    if (NODE_DEPRECATED_INVALID_SEGMENT_RE.exec(subpath) === null) {
+      // Node emits a deprecation warning here and goes on.
+    } else {
+      throw new NodePackageError("ERR_INVALID_MODULE_SPECIFIER");
+    }
+  }
+
+  if (pattern) return new URL(resolved.href.replace(NODE_PATTERN_RE, () => subpath));
+
+  return new URL(subpath, resolved);
+}
+
+function nodeIsArrayIndex(key) {
+  const keyNum = +key;
+  if (`${keyNum}` !== key) return false;
+  return keyNum >= 0 && keyNum < 0xffff_ffff;
+}
+
+function nodeResolvePackageTarget(target, subpath, packageSubpath, pattern, conditions) {
+  if (typeof target === "string") {
+    return nodeResolvePackageTargetString(target, subpath, packageSubpath, pattern);
+  } else if (Array.isArray(target)) {
+    if (target.length === 0) return null;
+
+    let lastException;
+    for (let i = 0; i < target.length; i++) {
+      const targetItem = target[i];
+      let resolveResult;
+      try {
+        resolveResult = nodeResolvePackageTarget(targetItem, subpath, packageSubpath, pattern, conditions);
+      } catch (e) {
+        lastException = e;
+        if (e.code === "ERR_INVALID_PACKAGE_TARGET") continue;
+        throw e;
+      }
+      if (resolveResult === undefined) continue;
+      if (resolveResult === null) {
+        lastException = null;
+        continue;
+      }
+      return resolveResult;
+    }
+    if (lastException == null) return lastException;
+    throw lastException;
+  } else if (typeof target === "object" && target !== null) {
+    const keys = Object.getOwnPropertyNames(target);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (nodeIsArrayIndex(key)) throw new NodePackageError("ERR_INVALID_PACKAGE_CONFIG");
+    }
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === "default" || conditions.has(key)) {
+        const conditionalTarget = target[key];
+        const resolveResult = nodeResolvePackageTarget(conditionalTarget, subpath, packageSubpath, pattern, conditions);
+        if (resolveResult === undefined) continue;
+        return resolveResult;
+      }
+    }
+    return undefined;
+  } else if (target === null) {
+    return null;
+  }
+  throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+}
+
+function nodePatternKeyCompare(a, b) {
+  const aPatternIndex = a.indexOf("*");
+  const bPatternIndex = b.indexOf("*");
+  const baseLenA = aPatternIndex === -1 ? a.length : aPatternIndex + 1;
+  const baseLenB = bPatternIndex === -1 ? b.length : bPatternIndex + 1;
+  if (baseLenA > baseLenB) return -1;
+  if (baseLenB > baseLenA) return 1;
+  if (aPatternIndex === -1) return 1;
+  if (bPatternIndex === -1) return -1;
+  if (a.length > b.length) return -1;
+  if (b.length > a.length) return 1;
+  return 0;
+}
+
+// The outcome of one resolution (see the header): a result of Node's functions, or the error they throw.
+function nodeOutcome(resolve, key, exact) {
+  try {
+    const result = resolve();
+    return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
+  } catch (e) {
+    return { outcome: e?.code ?? "unexpected-error", key, exact };
+  }
+}
+
+/**
+ * Node's packageExportsResolve over the map of subpath keys `exportsMap` for the request
+ * `packageSubpath` (`"./setup-page"`), with the condition sets `conditions` (anything with `has(key)`):
+ * `{ outcome, key, exact }`, `key` being the key of the map Node selects (null when none), `exact`
+ * whether it is an exact key and not a pattern.
+ */
+export function nodePackageExportsResolve(exportsMap, packageSubpath, conditions) {
+  if (Object.prototype.hasOwnProperty.call(exportsMap, packageSubpath) && !packageSubpath.includes("*") && !packageSubpath.endsWith("/")) {
+    const target = exportsMap[packageSubpath];
+    return nodeOutcome(() => nodeResolvePackageTarget(target, "", packageSubpath, false, conditions), packageSubpath, true);
+  }
+
+  let bestMatch = "";
+  let bestMatchSubpath;
+  const keys = Object.getOwnPropertyNames(exportsMap);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const patternIndex = key.indexOf("*");
+    if (patternIndex !== -1 && packageSubpath.startsWith(key.slice(0, patternIndex))) {
+      const patternTrailer = key.slice(patternIndex + 1);
+      if (packageSubpath.length >= key.length && packageSubpath.endsWith(patternTrailer) && nodePatternKeyCompare(bestMatch, key) === 1 && key.lastIndexOf("*") === patternIndex) {
+        bestMatch = key;
+        bestMatchSubpath = packageSubpath.slice(patternIndex, packageSubpath.length - patternTrailer.length);
+      }
+    }
+  }
+
+  if (bestMatch) {
+    const target = exportsMap[bestMatch];
+    return nodeOutcome(() => nodeResolvePackageTarget(target, bestMatchSubpath, bestMatch, true, conditions), bestMatch, false);
+  }
+
+  return { outcome: "not-exported", key: null, exact: false };
+}
+
+// The conditions Node matches, besides `default`, for `import("<pkg>/<page>")` and for
+// `require.resolve("<pkg>/<page>")` (Node 22.12 and later and 24: `module-sync` and `node-addons` are on
+// by default in both). A test compares the port with real Node, so a change of Node's sets is seen.
+export const NODE_IMPORT_CONDITIONS = Object.freeze(new Set(["node", "import", "module-sync", "node-addons"]));
+export const NODE_REQUIRE_CONDITIONS = Object.freeze(new Set(["node", "require", "module-sync", "node-addons"]));
+
+// The conditions the rule knows: the ones above, `default`, and `types`, which only the TypeScript compiler
+// matches. Any other key (`browser`, `module`, `webpack`, `turbopack`, `next`, `react-server`,
+// `development` ...) is an UNKNOWN condition.
+const KNOWN_CONDITIONS = new Set(["import", "require", "node", "default", "module-sync", "node-addons", "types"]);
+const NODE_CONDITION_SETS = Object.freeze([NODE_IMPORT_CONDITIONS, NODE_REQUIRE_CONDITIONS]);
+
+// WHAT THE RULE READS. The rule reads a value whose every condition key is one it knows (an integer-like
+// key is read too: Node refuses it, and the port follows). For such a value it equals Node (a test
+// compares the two on thousands of values). A value that holds ANY unknown condition key, at any depth,
+// inside an array too, is NOT resolved: it is a form not read yet (never a pass), because the page is a
+// literal import that the host's bundler resolves, a bundler is not Node, and which of its conditions
+// are active (several at once, in the order of the keys) is not something the rule can model: a
+// condition the bundler does not match is skipped and a later one is taken. Whether such a value really
+// serves a page is the next stage.
+//
+// Not a difference but the edge of the question: the rule asks whether the map NAMES a target. Node then
+// looks for the file; a "./" target whose file the package does not hold is a target for the rule (the
+// rule reads the manifest, not files). The test counts a module-not-found of Node as "named a target".
+
+/** Whether `value` holds an object key that is neither a condition the rule knows nor an integer-like key, at any depth (arrays included). */
+function holdsUnknownCondition(value) {
+  if (Array.isArray(value)) return value.some(holdsUnknownCondition);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.getOwnPropertyNames(value).some((key) => (!KNOWN_CONDITIONS.has(key) && !nodeIsArrayIndex(key)) || holdsUnknownCondition(value[key]));
+}
+
+/**
+ * Whether the page `packageSubpath` may be served from the map of subpath keys `exportsMap`:
+ * `{ serves, unread, key, exact }`. `key` is the key Node selects (null when none) and `exact` whether it is
+ * an exact key and not a pattern. `unread`: the value of that key holds an unknown condition, so it is not
+ * resolved (never a pass). Otherwise `serves`: Node's packageExportsResolve (the port above) names a target
+ * for `import()` or for `require()`.
+ */
+function exportsMayServe(exportsMap, packageSubpath) {
+  const selected = nodePackageExportsResolve(exportsMap, packageSubpath, NODE_IMPORT_CONDITIONS);
+  const where = { key: selected.key, exact: selected.exact };
+  if (selected.key !== null && holdsUnknownCondition(exportsMap[selected.key])) return { serves: false, unread: true, ...where };
+  const serves = NODE_CONDITION_SETS.some((conditions) => nodePackageExportsResolve(exportsMap, packageSubpath, conditions).outcome === "served");
+  return { serves, unread: false, ...where };
+}
+
+/** Whether the value of a key that Node never selects may serve, were it an exact key; a value with an unknown condition is not read, so it may. */
+function valueMayServe(value, key) {
+  if (holdsUnknownCondition(value)) return true;
+  return NODE_CONDITION_SETS.some((conditions) => nodeOutcome(() => nodeResolvePackageTarget(value, "", key, false, conditions), key, true).outcome === "served");
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value Node resolves to a target (null and every other value that serves nothing export nothing). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
-  // A string, an array or null is no subpath map: it declares neither key (the
-  // product's runtime loader reads such a value as "no subpath map").
+  // Absent, null, a string or an array: the package root only, no subpath key
+  // (Node reads an array as fallback targets of "."; an object inside it is a
+  // target, never a subpath map; the gate's `readExportsField` classifies it as
+  // the "." sugar). A number or a boolean is a form not read yet below: never a pass.
   if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
   // cinatra#5424: the item of a finding is the export subpath it names (`exports["./setup-page"]`),
   // or `exports` for a form not read yet (that form is the package's only finding of this rule).
@@ -629,38 +873,102 @@ export function setupPageExportFindings(pkg) {
   const subpathKeys = keys.filter((k) => k.startsWith("."));
   if (subpathKeys.length === 0) return [];
   if (subpathKeys.length !== keys.length) return notYet(" mixes subpath keys and condition keys");
-  const items = [];
+  // Scope (cinatra#3828): the keys of `exports` that are subpath keys (no other position of `exports`
+  // holds one), asked per PAGE PATH, because only all keys together decide what Node serves at a path.
+  // For each of the three page paths the rule asks Node's own steps (the port above,
+  // `nodePackageExportsResolve`): which key Node selects (an exact key wins over every pattern; among
+  // patterns the longest text before the `*`, then the longest key), and what Node does with its value,
+  // for `import()` and for `require()`. If the value of that key holds a condition the rule does not know
+  // (at any depth), it is not resolved: a form not read yet. Otherwise, if Node names a target, that is a
+  // finding: an item for an exact key, a form not read yet for a pattern. Otherwise the path is not
+  // exported and there is no finding, whatever other key also could match: `{"./*": t, "./*-page": null}`
+  // exports no page; a pattern Node selects for no page path gives none. Every value form of known
+  // conditions is read by the port (a string, an array, a conditions object nested to any depth, null,
+  // false, a number, an integer-like key, a forbidden segment): the rule holds no reading of its own of
+  // any of them. A test generates thousands of values from a grammar with a fixed seed and compares the
+  // port with real Node (`import()` and `require.resolve`) on each.
+  //
+  // Keys Node never selects. A key with more than one `*` matches no path in Node, and Node 17 and later
+  // does not read a folder mapping (`"./"`, `"./lib/"`); an older or another bundler may. Such a key whose
+  // value may serve (read as an exact key, with the same port; a value with an unknown condition may) stays
+  // a form not read yet, as it was; a folder mapping counts only when a page path starts with it.
+  //
+  // Next stage (not read yet): a value with a condition the rule does not know (`browser`, `module`,
+  // `webpack` ...), which bundler conditions are active and whether the value then serves a page; the files
+  // of a target (a "./" string whose file the package does not hold); the exports of a path other than
+  // the three page paths; what a bundler does with a key Node never selects.
   for (const key of keys) {
-    if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
-      items.push(`exports[${JSON.stringify(key)}]`);
-      continue;
-    }
     const stars = key.split("*").length - 1;
-    if (stars > 1) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
-    if (stars === 1) {
-      const hit = exportsPatternMatch(key);
-      if (hit) return notYet(`: the subpath pattern ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+    if (stars > 1) {
+      if (valueMayServe(value[key], key)) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
       continue;
     }
-    if (key.endsWith("/")) {
+    if (stars === 0 && key.endsWith("/")) {
       const hit = CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.startsWith(key));
-      if (hit) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+      if (hit && valueMayServe(value[key], key)) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
     }
   }
+  const items = [];
+  let notYetWhat = null; // the first form not read yet: a pattern that serves, or a value with an unknown condition
+  for (const page of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
+    const served = exportsMayServe(value, page);
+    if (served.unread) {
+      if (notYetWhat === null) notYetWhat = `: the value of ${JSON.stringify(served.key)}, which Node selects for ${JSON.stringify(page)}, holds a condition the rule does not know`;
+      continue;
+    }
+    if (!served.serves) continue;
+    if (served.exact) items.push(`exports[${JSON.stringify(page)}]`);
+    else if (notYetWhat === null) notYetWhat = `: the subpath pattern ${JSON.stringify(served.key)} could match ${JSON.stringify(page)}`;
+  }
+  if (notYetWhat !== null) return notYet(notYetWhat);
   return items.sort().map((item) =>
     finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`, item),
   );
 }
 
-/** All six kind role rules over one package: its manifest and its published files. */
-export function checkKindRoles(pkg, publishedFiles) {
+/**
+ * No step screen component in a package of most kinds (cinatra#5649): an agent's step is never drawn by a
+ * screen component an extension ships; core draws it from the data the step emits (A2UI).
+ * WHAT IT READS: the manifest's `cinatra.fieldRenderers` array, the entries that carry a `component`
+ * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind but two:
+ *   - kind `agent`: its own rule reads the same entries (`roles.host-run-code-declared-in-agent`), with
+ *     findings and keys as they were;
+ *   - kind `artifact`: NOT READ YET. The one pinned artifact package that still ships such components
+ *     (9 at the pin of 2026-12-15) would fail core's enforcing run, and the shared rules have no mode that
+ *     holds a package which keeps findings of a new rule without a list of packages (the known findings
+ *     list may not grow for a rule, and core keeps no list that names a package). The artifact kind joins
+ *     when those components are gone (A2UI, cinatra#5290 and #5291): the check then needs no change but
+ *     deleting the two lines that skip the kind.
+ * It does NOT read `cinatra.artifact.ui` (the views of an artifact: another block, a package of kind
+ * artifact that only declares it has no finding), nor a flow's reference to a component, nor a file.
+ * A `cinatra.fieldRenderers` that is present and is not an array is a form not read yet: a finding.
+ * A package without a kind, or of a kind not known today, is read as any other kind.
+ * The finding is keyed by the renderer's declared id, as the agent rule's is.
+ */
+export function stepScreenComponentFindings(pkg) {
+  const kind = kindOf(pkg);
+  if (kind === "agent" || kind === ARTIFACT_KIND || !isPlainObject(pkg?.cinatra)) return [];
+  const read = rendererComponentEntries(pkg.cinatra);
+  if (!read.declared) return [];
+  if (!read.array) {
+    return [finding(ROLE_RULES.stepScreenComponent, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships.`, "cinatra.fieldRenderers")];
+  }
+  return read.components.map(({ entry: e, index: i }) => {
+    const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
+    return finding(ROLE_RULES.stepScreenComponent, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships. Remove the component entry.`, rendererItem(e));
+  });
+}
+
+/** All seven kind role rules over one package: its manifest and its files (see setupPageFileFindings). */
+export function checkKindRoles(pkg, files) {
   return [
     ...artifactDisplayFindings(pkg),
     ...artifactClaimFindings(pkg),
     ...dashboardContributionFindings(pkg),
     ...setupSurfaceFindings(pkg),
-    ...setupPageFileFindings(pkg, publishedFiles),
+    ...setupPageFileFindings(pkg, files),
     ...setupPageExportFindings(pkg),
+    ...stepScreenComponentFindings(pkg),
   ];
 }
 
@@ -740,23 +1048,39 @@ function serverEntryFindings(pkg, block) {
   return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`, "cinatra.serverEntry")];
 }
 
+/**
+ * The `cinatra.fieldRenderers` of a manifest block, read once for the agent rule and the step screen rule:
+ * `{ declared: false }` when the key is absent or null; `{ declared: true, array: false }` for a present value
+ * that is not an array (a form not read yet); else `{ declared: true, array: true, components }`, the entries
+ * that carry the key `component` (the product's own test is `component !== undefined`), each `{ entry, index }`.
+ * It reads the manifest's `cinatra.fieldRenderers` and nothing else: `cinatra.artifact.ui` (the views of an
+ * artifact) is another block.
+ */
+function rendererComponentEntries(block) {
+  const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
+  if (absent(declared)) return { declared: false };
+  if (!Array.isArray(declared)) return { declared: true, array: false };
+  const components = [];
+  declared.forEach((entry, index) => {
+    if (isPlainObject(entry) && entry.component !== undefined) components.push({ entry, index });
+  });
+  return { declared: true, array: true, components };
+}
+
+/** The item of a renderer finding: the renderer's declared id (the host keys its components by id); an entry without a string id is named by its own declared value. Never its index. */
+const rendererItem = (e) => `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
+
 /** `cinatra.fieldRenderers`: an entry that carries the key `component` (the product's own test is `component !== undefined`). A value that is not an array is a finding. */
 function rendererComponentFindings(pkg, block) {
-  const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
-  if (absent(declared)) return [];
-  if (!Array.isArray(declared)) {
+  const read = rendererComponentEntries(block);
+  if (!read.declared) return [];
+  if (!read.array) {
     return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`, "cinatra.fieldRenderers")];
   }
-  const found = [];
-  declared.forEach((e, i) => {
-    if (!isPlainObject(e) || e.component === undefined) return;
+  return read.components.map(({ entry: e, index: i }) => {
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    // The item is the renderer's declared id (the host keys its components by id); an entry without
-    // a string id is named by its own declared value. Never its index.
-    const item = `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
-    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, item));
+    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, rendererItem(e));
   });
-  return found;
 }
 
 /** `cinatra.views`: a present value (not `null`/`undefined`) is a finding; the host loads each entry of it as a chat view component. */

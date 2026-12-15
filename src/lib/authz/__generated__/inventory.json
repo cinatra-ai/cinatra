@@ -114,7 +114,7 @@
       "primitiveName": "agent_run_hitl_prompts_exclude",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 124
+      "line": 125
     },
     {
       "primitiveName": "agent_run_hitl_prompts_list",
@@ -126,7 +126,7 @@
       "primitiveName": "agent_run_hitl_prompts_list",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 123
+      "line": 124
     },
     {
       "primitiveName": "agent_run_list",
@@ -285,6 +285,12 @@
       "line": 876
     },
     {
+      "primitiveName": "appointment_schedules_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp",
+      "line": 121
+    },
+    {
       "primitiveName": "approvals_decide",
       "file": "src/lib/approvals/approvals-mcp.ts",
       "road": "mcp",
@@ -330,7 +336,7 @@
       "primitiveName": "artifact_content_read",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 74
+      "line": 76
     },
     {
       "primitiveName": "artifact_extension_get",
@@ -348,19 +354,19 @@
       "primitiveName": "artifact_image_generate",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 113
+      "line": 114
     },
     {
       "primitiveName": "artifact_materialize",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 107
+      "line": 108
     },
     {
       "primitiveName": "artifact_page_capture",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 118
+      "line": 119
     },
     {
       "primitiveName": "artifact_promote_request",
@@ -432,7 +438,7 @@
       "primitiveName": "artifacts_get",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 73
+      "line": 75
     },
     {
       "primitiveName": "artifacts_list",
@@ -444,7 +450,7 @@
       "primitiveName": "artifacts_list",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 72
+      "line": 74
     },
     {
       "primitiveName": "artifacts_tombstone",
@@ -474,31 +480,7 @@
       "primitiveName": "blog_post_update",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
-      "line": 37
-    },
-    {
-      "primitiveName": "blog_project_create",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 33
-    },
-    {
-      "primitiveName": "blog_project_get",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 29
-    },
-    {
-      "primitiveName": "blog_project_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
       "line": 24
-    },
-    {
-      "primitiveName": "blog_wordpress_content_convert",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 42
     },
     {
       "primitiveName": "campaign_test_send_plan",
@@ -510,7 +492,7 @@
       "primitiveName": "campaign_test_send_plan",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 134
+      "line": 135
     },
     {
       "primitiveName": "change_set_eligibility_get",
@@ -552,7 +534,7 @@
       "primitiveName": "connector_inventory_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",
-      "line": 75
+      "line": 99
     },
     {
       "primitiveName": "context_list_eligible_assertions",
@@ -582,7 +564,7 @@
       "primitiveName": "dashboards_create",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 163
+      "line": 164
     },
     {
       "primitiveName": "dashboards_cube_chart",
@@ -642,7 +624,7 @@
       "primitiveName": "email_outreach_initial_drafts_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 140
+      "line": 141
     },
     {
       "primitiveName": "email_outreach_recipients_update",
@@ -654,7 +636,7 @@
       "primitiveName": "email_outreach_recipients_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 145
+      "line": 146
     },
     {
       "primitiveName": "email_send",
@@ -669,6 +651,12 @@
       "line": 120
     },
     {
+      "primitiveName": "email_sender_identities_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp",
+      "line": 134
+    },
+    {
       "primitiveName": "email_test_delivery_parse_action",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
@@ -678,7 +666,7 @@
       "primitiveName": "email_test_delivery_parse_action",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 130
+      "line": 131
     },
     {
       "primitiveName": "email_test_delivery_run_send",
@@ -690,19 +678,19 @@
       "primitiveName": "email_test_delivery_run_send",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 129
+      "line": 130
     },
     {
       "primitiveName": "extension_data",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 65
+      "line": 67
     },
     {
       "primitiveName": "extension_tool",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 71
+      "line": 73
     },
     {
       "primitiveName": "extensions_archive",
@@ -789,6 +777,12 @@
       "line": 279
     },
     {
+      "primitiveName": "list_bind",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 99
+    },
+    {
       "primitiveName": "memory_promote_request",
       "file": "src/lib/memory/mcp.ts",
       "road": "mcp",
@@ -870,7 +864,7 @@
       "primitiveName": "objects_classify",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 98
+      "line": 99
     },
     {
       "primitiveName": "objects_delete",
@@ -894,7 +888,7 @@
       "primitiveName": "objects_read",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 79
+      "line": 81
     },
     {
       "primitiveName": "objects_save",
@@ -906,13 +900,13 @@
       "primitiveName": "objects_save",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 97
+      "line": 98
     },
     {
       "primitiveName": "objects_save_many",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 92
+      "line": 94
     },
     {
       "primitiveName": "objects_types_list",
@@ -930,7 +924,7 @@
       "primitiveName": "objects_update",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 99
+      "line": 100
     },
     {
       "primitiveName": "permissions_invitations_cancel",
@@ -1098,7 +1092,7 @@
       "primitiveName": "run_decision_items_used",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 87
+      "line": 89
     },
     {
       "primitiveName": "run_folder_list",
@@ -1122,7 +1116,7 @@
       "primitiveName": "run_refuse",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 82
+      "line": 84
     },
     {
       "primitiveName": "schedule_proposal_render",
@@ -1308,7 +1302,7 @@
       "primitiveName": "trigger_config_set",
       "file": "src/app/api/agents/passthrough/route.ts",
       "road": "passthrough",
-      "line": 96
+      "line": 97
     },
     {
       "primitiveName": "verification_record_render",

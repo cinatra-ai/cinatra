@@ -1938,7 +1938,8 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context
 import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues, readCurrentRunStepToolPolicy,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE, type PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capability-plan";
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration }
+  from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
 export class ArtifactActionCheckRefusal extends Error {
@@ -2123,8 +2124,13 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   let values: unknown;
   try {
-    values = await readBoundRunActionValues({ orgId, runId, authority: authority as OrgWriteAuthority, proof, toolName,
-      publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow });
+    const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
+      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
+    // cinatra#5649: only a call whose text is read from the item's pinned revision may act on an item the run did not
+    // make (a run with no review of its own, every item approved by a person in an earlier run).
+    values = bound.bind.revisionText !== null
+      ? await readBoundRunActionValues(read, { contentFromRevision: true })
+      : await readBoundRunActionValues(read);
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
@@ -2145,14 +2151,17 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
   // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
   if (prepared && typeof prepared === "object") {
-    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject }));
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
+      contentFromRevision: bound.bind.revisionText !== null }));
   }
   return prepared;
 }
 
 /** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
- * the item. Only `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
-const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject }>>();
+ * the item, and (cinatra#5649) whether the text it sends was read from the item's pinned revision. Only
+ * `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
+const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject;
+  contentFromRevision: boolean }>>();
 
 /** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
  * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
@@ -2226,6 +2235,9 @@ export type CheckedOutwardRunAction = Readonly<{
   /** cinatra#4860: the call's arguments are ones the host filled from the decision (a tool that declares `bind`), so
    * its consumption uses up the pair (decision, item), one call per drawn item. */
   perItem: boolean;
+  /** cinatra#5649: the host filled the text the call sends from the item's pinned revision (`bind.revisionText`); only
+   * such a call may act on an item a person approved in an earlier run (a run with no review of its own). */
+  contentFromRevision?: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -2338,7 +2350,7 @@ export function checkOutwardRunAction(input: {
     throw new OutwardActionRefusal("action_bound_argument_refused");
   }
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId, perItem: filled !== undefined });
+    publishDecisionId, perItem: filled !== undefined, contentFromRevision: filled?.contentFromRevision === true });
 }
 
 /**
@@ -2362,9 +2374,27 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   try {
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
-      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}) });
+      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}),
+      ...(checked.perItem && checked.contentFromRevision ? { contentFromRevision: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+/**
+ * cinatra#5196: the deterministic passthrough road's outward call under a released decision uses that decision up
+ * once, as the model road's boundary does (`enforceMcpBoundary` step 3): the same checks of the request frame
+ * (`checkOutwardRunAction`, with the host built-in owner the passthrough's direct handlers are) and the same
+ * consumption (`consumeOutwardRunAction`). It runs inside the run's frame, after the arguments were prepared: before
+ * the tool runs, or, for a handler that uses its release itself, from that handler right before it sends (the frame's
+ * `spendPublishRelease`, cinatra#5196). A refusal, and any failure, throws one of the refusal classes with a fixed
+ * code; the decision is then not used (the consumption writes nothing when it refuses). A handler that fails after a
+ * consumption leaves the decision used, as on the model road.
+ */
+export async function consumePassthroughOutwardCall(toolName: string, args: unknown): Promise<RunActionDecisionConsumption> {
+  const checked = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
+    owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+    subject: null, args });
+  return consumeOutwardRunAction(checked);
 }

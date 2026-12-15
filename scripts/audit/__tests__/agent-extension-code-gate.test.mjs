@@ -53,6 +53,21 @@ const step = (id, data) => ({ component_type: "ApiNode", id, url: "{{host}}/api/
 const callFlow = (id) => ({ flow: { nodes: [step(id, { tool: "extension_tool", input: { name: "read" } }), step("save", { tool: "objects_save" })] } });
 
 const LOCKS = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"];
+// Core's kind table, read by the step-screen rule's fourth stage (cinatra#5848).
+// A fixture root carries a made-up one whose kinds have no condition of their own.
+const HOST_REL = "packages/agents/src/register-default-renderers.ts";
+const hostTable = (entries, head = "") => `${head}
+const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: unknown; makeCondition?: (matchIds: readonly string[]) => unknown }>> = {
+${entries}
+};
+function conditionFor(id: string, kind: string) {
+  const kindEntry = RENDERER_KIND_TABLE[kind];
+  const matchIds = [id];
+  if (kindEntry?.makeCondition) return kindEntry.makeCondition(matchIds);
+  return (_fieldName: string, schema: Record<string, unknown>) => matchIds.includes(schema["x-renderer"] as string);
+}
+`;
+const PLAIN_HOST = hostTable(`  "final-list-review": { renderer: Floor },`);
 const packDir = (root, dir) => join(root, "extensions", "example-org", dir);
 
 /** Point the lock entry of `name` at `sha`. */
@@ -71,8 +86,9 @@ const repin = (root, dir, name) => pin(root, name, commitAll(packDir(root, dir),
  * git repository and pinned to that commit; `pinned` defaults to every pack
  * (a pinned name with no pack is pinned to a commit nobody has).
  */
-function makeRoot({ packs, pinned, list }) {
+function makeRoot({ packs, pinned, list, host = { [HOST_REL]: PLAIN_HOST } }) {
   const root = mkdtempSync(join(tmpdir(), "agent-extension-code-gate-"));
+  for (const [rel, text] of Object.entries(host)) writeFile(join(root, rel), text);
   const shas = new Map();
   for (const [dir, pack] of Object.entries(packs)) {
     const base = packDir(root, dir);
@@ -2105,7 +2121,7 @@ test("the step-screen rule reads a binding's component and whether a pinned flow
   assert.equal(typeof gate.gateRendererIds, "function", "the gate has no gateRendererIds");
   for (const kind of ["artifact", "connector", "registry", "agent", "skill"]) {
     const pkg = { name: "@example-org/p", cinatra: { kind, fieldRenderers: [withComponent(REVIEW), renderer(`${READ}:plain`), renderer(`${READ}:odd`, { component: "./x.tsx" })] } };
-    assert.deepEqual(gate.stepRendererBindings(pkg), [{ id: REVIEW, entry: "./src/review.tsx" }, { id: `${READ}:odd`, entry: "(no entry)" }], kind);
+    assert.deepEqual(gate.stepRendererBindings(pkg), [{ id: REVIEW, entry: "./src/review.tsx", kind: "final-list-review" }, { id: `${READ}:odd`, entry: "(no entry)", kind: "final-list-review" }], kind);
   }
   // `cinatra.artifact.ui` renderers are another block: not read.
   assert.deepEqual(gate.stepRendererBindings({ name: "@example-org/p", cinatra: { kind: "artifact", artifact: { ui: { renderers: { detail: { entry: "./d.tsx" } } } } } }), []);
@@ -2296,3 +2312,134 @@ test("live base guard: a base list without the stepRendererComponents class seed
   });
 });
 
+// Fourth stage (cinatra#5848): core hands a field to a binding's component by a
+// condition of its own (the kind table's `makeCondition`), with no flow naming the
+// binding. A kind whose condition can hold without the id being named makes every
+// binding of that kind `asks: true`. The kinds, conditions and packs below are
+// made up, except where the real core files are copied into a fixture root.
+const SENDER = `${READ}:sender`;
+const senderPacks = ({ kind, named }) => {
+  const p = packs();
+  p["read-agent"].packageJson.cinatra.fieldRenderers = [renderer(SENDER, { kind, component: { entry: "./src/sender.tsx", propsApiVersion: 1 } })];
+  if (named) {
+    const flow = callFlow("read_text");
+    flow.flow.nodes.push(gateNode(SENDER));
+    p["read-agent"].files["cinatra/oas.json"] = JSON.stringify(flow);
+  }
+  return p;
+};
+const senderItem = (asks) => `${SENDER} -> ./src/sender.tsx (asks: ${asks})`;
+const reportedItem = (root) => {
+  const res = runGate(root, ["--report"]);
+  assert.equal(res.status, 0, res.out);
+  return [true, false].find((asks) => res.out.includes(`    ${senderItem(asks)}\n`)) ?? res.out;
+};
+const CONDITION_REL = "packages/agents/src/pick-condition.ts";
+// Activates by the field's name and schema type, as core's own sender condition does.
+const BY_NAME_CONDITION = `export const makeByName = (matchIds: readonly string[]) => (fieldName: string, schema: Record<string, unknown>, context: { connected: boolean }) => {
+  if (!context.connected) return false;
+  if (matchIds.includes(schema["x-renderer"] as string)) return true;
+  return fieldName === "pick" && schema.type === "string";
+};
+`;
+// Activates only where the field's schema names the binding id (gated by the context).
+const STRICT_CONDITION = `export function makeStrict(matchIds: readonly string[]) {
+  return (_fieldName: string, schema: Record<string, unknown>, context: { connected: boolean }) => {
+    if (!context.connected) return false;
+    if (matchIds.includes(schema["x-renderer"] as string)) {
+      return true;
+    }
+    return false;
+  };
+}
+`;
+/** A host whose made-up kind `pick-by-name` carries `member`, with `head` above the table and other files beside it. */
+const hostWith = (member, head = "", files = {}) => ({ [HOST_REL]: hostTable(`  "final-list-review": { renderer: Floor },\n  // a kind with a condition of its own\n  "pick-by-name": {\n    renderer: Floor,\n    ${member},\n  },`, head), ...files });
+const BY_NAME_HOST = hostWith("makeCondition: makeByName", `import { Floor } from "./floor";\nimport {\n  makeByName,\n} from "./pick-condition";`, { [CONDITION_REL]: BY_NAME_CONDITION });
+const STRICT_HOST = hostWith("makeCondition: strictIds", `import { makeStrict as strictIds } from "./pick-condition";`, { [CONDITION_REL]: STRICT_CONDITION });
+function kindsOf(files) {
+  const root = mkdtempSync(join(tmpdir(), "agent-extension-code-host-"));
+  try {
+    for (const [rel, text] of Object.entries(files)) writeFile(join(root, rel), text);
+    return [...gate.hostActivatedKinds(root)].sort();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+const REAL_HOST = fileURLToPath(new URL(`../../../${HOST_REL}`, import.meta.url));
+const REAL_SENDER_REL = "packages/agents/src/gmail-sender-condition.ts";
+const REAL_SENDER_CONDITION = fileURLToPath(new URL(`../../../${REAL_SENDER_REL}`, import.meta.url));
+const SENDER_CONDITION_LINE = /^[ \t]*makeCondition: makeGmailSenderCondition,\n/m;
+/** Core's real kind table and its sender condition, `edit` applied to the table. */
+const realHost = (edit = (t) => t) => ({ [HOST_REL]: edit(readFileSync(REAL_HOST, "utf8")), [REAL_SENDER_REL]: readFileSync(REAL_SENDER_CONDITION, "utf8") });
+
+test("live, made-up extension: a binding of a kind that core activates by the field's name reads asks: true with no flow naming it, and fails as a new item where the list holds asks: false", () => {
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: BY_NAME_HOST }, (root) => {
+    // red-first-expect: a binding core activates by field name reads asks: true
+    assert.equal(reportedItem(root), true, "a binding core activates by field name reads asks: true");
+  });
+  const list = { ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${SENDER}`] } }, [STEP]: { [READ]: { count: 1, items: [senderItem(false)] } } };
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: BY_NAME_HOST, list }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.out, /\[stepRendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/read-agent: @example-org\/read-agent:sender -> \.\/src\/sender\.tsx \(asks: true\)\n/);
+  });
+});
+
+test("live, made-up extension: the same binding reads asks: false where its kind has no condition, where its kind's condition matches only the named id, or where it is of another kind; a flow naming it still asks", () => {
+  withRoot({ packs: senderPacks({ kind: "final-list-review", named: false }), host: BY_NAME_HOST }, (root) => assert.equal(reportedItem(root), false));
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: hostWith("renderer2: Floor") }, (root) => assert.equal(reportedItem(root), false));
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: STRICT_HOST }, (root) => assert.equal(reportedItem(root), false));
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: true }), host: STRICT_HOST }, (root) => assert.equal(reportedItem(root), true));
+});
+
+test("core's kind table is read from its source: a condition on the field's name, its schema or the context alone counts, inline, declared beside the table or imported; one that matches only the named id does not; one the check cannot read counts", () => {
+  assert.equal(typeof gate.hostActivatedKinds, "function", "the gate has no hostActivatedKinds");
+  assert.deepEqual(kindsOf(BY_NAME_HOST), ["pick-by-name"]);
+  assert.deepEqual(kindsOf(STRICT_HOST), []);
+  assert.deepEqual(kindsOf(hostWith("renderer2: Floor")), []);
+  // Inline factories: a schema-shape or a context-only condition counts; the strict form does not.
+  assert.deepEqual(kindsOf(hostWith(`makeCondition: (ids) => (_n, schema) => ids.includes(schema["x-renderer"] as string) || schema.format === "date"`)), ["pick-by-name"]);
+  assert.deepEqual(kindsOf(hostWith(`makeCondition: (ids) => (_n, _schema, context) => context.connected`)), ["pick-by-name"]);
+  assert.deepEqual(kindsOf(hostWith(`makeCondition: (ids) => (_n, schema) => ids.includes(schema["x-renderer"] as string)`)), []);
+  assert.deepEqual(kindsOf(hostWith(`makeCondition: (ids) => (_n, schema, context) => context.connected && ids.includes(schema["x-renderer"] as string)`)), []);
+  assert.deepEqual(kindsOf(hostWith(`makeCondition: (ids) => (_n, schema) => !ids.includes(schema["x-renderer"] as string)`)), ["pick-by-name"]);
+  // Shorthand, declared in the table's own file.
+  assert.deepEqual(kindsOf(hostWith("makeCondition", "const makeCondition = (ids: readonly string[]) => (name: string) => name === \"pick\";")), ["pick-by-name"]);
+  // A factory from a package, or a module that is not there, cannot be read: it counts.
+  assert.deepEqual(kindsOf(hostWith("makeCondition: makeOutside", `import { makeOutside } from "@example-org/conditions";`)), ["pick-by-name"]);
+  assert.deepEqual(kindsOf(hostWith("makeCondition: makeByName", `import { makeByName } from "./absent";`)), ["pick-by-name"]);
+  // A member in a comment or a string is not read; an explicit undefined is no condition.
+  assert.deepEqual(kindsOf(hostWith(`// makeCondition: makeByName,\n    label: "makeCondition: makeByName"`, "", { [CONDITION_REL]: BY_NAME_CONDITION })), []);
+  assert.deepEqual(kindsOf(hostWith("makeCondition: undefined")), []);
+});
+
+test("core's kind table: a missing file, no table, a member the check cannot read and a file that no longer reads makeCondition are scanner errors", () => {
+  assert.throws(() => kindsOf({}), /register-default-renderers\.ts is missing/);
+  assert.throws(() => kindsOf({ [HOST_REL]: hostTable(`  "a": { renderer: Floor },`).replace("RENDERER_KIND_TABLE:", "OTHER_TABLE:") }), /assigns no object literal to RENDERER_KIND_TABLE/);
+  assert.throws(() => kindsOf({ [HOST_REL]: hostTable(`  ...MORE_KINDS,`) }), /a member the check does not read/);
+  assert.throws(() => kindsOf({ [HOST_REL]: hostTable(`  "a": KIND_A,`) }), /the kind a is not an object literal/);
+  assert.throws(() => kindsOf({ [HOST_REL]: hostTable(`  "a": { renderer: Floor },`).replace("kindEntry?.makeCondition) return kindEntry.makeCondition(", "kindEntry) return choose(") }), /reads no `\.makeCondition`/);
+  withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: {} }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 2, res.out);
+    assert.match(res.out, /scanner error: packages\/agents\/src\/register-default-renderers\.ts is missing/);
+  });
+  // The logic names no kind: none that core's real table activates appears in the gate's source.
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  for (const kind of kindsOf(realHost())) assert.ok(!source.includes(kind), kind);
+});
+
+test("core's real kind table: the sender kind is activated by its field-name condition, so a binding of it reads asks: true with or without a flow naming it; with that condition deleted and no flow naming it, asks: false", () => {
+  assert.ok(kindsOf(realHost()).includes("gmail-sender"), "core's sender condition is read as matching without naming");
+  for (const named of [true, false]) {
+    withRoot({ packs: senderPacks({ kind: "gmail-sender", named }), host: realHost() }, (root) => assert.equal(reportedItem(root), true, `named: ${named}`));
+  }
+  const deleted = (t) => {
+    assert.match(t, SENDER_CONDITION_LINE, "core's kind table no longer wires the sender condition as this test expects");
+    return t.replace(SENDER_CONDITION_LINE, "");
+  };
+  assert.ok(!kindsOf(realHost(deleted)).includes("gmail-sender"));
+  withRoot({ packs: senderPacks({ kind: "gmail-sender", named: false }), host: realHost(deleted) }, (root) => assert.equal(reportedItem(root), false));
+  withRoot({ packs: senderPacks({ kind: "gmail-sender", named: true }), host: realHost(deleted) }, (root) => assert.equal(reportedItem(root), true));
+});

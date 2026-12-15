@@ -97,6 +97,10 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(buttons[0]?.action).toEqual({ event: { name: "evt-again", context: {} } });
     expect(components.some((c) => c.component === "ChoicePicker")).toBe(false);
     expect(data).toMatchObject({ read: "failed", rows: [] });
+    // The step's selection mode stays on a surface with no picker, so the host
+    // words its waiting pill for one pick or several.
+    expect(data).toMatchObject({ selection: base.selection });
+    expect((await run({ ...base, selection: "one", minSelected: 1, read: "failed" })).data).toMatchObject({ selection: "one" });
 
     const noRetry = await run({ ...base, read: "failed", errorText: "Read broke." });
     expect(noRetry.components.some((c) => c.component === "Button")).toBe(false);
@@ -162,7 +166,7 @@ describe("translateChoiceGateToA2Ui", () => {
       const withoutModelRoot = messages.filter((m) => !("updateDataModel" in m));
       expect(emittedPaths(withoutModelRoot, []).sort(), JSON.stringify(input)).toEqual([...expected].sort());
       expect(Object.keys(update.updateDataModel.value).sort()).toEqual(
-        expected.length > 0 ? ["minSelected", "read", "rows", "selected", "selection"] : ["read", "rows"],
+        expected.length > 0 ? ["minSelected", "read", "rows", "selected", "selection"] : ["read", "rows", "selection"],
       );
     }
   });
@@ -209,7 +213,7 @@ describe("translateChoiceGateToA2Ui", () => {
       { ...base, rows: [], read: "failed", minSelected: 3, retryAction: { name: "r", label: "R" } },
     ]) {
       const { components, data } = await run(input);
-      expect(data, JSON.stringify(input)).toEqual({ read: input.read, rows: [] });
+      expect(data, JSON.stringify(input)).toEqual({ selection: input.selection, read: input.read, rows: [] });
       expect(components.some((c) => c.id === "submit-btn" || c.component === "ChoicePicker")).toBe(false);
     }
   });
@@ -277,10 +281,10 @@ describe("translateChoiceGateToA2Ui", () => {
         expected: [common.question, "several", "ok", submitAction.label, submitAction.name,
           ...r.flatMap((row) => Object.values(row)), r[0]!.id, r[1]!.id],
       },
-      { input: { ...common, rows: [], read: "ok" }, expected: [common.question, "ok", common.emptyText] },
+      { input: { ...common, rows: [], read: "ok" }, expected: [common.question, "several", "ok", common.emptyText] },
       {
         input: { ...common, rows: r, read: "failed", errorText: `${p} error`, retryAction },
-        expected: [common.question, "failed", `${p} error`, retryAction.label, retryAction.name],
+        expected: [common.question, "several", "failed", `${p} error`, retryAction.label, retryAction.name],
       },
     ];
   }

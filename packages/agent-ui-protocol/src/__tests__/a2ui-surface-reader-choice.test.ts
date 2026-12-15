@@ -131,13 +131,15 @@ describe("the action reports its name and its context with each binding resolved
     const { resolveA2UiAction } = await load();
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk(base);
-    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: ["q-1", "q-3"] }])).toEqual({
+    // red-first-expect: the action also answers the surface's inputs
+    expect(resolveA2UiAction!(model, "submit-btn", [{ path: "/selected", selected: ["q-1", "q-3"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "evt-go",
       context: [
         { key: "selected", value: ["q-1", "q-3"] },
         { key: "rows", value: rows },
       ],
+      fields: [],
     });
   });
 
@@ -157,7 +159,7 @@ describe("the action reports its name and its context with each binding resolved
     const { resolveA2UiAction } = await load();
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk({ ...base, read: "failed" });
-    expect(resolveA2UiAction!(model, "retry-btn", [])).toEqual({ ok: true, name: "evt-retry", context: [] });
+    expect(resolveA2UiAction!(model, "retry-btn", []), "the action also answers the surface's inputs").toEqual({ ok: true, name: "evt-retry", context: [], fields: [] });
   });
 });
 

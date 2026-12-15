@@ -40,6 +40,8 @@ import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
 import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
+import { isSaveManyListForm, LIST_BIND_MAX_ENTRIES, LIST_BIND_TOOL, readListBindInput, readSaveManyListInput, type ListBindReference } from "@cinatra-ai/agents/artifact-binding";
+import { bindListByKey, mapListForSave } from "@/lib/flow-list-bind";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -90,6 +92,11 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // the first write, each written under the actor the route built for
   // `objects_save`.
   "objects_save_many",
+  // ONE LIST BOUND TO ANOTHER BY A KEY (cinatra#5278): two objects of the run's
+  // lineage, each read exactly as `objects_read` reads one, and the pure binding
+  // of `flow-list-bind.ts`. Every name comes from the flow step; it writes nothing.
+  // Written as a literal (it is LIST_BIND_TOOL) so the source readers of this set read it.
+  "list_bind",
 ]);
 
 /**
@@ -399,6 +406,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runObjectsRead(context, input) };
     }
+    if (seenTool(trail, input.tool) === LIST_BIND_TOOL) {
+      trail.branched = true;
+      return { ok: true, result: await runListBind(context, input) };
+    }
     if (seenTool(trail, input.tool) === "run_refuse") {
       trail.branched = true;
       // The run package's own step refuses: its code is the run package's.
@@ -686,6 +697,15 @@ async function runObjectsRead(
  * call before anything is written (403, its sentence). A write that fails is
  * answered as the route answers a failed `objects_save` (500, that text), and
  * names the item and how many records before it were written.
+ *
+ * THE LIST FORM (cinatra#5278): an input with any list option is read by
+ * `readSaveManyListInput` instead of carrying `items` (beside `items` it is
+ * refused). Its list is read from one object of the run's lineage through the
+ * objects port's own `read`, exactly as `list_bind` reads one, and the whole
+ * list is mapped by the pure `mapListForSave` (field map, constants and, when
+ * named, the bound-run marker, which the port alone turns into the run the
+ * route bound) before the records take the same checks and writes as
+ * ready-made ones. An input of ready-made records is read as before.
  */
 async function runObjectsSaveMany(
   context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
@@ -695,6 +715,7 @@ async function runObjectsSaveMany(
     throw new ExtensionToolRefusal("objects_save_many: the run carries no actor to save under");
   }
   const raw = isPlainObject(input.input) ? input.input : {};
+  const records = isSaveManyListForm(raw) ? await saveManyListRecords(context, input, raw) : null;
   const saveMany = createExtensionObjectsSaveMany({
     packageName: context.packageName,
     packageVersion: context.packageVersion,
@@ -704,7 +725,7 @@ async function runObjectsSaveMany(
     saveActor: input.saveActor,
   });
   try {
-    return { ok: true, result: await saveMany({ type: raw.type, items: raw.items }) };
+    return { ok: true, result: await saveMany({ type: raw.type, items: records ?? raw.items }) };
   } catch (e) {
     if (!(e instanceof ExtensionObjectsSaveManyWriteFailure)) throw e;
     const where = { ...diagnosticFields({ tool: "objects_save_many", run: input.run }), stage: "tool call" };
@@ -715,6 +736,102 @@ async function runObjectsSaveMany(
       error: `objects_save_many: item ${e.index} was not saved, the ${e.saved.length} before it were: ${text}`,
     };
   }
+}
+
+/** The records of a many-save input in the list form (see `runObjectsSaveMany`); every refusal comes before any write. */
+async function saveManyListRecords(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { run: ExtensionScopedToolRun; actor?: ActorContext },
+  raw: Record<string, unknown>,
+): Promise<Array<Record<string, unknown>>> {
+  const reading = readSaveManyListInput(raw);
+  if (!reading.ok) {
+    throw new ExtensionToolRefusal(
+      `objects_save_many: ${reading.errors.map((e) => `input.${e.field} ${e.message}`).join("; ")}`,
+    );
+  }
+  const { spec } = reading;
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const read = (await port.read({ objectId: spec.list.objectId })) as { objectId: string; data: unknown };
+  let value: unknown = read.data;
+  for (const segment of spec.list.path) {
+    value = isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, segment) ? value[segment] : undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new ExtensionToolRefusal(
+      `objects_save_many: the object ${read.objectId} holds no list at ${spec.list.path.join(".")}`,
+    );
+  }
+  const mapped = mapListForSave(value, {
+    fields: spec.fields,
+    // The run is never taken from the input: the objects port alone replaces this marker with the bound run.
+    constants: spec.runField === null ? spec.constants : [...spec.constants, [spec.runField, { boundRun: true }] as const],
+    requireNonBlank: spec.requireNonBlank,
+    maxEntries: LIST_BIND_MAX_ENTRIES,
+  });
+  if (!mapped.ok) throw new ExtensionToolRefusal(`objects_save_many: ${mapped.reason}`);
+  return mapped.records;
+}
+
+/**
+ * ONE LIST BOUND TO ANOTHER BY A KEY, for a flow step (cinatra#5278).
+ *
+ * The step's input is read by the one grammar the compiler also reads
+ * (`readListBindInput`). Both objects are read through the objects port's own
+ * `read`, created exactly as `runObjectsRead` creates it, so the same run, actor,
+ * organisation, lineage and size rules hold for each. The binding itself is the
+ * pure `bindListByKey`; any refusal is the step's 403 sentence, and no partial
+ * list is answered. The answer is `{ members }` and nothing else.
+ */
+async function runListBind(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+): Promise<unknown> {
+  const reading = readListBindInput(input.input);
+  if (!reading.ok) {
+    throw new ExtensionToolRefusal(
+      `${LIST_BIND_TOOL}: ${reading.errors.map((e) => `input.${e.field} ${e.message}`).join("; ")}`,
+    );
+  }
+  const { spec } = reading;
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const listOf = async (side: "member" | "authority", ref: ListBindReference): Promise<unknown> => {
+    const read = (await port.read({ objectId: ref.objectId })) as { objectId: string; data: unknown };
+    let value: unknown = read.data;
+    for (const segment of ref.path) {
+      value = isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, segment) ? value[segment] : undefined;
+    }
+    if (!Array.isArray(value)) {
+      throw new ExtensionToolRefusal(
+        `${LIST_BIND_TOOL}: the ${side} object ${read.objectId} holds no list at ${ref.path.join(".")}`,
+      );
+    }
+    return value;
+  };
+  const memberList = await listOf("member", spec.member);
+  const authorityList = await listOf("authority", spec.authority);
+  const bound = bindListByKey(memberList, authorityList, {
+    memberKey: spec.memberKey,
+    authorityKey: spec.authorityKey,
+    fields: spec.fields,
+    requireNonBlank: spec.requireNonBlank,
+    mustContain: spec.mustContain,
+    maxEntries: LIST_BIND_MAX_ENTRIES,
+  });
+  if (!bound.ok) throw new ExtensionToolRefusal(`${LIST_BIND_TOOL}: ${bound.reason}`);
+  return { members: bound.members };
 }
 
 /**

@@ -98,6 +98,39 @@ export function stepForVerifiedPause(input: {
   return { kind: "positional" };
 }
 
+// cinatra#5291: the step of a pause by the node the runtime signed for it. The
+// compiler stamps a step with `pauseNode` when no other pause can be signed with
+// that node (oas-compiler.ts, root gates). Position alone misplaces every later
+// pause once a branch skips an earlier gate; the node does not.
+//   * "matched": exactly one stamped step names the verified node; the pause
+//     takes all of that step (renderer, schema, step number, keys, marker);
+//   * "unplaced": two stamped steps name it, or none does while the position
+//     picked a stamped step (that step is another node's); the pause takes
+//     nothing of any step, as a mispicked review pause (stepForVerifiedPause);
+//   * "positional": no verified node, no stamped step (a snapshot compiled
+//     before the stamp), or none names it and the position picked a step with
+//     no stamp; the position's pick stands, as before.
+export function placePauseByNode(input: {
+  steps: unknown;
+  verifiedNode: string | null;
+  positionalStepNumber: number | null;
+}): { kind: "matched"; step: Record<string, unknown> } | { kind: "unplaced" } | { kind: "positional" } {
+  if (input.verifiedNode === null || !Array.isArray(input.steps)) return { kind: "positional" };
+  const stamped: Array<Record<string, unknown>> = [];
+  for (const step of input.steps) {
+    if (step === null || typeof step !== "object" || Array.isArray(step)) continue;
+    const node = (step as Record<string, unknown>)["pauseNode"];
+    if (typeof node === "string" && node.length > 0) stamped.push(step as Record<string, unknown>);
+  }
+  if (stamped.length === 0) return { kind: "positional" };
+  const named = stamped.filter((s) => s["pauseNode"] === input.verifiedNode);
+  if (named.length === 1) return { kind: "matched", step: named[0]! };
+  if (named.length > 1) return { kind: "unplaced" };
+  const picked = input.positionalStepNumber;
+  if (picked !== null && stamped.some((s) => s["stepNumber"] === picked)) return { kind: "unplaced" };
+  return { kind: "positional" };
+}
+
 // #824: the keys of the context-selector signature. A pause whose message
 // carries slotMeta.{slotId,resolutionMode}, candidates[] and selectedRefs[] is
 // a context ask (execution.ts takes its own branch for it); the compiler

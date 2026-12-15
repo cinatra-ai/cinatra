@@ -82,12 +82,20 @@ export interface PublishDecisionRow {
   /** The run's pause generation at which the Allow released this row (written in the releasing UPDATE); null = not
    *  released, or released by code older than the column. */
   releasedPauseGeneration: number | null;
+  /** cinatra#5649: the rule of the review fence the release passed on (written in the releasing UPDATE, never changed
+   *  afterwards): `own_review` or `earlier_reviews`; null = not released, or released by code older than the column,
+   *  which behaves as a release on the run's own review. Absent on a row read without the column. */
+  releaseBasis?: PublishReleaseBasis | null;
   decidedBy: string | null;
   decidedAt: Date | null;
   decisionNote: string | null;
   createdAt: Date;
   expiresAt: Date;
 }
+
+/** cinatra#5649: the two rules of the review fence a release can pass on (publish-decision-actions.ts reviewFenceBasis). */
+export type PublishReleaseBasis = "own_review" | "earlier_reviews";
+export const PUBLISH_RELEASE_BASES: readonly PublishReleaseBasis[] = ["own_review", "earlier_reviews"];
 
 type StoredRow = typeof agentRunPublishDecisions.$inferSelect;
 
@@ -122,9 +130,17 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   if (releasedPauseGeneration !== null && (!Number.isSafeInteger(releasedPauseGeneration) || releasedPauseGeneration < 0)) {
     throw new PublishDecisionError("malformed-row", "a stored decision has an unreadable released pause generation");
   }
+  // cinatra#5649: a release basis this module does not know is never read as either rule.
+  const releaseBasis = (row as { releaseBasis?: unknown }).releaseBasis;
+  if (releaseBasis !== undefined && releaseBasis !== null && !(PUBLISH_RELEASE_BASES as readonly unknown[]).includes(releaseBasis)) {
+    throw new PublishDecisionError("malformed-row", "a stored decision has an unreadable release basis");
+  }
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
-  const { callsInFlight: _inFlight, ...record } = row;
-  return { ...record, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration };
+  // The release basis is read as one of its two values (checked above); a row read without the column carries none.
+  // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
+  return { ...record, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
+    ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
 }
 
 /** The store's own decoder of a stored row, for a reader that selects the row itself (for example under a row lock in
@@ -303,6 +319,9 @@ export interface DecideInput {
   /** Only a release carries it: the run's pause generation the releasing claim holds, stored with the release in the
    *  same UPDATE, so a later read can tell a run still parked at this pause from one that went on. */
   pauseGeneration?: number;
+  /** cinatra#5649: only a release carries it: the rule of the review fence the release passed on, read in the same
+   *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
+  releaseBasis?: PublishReleaseBasis;
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
    *  the same UPDATE (the expiry's rule): a decision of an ended attempt never stops the attempt a retry started. */
   newestOnly?: boolean;
@@ -318,6 +337,12 @@ export type DecideResult =
 function requireTransition(input: DecideInput): { actor: string | null; note: string | null; pauseGeneration: number | null } {
   if (input.from !== "parked") {
     throw new PublishDecisionError("invalid-transition", "a decision leaves only the parked status");
+  }
+  if (input.releaseBasis !== undefined) {
+    if (input.to !== "released") throw new PublishDecisionError("invalid-transition", "only a release records a release basis");
+    if (!PUBLISH_RELEASE_BASES.includes(input.releaseBasis)) {
+      throw new PublishDecisionError("invalid-input", "releaseBasis must be own_review or earlier_reviews");
+    }
   }
   const pauseGeneration = input.pauseGeneration ?? null;
   if (pauseGeneration !== null) {
@@ -360,20 +385,21 @@ export type RunRowLockTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * output of the run is in flight: each writer that began writing before the lock committed first (its event is
  * visible to every statement of `fn`), and any other waits for this transaction to end before its first write. With
  * the review orchestration switched off no event is written and no writer takes the lock. `run` is the locked row's
- * org and reset generation, or null when the run is gone.
+ * org, reset generation and status (cinatra#5983: read under the same lock, so a status change, a stop's included,
+ * waits for this transaction and is either seen here or comes after it), or null when the run is gone.
  */
 export async function withRunRowLock<T>(
   runId: string,
-  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number } | null) => Promise<T>,
+  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number; status: string } | null) => Promise<T>,
 ): Promise<T> {
   const id = requireText(runId, "runId");
   return db.transaction(async (tx) => {
     const [run] = await tx
-      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration })
+      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration, status: agentRuns.status })
       .from(agentRuns)
       .where(eq(agentRuns.id, id))
       .for("update");
-    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration } : null);
+    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration, status: run.status } : null);
   });
 }
 
@@ -387,7 +413,9 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
     const [won] = await tx
       .update(agentRunPublishDecisions)
       .set({ status: input.to, decidedBy: actor, decidedAt: sql`now()`, decisionNote: note,
-        ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}) })
+        ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}),
+        // cinatra#5649: the release's basis, in the releasing UPDATE; written only from `parked`, so never changed.
+        ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}) })
       .where(and(eq(agentRunPublishDecisions.id, decisionId), eq(agentRunPublishDecisions.status, "parked"),
         ...(ofRun ? [ofRun] : []), ...(input.newestOnly ? [NO_NEWER_DECISION, CURRENT_ATTEMPT] : [])))
       .returning();
@@ -411,11 +439,20 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
  * each takes the run row FOR KEY SHARE before it reads the count, so it either committed before the fence read (and
  * the fence saw it) or reads the count after this transaction committed. True when the row was taken: still
  * `released`. A write error propagates.
+ * cinatra#5983: the same UPDATE stamps `first_call_at` when it is still empty, so the decision keeps the time its first
+ * publishing call was started; a later claim, and the end of a call (endPublishCall), never change it. It records
+ * that a call was started, not that the action outside completed. The time is the database clock read by
+ * `clock_timestamp()` when this UPDATE runs, NOT `now()`: the caller's transaction (withRunRowLock) starts before it
+ * waits for the run row's lock and reads the review fence, and `now()` is that start, so a claim that waited would be
+ * stamped with a moment before the wait (the hazard src/lib/artifacts/page-capture-budget.ts documents).
  */
 export async function claimPublishCall(decisionId: string, executor: Pick<typeof db, "update">): Promise<boolean> {
   const taken = await executor
     .update(agentRunPublishDecisions)
-    .set({ callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1` })
+    .set({
+      callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1`,
+      firstCallAt: sql`coalesce(${agentRunPublishDecisions.firstCallAt}, clock_timestamp())`,
+    })
     .where(and(eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")), eq(agentRunPublishDecisions.status, "released")))
     .returning({ id: agentRunPublishDecisions.id });
   return taken.length === 1;
@@ -823,7 +860,9 @@ export type PublishRowNotShownReason =
   | "revisions_not_made_by_run";
 
 export type PublishRowItemsShown =
-  | { shown: true; targets: ArtifactReviewTarget[] }
+  /** `from` (cinatra#5649): present only when the run did not make every item of the row and the caller's `elsewhere`
+   *  reading admitted every one of them; absent when the run made them all. */
+  | { shown: true; targets: ArtifactReviewTarget[]; from?: "earlier-reviews" }
   | { shown: false; reason: PublishRowNotShownReason };
 
 /** The data an items answer reads: the run, its decision and the rows the card declares for the decision's node. */
@@ -832,6 +871,13 @@ export type PublishRowItemsInput = {
   decision: { orgId: string | null; surfacedValues: Record<string, unknown> };
   declared: readonly PublishRowDeclaration[];
   executor?: RevisionReader;
+  /**
+   * cinatra#5649: the items of the card a run with no review of its own may show although it did not make them
+   * (declared-review-pause.ts cardItemsAdmittedByEarlierReviews, read afresh by the caller at its own point), or
+   * null for none. Asked only when the run did not make every item of the row; the row is shown then only when every
+   * one of its targets is in the answer, artifact and revision alike. Absent: no item the run did not make is shown.
+   */
+  elsewhere?: () => Promise<readonly ArtifactReviewTarget[] | null>;
 };
 
 /**
@@ -842,7 +888,7 @@ export type PublishRowItemsInput = {
  * that fails is not shown.
  */
 export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
-  const { run, decision, declared, input, executor } = args;
+  const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
   const surfaced = decision.surfacedValues;
@@ -850,7 +896,21 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
   const targets = normalizeReviewTargets(surfaced[input]);
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
-  return made === true ? { shown: true, targets: targets.targets } : { shown: false, reason: "revisions_not_made_by_run" };
+  if (made === true) return { shown: true, targets: targets.targets };
+  // cinatra#5649: items the run did not make, only when the caller's reading admits every one of them, exactly.
+  if (elsewhere) {
+    let admitted: readonly ArtifactReviewTarget[] | null;
+    try {
+      admitted = await elsewhere();
+    } catch {
+      admitted = null;
+    }
+    if (Array.isArray(admitted) && targets.targets.every((t) => admitted.some((a) =>
+      a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) {
+      return { shown: true, targets: targets.targets, from: "earlier-reviews" };
+    }
+  }
+  return { shown: false, reason: "revisions_not_made_by_run" };
 }
 
 /**

@@ -183,6 +183,25 @@ vi.mock("@cinatra-ai/agents", async () => {
   };
 });
 
+// cinatra#5983: the real call check (publishCallAllowed) over its stores' doubles, for the stopped-run case below. The
+// template lists the calling step as publishing, its decision is released, and the run row the claim's lock reads has
+// the status `stopped.status` gives it.
+const stopped = vi.hoisted(() => ({ status: "running", claims: 0 }));
+vi.mock("../../../../../packages/agents/src/store", () => ({
+  readAgentTemplateById: async () => ({ id: "tpl-1", publishingSteps: ["model-step-node-1"] }),
+  readAgentRunById: async () => null,
+  readRunCoOwners: async () => [],
+  transitionRunStatus: async () => undefined,
+}));
+vi.mock("../../../../../packages/agents/src/publish-decision-store", () => ({
+  withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
+    fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0, status: stopped.status }),
+  readDecisionForRunNode: async () => ({ id: "d1", orgId: "org-1", runId: "run-1", nodeId: "model-step-node-1", status: "released", runGeneration: 0 }),
+  readRunBoundGraph: async () => null,
+  claimPublishCall: async () => { stopped.claims += 1; return true; },
+  endPublishCall: async () => undefined,
+}));
+
 let POST: (req: Request) => Promise<Response>;
 const BRIDGE_TOKEN = "test-token-32chars-XYZXYZXYZXYZ";
 const AUTH_SECRET = "test-better-auth-secret-for-step-unit";
@@ -334,6 +353,33 @@ describe("the model bridge refuses a publish the decision does not let through",
     expect(res.status).toBe(200);
     expect(publishCallAllowedMock).toHaveBeenCalledTimes(1);
     expect(runResolvedSkillAwareDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: to be 403
+  it("cinatra#5983: a stopped run's publishing call is refused by the real call check: nothing claimed, no provider reached", async () => {
+    const actual = await vi.importActual<typeof import("../../../../../packages/agents/src/publish-decision-actions")>(
+      "../../../../../packages/agents/src/publish-decision-actions",
+    );
+    const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
+    seamSlot.__cinatraArtifactReviewGateSeam = {
+      listReviews: async () => [{ id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
+        runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }],
+      hasPendingProducedReview: async () => false,
+    };
+    try {
+      publishCallAllowedMock.mockImplementation(actual.publishCallAllowed as never);
+      stopped.status = "stopped";
+      stopped.claims = 0;
+      const res = await POST(makeReq({ user: "hi" }, headers(stepHeaders())));
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code?: string }).code).toBe("publish_not_released");
+      expect(stopped.claims).toBe(0);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    } finally {
+      stopped.status = "running";
+      seamSlot.__cinatraArtifactReviewGateSeam = previousSeam;
+    }
   });
 
   it("a call that the context id alone selects is asked about that run, with no step", async () => {

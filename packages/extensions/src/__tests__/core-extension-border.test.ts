@@ -4951,8 +4951,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
   // The production path: the whole check run as the CLI runs it (`scanRepository` with no reading
   // passed in), so the pinned packages come from the check's own lock reading and the rule runs with
   // every other rule. The made-up tree holds what the other readings need: a manifest for each pinned
-  // package (one declares an object type), core's tool inventory with one registration, and a
-  // registration contract.
+  // package (one declares an object type), core's tool inventory with one registration, a
+  // registration contract and the SDK's host port names.
   it("runs in the whole check: a core file named after a pinned vendor extension is a violation of the real run", () => {
     const manifests = Object.fromEntries(
       PACKAGES.map((n) => [
@@ -4964,6 +4964,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       {
         ...manifests,
         "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+        "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
@@ -5545,6 +5546,616 @@ describe("core/extension border — vendor-short-name-decision-in-core-screen", 
       expect(found.length).toBeGreaterThan(0);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
+// cinatra#5481, stage 2: `vendor-short-name-decision-in-core-code`. The reading of stage 1 in a core
+// `.ts` file, with one position check more: a comparison with a TAG operand (last name `type` or
+// `kind`, or ending in `Type` or `Kind`) reads the install source kind, core's own value, and is not
+// read. A made-up vendor only; a missing function shows as a line of the compared list, so on a tree
+// without the reading every case fails by assertion.
+// RED-FIRST (main c7c2f0de2, the gate of main with these tests): 7 failed, each by assertion, e.g.
+// "AssertionError: expected [ 'not a function' ] to deeply equal [ …(5) ]",
+// "AssertionError: expected false to be true // Object.is equality" (KNOWN_RULES) and
+// "AssertionError: expected 0 to be greater than 0" (the real tree).
+describe("core/extension border — vendor-short-name-decision-in-core-code", () => {
+  const RULE = "vendor-short-name-decision-in-core-code";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor> }) => Finding[];
+  const scan = (gate as unknown as { scanVendorCodeDecisions?: Scan }).scanVendorCodeDecisions;
+  const screen = (gate as unknown as { scanVendorScreenDecisions: Scan }).scanVendorScreenDecisions;
+  const identity = (gate as unknown as { scanVendorIdentityDecisions: Scan }).scanVendorIdentityDecisions;
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string, file = "src/lib/x.ts"): string[] => {
+    if (!scan) return ["not a function"];
+    return scan({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a .ts comparison of a pinned vendor's short name with any value: ===, ==, !==, !=", () => {
+    const text = [
+      'export const a = (stored: string) => stored === "quill";',
+      'export const b = (event: { source: string }) => "quill" !== event.source;',
+      'export const c = (read: (k: string) => string) => read("provider") == "quill";',
+      'export const d = (providerRaw?: string) => providerRaw != ("quill" as const);',
+      "export const e = (bound: string) => (bound === `quill` ? 1 : 0);",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs stored (comparison)`,
+      `${RULE} 2 quill vs event.source (comparison)`,
+      `${RULE} 3 quill vs read("provider") (comparison)`,
+      `${RULE} 4 quill vs providerRaw (comparison)`,
+      `${RULE} 5 quill vs bound (comparison)`,
+    ]);
+  });
+
+  it("refuses a case label of a pinned vendor's short name in a switch over any expression", () => {
+    const text = [
+      "export function f(v: string) {",
+      "  switch (v) {",
+      '    case "quill":',
+      "      return 1;",
+      '    case "local":',
+      "      return 2;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([`${RULE} 3 quill vs v (switch case)`]);
+  });
+
+  it("passes the install source kind in the same positions: a tag operand (.type, .kind, *Type, *Kind)", () => {
+    const text = [
+      'export const a = (source: { type: string }) => source.type === "quill";',
+      'export const b = (row: { source: { type: string } }) => "quill" !== row.source.type;',
+      'export const c = (p?: { provenance: { kind: string } }) => p?.provenance.kind == "quill";',
+      'export const d = (sourceType: string) => sourceType === "quill";',
+      'export const e = (declaredKind: string) => declaredKind !== "quill";',
+      'export const f = (type: string) => type === "quill";',
+      "export function g(v: { type: string }) {",
+      "  switch (v.type) {",
+      '    case "quill":',
+      "      return 1;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+    // The tag check is a whole last word part: a name that only CONTAINS `type` is no tag.
+    expect(read('export const a = (typed: string, prototype: string) => typed === "quill" || prototype === "quill";')).toEqual([
+      `${RULE} 1 quill vs typed (comparison)`,
+      `${RULE} 1 quill vs prototype (comparison)`,
+    ]);
+  });
+
+  it("does not read a name outside the vendor set, a .tsx or .d.ts file, .includes, element access or object keys", () => {
+    expect(read('export const a = (stored: string) => stored === "notes";')).toEqual([]);
+    const compared = 'export const a = (stored: string) => stored === "quill";';
+    expect(read(compared, "src/app/x/page.tsx")).toEqual([]);
+    expect(read(compared, "src/lib/x.d.ts")).toEqual([]);
+    const forms = [
+      'export const a = (list: string[]) => ["quill", "local"].includes(list[0]);',
+      'export const b = (table: Record<string, number>) => table["quill"];',
+      "export const c = { quill: 1 };",
+      'export const d = "quill";',
+    ].join("\n");
+    expect(read(forms)).toEqual([]);
+  });
+
+  it("leaves a place of the identity rule to that rule, and a .tsx place to the screen rule", () => {
+    const identityPlace = 'export const a = (provider: string) => provider === "quill";';
+    expect(read(identityPlace)).toEqual([]);
+    expect(identity({ file: "src/lib/x.ts", text: identityPlace, vendors: VENDORS }).map((f) => f.rule)).toEqual([
+      "vendor-short-name-decision-in-core",
+    ]);
+    const screenPlace = 'export const a = (stored: string) => stored === "quill";';
+    expect(screen({ file: "src/lib/x.ts", text: screenPlace, vendors: VENDORS })).toEqual([]);
+    expect(screen({ file: "src/app/x/page.tsx", text: screenPlace, vendors: VENDORS }).map((f) => f.rule)).toEqual([
+      "vendor-short-name-decision-in-core-screen",
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs stored (comparison)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing comparison recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+      // No install source kind is recorded: no finding compares with a tag operand.
+      expect(found.filter((k) => /vs [\w.?]*(?:\.type|\.kind|Type|Kind) \(/.test(k))).toEqual([]);
+    }, 60_000);
+  });
+});
+
+// cinatra#5481, stage 3: `vendor-short-name-lookup-in-core` (a vendor short name in `.includes` on an
+// array literal, or as the key of an element access, in a core file of any source kind), and the two
+// decision rules of stages 1 and 2 in the other source kinds (`.jsx` with the screen rule; `.mts`,
+// `.cts`, `.js`, `.mjs`, `.cjs` with the code rule). A made-up vendor only; a missing function shows as
+// a line of the compared list, so on a tree without the reading every case fails by assertion.
+// red-first-expect: expected false to be true
+describe("core/extension border — vendor-short-name-lookup-in-core", () => {
+  const RULE = "vendor-short-name-lookup-in-core";
+  const CODE_RULE = "vendor-short-name-decision-in-core-code";
+  const SCREEN_RULE = "vendor-short-name-decision-in-core-screen";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: {
+    file: string;
+    text: string;
+    vendors: Map<string, Vendor>;
+    shortNames?: Map<string, string[]>;
+    packs?: string[];
+  }) => Finding[];
+  const g = gate as unknown as {
+    scanVendorLookups?: Scan;
+    scanVendorCodeDecisions: Scan;
+    scanVendorScreenDecisions: Scan;
+    scanPackShortNameSets: Scan;
+    packShortNames: (packs: Iterable<string>) => Map<string, string[]>;
+  };
+  const PACKS_HERE = ["@example-org/quill-connector", "@example-org/brisk-connector"];
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: [PACKS_HERE[0]], host: "api.quill.dev" }]]);
+  const SHORT_NAMES = g.packShortNames(PACKS_HERE);
+  const read = (text: string, file = "src/lib/x.ts"): string[] => {
+    if (!g.scanVendorLookups) return ["not a function"];
+    return g.scanVendorLookups({ file, text, vendors: VENDORS, shortNames: SHORT_NAMES }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses .includes on an array literal that holds a pinned vendor's short name, in every source kind", () => {
+    // Plain JavaScript, so the same text parses in every kind; `as const` is read in the .ts case below.
+    const text = [
+      'export const a = (stored) => ["quill", "local"].includes(stored);',
+      "export const b = (event) => ([\"notes\", `quill`]).includes(event.source);",
+      'export const c = (read) => ["quill"]?.includes(read());',
+    ].join("\n");
+    const lines = [
+      `${RULE} 1 quill vs stored (includes)`,
+      `${RULE} 2 quill vs event.source (includes)`,
+      `${RULE} 3 quill vs read() (includes)`,
+    ];
+    for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+    expect(read('export const d = (s: string) => (["quill", "local"] as const satisfies readonly string[]).includes(s as never);')).toEqual([
+      `${RULE} 1 quill vs s (includes)`,
+    ]);
+  });
+
+  it("refuses an element access whose key is a pinned vendor's short name", () => {
+    const text = [
+      'export const a = (table: Record<string, number>) => table["quill"];',
+      "export const b = (prices?: Record<string, number>) => prices?.[`quill`];",
+      'export const c = (o: { rates: Record<string, number> }) => o.rates[("quill" as const)];',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs table (element access)`,
+      `${RULE} 2 quill vs prices (element access)`,
+      `${RULE} 3 quill vs o.rates (element access)`,
+    ]);
+  });
+
+  it("passes the neighbours: a tag argument, an array without a vendor name, comments and strings, other forms", () => {
+    const text = [
+      'export const a = (source: { type: string }) => ["quill", "local"].includes(source.type);',
+      'export const b = (sourceKind: string) => ["quill", "bundled"].includes(sourceKind);',
+      'export const c = (stored: string) => ["notes", "local"].includes(stored);',
+      '// ["quill"].includes(stored) and table["quill"] in a comment',
+      'export const d = \'["quill"].includes(stored) or table["quill"] in a string\';',
+      'export const e = (list: string[]) => list.includes("quill");',
+      "export const f = (k: string) => ({ quill: 1 } as Record<string, number>)[k];",
+      'export const g = (table: Record<string, number>) => table["notes"] + table[0];',
+      'export const h = (stored: string) => ["quill", "local"].indexOf(stored) >= 0;',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("leaves an array of two packs' short names to pack-short-name-set-in-core, which reports it", () => {
+    const set = 'export const a = (stored: string) => ["quill", "brisk"].includes(stored);';
+    expect(read(set)).toEqual([]);
+    expect(g.scanPackShortNameSets({ file: "src/lib/x.ts", text: set, vendors: VENDORS, packs: PACKS_HERE }).map((f) => f.rule)).toEqual([
+      "pack-short-name-set-in-core",
+    ]);
+    // One pack's short name beside a word that no pack carries is no closed set: the lookup is read.
+    expect(read('export const b = (stored: string) => ["quill", "notes"].includes(stored);')).toEqual([`${RULE} 1 quill vs stored (includes)`]);
+  });
+
+  it("reads the comparisons of stages 1 and 2 in the other source kinds: .jsx as a screen, .mts .cts .js .mjs .cjs as code", () => {
+    const text = [
+      'export const a = (stored) => stored === "quill";',
+      "export function f(v) {",
+      "  switch (v) {",
+      '    case "quill":',
+      "      return 1;",
+      "  }",
+      "  return 0;",
+      "}",
+      'export const b = (source) => source.type === "quill";',
+    ].join("\n");
+    const lines = (rule: string) => [`${rule} 1 quill vs stored (comparison)`, `${rule} 4 quill vs v (switch case)`];
+    const code = (file: string) => g.scanVendorCodeDecisions({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+    const screen = (file: string) => g.scanVendorScreenDecisions({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+    for (const file of ["src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs"]) {
+      expect([file, ...code(file)]).toEqual([file, ...lines(CODE_RULE)]);
+      expect([file, ...screen(file)]).toEqual([file]);
+    }
+    expect(screen("src/app/x/page.jsx")).toEqual([...lines(SCREEN_RULE), `${SCREEN_RULE} 9 quill vs source.type (comparison)`]);
+    expect(code("src/app/x/page.jsx")).toEqual([]);
+    expect(code("src/lib/x.d.mts")).toEqual([]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs stored (includes)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing lookup recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings; the other source kinds add no comparison", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+      const otherKinds = r.findings.filter((f) => (f.rule === CODE_RULE || f.rule === SCREEN_RULE) && !/\.tsx?$/.test(f.file));
+      expect(otherKinds.map(key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
+// cinatra#5481, stage 4: `vendor-short-name-includes-in-core` (a vendor short name as the argument of
+// `.includes` on any receiver, in a core file of any source kind). A made-up vendor only; a missing
+// function shows as a line of the compared list, so on a tree without the reading every case fails by
+// assertion.
+// red-first-expect: not a function
+describe("core/extension border — vendor-short-name-includes-in-core", () => {
+  const RULE = "vendor-short-name-includes-in-core";
+  const LOOKUP_RULE = "vendor-short-name-lookup-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor>; shortNames?: Map<string, string[]> }) => Finding[];
+  const g = gate as unknown as { scanVendorIncludesArguments?: Scan; scanVendorLookups: Scan };
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string, file = "src/lib/x.ts"): string[] => {
+    if (!g.scanVendorIncludesArguments) return ["not a function"];
+    return g.scanVendorIncludesArguments({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a pinned vendor's short name as the argument of .includes on a named list, a string or a call, in every source kind", () => {
+    // Plain JavaScript, so the same text parses in every kind; `as const` is read in the .ts case below.
+    const text = [
+      'export const a = (providers) => providers.includes("quill");',
+      "export const b = (handle) => handle.toLowerCase().includes(`quill`);",
+      'export const c = (o) => o.enabled?.includes("quill");',
+    ].join("\n");
+    const lines = [
+      `${RULE} 1 quill vs providers (includes argument)`,
+      `${RULE} 2 quill vs handle.toLowerCase() (includes argument)`,
+      `${RULE} 3 quill vs o.enabled (includes argument)`,
+    ];
+    for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+    expect(read('export const d = (h: string) => (h as string).includes(("quill" as const));\nexport const e = (h: string) => h.includes("quill") || h.includes("quill");')).toEqual([
+      `${RULE} 1 quill vs h (includes argument)`,
+      `${RULE} 2 quill vs h (includes argument) (occurrence 2)`,
+      `${RULE} 2 quill vs h (includes argument) (occurrence 3)`,
+    ]);
+  });
+
+  it("passes the neighbours: a tag receiver, a word that is no vendor name, comments and strings, other calls and positions", () => {
+    const text = [
+      'export const a = (source: { type: string }) => source.type.includes("quill");',
+      'export const b = (sourceKind: string) => sourceKind.includes("quill");',
+      'export const c = (handle: string) => handle.includes("notes") || handle.includes("quillish");',
+      '// providers.includes("quill") in a comment',
+      'export const d = \'providers.includes("quill") in a string\';',
+      'export const e = (granted: Set<string>) => granted.has("quill");',
+      'export const f = (list: string[]) => list.indexOf("quill") >= 0 || list.includes(name);',
+      'export type G = { quill: number }["quill"];',
+      'export const h = (find: (n: string) => unknown) => find("quill");',
+      'const name = "x";',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("leaves the short names inside an array literal to vendor-short-name-lookup-in-core, as before", () => {
+    const text = 'export const a = (stored: string) => ["quill", "local"].includes(stored);';
+    expect(read(text)).toEqual([]);
+    expect(g.scanVendorLookups({ file: "src/lib/x.ts", text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`)).toEqual([
+      `${LOOKUP_RULE} 1 quill vs stored (includes)`,
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs providers (includes argument)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing test recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings, each with its removing issue", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
+// cinatra#5481, stage 5: `vendor-short-name-call-in-core` (a vendor short name in a `.has`, `.indexOf`
+// or `.some` lookup, in a core file of any source kind). Made-up vendors and ports only; a missing
+// function shows as a line of the compared list, so on a tree without the reading every case fails by
+// assertion.
+// red-first-expect: not a function
+describe("core/extension border — vendor-short-name-call-in-core", () => {
+  const RULE = "vendor-short-name-call-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: {
+    file: string;
+    text: string;
+    vendors: Map<string, Vendor>;
+    portNames?: Set<string>;
+    shortNames?: Map<string, string[]>;
+  }) => Finding[];
+  const g = gate as unknown as { scanVendorCallLookups?: Scan; loadHostPortNames?: (root: string) => Set<string> };
+  const VENDORS = new Map<string, Vendor>([
+    ["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }],
+    ["relay", { packages: ["@example-org/relay-connector"], host: "api.relay.dev" }],
+  ]);
+  // "relay" is a short name and, here, a host port name too.
+  const PORTS = new Set(["relay", "settings"]);
+  const read = (text: string, file = "src/lib/x.ts", shortNames?: Map<string, string[]>): string[] => {
+    if (!g.scanVendorCallLookups) return ["not a function"];
+    return g
+      .scanVendorCallLookups({ file, text, vendors: VENDORS, portNames: PORTS, ...(shortNames ? { shortNames } : {}) })
+      .map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("refuses a pinned vendor's short name as the argument of .has and .indexOf, in every source kind", () => {
+    // Plain JavaScript, so the same text parses in every kind.
+    const text = [
+      'export const a = (enabled) => enabled.has("quill");',
+      "export const b = (list) => list.indexOf(`quill`) >= 0;",
+      'export const c = (o) => o.providers?.indexOf("quill") !== -1;',
+      'export const d = (list) => list.indexOf("relay") >= 0;',
+    ].join("\n");
+    const lines = [
+      `${RULE} 1 quill vs enabled (has argument)`,
+      `${RULE} 2 quill vs list (indexOf argument)`,
+      `${RULE} 3 quill vs o.providers (indexOf argument)`,
+      `${RULE} 4 relay vs list (indexOf argument)`,
+    ];
+    for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
+      expect([file, ...read(text, file)]).toEqual([file, ...lines]);
+    }
+  });
+
+  it("refuses a short name in a literal list that is the receiver of .has, .indexOf or .some", () => {
+    const text = [
+      'export const a = (stored: string) => new Set(["quill", "local"]).has(stored);',
+      'export const b = (stored: string) => ["quill"].indexOf(stored) >= 0;',
+      'export const c = (url: string) => (["quill", "local"] as const).some((n) => url.startsWith(n));',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs stored (has)`,
+      `${RULE} 2 quill vs stored (indexOf)`,
+      `${RULE} 3 quill vs (n)=>url.startsWith(n) (some)`,
+    ]);
+  });
+
+  it("passes the neighbours: a port grant, other maps and strings, a predicate without a short name, tags, comments, named lists", () => {
+    const text = [
+      'export const a = (granted: Set<string>) => granted.has("relay") && granted.has("settings");',
+      'export const b = (byId: Map<string, number>) => byId.has("notes");',
+      'export const c = (s: string) => s.indexOf("notes") >= 0 || s.indexOf("quillish") >= 0;',
+      "export const d = (list: string[]) => list.some((n) => n.length > 2);",
+      'export const e = (list: string[]) => ["notes", "local"].some((n) => list.includes(n));',
+      'export const f = (source: { type: string }) => source.type.indexOf("quill") === 0;',
+      'export const g = (sourceKind: Set<string>) => sourceKind.has("quill");',
+      'export const h = (sourceType: string) => ["quill"].indexOf(sourceType) >= 0;',
+      '// enabled.has("quill") in a comment',
+      'export const i = \'enabled.has("quill") in a string\';',
+      "const PROVIDERS = new Set<string>();",
+      "export const j = (x: string) => PROVIDERS.has(x);",
+      'export const k = (url: string) => url.startsWith("quill");',
+      'export const l = (handle: string) => handle.includes("quill");',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("reads the receiver and the argument of one call independently: a name in both is one finding, a tag in either skips the other", () => {
+    const text = [
+      'export const a1 = new Set(["local"]).has("quill");',
+      'export const a2 = new Set(["quill"]).has("local");',
+      'export const a3 = new Set(["quill"]).has("quill");',
+      'export const a4 = new Set(["quill"]).has("relay");',
+      'export const a5 = new Set(["local"]).has("relay");',
+      'export const a6 = (sourceKind: string) => new Set(["quill"]).has(sourceKind);',
+      'export const b1 = ["local"].indexOf("quill");',
+      'export const b2 = ["quill"].indexOf("local");',
+      'export const b3 = ["quill"].indexOf("quill");',
+      'export const b4 = (sourceType: string) => ["quill"].indexOf(sourceType);',
+      'export const b5 = (sourceKind: string) => sourceKind.indexOf("quill");',
+      "export const c1 = [\"local\"].some((n) => n.length > 1);",
+      'export const c2 = (s: string) => ["quill"].some((n) => s.endsWith(n));',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs newSet(["local"]) (has argument)`,
+      `${RULE} 2 quill vs "local" (has)`,
+      `${RULE} 3 quill vs "quill" (has)`,
+      `${RULE} 4 quill vs "relay" (has)`,
+      // "relay" is a port name here, but a literal set is no port grant.
+      `${RULE} 4 relay vs newSet(["quill"]) (has argument)`,
+      `${RULE} 5 relay vs newSet(["local"]) (has argument)`,
+      `${RULE} 7 quill vs ["local"] (indexOf argument)`,
+      `${RULE} 8 quill vs "local" (indexOf)`,
+      `${RULE} 9 quill vs "quill" (indexOf)`,
+      `${RULE} 13 quill vs (n)=>s.endsWith(n) (some)`,
+    ]);
+    // A closed set stays with its rule; a short name as the argument of its lookup is still read.
+    const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);
+    expect(read('export const d = new Set(["quill", "relay"]).has("quill");', "src/lib/x.ts", shortNames)).toEqual([
+      `${RULE} 1 quill vs newSet(["quill","relay"]) (has argument)`,
+    ]);
+  });
+
+  it("reads the callee, the receiver and the argument through every wrapper and optional chaining; wrapped look-alikes still pass", () => {
+    const text = [
+      'export const a1 = (enabled: Set<string>) => enabled.has!("quill");',
+      'export const a2 = (enabled: Set<string>) => (enabled.has)("quill");',
+      'export const a3 = (list: string[]) => (list.indexOf as (s: string) => number)("quill");',
+      'export const b1 = (enabled: Set<string> | null) => (enabled)!.has("quill");',
+      'export const b2 = (enabled: unknown) => (<Set<string>>enabled).has("quill");',
+      'export const b3 = (x: string) => (new Set(["quill"])).has(x);',
+      'export const b4 = (x: string) => (["quill"] satisfies string[]).indexOf(x);',
+      'export const c1 = (enabled: Set<string>) => enabled.has(("quill"));',
+      'export const c2 = (enabled: Set<string>) => enabled.has("quill" as const);',
+      'export const c3 = (enabled: Set<string>) => enabled.has("quill"!);',
+      'export const d1 = (enabled?: Set<string>) => enabled?.has("quill");',
+      'export const d2 = (enabled: { has?: (s: string) => boolean }) => enabled.has?.("quill");',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs enabled (has argument)`,
+      `${RULE} 2 quill vs enabled (has argument) (occurrence 2)`,
+      `${RULE} 3 quill vs list (indexOf argument)`,
+      `${RULE} 4 quill vs enabled (has argument) (occurrence 3)`,
+      `${RULE} 5 quill vs enabled (has argument) (occurrence 4)`,
+      `${RULE} 6 quill vs x (has)`,
+      `${RULE} 7 quill vs x (indexOf)`,
+      `${RULE} 8 quill vs enabled (has argument) (occurrence 5)`,
+      `${RULE} 9 quill vs enabled (has argument) (occurrence 6)`,
+      `${RULE} 10 quill vs enabled (has argument) (occurrence 7)`,
+      `${RULE} 11 quill vs enabled (has argument) (occurrence 8)`,
+      `${RULE} 12 quill vs enabled (has argument) (occurrence 9)`,
+    ]);
+    const lookAlikes = [
+      'export const a1 = (byId: Map<string, number>) => byId.has!("notes") || (byId.has)("notes");',
+      'export const a2 = (granted: Set<string>) => granted.has!("relay") || (granted.has)(("relay" as const));',
+      'export const b1 = (byId: Map<string, number> | null) => (byId)!.has(("notes"));',
+      'export const b2 = (x: string) => (["local"] as const).indexOf(x as "local") + (new Set(["local"])).size;',
+      'export const b3 = (sourceKind: string) => (sourceKind as string).indexOf("quill"!);',
+      'export const d1 = (byId?: Map<string, number>) => byId?.has("notes") || byId?.has?.("notes");',
+    ].join("\n");
+    expect(read(lookAlikes)).toEqual([]);
+  });
+
+  it("leaves a comparison inside a .some predicate to the comparison rules, and a closed set to its rule", () => {
+    expect(read('export const a = (list: string[]) => list.some((n) => n === "quill");')).toEqual([]);
+    const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);
+    expect(read('export const b = (v: string) => new Set(["quill", "relay"]).has(v);', "src/lib/x.ts", shortNames)).toEqual([]);
+  });
+
+  it("reads the host port names from the SDK's declaration, and fails closed without it", async () => {
+    const { HOST_PORT_NAMES } = await import("@cinatra-ai/sdk-extensions");
+    expect([...(g.loadHostPortNames?.(REPO_ROOT) ?? ["not a function"])].sort()).toEqual([...HOST_PORT_NAMES].sort());
+    const root = mkdtempSync(path.join(tmpdir(), "port-names-"));
+    try {
+      expect(() => g.loadHostPortNames!(root)).toThrow(/host port names/);
+      mkdirSync(path.join(root, "packages", "sdk-extensions", "src"), { recursive: true });
+      writeFileSync(path.join(root, "packages", "sdk-extensions", "src", "host-context.ts"), "export const OTHER = [];\n");
+      expect(() => g.loadHostPortNames!(root)).toThrow(/declares no HOST_PORT_NAMES/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::quill vs enabled (has argument)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing test recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then a new row is refused", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [], [e(KEY)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+    });
+
+    it("the real tree: the ledger lists the rule and records exactly its findings (none today)", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const key = (f: Finding) => `${f.file}::${f.detail}`;
+      const found = r.findings.filter((f) => f.rule === RULE).map(key).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
     }, 60_000);
   });
 });
@@ -6779,6 +7390,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
         ...manifests,
         "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
         "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
+        "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;\n',
         "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
         "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
         "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),

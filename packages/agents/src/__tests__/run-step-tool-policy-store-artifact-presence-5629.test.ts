@@ -26,6 +26,12 @@ describe("the artifact-output presence bound with the pause steps (cinatra#5629)
   expect(((h.bound as {policy:Record<string,unknown>}).policy).pauseSteps).toEqual({version:1,approvalPolicy:steps,hasArtifactBindings:false});
   expect(await (await serde()).readRunPauseSteps("run","org")).toEqual({approvalPolicy:steps});
  });
+ // cinatra#5630: the full declaration of the same compile is bound beside the presence, in the same insert.
+ it("binds the declaration the dispatch compile returned beside the presence (cinatra#5630)",async()=>{
+  const declaration=JSON.stringify({v:1,bindings:[],producesRefs:[{extension:"@example-org/made-up-artifact"}]});
+  await bindRunStepToolPolicy({...input(),pauseSteps:{approvalPolicy:steps,hasArtifactBindings:false,artifactBindings:declaration}} as never);
+  expect(((h.bound as {policy:Record<string,unknown>}).policy).pauseSteps).toEqual({version:1,approvalPolicy:steps,hasArtifactBindings:false,artifactBindings:declaration});
+ });
  it("a compile that did not report the presence binds the steps without it (cinatra#5629)",async()=>{
   await bindRunStepToolPolicy({...input(),pauseSteps:{approvalPolicy:steps}} as never);
   expect(((h.bound as {policy:Record<string,unknown>}).policy).pauseSteps).toEqual({version:1,approvalPolicy:steps});

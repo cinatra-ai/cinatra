@@ -26,6 +26,7 @@ import {
   readSkillsCatalog,
   registerExtensionSkill,
   resolveDeclaredSkillEdgeForExtensionDir,
+  resolveDeclaredSkillEdgeForExtensionPackage,
 } from "@cinatra-ai/skills";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { readSkillLifecycleStates } from "@/lib/database";
@@ -301,31 +302,58 @@ function isSafeMountSegment(s: string): boolean {
   );
 }
 
+// The agent's full package identity `@<vendor>/<slug>`, split into the two
+// segments of its projection `<root>/<vendor>/<slug>/`. Null for a name that is
+// not scoped or whose segments are not filesystem-safe.
+function splitAgentPackageName(packageName: string): { vendor: string; slug: string } | null {
+  const m = /^@([^/]+)\/([^/]+)$/.exec(packageName);
+  if (!m || !isSafeMountSegment(m[1]) || !isSafeMountSegment(m[2])) return null;
+  return { vendor: m[1], slug: m[2] };
+}
+
 // Conventional SKILL.md auto-discovery for an agent id (cinatra#793).
 //
-// Scope-derived multi-vendor (cinatra#1196): the request carries only the BARE
-// agent slug (never a `@vendor/slug` — the caller guard rejects any `/`), so the
-// vendor cannot be split off the name the way the sibling run-mount slice does.
-// Instead the vendor scope is DERIVED from the projection actually on disk: each
-// root is probed for the first-party `<root>/cinatra-ai/<slug>/skills/<slug>/
-// SKILL.md` FIRST (first-party precedence is byte-identical to the legacy
-// single-vendor probe), and only on a first-party miss do we consider the OTHER
-// vendor dirs projected under the mount (`<root>/<vendor>/<slug>/…`), each vendor
-// segment validated filesystem-safe. Because a bare slug cannot disambiguate two
-// vendors shipping the same slug, resolution FAILS CLOSED when 2+ vendor dirs
-// project the slug (returns the non-existent first-party path — the downstream
-// existsSync gate then rejects it, identical to a probe-miss). The legacy flat
-// `<root>/<slug>/…` fallback is preserved when no vendor projects the slug.
+// By the full package name (cinatra#5563): the request carries only the BARE
+// agent slug (the caller guard rejects any `/`), but a request bound to a
+// verified run knows the run's agent package `@<vendor>/<slug>` from the run's
+// own template row. When that name is given (and its slug is the requested
+// one), ONLY that vendor's projection is probed, in each root in order — the
+// runtime mount first, then the authoring tree — so two vendors that ship the
+// same slug each get their own skill, a first-party agent of the same slug
+// never shadows it, and another vendor's skill is never delivered in its place
+// (a miss stays a miss).
+//
+// Without a package name the scope is DERIVED from the projection on disk
+// (cinatra#1196): each root is probed for the first-party `<root>/cinatra-ai/
+// <slug>/skills/<slug>/SKILL.md` FIRST, and only on a first-party miss do we
+// consider the OTHER vendor dirs projected under the roots (`<root>/<vendor>/
+// <slug>/…`), each vendor segment validated filesystem-safe. A bare slug cannot
+// disambiguate two vendors shipping the same slug, so resolution FAILS CLOSED
+// when 2+ DISTINCT vendors project the slug (returns the non-existent
+// first-party path — the downstream existsSync gate then rejects it, identical
+// to a probe-miss). One vendor projected in BOTH roots (the in-product authoring
+// road writes the mount and the source tree) is one vendor, not an ambiguity:
+// the mount copy is taken. The legacy flat `<root>/<slug>/…` fallback is
+// preserved when no vendor projects the slug.
 // No registries import (the route-graph ratchet).
-function discoverBridgeSkillPath(agentId: string): string {
+function discoverBridgeSkillPath(agentId: string, agentPackageName?: string): string {
   // Defense-in-depth: a `.`-only / otherwise-unsafe slug (which the caller's
   // `..`/`/`/`\\` guard lets through) must not collapse into a probe path.
   if (!isSafeMountSegment(agentId)) return "";
 
+  const roots = [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")];
+  const scoped = agentPackageName ? splitAgentPackageName(agentPackageName) : null;
+  if (scoped && scoped.slug === agentId) {
+    const own = roots.map((root) =>
+      path.join(root, scoped.vendor, agentId, "skills", agentId, "SKILL.md"),
+    );
+    return own.find((candidate) => existsSync(candidate)) ?? own[0];
+  }
+
   const firstPartyCandidates: string[] = [];
-  const vendorCandidates: string[] = [];
+  const vendorCandidates: Array<{ vendor: string; path: string }> = [];
   const flatCandidates: string[] = [];
-  for (const root of [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")]) {
+  for (const root of roots) {
     firstPartyCandidates.push(
       path.join(root, "cinatra-ai", agentId, "skills", agentId, "SKILL.md"),
     );
@@ -344,9 +372,10 @@ function discoverBridgeSkillPath(agentId: string): string {
       // Root absent / unreadable — no additional vendors from this root.
     }
     for (const vendor of vendors) {
-      vendorCandidates.push(
-        path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
-      );
+      vendorCandidates.push({
+        vendor,
+        path: path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
+      });
     }
     flatCandidates.push(
       path.join(root, agentId, "skills", agentId, "SKILL.md"),
@@ -358,11 +387,12 @@ function discoverBridgeSkillPath(agentId: string): string {
     if (existsSync(candidate)) return candidate;
   }
   // Scope-derived multi-vendor: resolve ONLY when exactly one vendor projects
-  // the slug. 2+ = ambiguous (no vendor in the bare-slug request to pick one) →
-  // fail closed to the miss path below.
-  const vendorHits = vendorCandidates.filter((c) => existsSync(c));
-  if (vendorHits.length === 1) return vendorHits[0];
-  if (vendorHits.length === 0) {
+  // the slug (in one root or in both). 2+ vendors = ambiguous (no vendor in the
+  // bare-slug request to pick one) → fail closed to the miss path below.
+  const vendorHits = vendorCandidates.filter((c) => existsSync(c.path));
+  const hitVendors = new Set(vendorHits.map((c) => c.vendor));
+  if (hitVendors.size === 1) return vendorHits[0].path;
+  if (hitVendors.size === 0) {
     for (const candidate of flatCandidates) {
       if (existsSync(candidate)) return candidate;
     }
@@ -370,6 +400,48 @@ function discoverBridgeSkillPath(agentId: string): string {
   // Miss (or ambiguous multi-vendor): the first-party canonical path — the
   // downstream existsSync gate rejects it (identical to the legacy fallback).
   return firstPartyCandidates[0];
+}
+
+// The full package name of the agent a VERIFIED run executes (cinatra#5563),
+// read from the run's own template row. Returned only when its slug is the
+// requested bare `agent_id`, so a step that names another agent keeps the
+// bare-slug probe. Any read failure or an unscoped name yields undefined (the
+// bare-slug probe, as before). Takes the server-verified run only, never a
+// body id.
+async function readRunAgentPackageName(
+  run: { templateId?: string | null } | null | undefined,
+  agentId: string | undefined,
+): Promise<string | undefined> {
+  if (!run?.templateId || typeof agentId !== "string" || !isSafeMountSegment(agentId)) {
+    return undefined;
+  }
+  try {
+    const template = await readAgentTemplateById(run.templateId);
+    const name = template?.packageName;
+    if (typeof name !== "string") return undefined;
+    const scoped = splitAgentPackageName(name);
+    return scoped && scoped.slug === agentId ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The declared skill edge of the requesting agent (cinatra#2090 S3). With the
+// run's full package name the consumer is found by that name (cinatra#5563), so
+// two vendors' agents of the same slug each reach their own edge; without it
+// the bare directory slug is used, as before (ambiguous → none).
+async function resolveAgentDeclaredSkillEdge(
+  agentId: string,
+  agentPackageName: string | undefined,
+): Promise<Awaited<ReturnType<typeof resolveDeclaredSkillEdgeForExtensionDir>>> {
+  if (agentPackageName) {
+    try {
+      return await resolveDeclaredSkillEdgeForExtensionPackage(agentPackageName);
+    } catch {
+      return null;
+    }
+  }
+  return resolveDeclaredSkillEdgeForExtensionDir(agentId);
 }
 
 // Derive the extension package name from a RESOLVED SKILL.md path (cinatra#1196).
@@ -477,10 +549,13 @@ async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promis
   return isBridgeSkillRuntimeDeliverable(skillId);
 }
 
-async function resolveBridgeSkillContent(body: {
-  agent_id?: string;
-  skill_source_path?: string;
-}): Promise<string> {
+async function resolveBridgeSkillContent(
+  body: {
+    agent_id?: string;
+    skill_source_path?: string;
+  },
+  run: { templateId?: string | null } | null,
+): Promise<string> {
   // Resolve a candidate path (explicit input OR conventional auto-discovery).
   const autoDiscoverSkillPath = discoverBridgeSkillPath;
   const agentIdLooksLikePath =
@@ -488,10 +563,15 @@ async function resolveBridgeSkillContent(body: {
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(run, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3): an extension that no longer
   // EMBEDS its bundle names the skill extension it depends on. Consulted only
@@ -503,7 +583,7 @@ async function resolveBridgeSkillContent(body: {
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    const edge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    const edge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (edge) candidateSkillPath = edge.sourcePath;
   }
   if (!candidateSkillPath) return "";
@@ -1335,7 +1415,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
-    const skillContent = await resolveBridgeSkillContent(body);
+    const skillContent = await resolveBridgeSkillContent(body, runFromToken);
     const combinedSystem = [skillContent, body.system ?? ""]
       .filter((s) => s && s.length > 0)
       .join("\n\n");
@@ -1628,10 +1708,16 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known — the
+  // step skill is then found by that identity, not by the bare slug alone.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(runFromToken, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3, epic #2086). The separation rule
   // moves a genuine knowledge bundle OUT of the producing extension into its own
@@ -1651,7 +1737,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    declaredSkillEdge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    declaredSkillEdge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (declaredSkillEdge) candidateSkillPath = declaredSkillEdge.sourcePath;
   }
 
