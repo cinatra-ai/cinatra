@@ -212,7 +212,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // count, never a mention in prose.
     const CLAIM_MODULE = "packages/agents/src/run-pause-claim.ts";
     const rows = ORG_WRITE_REGISTRY.filter((r) => r.module === CLAIM_MODULE);
-    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
+    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "keepPauseSendAlive", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
     for (const r of rows) {
       for (const f of r.allowedImporters ?? []) {
         const imported = new Set<string>();
@@ -306,6 +306,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     ]);
   });
 
+  // red-first-expect: keepPauseSendAlive must be import-banned
   it("the flip set (already-converted writers + kernel rows) is import-banned", () => {
     const banned = new Set(
       ORG_WRITE_REGISTRY.filter((r) => r.importBanned).map((r) => r.exportName),
@@ -339,6 +340,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "claimPause", "fencePauseInPlace", "releasePauseClaim", "settlePauseSend",
       // the change request's end mark (cinatra#4245 D1), banned to its one caller
       "markPauseChangesRequestedInTx",
+      // the send lease's keeper (cinatra#5983), banned to the publish card's Allow
+      "keepPauseSendAlive",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -360,8 +363,9 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#4245 A2 added 4 (the pause claim writers claimPause,
     // fencePauseInPlace, releasePauseClaim and settlePauseSend, enumerated
     // above); cinatra#4245 D1 added 1 (the change request's end mark
-    // markPauseChangesRequestedInTx). 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 = 45.
-    expect(banned.size).toBe(45);
+    // markPauseChangesRequestedInTx); cinatra#5983 added 1 (the send lease's
+    // keeper keepPauseSendAlive). 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 = 46.
+    expect(banned.size).toBe(46);
   });
 });
 

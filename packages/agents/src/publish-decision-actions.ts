@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepPauseSendAlive, releasePauseClaim, settlePauseSend, type PauseSendKeeper } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -764,31 +764,78 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   // cinatra#4245: everything that can fail before the send comes before the fence and gives the claim back; past the
   // fence every failure counts as possibly sent, so the send's lease is settled and nothing is given back.
   let stage: "before-fence" | "fence-lost" | "fenced" = "before-fence";
+  // cinatra#5983: the keeper of this send's short lease, started by the fence itself.
+  let sendLease: PauseSendKeeper | undefined;
   const settle = () => settlePauseSend({ runId: run.id, orgId: run.orgId, token: claim.token }, authority).then(() => undefined, (err: unknown) => {
     // The lease frees itself when it ends.
     console.warn(`[publish-decision] the claim of a sent publish could not be settled: ${nameOf(err)}`);
   });
   try {
-    const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
+    const { prepareWayflowResume, sendWayflowResumeKeptAlive } = await import("./review-task-actions");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      sendLease = await fenceKeepingSendAlive({ runId: run.id, orgId: run.orgId, token: claim.token, generation: claim.generation }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    // cinatra#5983: NOTHING may be awaited between the fence returning and the wire call (in
+    // sendWayflowResumeKeptAlive, `onDispatch` is synchronous and the send is the first await). A lease lost in such
+    // an await would still send; this road has no check before the send because it has no such await.
+    const outcome = await sendWayflowResumeKeptAlive({
+      run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, sendLease,
+    });
+    // A send whose lease was lost while the runtime answered was not handled. Publish records nothing more of a send
+    // either way, and answers as on main, where the handler found the token gone and made no move.
+    if (outcome.kind === "lease-lost") console.warn("[publish-decision] the send's lease was lost; the run's answer is not applied");
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
+    await sendLease?.stop();
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });
     else if (stage === "fenced") await settle();
     throw Object.assign(new Error("The publish is approved, but the run could not go on."), { code: PUBLISH_RESUME_FAILED });
   }
+  await sendLease?.stop();
   await settle();
   return { ok: true, resumed: true };
+}
+
+/**
+ * cinatra#5983 — the fence of the publish card's Allow, which keeps its send lease alive: the fence writes the SHORT
+ * send lease (PAUSE_SEND_KEEPALIVE_SECONDS) and, in its compare-and-set (before the commit), starts the keeper that
+ * renews it, so the lease is short and kept alive from the fence on, through the status seam's post-commit steps too.
+ * A sender whose process ends at any point after the fence frees the pause within that length, and a stop then lands.
+ *
+ * Every exit of the fence call that is not a success stops the keeper it may have started: a throw before the
+ * compare-and-set (it started none), a compare-and-set that lost (`stale_from_status`: none started), and an error
+ * after the compare-and-set won inside the same transaction or at its commit (the transaction rolls back: the keeper
+ * started and is stopped here; its renewals would be refused anyway, since the row is not `sending` under this token).
+ * Module-private: no other road writes the short lease.
+ */
+async function fenceKeepingSendAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string; readonly generation: number },
+  authority: OrgWriteAuthority,
+): Promise<PauseSendKeeper> {
+  let keeper: PauseSendKeeper | undefined;
+  const start = () => keepPauseSendAlive({ runId: ref.runId, orgId: ref.orgId, token: ref.token }, authority);
+  try {
+    await transitionRunStatus(
+      ref.runId,
+      "pending_approval",
+      "running",
+      { pauseFence: { token: ref.token, generation: ref.generation, keptAlive: { onFenced: () => { keeper ??= start(); } } } },
+      authority,
+    );
+  } catch (err) {
+    await keeper?.stop();
+    throw err;
+  }
+  // A fence that returned won its compare-and-set, which started the keeper. Should a status seam ever return
+  // without calling `onFenced`, the keeper starts now rather than leaving a fenced send unrenewed.
+  return keeper ?? start();
 }
 
 type FlowComponent = Record<string, unknown>;

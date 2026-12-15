@@ -5,7 +5,7 @@ import type { OrgWriteAuthority, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-
 import { db } from "./db";
 import { agentRuns } from "./schema";
 import { guardedRunWrite, type GuardedRunTx } from "./org-write-run-seam";
-import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_KEEPALIVE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
 
 // ---------------------------------------------------------------------------
 // THE PAUSE CLAIM (cinatra#4245): one generation-stamped lease per pause.
@@ -281,6 +281,103 @@ export async function settlePauseSend(
   opts?: Pick<PauseClaimWriteOptions, "db">,
 ): Promise<"settled" | "already-cleared"> {
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
+}
+
+/**
+ * cinatra#5983 — extend this token's `sending` lease to PAUSE_SEND_KEEPALIVE_SECONDS from now. Lands only while the
+ * token still holds the row in the `sending` phase, whether or not the lease ran out (a lease that ran out with nobody
+ * acting on it is still this sender's). A status change (a stop, the sender's own handling) clears the claim, and
+ * the renewal is then refused: false. One guarded statement, run.execute, org scoped. A database error throws.
+ */
+async function renewPauseSend(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+): Promise<boolean> {
+  assertToken(ref.runId, ref.token);
+  return guardedRunWrite(authority, { orgId: ref.orgId, runId: ref.runId, capability: "run.execute" }, async (tx) => {
+    const dtx = tx as unknown as typeof db;
+    const rows = await dtx
+      .update(agentRuns)
+      .set({ pauseClaimExpiresAt: leaseFromNow(PAUSE_SEND_KEEPALIVE_SECONDS) })
+      .where(
+        and(
+          eq(agentRuns.id, ref.runId),
+          eq(agentRuns.orgId, ref.orgId),
+          eq(agentRuns.pauseClaimToken, ref.token),
+          eq(agentRuns.pauseClaimPhase, "sending"),
+        ),
+      )
+      .returning({ id: agentRuns.id });
+    return rows.length === 1;
+  });
+}
+
+/** A `sending` lease kept alive while its sender waits for the runtime (keepPauseSendAlive). */
+export type PauseSendKeeper = {
+  /** An awaited renewal: true while the sender still holds the lease, false once a renewal was refused (and ever
+   *  after). A database error throws. */
+  fence(): Promise<boolean>;
+  /** Stops the renewals and waits for every renewal a tick already started (at most one lease length). */
+  stop(): Promise<void>;
+};
+
+/**
+ * cinatra#5983 — keep a fenced send's short `sending` lease alive while its sender waits for the runtime. The fence
+ * wrote the short lease (PauseFence.keptAlive) and starts this keeper in its compare-and-set (`onFenced`), so the
+ * lease is short and renewed from the fence on: it renews every third of PAUSE_SEND_KEEPALIVE_SECONDS, and the lease
+ * ends that long after the sender stopped renewing (its process ended, or it hung).
+ *
+ * A refused renewal stops the timer, and every later `fence()` answers false; a renewal that throws is logged and
+ * tried again on the next tick (never read as a lost lease). `stop()` clears the timer and waits for every renewal a
+ * tick already started, bounded by one lease length, so no renewal writes after the sender settled. The timer is
+ * unref'd: it never keeps a process alive. Used only by the publish card's Allow (publish-decision-actions.ts).
+ */
+export function keepPauseSendAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+): PauseSendKeeper {
+  const leaseMs = PAUSE_SEND_KEEPALIVE_SECONDS * 1000;
+  let lost = false;
+  let stopped = false;
+  const inFlight = new Set<Promise<void>>();
+  const renew = async (): Promise<boolean> => {
+    if (lost) return false;
+    const ok = await renewPauseSend(ref, authority);
+    if (!ok) lost = true;
+    return ok;
+  };
+  const timer = setInterval(() => {
+    if (stopped) return;
+    const tick: Promise<void> = renew().then(
+      (ok) => {
+        if (!ok) clearInterval(timer);
+      },
+      (err: unknown) => {
+        console.warn(
+          `[run-pause-claim] run=${ref.runId} the send lease could not be renewed (${err instanceof Error ? err.name : "error"}); retried on the next tick`,
+        );
+      },
+    ).finally(() => inFlight.delete(tick));
+    inFlight.add(tick);
+  }, Math.floor(leaseMs / 3));
+  (timer as { unref?: () => void }).unref?.();
+  return {
+    fence: renew,
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+      if (inFlight.size === 0) return;
+      let bound: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all([...inFlight]),
+        new Promise<void>((resolve) => {
+          bound = setTimeout(resolve, leaseMs);
+          (bound as { unref?: () => void }).unref?.();
+        }),
+      ]);
+      clearTimeout(bound);
+    },
+  };
 }
 
 /** Why a change request may not end the pause; the caller rolls its transaction back. */

@@ -30,7 +30,7 @@ import {
   // setup- branch already runs through `resumeRunFromSetupApproval`.
   transitionRunStatus,
 } from "./store";
-import { claimPause } from "./run-pause-claim";
+import { claimPause, type PauseSendKeeper } from "./run-pause-claim";
 import { failPreSendStep, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
 import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
@@ -1358,7 +1358,18 @@ export async function prepareWayflowResume(
  * message id, then the canonical state handler from `running`, which writes only under that claim token.
  * `onDispatch` runs right before the send: past it the answer is on the wire.
  */
-export async function sendWayflowResume(args: {
+export async function sendWayflowResume(args: SendWayflowResumeArgs) {
+  const { run, authority, pauseClaimToken } = args;
+  const task = await sendIntoHeldContext(args);
+  // The task goes through the canonical handler, never an unconditional move to
+  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
+  // `running` because the caller's fence moved the row off `pending_approval`.
+  const { handleWayflowTaskState } = await import("./execution");
+  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
+  return task;
+}
+
+type SendWayflowResumeArgs = {
   run: NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
   contextId: string;
   text: string;
@@ -1366,8 +1377,32 @@ export async function sendWayflowResume(args: {
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
   onDispatch?: () => void;
-}) {
-  const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
+};
+
+/**
+ * cinatra#5983 — the shared WayFlow resume for a sender that keeps its send lease alive (only the publish card's
+ * Allow): the same send, and before the reply goes to the handler, one more renewal of the lease. A sender whose lease
+ * was taken from it while the runtime answered (a status change cleared the claim) hands the reply to no handler, as
+ * the resume delivery does, and gets `{ kind: "lease-lost" }`, which carries no task; otherwise
+ * `{ kind: "handled", task }`. There is no renewal before the send: the caller's fence returned just before, and
+ * nothing is awaited between it and the wire call.
+ */
+export async function sendWayflowResumeKeptAlive(args: SendWayflowResumeArgs & { sendLease: PauseSendKeeper }) {
+  const { run, authority, pauseClaimToken } = args;
+  const task = await sendIntoHeldContext(args);
+  if (!(await args.sendLease.fence())) {
+    console.warn(`[sendWayflowResumeKeptAlive] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
+    return { kind: "lease-lost" as const };
+  }
+  const { handleWayflowTaskState } = await import("./execution");
+  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
+  return { kind: "handled" as const, task };
+}
+
+/** The one blocking send of both shared resumes, and the wait for its settled outcome. Nothing is awaited before
+ *  the wire call: `onDispatch` is synchronous. */
+async function sendIntoHeldContext(args: SendWayflowResumeArgs) {
+  const { contextId, text, prepared } = args;
   const { client } = prepared;
   args.onDispatch?.();
   const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
@@ -1382,13 +1417,7 @@ export async function sendWayflowResume(args: {
     },
     configuration: { acceptedOutputModes: ["text"], blocking: true },
   }, { timeoutMs: Math.max(1, deadline - Date.now()) });
-  const task = await awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
-  // The task goes through the canonical handler, never an unconditional move to
-  // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
-  // `running` because the caller's fence moved the row off `pending_approval`.
-  const { handleWayflowTaskState } = await import("./execution");
-  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
-  return task;
+  return awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
 }
 
 /** Internal: an accepted async reply is not yet a settled answer. */

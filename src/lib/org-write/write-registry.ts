@@ -497,6 +497,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
+    // cinatra#5983: the keeper of a fenced send's short `sending` lease, which
+    // renews the claim expiry of ONE run row while the sender waits for the
+    // runtime. Only the publish card's Allow keeps its send lease alive (its
+    // module-private fence writes the short lease and starts this keeper).
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "keepPauseSendAlive",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/publish-decision-actions.ts"],
+  },
+  {
     // The change request's end mark: it writes the claim columns (and heals
     // a2a_task_id) of ONE run row, on the guarded transaction its only caller
     // opens with guardedRunWrite (run.execute) for that run's org, together with

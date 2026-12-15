@@ -247,6 +247,34 @@ describe("rule 3: the fence", () => {
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
   });
 
+  // red-first-expect: make_interval(secs => 300)
+  it("cinatra#5983: a kept-alive fence writes the short lease and starts its keeper only in a compare-and-set that won", async () => {
+    const won = casTx();
+    const onFenced = vi.fn();
+    await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, won.tx, {
+      pauseFence: { token: "tok-1", generation: 4, keptAlive: { onFenced } },
+    });
+    expect(setValue(won.rec.set[0]!, "pauseClaimExpiresAt")).toBe("now() + make_interval(secs => 300)");
+    expect(onFenced).toHaveBeenCalledTimes(1);
+    // A compare-and-set that lost starts no keeper.
+    const lost = casTx([]);
+    const notFenced = vi.fn();
+    expect(
+      await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, lost.tx, {
+        pauseFence: { token: "tok-1", generation: 4, keptAlive: { onFenced: notFenced } },
+      }),
+    ).toBe(false);
+    expect(notFenced).not.toHaveBeenCalled();
+    // A kept-alive field with no callback is a malformed fence, refused before any write.
+    const bad = casTx();
+    await expect(
+      updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, bad.tx, {
+        pauseFence: { token: "tok-1", generation: 4, keptAlive: {} as never },
+      }),
+    ).rejects.toThrow(/malformed pauseFence/);
+    expect(bad.rec.set).toHaveLength(0);
+  });
+
   it("without a fence the edge is refused before any write", async () => {
     const { tx, rec } = casTx();
     await expect(updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, tx)).rejects.toThrow(

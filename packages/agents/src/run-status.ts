@@ -363,10 +363,23 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  answer. Written as a number so this module stays dependency-free; a unit test
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
+/** cinatra#5983: the `sending` lease of a send whose sender keeps it alive (the publish card's Allow): its fence writes
+ *  this length (PauseFence.keptAlive) and its keeper (keepPauseSendAlive, run-pause-claim.ts) renews it every third of
+ *  it while the sender waits for the runtime, so the lease ends this long after the sender stopped renewing (its
+ *  process ended, or it hung). Every other road keeps the whole-send lease above. */
+export const PAUSE_SEND_KEEPALIVE_SECONDS = 300;
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
  *  this generation (seam rule 3). */
-export type PauseFence = { readonly token: string; readonly generation: number };
+export type PauseFence = {
+  readonly token: string;
+  readonly generation: number;
+  /** cinatra#5983: a sender that keeps its send lease alive. The fence then writes the short lease
+   *  (PAUSE_SEND_KEEPALIVE_SECONDS) instead of the whole-send one, and calls `onFenced` in the compare-and-set that
+   *  won, before its transaction commits, so the sender starts the keeper that renews the lease from the fence on.
+   *  Not a column: the status seam strips the fence before the meta write. Only the publish card's Allow sets it. */
+  readonly keptAlive?: { readonly onFenced: () => void };
+};
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };

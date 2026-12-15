@@ -125,14 +125,14 @@ describe("the road list equals the product sendTask call sites", () => {
     expect(at(src, "await sendWayflowResume(")).toBeLessThan(helper);
     const out = execFileSync(
       "git",
-      ["grep", "-c", "-F", "sendWayflowResume(", "--", "src", "packages",
+      ["grep", "-c", "-E", "sendWayflowResume(KeptAlive)?\\(", "--", "src", "packages",
         ":(exclude)**/__tests__/**", ":(exclude)**/*.test.*", ":(exclude)**/*.spec.*", ":(exclude)**/tests/**"],
       { cwd: REPO, encoding: "utf8" },
     );
     expect(Object.fromEntries(out.trim().split("\n").map((l) => [l.split(":")[0], Number(l.split(":")[1])]))).toEqual({
-      // the definition and the generic approve's call
-      "packages/agents/src/review-task-actions.ts": 2,
-      // Publish
+      // the definitions of the shared resume and of its kept-alive variant (cinatra#5983), and the generic approve's call
+      "packages/agents/src/review-task-actions.ts": 3,
+      // Publish, through the kept-alive variant
       "packages/agents/src/publish-decision-actions.ts": 1,
     });
   });
@@ -144,8 +144,9 @@ describe("the road list equals the product sendTask call sites", () => {
     const claimed = at(src, "claimPause(", start);
     const gate = at(src, "resolveLatestWayflowGateTaskId(run.id)", start);
     const released = at(src, 'to: "released"', start);
-    const fence = at(src, "pauseFence:", released);
-    const send = at(src, "sendWayflowResume(", start);
+    // cinatra#5983: the fence that writes the short send lease and starts its keeper, then the kept-alive send.
+    const fence = at(src, "fenceKeepingSendAlive(", released);
+    const send = at(src, "sendWayflowResumeKeptAlive(", start);
     expect(claimed).toBeLessThan(gate);
     expect(gate).toBeLessThan(released);
     expect(released).toBeLessThan(fence);

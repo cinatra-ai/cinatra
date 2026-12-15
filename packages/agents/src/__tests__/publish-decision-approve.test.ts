@@ -61,12 +61,19 @@ vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser }));
 const sendWayflowResume = vi.hoisted(() => vi.fn());
 const PREPARED = { client: "the client", metadata: { token: "t" }, messageId: "m-1" };
 const prepareWayflowResume = vi.hoisted(() => vi.fn());
-vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
+vi.mock("../review-task-actions", () => ({
+  sendWayflowResume,
+  prepareWayflowResume,
+  // cinatra#5983: Publish's kept-alive send, as the double above (its lease always holds here).
+  sendWayflowResumeKeptAlive: async (args: unknown) => ({ kind: "handled", task: await sendWayflowResume(args) }),
+}));
 
 const claims = vi.hoisted(() => ({
   claimPause: vi.fn(),
   releasePauseClaim: vi.fn(),
   settlePauseSend: vi.fn(),
+  // cinatra#5983: a send lease that always holds (its renewals are read in publish-send-lease-kept-alive-5983.test.ts).
+  keepPauseSendAlive: () => ({ fence: async () => true, stop: async () => undefined }),
 }));
 vi.mock("../run-pause-claim", () => claims);
 const CLAIMED = { kind: "claimed" as const, token: "tok-1", generation: 4, expiresAt: new Date("2026-11-01T00:01:00Z") };
@@ -243,7 +250,10 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    // cinatra#5983: the fence writes the short send lease and starts its keeper in the compare-and-set.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({
+      pauseFence: { token: "tok-1", generation: 4, keptAlive: { onFenced: expect.any(Function) } },
+    });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
