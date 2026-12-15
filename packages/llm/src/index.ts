@@ -201,7 +201,6 @@ export {
 export {
   selectSkillDeliveryAdapter,
   OpenAiShellSkillDelivery,
-  GeminiInlineSkillDelivery,
   AnthropicContainerSkillDelivery,
   type SkillDeliveryAdapter,
   type SkillDeliveryResult,
