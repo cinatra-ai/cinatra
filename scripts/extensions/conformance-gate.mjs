@@ -47,6 +47,12 @@
 // introducing change; a base whose script names the list but lacks it fails
 // closed.
 //
+// A NEW RULE IS SEEDED ONCE (cinatra#3828): an entry whose rule the base's copy
+// of the rules does not name is admitted, because the base could not have
+// recorded it (`newRuleKeys`). The lock files must be the same at the base and
+// the head, so the change that brings the rule brings no new crossing by a pin.
+// From the next change on the base names the rule, and the list only shrinks.
+//
 // The baseline file is NOT in the reusable workflow's sparse checkout, so a
 // connector repository's own run reads an empty baseline. Known findings that
 // must hold there live on a FLOOR in lib/conformance-rules.mjs instead
@@ -74,6 +80,8 @@ import {
   loadTypeScriptParser,
   checkAgentKindRoles,
   uiImportFindings,
+  AGENT_HOST_READ_DIRS,
+  programFileInAgentFindings,
   sharingPanelsImportFindings,
   SHARING_PANELS_SPECIFIERS,
   ScannerError,
@@ -163,6 +171,41 @@ function uiImportFiles(root) {
     }
   })(root, "");
   return out.sort();
+}
+
+/**
+ * The files an agent ships, for the program file rule (cinatra#3828): the
+ * published files (`published`, npm's own list) and every entry under the
+ * folders of AGENT_HOST_READ_DIRS, as `{ rel, link }`, sorted. Only a folder
+ * named `.git` is left out (a committed `node_modules` folder there counts). A
+ * link is listed as one entry and not followed.
+ */
+function agentShippedFiles(root, published) {
+  const out = new Map(published.map((rel) => [rel, { rel, link: false }]));
+  const isLink = (rel) => lstatSync(join(root, rel), { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  const recurse = (rel) => {
+    let entries;
+    try {
+      entries = readdirSync(join(root, rel), { withFileTypes: true });
+    } catch (err) {
+      throw new ScannerError(`the program file rule cannot read the folder ${rel} (${err?.code ?? err?.message ?? err}); the check fails closed`);
+    }
+    for (const e of entries) {
+      const at = `${rel}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== ".git") recurse(at);
+      } else {
+        out.set(at, { rel: at, link: e.isSymbolicLink() });
+      }
+    }
+  };
+  for (const dir of AGENT_HOST_READ_DIRS) {
+    const stat = lstatSync(join(root, dir), { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (stat.isDirectory()) recurse(dir);
+    else out.set(dir, { rel: dir, link: isLink(dir) });
+  }
+  return [...out.values()].sort((a, b) => (a.rel < b.rel ? -1 : 1));
 }
 
 /**
@@ -2462,6 +2505,34 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
   return admitted;
 }
 
+/**
+ * The head entries the base could not have recorded: their rule is named
+ * nowhere in the base's copy of the rules (`baseRulesText`), as `{ pkg, key }`.
+ * Nothing is admitted when the lock files differ or the base's rules cannot be
+ * read (`baseRulesText` is not a string).
+ */
+export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
+  if (locksEqual !== true || typeof baseRulesText !== "string") return [];
+  const out = [];
+  for (const pkg of Object.keys(head).sort()) {
+    const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
+    for (const key of Object.keys(head[pkg]).sort()) {
+      const rule = key.split("::")[0];
+      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(rule)) out.push({ pkg, key });
+    }
+  }
+  return out;
+}
+
+/** True when both lock files hold the same text at the base `ref` and at the head. */
+function pinLocksEqual(repoRoot, ref, readFileAtBase) {
+  return PIN_LOCK_FILES.every((p) => {
+    const atBase = readFileAtBase(repoRoot, ref, p);
+    const atHead = join(repoRoot, p);
+    return atBase.ok && existsSync(atHead) && readFileSync(atHead, "utf8") === atBase.text;
+  });
+}
+
 /** The pinned manifests on disk, by package name: `extensions/<scope>/<dir>/package.json`. */
 function pinnedManifests(repoRoot) {
   const out = new Map();
@@ -2487,11 +2558,7 @@ function pinnedManifests(repoRoot) {
 /** The proven splits of a grown list against `ref`; `[]` when anything cannot be read. */
 async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
-  const locksEqual = PIN_LOCK_FILES.every((p) => {
-    const atBase = readFileAtBase(repoRoot, ref, p);
-    const atHead = join(repoRoot, p);
-    return atBase.ok && existsSync(atHead) && readFileSync(atHead, "utf8") === atBase.text;
-  });
+  const locksEqual = pinLocksEqual(repoRoot, ref, readFileAtBase);
   if (!locksEqual) return [];
   const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
   if (!rulesAtBase.ok) return [];
@@ -2559,10 +2626,18 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    if (proven.length > 0) {
-      const admitted = new Set(proven.map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
+    const rulesAtBase = readFileAtBase(repoRoot, result.ref, MANIFEST_RULES_REL);
+    const seeded = newRuleKeys({
+      base: result.baseFloor,
+      head,
+      locksEqual: pinLocksEqual(repoRoot, result.ref, readFileAtBase),
+      baseRulesText: rulesAtBase.ok ? rulesAtBase.text : null,
+    });
+    if (proven.length + seeded.length > 0) {
+      const admitted = new Set([...proven, ...seeded].map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
       const growth = result.growth.filter((g) => !admitted.has(g));
       const notices = proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the base's reader names the same crossings of this package (cinatra#5424).`);
+      notices.push(...seeded.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} is recorded with its new rule; the base does not know the rule (cinatra#3828).`));
       if (growth.length === 0) {
         return { ...result, status: "held", ok: true, growth, lines: [`[${gate}] floor base guard: ${BASELINE_REL} does not grow against the base "${result.ref}".`, ...notices] };
       }
@@ -2674,6 +2749,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
     findings.push(...uiImportFindings(pkg, regularFiles, readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+    // cinatra#3828: an agent ships no program file, declared or not.
+    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

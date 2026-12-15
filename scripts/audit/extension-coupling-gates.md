@@ -372,15 +372,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      pinned packages on 2026-12-15, 12 entries with a component exist: 3 in two
      packages of kind agent and 9 in one package of kind artifact; no connector
      or skill package holds one (no workflow package is pinned). The shared
-     rules have no mode that holds a package that keeps findings of a new rule
-     (the list of known findings may not grow for a rule, and core keeps no list
-     that names a package), so the artifact kind joins when those components
+     rules have no mode that holds a package that keeps findings of a rule the
+     base already has (the list of known findings takes entries of a new rule
+     once, in the change that brings the rule), so the artifact kind joins when those components
      are gone (the A2UI work, cinatra#5290 and cinatra#5291) by deleting the
      line that skips the kind. It does not read `cinatra.artifact.ui` (the
      views of an artifact), a flow's reference to a component, or a file. Core's
      own rule of cinatra#5289 (`stepRendererComponents` in
      `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
      recorded items are gone.
+   - The program file rule (`roles.program-file-in-agent`, cinatra#3828,
+     `programFileInAgentFindings`): an agent ships no program file, declared or
+     not. It reads the names of the files an agent publishes (npm's own list)
+     and of every file under `cinatra/` or `src/`, published or not. A shipped
+     file is a finding unless it is of a content kind (the closed list
+     `CONTENT`, which `scripts/audit/agent-extension-code-gate.mjs` imports), a
+     TypeScript declaration file or a test file by its base name; a link is a
+     finding. A repository's own tooling outside these two folders that is not
+     published is no finding. Limit: the content of a file is not read.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
