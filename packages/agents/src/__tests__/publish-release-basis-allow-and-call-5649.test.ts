@@ -112,7 +112,7 @@ beforeEach(() => {
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   decisions.withRunRowLock.mockImplementation(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-    fn(reader(), { orgId: "org-1", resetGeneration: 0 }));
+    fn(reader(), { orgId: "org-1", resetGeneration: 0, status: "running" }));
   decisions.readRunBoundGraph.mockResolvedValue(CHECKED_GRAPH);
   decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({ outcome: "won", decision: decision({ id, status: change.to }) }));
   decisions.readOpenDecisionForRun.mockResolvedValue(decision());
