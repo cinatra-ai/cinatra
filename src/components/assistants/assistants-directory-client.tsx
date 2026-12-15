@@ -39,7 +39,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Toolbar,
   ToolbarGroup,
@@ -120,7 +121,7 @@ export function AssistantsDirectoryClient({
     <>
       <Toolbar aria-label="Assistants filters">
         <ToolbarGroup>
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={filterType}
@@ -156,7 +157,7 @@ export function AssistantsDirectoryClient({
               <ExternalLink data-icon="inline-start" aria-hidden="true" />
               Connected sites
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>

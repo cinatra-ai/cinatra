@@ -232,7 +232,7 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="tooltip">
-        <TooltipProvider>
+        <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button type="button" variant="outline">

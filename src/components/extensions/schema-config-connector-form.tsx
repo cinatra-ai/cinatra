@@ -62,7 +62,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge, type StatusBadgeVariant } from "@/components/status-badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert, type StatusAlertTone } from "@/components/status-alert";
@@ -1126,7 +1126,7 @@ function SelectRow({
   );
 }
 
-const BADGE_VARIANT_MAP: Record<RecordListBadgeVariant, React.ComponentProps<typeof Badge>["variant"]> = {
+const BADGE_VARIANT_MAP: Record<RecordListBadgeVariant, StatusBadgeVariant> = {
   outline: "outline",
   secondary: "secondary",
   destructive: "destructive",
@@ -1323,7 +1323,7 @@ function RecordListRow({
                         b.showsValue ? rowText(row, b.key).trim().length > 0 : rowTruthy(row, b.key),
                       )
                       .map((b) => (
-                        <Badge key={b.key} variant={BADGE_VARIANT_MAP[b.variant]}>
+                        <StatusBadge key={b.key} variant={BADGE_VARIANT_MAP[b.variant]}>
                           {b.showsValue ? (
                             <>
                               <span className="sr-only">{`${b.label}: `}</span>
@@ -1332,7 +1332,7 @@ function RecordListRow({
                           ) : (
                             b.label
                           )}
-                        </Badge>
+                        </StatusBadge>
                       ))}
                   </div>
                 </div>

@@ -23,7 +23,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Toolbar,
   ToolbarGroup,
@@ -221,7 +222,7 @@ export function ConnectorsClient({
               state is the SOLID colour with a white icon + label (replacing
               the prior indigo/primary soft-tint selection). Labels stay
               `font-medium` (not bold) in both states. */}
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={filterType}
@@ -269,7 +270,7 @@ export function ConnectorsClient({
               <Unplug data-icon="inline-start" aria-hidden="true" />
               Disconnected
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>

@@ -167,6 +167,34 @@
     font-family: var(--font-display);
   }
 
+  /* Pagination link: the mono face on the page ground; the ground of a
+     control in dark mode. The link of the current page has the page ground
+     as its text colour. */
+  [data-theme="retro"] [data-slot="pagination-link"] {
+    font-family: var(--font-mono);
+    background-color: var(--background);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"]:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="pagination-link"][data-active="true"] {
+    color: var(--background);
+  }
+
+  /* Tooltip: the soft shadow under the dark ground. In dark mode it is the
+     strong shadow of the dark palette. */
+  [data-theme="retro"] [data-slot="tooltip-content"] {
+    box-shadow: 0 4px 8px -2px color-mix(in srgb, var(--foreground) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="tooltip-content"]:is(.dark *, [data-mode="dark"] *) {
+    box-shadow: var(--cinatra-shadow-strong);
+  }
+
+  /* Toggle group: the 7px corner of the group. A class of a call site wins. */
+  [data-theme="retro"] [data-slot="toggle-group"] {
+    border-radius: 7px;
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -236,6 +264,23 @@
   }
   :where([data-theme="retro"] .group\/button:is([data-size="sm"], [data-size="icon-sm"], .h-7:not([data-size]), .size-7:not([data-size]))).rounded-2xl {
     border-radius: min(var(--radius-md), 12px);
+  }
+  /* A corner class of the design scale that a call site gives a field or a
+     small button holds its value. (A button of the default size keeps the
+     corner of the button, as before.) The key names the class as an
+     attribute value: some tests read each `.rounded` selector as a rule of
+     its own. */
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-control"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-control"])).rounded-2xl {
+    border-radius: var(--radius-control);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-panel"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-panel);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-card"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-card"])).rounded-2xl {
+    border-radius: var(--radius-card);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-chip"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-chip);
   }
   :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
     border-radius: var(--radius-lg);
@@ -322,7 +367,8 @@
   }
 
   /* Toggle, pressed: the primary tint and the primary text, above a text
-     colour of the call site and on hover too. An item of a single choice
+     colour of the call site and on hover too. A colour that a call site
+     states for the pressed state itself holds on hover. An item of a single choice
      group has the state but not `aria-pressed`. */
   :where([data-theme="retro"] .group\/toggle).aria-pressed\:bg-muted[aria-pressed="true"] {
     background-color: color-mix(in oklab, var(--primary) 10%, transparent);
@@ -332,7 +378,7 @@
     background-color: color-mix(in oklab, var(--primary) 10%, transparent);
     color: var(--primary);
   }
-  :where([data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"])).hover\:text-foreground:hover {
+  :where([data-theme="retro"] .group\/toggle:is([aria-pressed="true"], [data-state="on"]):not([class*="data-[state=on]:text-"])).hover\:text-foreground:hover {
     color: var(--primary);
   }
 
@@ -427,7 +473,7 @@
      the two rules matches a stock run of classes only (the class with its
      left or its right neighbour): a class that a call site sets keeps its
      stock value, as it did. */
-  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"])).font-medium {
+  :where([data-theme="retro"] [data-slot="table-head"]:is([class*="align-middle font-medium"], [class*="font-medium whitespace-nowrap"], [class*="font-medium text-foreground ["])).font-medium {
     --tw-font-weight: var(--font-weight-bold);
     font-weight: var(--font-weight-bold);
   }
@@ -819,6 +865,89 @@
     margin-bottom: 0;
   }
 
+  /* Pagination. The links are close together and have a 13px text. A link
+     to another page is the retro outline button: the border and the ground
+     of a control. The link of the current page is filled with the text
+     colour and has the strong stroke. On hover it takes the faded primary
+     colour of a retro link button, as the old link did. */
+  :where([data-theme="retro"] [data-slot="pagination-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent {
+    border-color: var(--border);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).border-transparent:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="ghost"])).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).border-border:is(.dark *, [data-mode="dark"] *) {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).bg-background {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:bg-transparent:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--foreground);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:bg-muted:hover {
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:text-foreground:hover {
+    color: var(--background);
+  }
+
+  /* Badge: the retro pill corner. A call site that sets the chip corner
+     keeps it. */
+  :where([data-theme="retro"] [data-slot="badge"]:not([class*="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-4xl);
+  }
+
+  /* Tooltip: the 6px corner and the retro padding. */
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).rounded-xl {
+    border-radius: 6px;
+  }
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+
+  /* Toggle group: the segmented control has the 7px corner on the group and
+     on the outer edge of its first and its last segment. A small segment is
+     32px high, so the group with its hairline is 34px. */
+  :where([data-theme="retro"] [data-slot="toggle-group"]).data-\[spacing\=0\]\:data-\[variant\=outline\]\:rounded-2xl[data-spacing="0"][data-variant="outline"] {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-horizontal\/toggle-group\:data-\[spacing\=0\]\:first\:rounded-l-2xl:is(:where(.group\/toggle-group[data-orientation="horizontal"]) *)[data-spacing="0"]:first-child {
+    border-top-left-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-horizontal\/toggle-group\:data-\[spacing\=0\]\:last\:rounded-r-2xl:is(:where(.group\/toggle-group[data-orientation="horizontal"]) *)[data-spacing="0"]:last-child {
+    border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-vertical\/toggle-group\:data-\[spacing\=0\]\:first\:rounded-t-2xl:is(:where(.group\/toggle-group[data-orientation="vertical"]) *)[data-spacing="0"]:first-child {
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toggle-group-item"]).group-data-vertical\/toggle-group\:data-\[spacing\=0\]\:last\:rounded-b-2xl:is(:where(.group\/toggle-group[data-orientation="vertical"]) *)[data-spacing="0"]:last-child {
+    border-bottom-right-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
+    height: calc(var(--spacing) * 8);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -855,13 +984,29 @@
     background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
   }
 
-  /* Button, outline variant in dark mode: the control border, with and
-     without the focus. The class `dark:bg-transparent` marks the variant. */
-  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+  /* Button, outline variant in dark mode: the control border, at rest, on
+     hover and with the focus. It holds against a border colour that a call
+     site states for hover or focus. The class `dark:bg-transparent` marks
+     the variant; a call site that states its own dark ground takes that
+     class away, so the variant attribute marks it too. */
+  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
   }
-  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+  :where([data-theme="retro"]) .group\/button:hover:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
+  }
+  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  /* Pagination, the link of the current page in dark mode: the strong line
+     holds on hover. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:hover:where([data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--line-strong);
+  }
+  /* Pagination, the link of the current page in dark mode: the focus border
+     is the ring colour, as on a filled button. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--ring);
   }
   /* The table lays the page ground under its rows in dark mode: the band of
      the even rows is the surface colour there, and a table on a surface

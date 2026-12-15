@@ -26,7 +26,7 @@
     "badge": {
       "source": "59cf3bc34b67c284188ef6ae64ca45d283b7442e897f0b0a1c1eca4a99e9a996",
       "body": "4d8f7f05ff76462dc9199fc17a238d4ccf2180cffedf350842fc24c8b4e13bd8",
-      "state": "differs"
+      "state": "same"
     },
     "breadcrumb": {
       "source": "e55a96b101bce7cf60919c9cc478ecfd6c6e66abcf85bb90afb0425b12f1b624",
@@ -116,7 +116,7 @@
     "pagination": {
       "source": "a2356c30020e1716a8ce607139dc15e08b3daa038371719944a3dd1bb19feb28",
       "body": "c992e00f2016c66233b6d8a44f6beb71fc11b9e1699b53f43fb1b292ddf524ca",
-      "state": "differs"
+      "state": "same"
     },
     "popover": {
       "source": "5caa97cf800d31fc14e8af26eeaff6d22c6c52ace48c4aecbb5fa581d67185b2",
@@ -191,7 +191,7 @@
     "toggle-group": {
       "source": "fd68bb0f9f9503ff03632ba4b2bf371b09aff6e618d8a7eefcbe2052c994a583",
       "body": "3d96bdf9175751f8ce7a84353cdb54ff25029e5f35ff16779229c3d5ea482f8a",
-      "state": "differs"
+      "state": "same"
     },
     "toggle": {
       "source": "00c6d0fb3156e338674ab9983349e8c682e515423fbdda14b95d81aa959811ed",
@@ -201,7 +201,7 @@
     "tooltip": {
       "source": "d3cf635e9d0b386789f36e1609099e41b4e8a8233e9c103d0adedb2ee040b887",
       "body": "03ef3971311493a3b024467621dd6a2dd34803bbfaf06673638113d7e44fccb4",
-      "state": "differs"
+      "state": "same"
     }
   }
 }

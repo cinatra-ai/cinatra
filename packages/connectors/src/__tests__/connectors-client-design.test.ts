@@ -149,7 +149,7 @@ describe("ConnectorsClient design-system contract", () => {
       // grey-accent-on-grey treatment the spec replaces). Scope the check to
       // the ToggleGroup element so the unrelated sort <Button variant="outline">
       // is not mistaken for it.
-      const openTag = SRC.match(/<ToggleGroup\b[\s\S]*?>/);
+      const openTag = SRC.match(/<SegmentedToggleGroup\b[\s\S]*?>/);
       expect(openTag).not.toBeNull();
       expect(openTag![0]).not.toMatch(/variant\s*=\s*"outline"/);
     });
@@ -162,8 +162,8 @@ describe("ConnectorsClient design-system contract", () => {
     });
 
     it("cinatra#1014: no longer renders rest (idle) segments in slate — each keeps its own status colour", () => {
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>") + "</ToggleGroup>".length;
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>") + "</SegmentedToggleGroup>".length;
       const toggleBlock = SRC.slice(groupStart, groupEnd);
       expect(toggleBlock).not.toContain("text-muted-foreground");
     });
@@ -355,7 +355,7 @@ describe("ConnectorsClient design-system contract", () => {
 
   describe("cinatra#1014 — toolbar reorder + search rename/clear + segmented-toggle colours (design system §VII)", () => {
     it("orders the toolbar: filter leads → search → scope → +Connector → spacer → sort (far right)", () => {
-      const toggleIdx = SRC.indexOf("<ToggleGroup");
+      const toggleIdx = SRC.indexOf("<SegmentedToggleGroup");
       const searchIdx = SRC.indexOf('placeholder="Search connectors"');
       const scopeIdx = SRC.indexOf("<ScopeFilterCombobox");
       const connectorIdx = SRC.indexOf('href="/configuration/marketplace?tab=connector"');
@@ -408,8 +408,8 @@ describe("ConnectorsClient design-system contract", () => {
     });
 
     it("gives each segmented-toggle item its own semantic status colour at idle (soft tint), never grey", () => {
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>") + "</ToggleGroup>".length;
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>") + "</SegmentedToggleGroup>".length;
       const toggleBlock = SRC.slice(groupStart, groupEnd);
       // `(?!-)` after the token guards against a regression that dropped the
       // idle `text-success`/`text-destructive` class and left only the
@@ -474,8 +474,8 @@ describe("ConnectorsClient design-system contract", () => {
       expect(connectedIdx).toBeLessThan(availableIdx);
       // …and all three live inside the ONE ToggleGroup (not a stray literal
       // elsewhere in the file).
-      const groupStart = SRC.indexOf("<ToggleGroup");
-      const groupEnd = SRC.indexOf("</ToggleGroup>");
+      const groupStart = SRC.indexOf("<SegmentedToggleGroup");
+      const groupEnd = SRC.indexOf("</SegmentedToggleGroup>");
       expect(allIdx).toBeGreaterThan(groupStart);
       expect(availableIdx).toBeLessThan(groupEnd);
     });

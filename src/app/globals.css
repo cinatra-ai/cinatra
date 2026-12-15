@@ -1130,6 +1130,14 @@ textarea:focus::placeholder {
    repainted it neutral — packages/objects/src/screens/sync-adapter-settings-tab.tsx
    draws its Enabled chip `variant="secondary" className="border-success/30 ..."`
    and lost its success stroke. It keeps it now. */
-[data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
+[data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
+}
+
+/* Overlay layers of the host. The app chrome has layers above the stock
+   layer of an overlay (z-50), so each overlay has its own layer here, in
+   each pack. A rule of this section holds a z-index and nothing more
+   (host-slot-rules-pack-scope.test.ts). */
+[data-slot="tooltip-content"] {
+  z-index: 210;
 }

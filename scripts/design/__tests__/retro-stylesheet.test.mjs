@@ -67,7 +67,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button).
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > span)?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -83,6 +83,23 @@ const stateRules = () => rules(layerBody("utilities")).filter(isState);
 /** The stock runs of classes that the keys of a REMAP rule name (`[class*="..."]`). */
 function runsOf(keys) {
   return [...keys.matchAll(/\[class\*="([^"]+ [^"]+)"\]/g)].map((run) => run[1]);
+}
+
+/**
+ * True when the classes of the run stand in the stock class list in the order
+ * of the run, next to each other or not. The last part of a run may be the
+ * start of a class (`[` for an arbitrary variant).
+ */
+function holdsInOrder(list, run) {
+  const stock = list.split(/\s+/);
+  const parts = run.split(" ");
+  let from = 0;
+  return parts.every((part, index) => {
+    const last = index === parts.length - 1;
+    const at = stock.findIndex((name, position) => position >= from && (name === part || (last && name.startsWith(part))));
+    from = at + 1;
+    return at !== -1;
+  });
 }
 
 /** The rule on the retro root itself: values for the theme, no drawing. */
@@ -125,6 +142,10 @@ const COMPONENTS = {
   '[data-slot="avatar-group-count"]': { file: "avatar", tags: ["AvatarGroupCount"] },
   '[data-slot="alert"]': { file: "alert", tags: ["Alert", "StatusAlert"] },
   '[data-slot="alert-title"]': { file: "alert", tags: ["AlertTitle"] },
+  '[data-slot="badge"]': { file: "badge", tags: ["Badge", "StatusBadge"] },
+  '[data-slot="tooltip-content"]': { file: "tooltip", tags: ["TooltipContent"] },
+  '[data-slot="pagination-content"]': { file: "pagination", tags: ["PaginationContent"] },
+  '[data-slot="pagination-link"]': { file: "button", tags: ["PaginationLink", "PaginationPrevious", "PaginationNext"] },
   '[data-slot="alert-description"]': { file: "alert", tags: ["AlertDescription"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
@@ -139,6 +160,7 @@ const COMPONENTS = {
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
+  '[data-slot="toggle-group"]': { file: "toggle-group", tags: ["ToggleGroup", "SegmentedToggleGroup"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
 };
 
@@ -309,7 +331,10 @@ describe("the retro stylesheet", () => {
     // call site sets moves to the end of the list. The stock run (the class
     // with its neighbours, in the order of the stock file) is then gone, and
     // the rule does not match. The run must be a part of one class list of
-    // the stock file, and it must hold the class of the rule.
+    // the stock file, and it must hold the class of the rule. A call site can
+    // also take the neighbours away (its own alignment class replaces the
+    // stock one), so a run may name classes that stand in this order in the
+    // stock list with other classes between them.
     const withRun = remapRules().filter((rule) => runsOf(REMAP.exec(rule.selector)[1]).length > 0);
     expect(withRun.length).toBeGreaterThan(0);
     for (const rule of withRun) {
@@ -320,7 +345,7 @@ describe("the retro stylesheet", () => {
         for (const run of runsOf(keys)) {
           expect(run.split(" "), `${run} does not hold ${stockClass}`).toContain(stockClass);
           expect(run.split(" ").length, `${run} names no neighbour`).toBeGreaterThan(1);
-          expect(lists.some((list) => list.includes(run)), `${target.file}.tsx holds no class list with the run ${run}`).toBe(true);
+          expect(lists.some((list) => list.includes(run) || holdsInOrder(list, run)), `${target.file}.tsx holds no class list with the run ${run}`).toBe(true);
         }
       }
     }

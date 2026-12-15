@@ -32,7 +32,6 @@ const UNSCOPED: Record<string, string> = {
   "sidebar-container": "sidebar",
   "command-input-wrapper": "command",
   "dialog-overlay": "dialog",
-  badge: "badge",
 };
 
 /**
@@ -42,6 +41,14 @@ const UNSCOPED: Record<string, string> = {
  * the component elsewhere, so it needs no pack scope.
  */
 const REGIONS = [".lifecycle-fields-subordinate"];
+
+/**
+ * The overlay layers of the host. The app chrome has layers above the stock
+ * layer of an overlay, so the host gives each overlay its layer in each pack.
+ * The layer order is not a look: such a rule holds a `z-index` and nothing
+ * more, and a test below holds that.
+ */
+const LAYERS = ['[data-slot="tooltip-content"]'];
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
@@ -119,6 +126,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
+      if (LAYERS.includes(part)) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold (the form) is a Cinatra
         // file in each pack: no stock component stands behind its slots.
@@ -153,6 +161,16 @@ describe("a host rule outside a layer on a component slot", () => {
       expect(owners.get(slot), `the slot ${slot} belongs to ${file}`).toBe(file);
       expect(stock.components[file]?.state, `${file} is the stock file: give its host rules the retro scope`).toBe("differs");
       expect(unscoped.has(slot), `no unscoped host rule selects ${slot}: remove the entry`).toBe(true);
+    }
+  });
+
+  it("a layer rule of the host holds a z-index and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const layer of LAYERS) {
+      const at = css.indexOf(`\n${layer} {`);
+      expect(at, `${HOST} holds no rule for ${layer}`).toBeGreaterThan(-1);
+      const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).trim();
+      expect(body, layer).toMatch(/^z-index: \d+;$/);
     }
   });
 });
