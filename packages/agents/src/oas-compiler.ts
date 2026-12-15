@@ -64,7 +64,11 @@ import {
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
+  NESTING_KEYS,
+  componentRefId,
+  readContextFlows,
   readFlowControlTopology,
+  resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -1462,7 +1466,7 @@ function assertHandledComponentType(
 // a step of its FlowNode (a gateStep, or the plain FlowNode step), so that step
 // lists the declared input titles of every InputMessageNode in the INLINED
 // subflow whose `metadata.cinatra.surfaceGateInputs` is strictly `true` (the
-// loader's identity), with the walk of subflowFiresNonContextRuntimeGate. The
+// loader's identity), at any depth and in any position. The
 // host cannot tell which gate of the subflow paused, so every step of the
 // FlowNode lists the keys of all of them. When the ref is absent or not
 // inlined, there are no keys and the step is as before (no list).
@@ -1503,26 +1507,71 @@ function subflowSurfaceGateInputKeys(
 
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
-// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate
-// whose renderer is the context-selector is EXCLUDED here — those are handled
-// transparently at runtime by the #824 renderer-gate index (payload-shape
-// detection) and never consume a renderer-gate slot, so they must not count as
-// a "real reviewer pause" that would keep a FlowNode's review gateSteps alive.
+// InputMessageNode with `metadata.cinatra.requiresApproval === true`. The one
+// pause of a flow that a context marker wraps (`contextFlows`, cinatra#5996: the
+// one reading, `readContextFlows`) is the host's context pause and is EXCLUDED
+// here; every other pause of that flow counts. Only structural nesting is read
+// (NESTING_KEYS): what a step's payload holds is data, neither a marker nor a
+// pause. A context pause is handled transparently at runtime by the #824
+// renderer-gate index (payload-shape detection) and never consumes a
+// renderer-gate slot, so it must not count as a "real reviewer pause" that
+// would keep a FlowNode's review gateSteps alive. What a gate is called never
+// makes it a context pause.
 //
 // Used to distinguish a genuine review gateStep (email-outreach: subflow has
 // recipients-review_gate / drafts-approval_gate) from a metadata-only phantom
 // (blog-pipeline: subflows only emit ctx-* context-selector gates, so the
-// authored review gateSteps never actually pause). Scans the INLINED subflow
-// only; when the ref is absent or not inlined we return true (safe default:
+// authored review gateSteps never actually pause). `subflow` is the flow the
+// FlowNode holds (resolveHeldComponent: in place, or by a reference in either
+// form the loader accepts); when it holds none we return true (safe default:
 // treat as firing so a real gate is never dropped).
 function subflowFiresNonContextRuntimeGate(
-  subflowRef: string | undefined,
-  localRefs: Record<string, unknown>,
+  subflow: Record<string, unknown> | null,
+  contextFlows: ReadonlySet<object>,
 ): boolean {
-  if (!subflowRef) return true;
-  const subflow = localRefs[subflowRef];
-  if (!subflow || typeof subflow !== "object") return true;
+  if (!subflow) return true;
+  const isPause = (node: Record<string, unknown>): boolean =>
+    node["component_type"] === "InputMessageNode" &&
+    ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true;
+  /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
+  const children = (node: Record<string, unknown>): unknown[] =>
+    NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
+  // A context flow holds one pause, the context pause: the run tells it by its
+  // payload and gives it no renderer-gate slot. Its pause is left out only when
+  // the compiler reads the whole flow here: exactly one pause, no flow inside it
+  // (in place, or held by a FlowNode, MapNode or ParallelFlowNode), and every
+  // reference of it, in either form, naming a component of its own
+  // `$referenced_components`, none of an enclosing scope. Every other marked
+  // flow is read as firing (fail closed), whatever it holds: the walk below does
+  // not follow a reference, so a pause it names could not be told apart.
+  const contextPauses = new Set<object>();
   let fires = false;
+  for (const flow of contextFlows) {
+    const ownRefs = (flow as Record<string, unknown>)["$referenced_components"];
+    const local = ownRefs !== null && typeof ownRefs === "object" ? (ownRefs as Record<string, unknown>) : {};
+    const pauses: object[] = [];
+    let whole = true;
+    const collect = (o: unknown): void => {
+      if (!whole || o === null || typeof o !== "object") return;
+      if (Array.isArray(o)) return o.forEach(collect);
+      const node = o as Record<string, unknown>;
+      if (node !== flow && (node["component_type"] === "Flow" || "subflow" in node || "subflows" in node)) {
+        whole = false;
+        return;
+      }
+      if (isPause(node)) pauses.push(node);
+      for (const key of NESTING_KEYS) {
+        if (key === "$referenced_components") continue;
+        for (const held of [node[key]].flat()) {
+          const id = componentRefId(held);
+          if (id !== null && !Object.prototype.hasOwnProperty.call(local, id)) whole = false;
+        }
+      }
+      children(node).forEach(collect);
+    };
+    collect(flow);
+    if (whole && pauses.length === 1) contextPauses.add(pauses[0]!);
+  }
   const visit = (o: unknown): void => {
     if (fires || o === null || typeof o !== "object") return;
     if (Array.isArray(o)) {
@@ -1530,20 +1579,11 @@ function subflowFiresNonContextRuntimeGate(
       return;
     }
     const node = o as Record<string, unknown>;
-    if (node["component_type"] === "InputMessageNode") {
-      const cin =
-        ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
-        {};
-      const requiresApproval = cin["requiresApproval"] === true;
-      const renderer = typeof cin["renderer"] === "string" ? (cin["renderer"] as string) : "";
-      const nodeId = typeof node["id"] === "string" ? (node["id"] as string) : "";
-      const isContextGate = renderer.endsWith(":context-selector") || nodeId.startsWith("ctx-");
-      if (requiresApproval && !isContextGate) {
-        fires = true;
-        return;
-      }
+    if (isPause(node) && !contextPauses.has(node)) {
+      fires = true;
+      return;
     }
-    for (const v of Object.values(node)) visit(v);
+    for (const held of children(node)) visit(held);
   };
   visit(subflow);
   return fires;
@@ -2121,6 +2161,8 @@ export async function compileOasAgentJson(opts: {
 
   // 4. Load registries (the global registry was loaded for the publishing route check above)
   const localRefs = (parsed.$referenced_components as Record<string, unknown>) ?? {};
+  // The flows that hold the host's context steps (cinatra#5996).
+  const contextFlows = readContextFlows(parsed);
 
   // 5. Topology: derive step order via BFS from StartNode following control_flow_connections
   //    (do NOT rely on parsed.nodes array index).
@@ -2528,7 +2570,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs)) {
+        if (!subflowFiresNonContextRuntimeGate(resolveHeldComponent(node.subflow, [localRefs]), contextFlows)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;

@@ -876,6 +876,126 @@ export function forEachNestedObject(
   collect(document, "$", "$");
 }
 
+// ---------------------------------------------------------------------------
+// The context marker (cinatra#5996): THE ONE READING of "this step is the
+// host's context step". The step that wraps a context sub-flow carries
+// `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
+// the flow of the context step: in place, or by a reference in either form the
+// loader accepts (`{ "$component_ref": id }` or the bare id). The
+// compiler (readContextFlows) and the server's context verifier (src/lib/
+// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
+// and readContextMarkers) ask here. It sits in this
+// module because all of them can load it without a new module on a route. The
+// loader writes the same two prefixes in its own language
+// (docker/wayflow/context_subflow_injection.py); a test compares them.
+// ---------------------------------------------------------------------------
+
+export type ContextMarkerFamily = "author-placed" | "loader-injected";
+export type ContextMarker = {
+  slotId: string;
+  family: ContextMarkerFamily;
+  /** The id of the flow the marker wraps (its `subflow` reference, in either form), or null. */
+  flowId: string | null;
+  /** The marker node itself (the same object as in the document). */
+  node: Record<string, unknown>;
+};
+
+/** Each marker family and the prefix its markers carry. The loader stamps the
+ *  step it injects with the second one at mount, after install (cinatra#1194),
+ *  so installed bytes do not carry it today. */
+export const CONTEXT_MARKER_PREFIXES: Readonly<Record<ContextMarkerFamily, string>> = {
+  "author-placed": "author-placed-context-resolution-for-",
+  "loader-injected": "loader-injected-context-resolution-for-",
+};
+
+/** The id a component reference names, in either form the loader accepts
+ *  (context_subflow_injection.py `_component_ref`): `{ "$component_ref": id }`
+ *  or the bare id. Else null: a flow written in place, or no reference. */
+export function componentRefId(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  const ref = isPlainObject(value) ? value["$component_ref"] : undefined;
+  return typeof ref === "string" ? ref : null;
+}
+
+/** The component a `subflow` value holds: the flow written in place, or the
+ *  entry a reference in either form names in the first of `scopes` that holds
+ *  it. Null when it holds none: a reference that no scope resolves, an object
+ *  whose `$component_ref` is no string, or a value that is no object. */
+export function resolveHeldComponent(value: unknown, scopes: readonly Record<string, unknown>[]): Record<string, unknown> | null {
+  const id = componentRefId(value);
+  const held = id !== null ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, id))?.[id] : isPlainObject(value) && !("$component_ref" in value) ? value : undefined;
+  return isPlainObject(held) ? held : null;
+}
+
+/** The marker this one object carries, or null. A marker names its slot: a
+ *  bare prefix is none. */
+export function readContextMarker(value: unknown): ContextMarker | null {
+  if (!isPlainObject(value)) return null;
+  const metadata = value["metadata"];
+  const cinatra = isPlainObject(metadata) ? metadata["cinatra"] : undefined;
+  const purpose = isPlainObject(cinatra) ? cinatra["purpose"] : undefined;
+  if (typeof purpose !== "string") return null;
+  for (const family of ["author-placed", "loader-injected"] as const) {
+    const prefix = CONTEXT_MARKER_PREFIXES[family];
+    if (!purpose.startsWith(prefix) || purpose.length === prefix.length) continue;
+    return {
+      slotId: purpose.slice(prefix.length),
+      family,
+      flowId: componentRefId(value["subflow"]),
+      node: value,
+    };
+  }
+  return null;
+}
+
+/** The flows that are the host's context steps, as the objects the document
+ *  holds: each flow that a marked FlowNode wraps, by a reference in either form
+ *  or written in place, and that no other component wraps. Only structural
+ *  nesting is read (NESTING_KEYS), so a marker inside a step's payload is data
+ *  and names no flow. A reference is the entry of the nearest enclosing
+ *  `$referenced_components`, so a flow of the same id elsewhere is another
+ *  flow; a reference that no enclosing scope resolves marks nothing. The compiler leaves out the context pause of
+ *  these flows when it looks for a real pause. */
+export function readContextFlows(document: unknown): ReadonlySet<object> {
+  const marked = new Set<object>();
+  const wrappedOtherwise = new Set<object>();
+  const walk = (value: unknown, outer: readonly Record<string, unknown>[]): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, outer);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    const own = value["$referenced_components"];
+    const scopes = isPlainObject(own) ? [own, ...outer] : outer;
+    const isContextStep = value["component_type"] === "FlowNode" && readContextMarker(value) !== null;
+    for (const held of [value["subflow"], value["subflows"]].flat()) {
+      const flow = resolveHeldComponent(held, scopes);
+      if (flow) (isContextStep ? marked : wrappedOtherwise).add(flow);
+    }
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") for (const entry of Object.values(isPlainObject(own) ? own : {})) walk(entry, scopes);
+      else walk(value[key], scopes);
+    }
+  };
+  walk(document, []);
+  return new Set([...marked].filter((flow) => !wrappedOtherwise.has(flow)));
+}
+
+/** Every context marker a document carries, at any depth and in any position,
+ *  payload included, in walk order: the server's verifier refuses a slot such
+ *  a marker names, as the loader injects no step for it. */
+export function readContextMarkers(document: unknown): ContextMarker[] {
+  const out: ContextMarker[] = [];
+  const walk = (value: unknown): void => {
+    if (value === null || typeof value !== "object") return;
+    const marker = readContextMarker(value);
+    if (marker) out.push(marker);
+    for (const child of Object.values(value)) walk(child);
+  };
+  walk(document);
+  return out;
+}
+
 /** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
 export function findOtherPassthroughUrlForms(document: unknown): string[] {
   const ids = new Set<string>();
