@@ -106,7 +106,7 @@
     "label": {
       "source": "344bde38b8531615dbf8e14af3895517c24d8ef6ce56ddeda7e2e6fe4b5d0c00",
       "body": "54d223a191e571fcf394c061ba045f9d31c0bd2ad1a9e6a0ab196211748d3f2e",
-      "state": "differs"
+      "state": "same"
     },
     "native-select": {
       "source": "a294de971ec2f7546bc4e17d8aa51069f33de7db2e00e01d4c546cd9ba9d37fb",

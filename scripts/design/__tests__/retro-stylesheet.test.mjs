@@ -106,6 +106,10 @@ const COMPONENTS = {
   '[data-slot="table-header"]': { file: "table", tags: ["TableHeader"] },
   '[data-slot="table-body"]': { file: "table", tags: ["TableBody"] },
   '[data-slot="table-head"]': { file: "table", tags: ["TableHead"] },
+  '[data-slot="label"]': { file: "label", tags: ["Label"] },
+  // A form label and a field label render the label: its classes are theirs.
+  '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
+  '[data-slot="field-label"]': { file: "label", tags: ["FieldLabel"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },

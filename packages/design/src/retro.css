@@ -368,6 +368,40 @@
     background-color: var(--surface);
   }
 
+  /* Label. The retro label is one type step smaller and semibold. Call sites
+     set a text size or a weight on a label themselves, so each rule matches a
+     stock run of classes only, as the rules of the table head do. The run of
+     the size holds the right neighbour only: call sites write `gap-2 text-sm`
+     themselves, and no call site writes `text-sm leading-none`. A form label
+     passes its classes on to the label, so it takes the same rules. */
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  /* A field label sets its own gap and leading, so the stock runs of the
+     label are not in its class list. No call site sets a class on a field
+     label, and the call site test holds that. */
+  :where([data-theme="retro"] [data-slot="field-label"]).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
