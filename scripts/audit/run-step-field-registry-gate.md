@@ -141,6 +141,64 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
   specifier. On main every file that reaches the registry imports it plainly by a relative
   path: no registry form of stage 4 occurs there.
 
+## The rule `floor`: core's Continue below a step's surface
+
+cinatra#5943, check 5 of cinatra#5941. A step's surface fills only the body of core's card.
+The answer is sent by core's Continue, which stands below the surface; the surface draws no
+send control of its own. Two ordinary changes would break that, and each has its check:
+
+1. A screen mounts the surface renderer without core's Continue as its `floor`. The renderer
+   then draws the surface's own button, or nothing. Read from the code, below.
+2. The renderer draws a send control although it has a `floor`. Held by behaviour: the test
+   file draws the product's renderer with a stand-in floor, over the frames the product's own
+   translators publish, and finds no button outside the failed read's alert.
+
+Nothing is recorded for this rule: a finding always fails, and `--write-baseline` does not
+change that.
+
+### Scope
+
+- **Files.** The files the rule `items` reads (see "What the check reads").
+- **The mount.** A JSX element of the surface renderer (the export `A2UiSurfaceRenderer`), in
+  the four forms of the rule `mounts`: `file`, `package`, `re-export`, `alias`, with its
+  file-wide rule.
+- **The floor.** The mount carries the attribute `floor`, and its value is a function the
+  check can read: written in place, the first argument of a call written in place
+  (`useCallback(…)`), or a name the file declares exactly once as one of these or as a
+  function declaration. Any other value fails: an absent attribute, a `floor` that only a
+  spread could carry, `undefined`, a `floor` handed on from a prop.
+- **What it draws.** Every return of that function draws core's Continue: the JSX element
+  itself, or one nested in JSX children, in both branches of a `?:`. A return of `null`, a
+  `held && …` and a `held ? null : …` fail: the design draws Continue unavailable, not absent.
+- **Core's Continue.** A component whose own code draws a JSX element with the literal
+  attribute `data-action="submit-hitl-screen"`, the anchor the anchor contract
+  (`chat-hitl-anchor-contract.json`) holds for that control, directly or through a same-file
+  component. It is declared at the top level of the mounting file, or imported in the forms
+  `file`, `package` and `re-export`. It is derived, never listed.
+- **A read-only replay.** A mount with a literal `disabled` (or `disabled={true}`) sends
+  nothing. It needs a `floor`, so that the surface's own button is not drawn, and the floor
+  may draw nothing.
+- **The renderer's behaviour.** One pick, several picks, an empty list, a failed read without
+  and with a retry, a form (short text, long text, yes/no), and a surface with two sends.
+
+### Not read by the rule `floor` (next stage)
+
+- The other forms of a mount, as listed for the rule `mounts`: `createElement`, a renamed,
+  default or namespace import, a lazy import, a wrapper expression.
+- Whether the floor hands `held` and `press` to the control. The tests of the run panel hold
+  it for the one mount on main.
+- A date input in the behaviour part: its picker and its Clear are buttons that send nothing.
+- A send control a screen draws beside the mount, outside the surface.
+- A control whose anchor is not a literal attribute (a spread, an expression).
+
+**Why no required type.** Making `floor` a required property would refuse an absent one at
+compile time, but not a floor that draws nothing or another button. It would also ask to
+remove the renderer's drawing without a floor, with the tests that use it: a larger change to
+a drawn file than this rule. The rule reads both cases.
+
+On main there is one mount, the shared one: `GateSurfaceMount` in
+`packages/agents/src/agent-hitl-screen-card.tsx`.
+
 ## Agent inputs and core's lifecycle cards
 
 The check tells the two apart by the road, not by a name. The field renderer registry draws

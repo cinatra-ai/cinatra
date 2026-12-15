@@ -1126,20 +1126,6 @@ describe("the rule mounts: a plain mount of a component that resolves", () => {
 // through a same-file const alias. The list names the forms it was read in
 // (`mountForms`); a mount read in a form the base's list does not name is the
 // seed of that form on the base comparison.
-// red-first-expect: a mount through a package subpath is read
-// red-first-expect: a mount through a package whose exports is a plain string is read
-// red-first-expect: a mount through a named re-export is read
-// red-first-expect: a mount through a package entry that re-exports is read
-// red-first-expect: a chain of named re-exports is followed
-// red-first-expect: a mount through a same-file alias is read in every alias form
-// red-first-expect: an alias in a callback mounted in a render prop is read
-// red-first-expect: an alias of a package import is read
-// red-first-expect: a component that imports the registry through a package specifier is derived and its package mount read
-// red-first-expect: a mount read in a form the base's list does not name is the seed of that form
-// red-first-expect: a list without the forms the check reads fails closed
-// red-first-expect: a list that names fewer forms than the check reads fails closed
-// red-first-expect: a package.json that does not parse fails closed
-// red-first-expect: the specifier resolution reads the exact exports entry
 // red-first-pin: a package whose exports holds conditions gives no item (stated limit)
 // red-first-pin: a pattern key of exports gives no item (stated limit)
 // red-first-pin: an exports target outside its package folder gives no item
@@ -1405,6 +1391,166 @@ describe("the rule mounts, stage 4: package specifiers, named re-exports and sam
 });
 
 // ---------------------------------------------------------------------------
+// The rule `floor` (cinatra#5943, check 5 of cinatra#5941): every mount of the
+// surface renderer hands it core's Continue as its floor. Made-up screens.
+// ---------------------------------------------------------------------------
+
+const FLOOR_RENDERER = `${KIT_SRC}/a2ui-surface-renderer.tsx`;
+const FLOOR_CONTROL = `${KIT_SRC}/pretend-control.tsx`;
+const FLOOR_FILES = {
+  [`${KIT}/package.json`]: JSON.stringify({ name: "@pretend/kit", exports: { "./control": "./src/pretend-control.tsx", "./renderer": "./src/a2ui-surface-renderer.tsx" } }),
+  [FLOOR_RENDERER]: `export function A2UiSurfaceRenderer({ frames, floor }) {\n  return <div>{frames.length}{floor ? floor({ held: true, press: () => {} }) : null}</div>;\n}\n`,
+  // The row draws the control through a same-file component; the plain button carries no anchor.
+  [FLOOR_CONTROL]: `
+export function PretendContinue({ held, onPress }) {
+  return <button type="button" data-action="submit-hitl-screen" disabled={held} onClick={onPress}>Continue</button>;
+}
+export const PretendContinueRow = (p) => <div><PretendContinue {...p} /></div>;
+export function PretendPlainButton({ onPress }) {
+  return <button type="button" onClick={onPress}>Continue</button>;
+}
+`,
+  [`${KIT_SRC}/index.ts`]: `export { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";\nexport { PretendContinue } from "./pretend-control";\n`,
+};
+const FLOOR_IMPORTS = `import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";\nimport { PretendContinue, PretendContinueRow, PretendPlainButton } from "./pretend-control";\n`;
+/** A made-up screen that mounts the renderer with `attributes`, after `before` in its body. */
+const floorScreen = (attributes, { imports = FLOOR_IMPORTS, before = "", tag = "A2UiSurfaceRenderer" } = {}) =>
+  `${imports}export function Case(p) {\n${before}\n  return <${tag} frames={p.frames} onAction={p.send} ${attributes} />;\n}\n`;
+/** The findings of the rule at the made-up screen, each without its file and item. */
+function floorsAt(m, text) {
+  const scan = m.scanRunStepRegistry(makeRoot({ ...FLOOR_FILES, [CASE]: text }));
+  const item = `${CASE}: Case:A2UiSurfaceRenderer#1`;
+  expect(scan.floors?.mounts, "the rule floor reads the mount").toEqual([item]);
+  return scan.floors.findings.map((f) => f.replace(`${item}: `, ""));
+}
+
+// red-first-expect: the rule floor reads the mount
+// red-first-expect: the command fails on a mount without a floor
+describe("the rule floor: a mount of the surface renderer hands it core's Continue", () => {
+  const CONTINUE = "<PretendContinue held={held} onPress={press} />";
+  const good = {
+    "in place": [`floor={({ held, press }) => ${CONTINUE}}`],
+    "nested, beside a hint": [`floor={({ held, press }) => (<div><p>Hint</p>{p.wide ? <PretendContinueRow held={held} onPress={press} /> : ${CONTINUE}}</div>)}`],
+    "every return of a block": [`floor={function ({ held, press }) { if (p.wide) return <><PretendContinueRow held={held} onPress={press} /></>; return ${CONTINUE}; }}`],
+    "a named callback": ["floor={renderFloor}", { before: `  const renderFloor = useCallback(({ held, press }) => ${CONTINUE}, []);`, imports: `import { useCallback } from "react";\n${FLOOR_IMPORTS}` }],
+    "a named function": ["floor={renderFloor}", { before: `  function renderFloor({ held, press }) {\n    return ${CONTINUE};\n  }` }],
+    "renderer and control through a package": [
+      `floor={({ held, press }) => ${CONTINUE}}`,
+      { imports: `import { A2UiSurfaceRenderer } from "@pretend/kit/renderer";\nimport { PretendContinue } from "@pretend/kit/control";\n` },
+    ],
+    "renderer and control through a re-export": [`floor={({ held, press }) => ${CONTINUE}}`, { imports: `import { A2UiSurfaceRenderer, PretendContinue } from "./index";\n` }],
+    "a control of the same file": [
+      `floor={({ held }) => <OwnContinue held={held} />}`,
+      { imports: `${FLOOR_IMPORTS}function OwnContinue({ held }) {\n  return <button data-action={"submit-hitl-screen"} disabled={held}>Continue</button>;\n}\n` },
+    ],
+    "a read-only replay that draws no control": ["disabled floor={() => null}"],
+    "a replay written with true": ["disabled={true} floor={() => null}"],
+  };
+  for (const [name, [attributes, options]] of Object.entries(good)) {
+    it(`passes: ${name}`, async () => {
+      expect(floorsAt(await gate(), floorScreen(attributes, options))).toEqual([]);
+    });
+  }
+
+  const NO_FLOOR = /^no floor: /;
+  const UNREAD = /^its floor is no function this check can read/;
+  const NO_CONTINUE = /^its floor does not always draw core's Continue/;
+  const bad = {
+    "no floor": ["", NO_FLOOR],
+    "no floor on a disabled surface": ["disabled", NO_FLOOR],
+    "a floor only a spread could carry": ["{...p}", NO_FLOOR],
+    "an undefined floor": ["floor={undefined}", UNREAD],
+    "a floor handed on from a prop": ["floor={p.floor}", UNREAD],
+    "a floor that draws nothing": ["floor={() => null}", NO_CONTINUE],
+    "a floor that draws nothing while sending": ["disabled={p.sending} floor={() => null}", NO_CONTINUE],
+    "another button": ["floor={({ press }) => <PretendPlainButton onPress={press} />}", NO_CONTINUE],
+    "Continue hidden while it is held": [`floor={({ held, press }) => (held ? null : ${CONTINUE})}`, NO_CONTINUE],
+    "Continue behind a condition": [`floor={({ held, press }) => !held && ${CONTINUE}}`, NO_CONTINUE],
+    "one return without Continue": [`floor={({ held, press }) => { if (held) return null; return ${CONTINUE}; }}`, NO_CONTINUE],
+  };
+  for (const [name, [attributes, why]] of Object.entries(bad)) {
+    it(`fails: ${name}`, async () => {
+      const found = floorsAt(await gate(), floorScreen(attributes));
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatch(why);
+    });
+  }
+
+  it("fails: a mount through a same-file alias without a floor", async () => {
+    expect(floorsAt(await gate(), floorScreen("", { tag: "Surface", before: "  const Surface = A2UiSurfaceRenderer;" }))[0]).toMatch(NO_FLOOR);
+  });
+
+  it("the command fails on a finding, prints the fix, and the write mode records nothing of it", async () => {
+    const m = await gate();
+    const root = makeRoot({ ...FLOOR_FILES, [CASE]: floorScreen("") });
+    writeList(m, root, {});
+    const r = run(m, root);
+    expect(r.status, `the command fails on a mount without a floor\n${r.out}`).toBe(1);
+    expect(r.out).toContain(`[floor] ${CASE}: Case:A2UiSurfaceRenderer#1: no floor`);
+    expect(r.out).toContain("core's Continue control");
+    expect(run(m, root, ["--write-baseline"]).status).toBe(0);
+    expect(run(m, root).status, "a written list does not carry the finding").toBe(1);
+    writeFile(join(root, CASE), floorScreen(good["in place"][0]));
+    expect(run(m, root).status).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The other half of the rule `floor`, by behaviour: the product's own renderer,
+// given a floor, draws the floor once and no send of its own.
+// ---------------------------------------------------------------------------
+
+// red-first-pin: given a floor, the surface renderer draws it once and no button of its own but a Try again in the alert
+describe("the rule floor: the surface renderer beside its host's floor", () => {
+  it(
+    "given a floor, the surface renderer draws it once and no button of its own but a Try again in the alert",
+    async () => {
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { A2UiSurfaceRenderer } = await import("../../../packages/agents/src/a2ui-surface-renderer.tsx");
+      const { translateChoiceGateToA2Ui, translateFormStepToA2Ui } = await import("../../../packages/agent-ui-protocol/src/a2ui-choice-translator.ts");
+      const { readA2UiFrame } = await import("../../../packages/agent-ui-protocol/src/a2ui-messages.ts");
+      const choice = (over = {}) =>
+        translateChoiceGateToA2Ui({
+          surfaceId: "run-f:hitl:step-f", question: "Which plinth?", rows: [{ id: "p-1", title: "Plinth one" }, { id: "p-2", title: "Plinth two" }],
+          selection: "one", minSelected: 1, emptyText: "No plinth.", errorText: "Plinths unreadable.", read: "ok", submitAction: { name: "submit", label: "Use it" }, ...over,
+        });
+      const field = (name, kind, seed) => ({ name, kind, label: name, description: null, required: false, seed });
+      const twoSends = structuredClone(choice());
+      const { components } = twoSends.find((f) => "updateComponents" in f).updateComponents;
+      components.find((c) => c.id === "root").children.push("other-send");
+      components.push({ id: "other-label", component: "Text", text: "Another send" }, { ...components.find((c) => c.id === "submit-btn"), id: "other-send", child: "other-label" });
+      const readings = {
+        "one pick": [choice(), []],
+        "several picks": [choice({ selection: "several" }), []],
+        "an empty list": [choice({ rows: [] }), []],
+        "a failed read": [choice({ rows: [], read: "failed" }), []],
+        "a failed read with a retry": [choice({ rows: [], read: "failed", retryAction: { name: "retry", label: "Ask again" } }), ["Ask again"]],
+        "a form": [
+          translateFormStepToA2Ui("run-f:hitl:step-f", { heading: "Plinth", description: null, fields: [field("name", "shortText", null), field("note", "longText", null), field("keep", "boolean", false)] }),
+          [],
+        ],
+        "two sends": [twoSends, []],
+      };
+      for (const [name, [messages, expected]] of Object.entries(readings)) {
+        const html = renderToStaticMarkup(
+          createElement(A2UiSurfaceRenderer, {
+            frames: messages.map((f) => readA2UiFrame(f, "run-f")), onAction: () => {}, disabled: false,
+            floor: () => createElement("i", { "data-stand-in-floor": "" }),
+          }),
+        );
+        expect(html, `${name}: the surface is drawn`).toContain('data-a2ui-surface="drawn"');
+        expect(html.split("data-stand-in-floor").length - 1, `${name}: the floor is drawn once`).toBe(1);
+        // An option's mark is a button with a role (radio, checkbox); every other button is a control.
+        const controls = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].filter(([, attributes]) => !/\srole="/.test(attributes)).map(([, , body]) => body.replace(/<[^>]*>/g, ""));
+        expect(controls, `${name}: the surface draws no send of its own`).toEqual(expected);
+      }
+    },
+    RECORD_TIMEOUT,
+  );
+});
+
+// ---------------------------------------------------------------------------
 // TEST OF RECORD: the real tree against the committed list and, on a pull
 // request's run (GITHUB_BASE_REF, GITHUB_EVENT_NAME), the list against the base.
 // ---------------------------------------------------------------------------
@@ -1414,7 +1560,9 @@ describe("test of record", () => {
     "no screen draws an input the agent asks for through the field registry beyond the committed list, and the list holds no stale item",
     async () => {
       const m = await gate();
-      const { fresh, rekeyed = [], stale, guard } = m.checkRecord({ repoRoot: REAL_ROOT, env: process.env });
+      const { fresh, rekeyed = [], stale, guard, floors } = m.checkRecord({ repoRoot: REAL_ROOT, env: process.env });
+      expect(floors?.mounts.length ?? 0, "the rule floor finds the product's mount of the surface renderer").toBeGreaterThan(0);
+      expect(floors.findings, "a mount of the surface renderer without core's Continue as its floor").toEqual([]);
       expect(fresh, "a new registry resolution; draw the step through the surface renderer").toEqual([]);
       expect(rekeyed, "a renamed scope or a moved file; rewrite the list with --write-baseline").toEqual([]);
       expect(stale, "a recorded item is gone; shrink the list with --write-baseline").toEqual([]);

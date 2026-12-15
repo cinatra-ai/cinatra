@@ -124,6 +124,17 @@
 // specifier. On main every file that reaches the registry imports it plainly by
 // a relative path, so no registry form of stage 4 occurs there.
 //
+// THE RULE `floor` (cinatra#5943, check 5 of cinatra#5941). A step's surface
+// fills only the body of core's card: the answer is sent by core's Continue,
+// never by a send control of the surface. So every mount of the surface
+// renderer, read in the forms of the rule `mounts`, has a `floor` that is a
+// function and draws core's Continue on every return: a component whose code
+// draws the control with `data-action="submit-hitl-screen"` (derived, never
+// listed). A mount with a literal `disabled` (a read-only replay) needs the
+// `floor`, but no Continue in it. Nothing is recorded: a finding always fails.
+// That the renderer draws no send of its own beside a floor is held by
+// behaviour in the test of record's file. Scope: the documentation.
+//
 // STATED LIMITS (not read here; see the documentation):
 //   - Next stage / stated limit for the rule `mounts`, one line each:
 //     `createElement(C, …)`: not read; on main its one use mounts a floor that
@@ -796,12 +807,11 @@ function aliasSides(init) {
 }
 
 /**
- * The mount items of one source text: `[{ item, forms }]`, `item` being
- * `<scope>:<component>#<n>`, in source order. `ctx`: { repoRoot, packages,
- * components (declaring file -> Set of derived names), texts, reExports }.
+ * The mounts of one parsed file, in source order: `[{ node, component, forms }]`,
+ * `node` being the opening JSX element. `ctx`: { repoRoot, packages,
+ * components (declaring file -> Set of names), texts, reExports }.
  */
-function mountItemsOf(rel, text, ctx) {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKind(rel));
+function mountNodesOf(rel, sf, ctx) {
   // The names this file imports plainly from the declaring file, and declares nowhere else (the file-wide rule).
   const counts = declarationCounts(sf);
   const mounted = new Map(); // local name -> { component, forms }
@@ -843,25 +853,176 @@ function mountItemsOf(rel, text, ctx) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName;
       if (ts.isIdentifier(tag) && mounted.has(tag.text) && !isIntrinsicTag(tag)) {
-        const { component, forms } = mounted.get(tag.text);
-        found.push({ key: `${scopeOf(node)}:${component}`, forms });
+        found.push({ node, ...mounted.get(tag.text) });
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  return found;
+}
+
+/** The mounts of one parsed file as items: `[{ item, node, forms }]`, `item` being `<scope>:<component>#<n>`, in source order. */
+function mountItemsOf(rel, sf, ctx) {
   const seen = new Map();
-  return found.map(({ key, forms }) => {
+  return mountNodesOf(rel, sf, ctx).map(({ node, component, forms }) => {
+    const key = `${scopeOf(node)}:${component}`;
     const n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
-    return { item: `${key}#${n}`, forms: MOUNT_FORMS.filter((f) => forms.includes(f)) };
+    return { item: `${key}#${n}`, node, forms: MOUNT_FORMS.filter((f) => forms.includes(f)) };
   });
 }
 
+// --- The floor (the rule `floor`, cinatra#5943) ----------------------------
+//
+// Every mount of the surface renderer hands it core's Continue as its floor.
+// The mounts are read in the forms of the rule `mounts`; nothing is recorded.
+
+/** The surface renderer's export, its floor property, and the anchor core's Continue control carries (chat-hitl-anchor-contract.json). */
+export const SURFACE_RENDERER_EXPORT = "A2UiSurfaceRenderer";
+export const FLOOR_PROPERTY = "floor";
+export const CONTINUE_ANCHOR = "submit-hitl-screen";
+
+const attributeOf = (element, name) => element.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText() === name);
+const attributeValue = (attr) => (attr?.initializer && ts.isJsxExpression(attr.initializer) ? unwrap(attr.initializer.expression) : attr?.initializer);
+
+/** Names of a file's top-level declarations that draw core's Continue: a JSX element with the anchor, or a same-file component that draws it. */
+function continueComponents(sf, counts) {
+  const decls = topLevelDeclarations(sf, (name) => counts.get(name) === 1);
+  const drawing = new Set();
+  const uses = new Map();
+  for (const [name, { node }] of decls) {
+    const used = new Set();
+    const visit = (n) => {
+      if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+        const anchor = attributeValue(attributeOf(n, "data-action"));
+        if (anchor && ts.isStringLiteralLike(anchor) && anchor.text === CONTINUE_ANCHOR) drawing.add(name);
+        if (ts.isIdentifier(n.tagName)) used.add(n.tagName.text);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(node);
+    uses.set(name, used);
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, used] of uses) {
+      if (drawing.has(name) || ![...used].some((u) => drawing.has(u))) continue;
+      drawing.add(name);
+      grew = true;
+    }
+  }
+  return drawing;
+}
+
+/** Does the expression draw a component of `names` whichever branch runs? Read: a JSX element or fragment and its children, parentheses, `?:`. */
+function alwaysDraws(expr, names) {
+  const e = expr && unwrap(expr);
+  if (!e) return false;
+  if (ts.isConditionalExpression(e)) return alwaysDraws(e.whenTrue, names) && alwaysDraws(e.whenFalse, names);
+  if (ts.isJsxExpression(e)) return alwaysDraws(e.expression, names);
+  const tag = ts.isJsxElement(e) ? e.openingElement.tagName : ts.isJsxSelfClosingElement(e) ? e.tagName : null;
+  if (tag && ts.isIdentifier(tag) && names.has(tag.text)) return true;
+  return (ts.isJsxElement(e) || ts.isJsxFragment(e)) && e.children.some((c) => alwaysDraws(c, names));
+}
+
+/** Does every return of the function draw a component of `names`? */
+function functionAlwaysDraws(fn, names) {
+  if (!ts.isBlock(fn.body)) return alwaysDraws(fn.body, names);
+  const returns = [];
+  const visit = (n) => {
+    if (ts.isReturnStatement(n)) returns.push(n.expression);
+    else if (!ts.isFunctionLike(n)) ts.forEachChild(n, visit);
+  };
+  visit(fn.body);
+  return returns.length > 0 && returns.every((r) => alwaysDraws(r, names));
+}
+
 /**
- * The live items of both rules: `{ items, mounts, mountForms, fileCount }`,
- * `items` and `mounts` each `{ <file>: { issue, count, items } }`, and
- * `mountForms` `{ <file>: { <mount item>: [forms] } }`. Throws ScannerError.
+ * The function an expression is: written in place, the first argument of a
+ * call written in place (`useCallback(fn, deps)`), or a name the file declares
+ * exactly once as one of these or as a function declaration. Else null.
+ */
+function functionOf(expr, sf, counts) {
+  const e = expr && unwrap(expr);
+  if (!e) return null;
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return e;
+  if (ts.isCallExpression(e)) {
+    const first = e.arguments[0] && unwrap(e.arguments[0]);
+    return first && (ts.isArrowFunction(first) || ts.isFunctionExpression(first)) ? first : null;
+  }
+  if (!ts.isIdentifier(e) || counts.get(e.text) !== 1) return null;
+  let found = null;
+  const visit = (n) => {
+    if (ts.isFunctionDeclaration(n) && n.name?.text === e.text && n.body) found = n;
+    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === e.text && n.initializer && !ts.isIdentifier(unwrap(n.initializer))) {
+      found = functionOf(n.initializer, sf, counts);
+    }
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+/** Why a mount of the surface renderer breaks the rule `floor`, or null. `continues`: the local names that draw core's Continue. */
+function floorProblem(element, sf, counts, continues) {
+  const attr = attributeOf(element, FLOOR_PROPERTY);
+  if (!attr) return `no ${FLOOR_PROPERTY}: the surface would draw its own send control`;
+  const fn = functionOf(attributeValue(attr), sf, counts);
+  if (!fn) return `its ${FLOOR_PROPERTY} is no function this check can read (write it in place, or name one this file declares once)`;
+  // A surface that is always disabled is a read-only replay: nothing is sent, so it needs no Continue.
+  const disabled = attributeOf(element, "disabled");
+  if (disabled && (!disabled.initializer || attributeValue(disabled)?.kind === ts.SyntaxKind.TrueKeyword)) return null;
+  return functionAlwaysDraws(fn, continues) ? null : `its ${FLOOR_PROPERTY} does not always draw core's Continue (the control with data-action="${CONTINUE_ANCHOR}")`;
+}
+
+/** The mounts of the surface renderer and those that break the rule `floor`: `{ mounts, findings }`, lines `<file>: <item>[: <why>]`. */
+function scanFloors(files, texts, shared) {
+  const parsed = new Map();
+  const parse = (rel) => {
+    if (!parsed.has(rel)) {
+      const sf = ts.createSourceFile(rel, texts.get(rel), ts.ScriptTarget.Latest, true, scriptKind(rel));
+      parsed.set(rel, { sf, counts: declarationCounts(sf) });
+    }
+    return parsed.get(rel);
+  };
+  const renderers = new Map();
+  const controls = new Map();
+  for (const rel of files) {
+    if (texts.get(rel).includes(SURFACE_RENDERER_EXPORT)) {
+      const { sf, counts } = parse(rel);
+      if (topLevelDeclarations(sf, (n) => counts.get(n) === 1).get(SURFACE_RENDERER_EXPORT)?.exported) renderers.set(rel, new Set([SURFACE_RENDERER_EXPORT]));
+    }
+    if (texts.get(rel).includes(CONTINUE_ANCHOR)) {
+      const { sf, counts } = parse(rel);
+      controls.set(rel, continueComponents(sf, counts));
+    }
+  }
+  const mounts = [];
+  const findings = [];
+  for (const rel of files) {
+    if (!renderers.size || !texts.get(rel).includes(SURFACE_RENDERER_EXPORT)) continue;
+    const { sf, counts } = parse(rel);
+    const found = mountItemsOf(rel, sf, { ...shared, components: renderers });
+    if (!found.length) continue;
+    const continues = new Set(controls.get(rel));
+    for (const { name, spec } of plainImports(sf)) {
+      if (counts.get(name) === 1 && componentAt(rel, spec, name, { ...shared, components: controls })) continues.add(name);
+    }
+    for (const { item, node } of found) {
+      mounts.push(`${rel}: ${item}`);
+      const why = floorProblem(node, sf, counts, continues);
+      if (why) findings.push(`${rel}: ${item}: ${why}`);
+    }
+  }
+  return { mounts, findings };
+}
+
+/**
+ * The live items of the rules: `{ items, mounts, mountForms, floors, fileCount }`,
+ * `items` and `mounts` each `{ <file>: { issue, count, items } }`,
+ * `mountForms` `{ <file>: { <mount item>: [forms] } }`, and `floors`
+ * `{ mounts, findings }` (scanFloors). Throws ScannerError.
  */
 export function scanRunStepRegistry(repoRoot) {
   const packages = workspacePackages(repoRoot);
@@ -890,12 +1051,12 @@ export function scanRunStepRegistry(repoRoot) {
   const ctx = { repoRoot, packages, components, texts, reExports: new Map() };
   for (const rel of files) {
     if (!known.some((name) => texts.get(rel).includes(name))) continue;
-    const found = mountItemsOf(rel, texts.get(rel), ctx);
+    const found = mountItemsOf(rel, ts.createSourceFile(rel, texts.get(rel), ts.ScriptTarget.Latest, true, scriptKind(rel)), ctx);
     if (!found.length) continue;
     mounts[rel] = { issue: MOUNTS_ISSUE, count: found.length, items: found.map((f) => f.item) };
     mountForms[rel] = Object.fromEntries(found.map((f) => [f.item, f.forms]));
   }
-  return { items, mounts, mountForms, fileCount: files.length };
+  return { items, mounts, mountForms, floors: scanFloors(files, texts, ctx), fileCount: files.length };
 }
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -1143,6 +1304,7 @@ export function listDocument(items, previous = {}, mounts = {}, previousMounts =
 
 /** A line of the rule `mounts`, told apart from a line of the rule `items`. */
 const MOUNT_TAG = "[mounts] ";
+const FLOOR_TAG = "[floor] ";
 const tagMounts = (lines) => lines.map((l) => `${MOUNT_TAG}${l}`);
 
 /**
@@ -1222,7 +1384,7 @@ export function diffBoth(scan, list, mounts, renames = new Map()) {
   };
 }
 
-/** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, rekeyed, stale, guard }`. */
+/** The check of the test of record. Throws on a scanner error or an unreadable list. Returns `{ fresh, rekeyed, stale, guard, floors }`. */
 export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const text = readFileSync(join(repoRoot, LIST_REL), "utf8");
   const list = parseList(text);
@@ -1231,7 +1393,7 @@ export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const scan = scanRunStepRegistry(repoRoot);
   const { fresh, rekeyed, stale } = diffBoth(scan, list, mounts, renamedFiles(repoRoot, lastListCommit(repoRoot)));
   const guard = checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts, headMountForms: scan.mountForms });
-  return { fresh, rekeyed, stale, guard };
+  return { fresh, rekeyed, stale, guard, floors: scan.floors };
 }
 
 function argValue(argv, flag) {
@@ -1265,7 +1427,8 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   const mountTotal = Object.values(scan.mounts).reduce((n, e) => n + e.count, 0);
   const summary =
     `${total} registry resolution(s) in ${Object.keys(scan.items).length} file(s) over ${scan.fileCount} file(s) read; ` +
-    `${mountTotal} mount(s) of a component that resolves through the registry in ${Object.keys(scan.mounts).length} file(s)`;
+    `${mountTotal} mount(s) of a component that resolves through the registry in ${Object.keys(scan.mounts).length} file(s); ` +
+    `${scan.floors.mounts.length} mount(s) of the surface renderer, ${scan.floors.findings.length} without core's Continue floor`;
   if (argv.includes("--report")) {
     out.log(`[${GATE}] ${summary}.`);
     for (const [tag, entries] of [["", scan.items], [MOUNT_TAG, scan.mounts]]) {
@@ -1274,6 +1437,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
         for (const i of entries[k].items) out.log(`    ${i}${tag ? ` (${(scan.mountForms[k]?.[i] ?? []).join(", ")})` : ""}`);
       }
     }
+    for (const f of scan.floors.mounts) out.log(`  ${FLOOR_TAG}${f}`);
     return 0;
   }
   const renames = renamedFiles(repoRoot, lastListCommit(repoRoot));
@@ -1316,8 +1480,14 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list, headMounts: mounts, headMountForms: scan.mountForms }), out)) failed = true;
   if (failed) {
     out.error(`[${GATE}] Fix: draw the step through the surface renderer (A2UiSurfaceRenderer) from the step's declared surface, not through fieldRendererRegistry.resolve.`);
-    return 1;
   }
+  if (scan.floors.findings.length) {
+    failed = true;
+    out.error(`[${GATE}] FAIL — mounts of the surface renderer without core's Continue as their floor (cinatra#5943; no list records these):`);
+    for (const f of scan.floors.findings) out.error(`  ${FLOOR_TAG}${f}`);
+    out.error(`[${GATE}] Fix: draw the step through the shared mount of the step card's module, or hand the renderer a \`${FLOOR_PROPERTY}\` that draws core's Continue control.`);
+  }
+  if (failed) return 1;
   out.log(`[${GATE}] OK — ${summary}; no new item.`);
   return 0;
 }
