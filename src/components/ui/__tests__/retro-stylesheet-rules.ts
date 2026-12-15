@@ -4,11 +4,13 @@
 // is no longer a class on the component: it is a rule of
 // `packages/design/src/retro.css` on the component's slot. A conformance test
 // reads the rule here and the stock class on the rendered element.
+import { AssertionError } from "node:assert";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 // A tree without the stylesheet reads as an empty one, so a test fails on its
-// own assertion there.
+// own assertion there. A rule that a test asks for and the stylesheet does not
+// hold is an assertion failure too: the test states that the rule is there.
 const STYLESHEET = resolve(process.cwd(), "packages/design/src/retro.css");
 const CSS = (existsSync(STYLESHEET) ? readFileSync(STYLESHEET, "utf8") : "").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -64,7 +66,7 @@ export function retroRemapOn(key: string, stockClass: string, state = ""): strin
       return rule.declarations;
     }
   }
-  throw new Error(`retro.css holds no REMAP rule for ${wanted} on ${key}`);
+  throw new AssertionError({ message: `retro.css holds no REMAP rule for ${wanted} on ${key}` });
 }
 
 /**
@@ -83,7 +85,7 @@ export function retroRemapOnRun(slot: string, stockClass: string): { runs: strin
     const runs = terms.map((term) => /^\[class\*="([^"]+)"\]$/.exec(term)?.[1]);
     if (runs.every((run): run is string => run !== undefined)) return { runs, declarations: rule.declarations };
   }
-  throw new Error(`retro.css holds no REMAP rule on a stock run for ${stockClass} on ${slot}`);
+  throw new AssertionError({ message: `retro.css holds no REMAP rule on a stock run for ${stockClass} on ${slot}` });
 }
 
 /**
@@ -99,7 +101,7 @@ export function retroState(slot: string, state: string): string {
     const slots = key.startsWith(":is(") ? key.slice(4, -1).split(", ") : [key];
     if (slots.includes(`[data-slot="${slot}"]`)) return rule.declarations;
   }
-  throw new Error(`retro.css holds no STATE rule for ${state} on ${slot}`);
+  throw new AssertionError({ message: `retro.css holds no STATE rule for ${state} on ${slot}` });
 }
 
 /** The declarations of every ADDITIVE rule for one slot (`pseudo` as "::selection", or ""). */
