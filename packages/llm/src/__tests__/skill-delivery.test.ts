@@ -4,9 +4,9 @@
  * Proves the selected adapter preserves provider-specific delivery behavior:
  *  - OpenAiShellSkillDelivery returns exactly what buildSkillTools returns,
  *    with NO system context because OpenAI receives skills as shell tools.
- *  - GeminiInlineSkillDelivery produces the exact
- *    "\n\nSkill instructions:\n...\n\n---\n\n..." string and NO tools.
- *  - selectSkillDeliveryAdapter routes per provider.
+ *  - selectSkillDeliveryAdapter routes per provider, and refuses an inline
+ *    provider: core expands an inline provider's skills itself
+ *    (deliverInjectedSkillsInline) before any adapter is chosen (cinatra#5112).
  *
  * Mocks the deterministic skills client + node:fs.existsSync, matching
  * skills-build.test.ts so the OpenAI delegate exercises the real
@@ -62,7 +62,6 @@ vi.mock("node:fs", () => ({
 import {
   selectSkillDeliveryAdapter,
   OpenAiShellSkillDelivery,
-  GeminiInlineSkillDelivery,
   AnthropicContainerSkillDelivery,
 } from "../tools/skill-delivery";
 import { buildSkillTools } from "../tools/skills";
@@ -77,8 +76,10 @@ describe("selectSkillDeliveryAdapter — provider routing", () => {
   it("routes openai → OpenAiShellSkillDelivery", () => {
     expect(selectSkillDeliveryAdapter("openai")).toBeInstanceOf(OpenAiShellSkillDelivery);
   });
-  it("routes gemini → GeminiInlineSkillDelivery", () => {
-    expect(selectSkillDeliveryAdapter("gemini")).toBeInstanceOf(GeminiInlineSkillDelivery);
+  it("refuses gemini, an inline provider, with a stated reason instead of an adapter", () => {
+    expect(() => selectSkillDeliveryAdapter("gemini")).toThrow(
+      /receives skills inline: core expands them/,
+    );
   });
   it("routes anthropic → AnthropicContainerSkillDelivery", () => {
     expect(selectSkillDeliveryAdapter("anthropic")).toBeInstanceOf(
@@ -112,36 +113,6 @@ describe("OpenAiShellSkillDelivery — tool delivery behavior", () => {
 
   it("empty skillIds → no tools, no context", async () => {
     const result = await selectSkillDeliveryAdapter("openai").deliver({ skillIds: [] });
-    expect(result.tools).toEqual([]);
-    expect(result.systemContext).toBe("");
-  });
-});
-
-describe("GeminiInlineSkillDelivery — inline context behavior", () => {
-  it("inlines bodies into the exact system-prompt string, no tools", async () => {
-    installedGetMock.mockImplementation((id: string) =>
-      Promise.resolve(
-        id === "@a:1"
-          ? { id, name: "1", slug: "1", description: "", body: "BODY-ONE" }
-          : { id, name: "2", slug: "2", description: "", body: "BODY-TWO" },
-      ),
-    );
-
-    const result = await selectSkillDeliveryAdapter("gemini").deliver({
-      skillIds: ["@a:1", "@b:2"],
-    });
-
-    expect(result.tools).toEqual([]);
-    expect(result.systemContext).toBe(
-      "\n\nSkill instructions:\nBODY-ONE\n\n---\n\nBODY-TWO",
-    );
-  });
-
-  it("no valid bodies → empty systemContext", async () => {
-    installedGetMock.mockResolvedValue(null);
-    const result = await selectSkillDeliveryAdapter("gemini").deliver({
-      skillIds: ["@a:1"],
-    });
     expect(result.tools).toEqual([]);
     expect(result.systemContext).toBe("");
   });
