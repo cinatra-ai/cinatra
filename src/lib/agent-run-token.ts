@@ -330,6 +330,48 @@ export const RUN_PUBLISH_DECISION_ATTESTATION_HEADER = "x-cinatra-publish-decisi
  *  Not a credential: the decision id is only what the call is bound to. */
 export const CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__";
 
+/** cinatra#5989: the reserved A2A `message.metadata` key that marks a message as an ANSWER to a run that waits in its
+ *  runtime conversation (every resume road sets it, through `mintResumeRunTokenMetadata`; a first dispatch never
+ *  does). The runtime refuses such a message when it has no conversation for its context, instead of starting the flow
+ *  from its beginning. MUST equal CINATRA_ANSWER_MESSAGE_KEY in docker/wayflow/agent_loader.py (a cross-language ABI with
+ *  no shared import). Not a credential and not authenticated: it only asks the runtime to refuse rather than restart. */
+export const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
+
+// cinatra#5989: an ANSWER the runtime refused because it has no conversation for the run's context (it restarted, or
+// the agent was installed again, while the run waited). The runtime (docker/wayflow/agent_loader.py) stores the task
+// failed with one agent message whose data part carries the refusal code under this sentinel key; the strings are
+// duplicated on both sides. Held here, beside the answer mark, so every answer road reads the refusal the same way: the
+// handler (execution.ts, for the three roads that hand it the answer) and the operator's resume of a stopped
+// orchestrator (orchestrator-actions.ts), which does not.
+export const CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__";
+export const CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown";
+/** The run's failure reason for that refusal: what the run page's failed card shows. */
+export const CONVERSATION_UNKNOWN_REASON = "The agent was restarted while this run was waiting. Start the run again.";
+
+type RefusalHistoryMessage = { role?: string; parts?: readonly unknown[] };
+
+/** The failure reason a refused answer carries, read only from the AGENT's messages of the task (the answer the host
+ *  sent is the user's message and is never read here), or null when the task carries no refusal this host knows. */
+export function refusedAnswerReason(history: ReadonlyArray<RefusalHistoryMessage> | undefined): string | null {
+  for (const message of history ?? []) {
+    if (message?.role !== "agent" || !Array.isArray(message.parts)) continue;
+    for (const part of message.parts as ReadonlyArray<{ kind?: string; data?: unknown }>) {
+      if (part?.kind !== "data" || !part.data || typeof part.data !== "object") continue;
+      if ((part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL] === CONVERSATION_UNKNOWN_REFUSAL) {
+        return CONVERSATION_UNKNOWN_REASON;
+      }
+    }
+  }
+  return null;
+}
+
+/** The refusal reason of a task an answer road got back, whatever shape the client returned, or null. */
+export function refusedAnswerReasonOfTask(task: unknown): string | null {
+  if (!task || typeof task !== "object") return null;
+  const history = (task as { history?: unknown }).history;
+  return Array.isArray(history) ? refusedAnswerReason(history as ReadonlyArray<RefusalHistoryMessage>) : null;
+}
+
 const SOURCE_PROOF_KEYS = ["contextId", "stepId", "executionAttemptId", "sourceSha256", "executedSourceSha256",
   "declarationSourceSha256"] as const;
 type SourceProof = Record<(typeof SOURCE_PROOF_KEYS)[number], string>;
