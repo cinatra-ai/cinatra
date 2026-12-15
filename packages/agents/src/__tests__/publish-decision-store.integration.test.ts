@@ -1089,4 +1089,29 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(await store.claimPublishCall(parked.decision.id, dbMod.db)).toBe(false);
     expect(await firstCallAt(parked.decision.id)).toBeNull();
   });
+
+  // red-first-expect: to be greater than or equal to
+  it("cinatra#5983: on the production path the first call's time is the claim's, not the start of a transaction that waited for the run's lock", async () => {
+    const runId = await seedRun(`run-${randomUUID()}`, "running");
+    const parked = await store.insertParkedDecision(park({ runId, gateTaskId: `task-${randomUUID()}` }));
+    expect(await store.decide(parked.decision.id, { from: "parked", to: "released", actor: REVIEWER })).toMatchObject({ outcome: "won" });
+    // Another session holds the run row, as a writer of the run does; the claim's transaction (withRunRowLock, the call
+    // check's own) begins and waits for it.
+    await admin.query("BEGIN");
+    let releasedAt: Date;
+    try {
+      await admin.query(`SELECT id FROM ${RUNS_TABLE} WHERE id = $1 FOR UPDATE`, [runId]);
+      const claim = store.withRunRowLock(runId, (tx) => store.claimPublishCall(parked.decision.id, tx as never));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      releasedAt = (await admin.query("SELECT clock_timestamp() AS t")).rows[0].t as Date;
+      await admin.query("COMMIT");
+      expect(await claim).toBe(true);
+    } catch (err) {
+      await admin.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    }
+    const stamped = (await admin.query(`SELECT first_call_at FROM ${TABLE} WHERE id = $1`, [parked.decision.id])).rows[0]
+      .first_call_at as Date;
+    expect(stamped.getTime()).toBeGreaterThanOrEqual(releasedAt.getTime());
+  });
 });

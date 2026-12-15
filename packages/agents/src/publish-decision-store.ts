@@ -440,14 +440,17 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
  * `released`. A write error propagates.
  * cinatra#5983: the same UPDATE stamps `first_call_at` when it is still empty, so the decision keeps the time its first
  * publishing call was started; a later claim, and the end of a call (endPublishCall), never change it. It records
- * that a call was started, not that the action outside completed.
+ * that a call was started, not that the action outside completed. The time is the database clock read by
+ * `clock_timestamp()` when this UPDATE runs, NOT `now()`: the caller's transaction (withRunRowLock) starts before it
+ * waits for the run row's lock and reads the review fence, and `now()` is that start, so a claim that waited would be
+ * stamped with a moment before the wait (the hazard src/lib/artifacts/page-capture-budget.ts documents).
  */
 export async function claimPublishCall(decisionId: string, executor: Pick<typeof db, "update">): Promise<boolean> {
   const taken = await executor
     .update(agentRunPublishDecisions)
     .set({
       callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1`,
-      firstCallAt: sql`coalesce(${agentRunPublishDecisions.firstCallAt}, now())`,
+      firstCallAt: sql`coalesce(${agentRunPublishDecisions.firstCallAt}, clock_timestamp())`,
     })
     .where(and(eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")), eq(agentRunPublishDecisions.status, "released")))
     .returning({ id: agentRunPublishDecisions.id });

@@ -1161,7 +1161,7 @@ describe("cinatra#5983: the first publishing call's time", () => {
     expect(await claimPublishCall("d1", db as never)).toBe(true);
     const set = calls.set.at(-1)!;
     expect(set.firstCallAt).toBeDefined();
-    expect(rendered(set.firstCallAt).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."first_call_at", now())`);
+    expect(rendered(set.firstCallAt).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."first_call_at", clock_timestamp())`);
     expect(rendered(set.callsInFlight).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."calls_in_flight", 0) + 1`);
   });
 
