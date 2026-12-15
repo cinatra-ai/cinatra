@@ -5119,6 +5119,8 @@ jobs:
       # implicit on Actions runners, so next.config skips the in-build tsc
       # (types are gated by the REQUIRED typecheck job on the full tree).
       - name: Build against the shrunk maps (the #109 class is a build error)
+        # This step hangs in about one of eight attempts; a healthy one takes up to about 13 minutes (cinatra#6011).
+        timeout-minutes: 18
         env:
           NODE_OPTIONS: --max-old-space-size=4096
           # One page-data worker, as every other hosted production app build
