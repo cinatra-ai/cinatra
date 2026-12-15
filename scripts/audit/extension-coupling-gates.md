@@ -833,22 +833,76 @@ with the TypeScript compiler API and refuses a new occurrence of:
    and that declaration is an import, a function or class declaration, or a
    `const` with an initializer; a `let` or `var` binding, a destructured name,
    a parameter, a catch variable, a global and a value name declared more
-   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
+   than once give no finding, because the gate cannot tell their value, with
+   one exception, the wrapper component below. The bookkeeping of followed constants only stops a
    cycle: a binding read as a bare value is still judged as a JSX tag
-   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   (`fields={MaybeForm && <MaybeForm />}`).
+   **A wrapper component of the module** (stage 3, cinatra#6004), the one
+   form read: a name in any of those positions that is bound by a property
+   of the destructured props pattern that is the first parameter of a
+   component (`{ status }`, renamed `{ status: s }`, quoted `{ "status": s }`,
+   or a computed key that is a string literal or a template without
+   substitution, `{ ["status"]: s }`; each bound name is followed, also when
+   the same prop is bound twice; a default on the property does not stop the
+   reading of the uses, and the default itself is the next stage; a leading
+   TypeScript `this` parameter is skipped), and that the function never
+   writes again (no assignment, compound or logical assignment, `++`, `--`,
+   destructuring assignment or `for…in`/`for…of` head targets it anywhere in
+   the function, nested closures included; told by the compiler's symbol, so
+   a shadowing inner parameter or `catch` variable of the same name is
+   neither a use nor a write), is read at every JSX use of that component in
+   the module whose tag is an identifier bound to the component (a function
+   declaration, also inside its own body; a `const` whose initializer is the
+   arrow function or function expression, through parentheses and casts; and
+   the inner name of a named function expression, so
+   `const Outer = function Inner() {}` is used through both names). At the
+   use, the last attribute of that prop name is read, as JavaScript builds
+   the props; a boolean attribute has no value and a string is no element,
+   so neither is a finding. A numeric key (`{ 0: s }`) names no prop, because
+   a JSX attribute name is never numeric, so it gives no finding; its sibling
+   properties are read. The value is judged by the same content reading:
+
+   | the parameter is written | the last attribute of that prop name at a JSX use | nested children at a JSX use (prop `children`) |
+   |---|---|---|
+   | first parameter destructured, `{ status }`, `{ status: s }`, `{ "status": s }`, `{ ["status"]: s }` (also after a `this` parameter), a binding the function never writes again | read | read |
+
+   A value there that is itself such a prop of the component around the use
+   is followed the same way (a chain of components in the module; a
+   component that uses itself is read once, the cycle guard ends it). Each such
+   JSX use whose value contains an application element is one crossing.
+   Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
-   Key `file :: setup :: export`, with its count. The floor holds the page shell of the
+   Key `file :: setup :: export`, with its count: one for each element given
+   application content in place, plus one for each JSX use of a wrapper
+   component that gives it application content (a second ordinary use of a
+   wrapper raises the count). The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column, and (stage 2) the columns the
-   schema-config form fills with `renderGroup(...)`. **Next stage** (not
-   read): any other value that is not a JSX element (strings, numbers, calls
-   of imported functions such as a factory, props and parameters, imported
-   values, string concatenation), an awaited call, `createElement` calls, and
-   content passed through an application wrapper component or forwarded
-   through a parameter (the status column of
-   `src/components/extensions/schema-config-connector-form.tsx`).
-   **Stated limits:** of a call, only a direct call of a function
+   schema-config form fills with `renderGroup(...)`. Stage 3 records nothing
+   new on main: none of the three recorded modules has a wrapper component
+   used in the same module. **Next stage** (not read): a forwarded prop whose
+   component is used in another module (bindings followed across files: the
+   status column of
+   `src/components/extensions/schema-config-connector-form.tsx`, whose `aside`
+   the setup shape gives, cinatra#5468); every default (a property's default
+   and a whole-parameter default); a direct call of the component, an
+   object-literal argument and its members; `p.name` and `p["name"]` of a
+   plain props parameter; a positional parameter; a component wrapped in a
+   call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
+   again; a value written as `undefined`; any
+   other value that is not a JSX element (strings, numbers, calls of imported
+   functions such as a factory, imported values, string concatenation); an
+   awaited call; `createElement` calls; a setup page drawn without the SDK
+   modules.
+   **Stated limits:** of the wrapper component, a name bound inside a nested
+   pattern, a rest element, a computed key that is not a string literal or a
+   template without substitution (`{ [k]: s }`), a use through an alias of
+   the component or a namespaced tag, and spread attributes at its use are
+   not read. A binding the function writes again is not read in either
+   direction: a wrapper that sets it to `null` gives no finding, and one that
+   sets it to application content is not found (next stage). A function
+   declaration the module assigns again (`Shell = Other`) is not followed. Of a call, only a direct call of a function
    declaration or a `const` arrow function of the module is read (a `const`
    function expression, a function reached through an alias or held in a
    property or a parameter, and an array method such as `.map`, `.flatMap`
@@ -859,8 +913,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    alias of an SDK component, spread attributes (also
    `{...{ fields: <Form /> }}`; an object literal and its spread are not
    read), a
-   dynamic import or `require` of the SDK modules, a setup page drawn without
-   the SDK modules, a `let` or `var` binding, and an SDK module path spelled
+   dynamic import or `require` of the SDK modules, a `let` or `var` binding, and an SDK module path spelled
    with an escaped character (the gate searches the module text for the plain
    path before parsing it), and a registry reached through an alias (a
    registry base must be a `const` initialized directly to an object literal;
