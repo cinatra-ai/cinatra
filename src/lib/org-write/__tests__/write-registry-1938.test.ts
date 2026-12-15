@@ -308,7 +308,6 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     ]);
   });
 
-  // red-first-expect: recordExecutionLegEnded must be import-banned
   it("the flip set (already-converted writers + kernel rows) is import-banned", () => {
     const banned = new Set(
       ORG_WRITE_REGISTRY.filter((r) => r.importBanned).map((r) => r.exportName),
