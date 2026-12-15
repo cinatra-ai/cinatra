@@ -979,7 +979,7 @@ function AccessComboboxMultiSelect({
   // highlight via the !-flagged variant.
   const rowClassName = cn(
     "rounded-none px-3 py-2 bg-surface-strong hover:bg-surface-muted data-[selected=true]:bg-surface-muted",
-    "data-selected:bg-surface-strong data-[selected=true]:!bg-surface-muted",
+    "data-[selected]:bg-surface-strong data-[selected=true]:!bg-surface-muted",
   );
 
   // Row content: leading Checkbox + type/name (+ implied note). The trailing
@@ -1043,10 +1043,10 @@ function AccessComboboxMultiSelect({
               "rounded-none px-3 py-2 bg-surface-strong",
               // Same white-dropdown fix as the enabled rows (cinatra#1261):
               // override cmdk's present-[data-selected] bg-primary/8% tint.
-              "data-selected:bg-surface-strong",
+              "data-[selected]:bg-surface-strong",
               // Implied-checked rows keep the selected-row tint; pure locks mute.
               state.checked
-                ? "data-selected:bg-surface-muted text-foreground opacity-80"
+                ? "data-[selected]:bg-surface-muted text-foreground opacity-80"
                 : "text-muted-foreground opacity-60",
             )}
           >
@@ -1069,7 +1069,7 @@ function AccessComboboxMultiSelect({
           rowClassName,
           // Checked rows keep the selected-row tint; use the data-selected group
           // so it beats the idle white restored above (cinatra#1261).
-          state.checked && "data-selected:bg-surface-muted",
+          state.checked && "data-[selected]:bg-surface-muted",
         )}
       >
         {body}

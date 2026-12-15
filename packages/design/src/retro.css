@@ -439,15 +439,22 @@
      field. The retro pack does not draw the stock states (the ground of the
      checked card, the hover ground, the focus border and ring): each of those
      classes gives back to the layer below, which holds the retro values of
-     the checked card. */
+     the checked card. The stock class reads the checked state of a Radix
+     part too (`data-state="checked"`); the retro card reads the attribute
+     `data-checked` only, as it did. */
   :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:rounded-2xl:has(> [data-slot="field"]) {
     border-radius: var(--radius-lg);
   }
   :where([data-theme="retro"] [data-slot="field-label"]).\*\:data-\[slot\=field\]\:p-4 > [data-slot="field"] {
     padding: calc(var(--spacing) * 2.5);
   }
-  :where([data-theme="retro"] [data-slot="field-label"]).has-data-checked\:bg-input\/30:has([data-checked]) {
+  :where([data-theme="retro"] [data-slot="field-label"]).has-data-checked\:bg-input\/30:has([data-state="checked"], [data-checked]:not([data-checked="false"])) {
     background-color: revert-layer;
+  }
+  /* The stock description balances its lines in a field that holds a
+     horizontal part. The retro description does not. */
+  :where([data-theme="retro"] [data-slot="field-description"]).group-has-data-horizontal\/field\:text-balance:is(:where(.group\/field):has([data-orientation="horizontal"]) *) {
+    text-wrap: revert-layer;
   }
   :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:not-has-\[\:disabled\,\[data-disabled\]\]\:hover\:bg-input\/40:has(> [data-slot="field"]):not(:has(:is(:disabled, [data-disabled]))):hover {
     background-color: revert-layer;

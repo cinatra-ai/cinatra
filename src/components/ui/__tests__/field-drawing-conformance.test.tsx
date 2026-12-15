@@ -95,6 +95,15 @@ describe("the retro pack draws the retro field on the stock classes (cinatra#590
     );
   });
 
+  it("does not balance the lines of the helper, as the stock field does", () => {
+    const { description } = renderField();
+    const stockClass = "group-has-data-horizontal/field:text-balance";
+    expect(description!.className.split(/\s+/)).toContain(stockClass);
+    expect(
+      retroRemap("field-description", stockClass, ':is(:where(.group\\/field):has([data-orientation="horizontal"]) *)'),
+    ).toBe("text-wrap: revert-layer;");
+  });
+
   it("gives each stock state of the choice card back to the retro values", () => {
     // The stock card has its own ground when checked, a hover ground, and a
     // focus border and ring. The retro card has none of them: each class
@@ -103,7 +112,11 @@ describe("the retro pack draws the retro field on the stock classes (cinatra#590
     const classes = label.className.split(/\s+/);
     const hasField = ':has(> [data-slot="field"])';
     const states: [string, string, string][] = [
-      ["has-data-checked:bg-input/30", ":has([data-checked])", "background-color: revert-layer;"],
+      [
+        "has-data-checked:bg-input/30",
+        ':has([data-state="checked"], [data-checked]:not([data-checked="false"]))',
+        "background-color: revert-layer;",
+      ],
       [
         "has-[>[data-slot=field]]:not-has-[:disabled,[data-disabled]]:hover:bg-input/40",
         `${hasField}:not(:has(:is(:disabled, [data-disabled]))):hover`,

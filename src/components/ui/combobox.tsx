@@ -310,7 +310,7 @@ function Combobox({
                   // the one stamped "true" — is the only one tinted. Same idiom
                   // the access-picker already uses for the same reason.
                   className={cn(
-                    "data-selected:bg-transparent data-[selected=true]:bg-indigo-ink/[0.06]!",
+                    "data-[selected]:bg-transparent data-[selected=true]:bg-indigo-ink/[0.06]!",
                     "data-[checked=true]:[&_svg]:text-indigo-ink!",
                   )}
                   onSelect={() => {

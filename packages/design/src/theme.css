@@ -14,6 +14,64 @@
  * Or import both via `index.css` for the full bundle.
  */
 
+/* The state variants of the stock shadcn components (the `shadcn/tailwind.css`
+   definitions, cinatra#5902). A stock component writes `data-open:`,
+   `data-checked:` and so on. Without these definitions Tailwind reads such a
+   name as an attribute of that literal name (`[data-open]`), which the Radix
+   primitives do not write: they write `data-state="open"`. Each variant has
+   no specificity of its own (`:where()`), as in the stock stylesheet. */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
 @theme inline {
   /* Cinatra design tokens */
   --color-cinatra-red: var(--cinatra-red);
