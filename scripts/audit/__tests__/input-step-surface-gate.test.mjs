@@ -74,14 +74,14 @@ const flowNode = (id, ref) => ({ component_type: "FlowNode", id, name: id, subfl
  * `required` names the packs of the required lock (default: all), the others
  * are pinned by the dev lock; `absent` names pinned packs that are not checked out.
  */
-function makeRoot({ packs, required, absent = [], list, root }) {
+function makeRoot({ packs, required, absent = [], list, root, manifests = {} }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "input-step-surface-"));
   if (!root) roots.push(at);
   const pins = [];
   for (const [dir, oas] of Object.entries(packs)) {
     const name = `@example-org/${dir}`;
     const base = join(at, "extensions", "example-org", dir);
-    writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
+    writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent", ...manifests[dir] } });
     writeFile(join(base, "cinatra", "oas.json"), oas);
     writeFile(join(base, "cinatra", "config.json"), { note: "not a flow" });
     git(base, "init", "-q");
@@ -130,11 +130,51 @@ describe("what is an item", () => {
     expect(r.counts.lifecyclePauses).toBe(1);
   }, 120_000);
 
-  it("every gate of a child flow is an item, a review gate there too: the run draws it by the root step and reads no review on it", async () => {
+  it("a gate of a child flow whose root step has no renderer is an item, a review gate there too: the run reads no review on it", async () => {
     const child = flow("child_flow", ["ask", "review"], { ask: plainGate("ask"), review: reviewGate("review") });
     const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
     expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask", "@example-org/nest-agent: cinatra/oas.json child/review"]);
     expect(r.counts.lifecyclePauses).toBe(0);
+  }, 120_000);
+
+  it("a gate of a child flow is no item when the run draws it by the sole renderer step and that step's manifest-bound translator publishes a readable surface", async () => {
+    // A made-up translator kind the host would resolve like any other; its surface holds catalogue components only.
+    const shipped = Object.keys(product.translatorKinds)[0];
+    const catalogId = product.translatorKinds[shipped]("s", {}, {}, "t")[0].createSurface.catalogId;
+    const readable = (surfaceId) => [
+      { version: "v0.9", createSurface: { surfaceId, catalogId, sendDataModel: true } },
+      { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", component: "Text", text: "Zorbel" }] } },
+      { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
+    ];
+    const withKind = { ...product, translatorKinds: { ...product.translatorKinds, "made-up-kind": readable } };
+    const screen = (dir) => `@example-org/${dir}:screen`;
+    const bound = (dir, kind = "made-up-kind") => ({ fieldRenderers: [{ id: screen(dir), a2uiTranslator: kind }] });
+    const say = { component_type: "OutputMessageNode", id: "say", name: "say", inputs: [], message: "Pick one." };
+    const drawn = (dir, child, more = [], moreRefs = {}) => {
+      const node = { ...flowNode("child", "child_flow"), metadata: { cinatra: { renderer: screen(dir) } } };
+      return flow("f", ["child", ...more], { child: node, child_flow: child, ...moreRefs });
+    };
+    const ask = () => flow("child_flow", ["ask"], { ask: plainGate("ask") });
+    const r = await runCheck({
+      repoRoot: makeRoot({
+        packs: {
+          "bound-agent": drawn("bound-agent", ask()),
+          "unbound-agent": drawn("unbound-agent", ask()),
+          "refused-agent": drawn("refused-agent", ask()),
+          "said-agent": drawn("said-agent", flow("child_flow", ["say", "ask"], { say, ask: plainGate("ask") })),
+          "two-agent": drawn("two-agent", ask(), ["other"], { other: gate("other", { renderer: screen("two-agent"), choice, surfaceGateInputs: true }, ["candidates"]) }),
+        },
+        manifests: { "bound-agent": bound("bound-agent"), "refused-agent": bound("refused-agent", shipped), "said-agent": bound("said-agent"), "two-agent": bound("two-agent") },
+      }),
+      env: envWithoutBase(),
+      product: withKind,
+    });
+    expect(r.found?.steps, text(r)).toEqual([
+      "@example-org/refused-agent: cinatra/oas.json child/ask",
+      "@example-org/said-agent: cinatra/oas.json child/ask",
+      "@example-org/two-agent: cinatra/oas.json child/ask",
+      "@example-org/unbound-agent: cinatra/oas.json child/ask",
+    ]);
   }, 120_000);
 
 });
@@ -210,6 +250,13 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
     const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["say", "pick"], { say: say("say"), pick: plainGate("pick") }), "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
     expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/pick", "@example-org/root-agent: cinatra/oas.json pick"]);
     expect(r.counts.lifecyclePauses).toBe(0);
+  }, 120_000);
+
+  it("a root gate with a readable form that an output step leads to counts as an item, whatever its schema: its pause may be a context ask", async () => {
+    const say = { component_type: "OutputMessageNode", id: "say", name: "say", inputs: [], message: "Pick one." };
+    const ask = () => gate("ask", { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } });
+    const r = await check(makeRoot({ packs: { "said-agent": flow("f", ["say", "ask"], { say, ask: ask() }), "quiet-agent": flow("f", ["ask"], { ask: ask() }) } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/said-agent: cinatra/oas.json ask"]);
   }, 120_000);
 
   it("a root step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {

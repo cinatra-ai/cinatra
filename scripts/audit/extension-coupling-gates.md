@@ -1761,7 +1761,9 @@ start input name>`).
   raises its publish card in front of it, and the check does not read it. A
   context ask is core's context step, but the run tells it from the values its
   pause carries at run time, which no reading of the flow file reproduces. So a
-  gate whose pause may be a context ask counts as an item and is recorded. Next
+  gate whose pause may be a context ask counts as an item and is recorded: a
+  gate that an OutputMessageNode leads to by a control edge, whatever its
+  schema (fail closed). Next
   stage: read context asks through the compiler's own context marker
   (cinatra#5996).
 - **The border (cinatra#5941).** A surface of step data fills only the body of
@@ -1778,9 +1780,18 @@ start input name>`).
   compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
   node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
   ParallelFlowNode), at any depth, for the compiler reads the whole embedded
-  flow too. Such an embedded gate is an item: the run draws it by the compiled
-  root step and a positional gate index, which the check cannot reproduce (fail
-  closed), and it does not read a review declared on it. Each start input that `required` names and that is not `x-hidden`
+  flow too. The run draws such an embedded gate by a compiled root step, never
+  by the gate itself, and does not read a review declared on it. The flow file
+  fixes that step only when the compiled policy has exactly one step that fires
+  a renderer gate and no step names its pause's node: the run then draws every
+  pause by that sole step. When it is the step of a root node that embeds a
+  flow, with a renderer that is not the schema field fallback and no artifact
+  review, the check judges the gate as a root gate with that renderer (a
+  renderer bound in a pack's manifest reaches its `a2uiTranslator`), and a
+  readable surface makes it no item unless an OutputMessageNode leads to it. In
+  every other case the run picks the step by a positional gate index kept at
+  run time, which the flow file does not fix, so the gate is an item (fail
+  closed). Each start input that `required` names and that is not `x-hidden`
   (what setup asks for, one at a time or in the grouped setup form).
 - **Not read.** A gate in a tool flow, or one no flow lists in its `nodes` (the
   run never reaches it); a surface that depends on a value of the run's message (the

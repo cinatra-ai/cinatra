@@ -4,8 +4,10 @@
  * THE RULE. When an agent needs input from a person, it asks through a declared
  * step that core draws as a surface of catalogue components (A2UI). Today the
  * run publishes such a surface for a declared choice (`metadata.cinatra.choice`
- * on a gate of the root flow) and for a plain step of the root flow whose form
- * asks exactly fields the catalogue draws; any other human-input step and every
+ * on a gate of the root flow), for a plain step of the root flow whose form
+ * asks exactly fields the catalogue draws, and for a step whose renderer's
+ * translator publishes a readable surface (a root gate, or a gate of a child
+ * flow when the run's renderer choice is fixed, see P2); any other human-input step and every
  * required start input are drawn by core's generic schema form or a renderer of
  * their own. This check lists every such input over the pinned extensions. It
  * fails on main, so it starts with a RECORDED LIST that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
@@ -20,7 +22,9 @@
  *      with the arguments the run would pass, and keeps the frames it publishes.
  *      A root gate's step passes its compiled `xRenderer`, `inputMessageSchema`,
  *      `inputMessageField` and `choice` (oas-compiler.ts, the InputMessageNode
- *      branch); the adapter publishes a choice surface only for a step with a
+ *      branch); a gate of a child flow passes those of the one root step the
+ *      run draws it by, when the flow file fixes that step (P2); the adapter
+ *      publishes a choice surface only for a step with a
  *      choice (a2ui-adapter.ts, the `if (choice)` branch). A plain step of the
  *      root flow is read as the run reads it, see PLAIN STEPS. A start input passes
  *      what setup passes (packages/agents/src/execution.ts, the per-field and
@@ -88,8 +92,10 @@
  *     its pause carries at run time (execution.ts, `gateAsksForContext`:
  *     `isContextSelectorInterruptPayload`), which no reading of the flow file
  *     reproduces. The check does not try: a gate whose pause may be a context
- *     ask counts as an item, and is recorded. Next stage: read it through the
- *     compiler's own context marker (cinatra#5996).
+ *     ask counts as an item, and is recorded. Such a gate is one that an
+ *     OutputMessageNode leads to by a control edge of the flow that lists both;
+ *     it counts whatever its schema (fail closed). Next stage: read it through
+ *     the compiler's own context marker (cinatra#5996).
  *
  * THE BORDER (cinatra#5941). A surface of step data fills only the body of the
  * agent input card. Every other lifecycle card (the review, the publish
@@ -128,12 +134,23 @@
  *     embeds a Flow itself. A reference resolves in the
  *     `$referenced_components` of the Flow that holds it first, then in those
  *     of the flows around it, out to the root's. A flow that embeds itself is
- *     not entered again. The run draws the pause of such a gate by the compiled
- *     step of the ROOT node that embeds it (its renderer, through a positional
- *     gate index: oas-compiler.ts, the FlowNode branch; execution.ts, the
- *     renderer-gate walk), never by the gate's own renderer or schema, and the
- *     check cannot reproduce that. So such a gate is an item (fail closed).
- *     A review declared on it
+ *     not entered again. The run draws the pause of such a gate by a compiled
+ *     ROOT step, never by the gate's own renderer or schema (oas-compiler.ts,
+ *     the FlowNode branch keeps the FlowNode's renderer on its step;
+ *     execution.ts, the renderer-gate walk). Which step, the flow file fixes
+ *     only in one case: the compiled policy has exactly one step that fires a
+ *     renderer gate (`stepFiresRendererGate`) and no step names its pause's
+ *     node (`pauseNode`, `artifactReviewGateNode`); the run then draws every
+ *     pause by that sole step. When that step is the step of a root node that
+ *     embeds a flow, its renderer is not the schema field fallback and it
+ *     declares no artifact review, the check judges the gate exactly as a root
+ *     gate with that renderer: the adapter with the step's renderer, schema and
+ *     choice must publish a readable catalogue surface (a renderer bound in a
+ *     pack's manifest reaches its `a2uiTranslator`). Then the gate is no item;
+ *     an OutputMessageNode that leads to it keeps it an item (the context ask
+ *     above). In every other case the run picks the step by a positional gate
+ *     index kept at run time, which the flow file does not fix, and the gate
+ *     is an item (fail closed). A review declared on it
  *     is not read by the run (only a root gate's review is compiled), so it is
  *     no lifecycle pause. Item `<package>: <flow file> <node id>/<node
  *     id>`, one part for each level; a branch of `subflows` is named by its
@@ -218,7 +235,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs, predicate] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -228,6 +245,7 @@ export async function loadProduct() {
     import("../../packages/agents/src/hitl-gate-submit.ts"),
     import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
     import("../../packages/agents/src/input-schema-resolver.ts"),
+    import("../../packages/agents/src/orchestrator-gate-predicate.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -243,6 +261,7 @@ export async function loadProduct() {
     readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
     enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
     assertUnsatisfiableHiddenInputs: inputs.assertUnsatisfiableHiddenInputs,
+    stepFiresRendererGate: predicate.stepFiresRendererGate,
   };
 }
 
@@ -380,6 +399,18 @@ function embeddedFlows(node, id, scopes) {
 }
 
 /**
+ * Whether a control edge of `flow` leads to `gate` from an OutputMessageNode.
+ * The message such a step sends can make the pause a context ask at run time,
+ * which publishes no surface; the check cannot read that message's values.
+ */
+function ledByMessage(flow, gate, scopes) {
+  const at = (end) => resolveComponent(typeof end === "string" ? { $component_ref: end } : end, scopes);
+  return (Array.isArray(flow.control_flow_connections) ? flow.control_flow_connections : []).some(
+    (e) => isPlainObject(e) && at(e.to_node) === gate && at(e.from_node)?.component_type === "OutputMessageNode",
+  );
+}
+
+/**
  * The gates of every Flow the root flow's nodes embed, at any depth, in list
  * order, each as `{ itemId, id, gate }`. `around` holds the flows on the way
  * down, so a flow that embeds itself is not entered again.
@@ -393,12 +424,27 @@ function embeddedGates(parsed) {
       const id = entry?.$component_ref ?? node?.id;
       if (!isPlainObject(node) || typeof id !== "string") continue;
       const itemId = `${prefix}${id}`;
-      if (node.component_type === "InputMessageNode" && around.length > 1) out.push({ itemId, id, gate: node });
+      if (node.component_type === "InputMessageNode" && around.length > 1) out.push({ itemId, id, gate: node, ledByMessage: ledByMessage(flow, node, scopes) });
       for (const sub of embeddedFlows(node, itemId, scopes)) if (!around.includes(sub.flow)) readFlow(sub.flow, `${sub.path}/`, scopes, [...around, sub.flow]);
     }
   };
   readFlow(parsed, "", [], [parsed]);
   return out;
+}
+
+/**
+ * The one compiled step every pause of the flow is drawn by, when the run's
+ * choice is fixed by the policy alone (execution.ts, the sole renderer gate): the
+ * policy has exactly one step that fires a renderer gate
+ * (`stepFiresRendererGate`), and no step names its pause's node (`pauseNode`,
+ * `artifactReviewGateNode`), so no pause is placed by its node. Else null: the run
+ * places the pause by its node or by a positional index of the pauses it meets,
+ * which no reading of the flow file fixes.
+ */
+function soleRendererStep(product, steps) {
+  if (steps.some((s) => isPlainObject(s) && (typeof s.pauseNode === "string" || typeof s.artifactReviewGateNode === "string"))) return null;
+  const firing = steps.filter((s) => isPlainObject(s) && product.stepFiresRendererGate(s));
+  return firing.length === 1 ? firing[0] : null;
 }
 
 /** A root gate that carries a review declaration core cannot read: the run would take it for an ordinary step. */
@@ -433,6 +479,12 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       out.lifecycle.push(id);
       continue;
     }
+    // A gate an output step's message leads to may be a context ask at run
+    // time, which publishes no surface: it counts (fail closed).
+    if (ledByMessage(parsed, refs[id], [refs])) {
+      out.steps.push(id);
+      continue;
+    }
     const plain = s.choice === undefined && s.xRenderer === product.fallbackRendererId;
     const ok = plain
       ? await plainStepYieldsSurface(product, resolver, s, refs[id], compiled.inputSchema, mayBeAbsent)
@@ -441,14 +493,17 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   }
 
   // P2: the gates of the flows the root flow's nodes embed, at any depth. The
-  // run draws such a pause by the compiled ROOT step and a positional gate
-  // index, never by the gate itself, so the check cannot reproduce what it
-  // publishes: every such gate is an item (fail closed). A review declared on
-  // it is not read by the run (only a root gate's is compiled), so it is no
-  // lifecycle pause either.
-  for (const { itemId, gate } of embeddedGates(parsed)) {
+  // run draws such a pause by a compiled ROOT step, never by the gate itself
+  // (`soleRendererStep`). A review declared on it is not read by the
+  // run (only a root gate's is compiled), so it is no lifecycle pause either.
+  const sole = soleRendererStep(product, steps);
+  const drawnBy = sole !== null && sole.nodeType === "agent" && sole.xRenderer !== product.fallbackRendererId &&
+    !(typeof sole.artifactReviewTargetsInput === "string" && sole.artifactReviewTargetsInput.length > 0) ? sole : null;
+  for (const { itemId, gate, ledByMessage: led } of embeddedGates(parsed)) {
     out.read.add(gate);
-    out.steps.push(itemId);
+    const ok = drawnBy !== null && !led &&
+      (await yieldsCatalogueSurface(product, resolver, { schema: drawnBy.schema ?? drawnBy.inputMessageSchema, xRenderer: drawnBy.xRenderer, field: drawnBy.inputMessageField, choice: drawnBy.choice }));
+    if (!ok) out.steps.push(itemId);
   }
 
   // Start inputs: what setup asks for (execution.ts, `pendingFields` and the grouped opt-in).
