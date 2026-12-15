@@ -10,8 +10,10 @@
  * and the grouped setup form. The coordinator's entry is observed; the rest is
  * the product's own code.
  *
- * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` reads the
- * marker below.
+ * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` names
+ * these tests in its table of proofs. Each test asserts what only its branch
+ * does: the per-field road asks for one field by its name; the grouped road
+ * asks for every pending field under the grouped renderer.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -140,7 +142,7 @@ function makeRun() {
   };
 }
 
-function makeTemplate(field: Record<string, unknown>) {
+function makeTemplate(fields: Record<string, Record<string, unknown>>) {
   return {
     id: "tmpl-made-up-setup",
     orgId: ORG_ID,
@@ -149,7 +151,7 @@ function makeTemplate(field: Record<string, unknown>) {
     description: "",
     sourceNl: "",
     compiledPlan: [],
-    inputSchema: { properties: { topic: field }, required: ["topic"] },
+    inputSchema: { properties: fields, required: Object.keys(fields) },
     outputSchema: null,
     taskSpec: null,
     status: "published",
@@ -172,13 +174,16 @@ beforeEach(() => {
 });
 
 describe("a setup question raises core's agent input card (cinatra#5941)", () => {
-  // lifecycle-card-raised: agent_hitl_screen by moment author none
   // red-first-pin: a per-field setup question states the hitl moment through onAgentHitl with the setup question's own reference
   it("the per-field question states the hitl moment once the park wins", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ type: "string" }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ topic: { type: "string" } }));
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-made-up-setup-1");
 
+    // Only the per-field road asks for one field by its name.
+    const emitted = onInterruptSpy.mock.calls.at(-1) as unknown[];
+    expect(emitted[1]).not.toBe(GROUPED_SETUP_FORM);
+    expect(emitted[4]).toBe("topic");
     expect(coordinator.onAgentHitl).toHaveBeenCalledTimes(1);
     const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [
       { run: { id: string; orgId: string; status: string }; screenRef: string },
@@ -190,13 +195,21 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
 
   // red-first-pin: the grouped setup form states the hitl moment through onAgentHitl with the setup question's own reference
   it("the grouped setup form states the hitl moment once the park wins", async () => {
+    // Two pending fields that opt into the grouped form: the grouped road.
     storeMock.readAgentTemplateById.mockResolvedValue(
-      makeTemplate({ type: "string", "x-renderer": GROUPED_SETUP_FORM }),
+      makeTemplate({
+        topic: { type: "string", "x-renderer": GROUPED_SETUP_FORM },
+        audience: { type: "string" },
+      }),
     );
 
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-made-up-setup-2");
 
-    expect((onInterruptSpy.mock.calls.at(-1) as unknown[])[1]).toBe(GROUPED_SETUP_FORM);
+    // Only the grouped road asks for every pending field at once, under the grouped renderer, with no field name.
+    const emitted = onInterruptSpy.mock.calls.at(-1) as unknown[];
+    expect(emitted[1]).toBe(GROUPED_SETUP_FORM);
+    expect(Object.keys((emitted[0] as { properties: Record<string, unknown> }).properties).sort()).toEqual(["audience", "topic"]);
+    expect(emitted[4]).toBeUndefined();
     expect(coordinator.onAgentHitl).toHaveBeenCalledTimes(1);
     const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [{ screenRef: string }];
     expect(input.screenRef).toBe(`setup-${RUN_ID}`);
@@ -204,7 +217,7 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
 
   // red-first-pin: a park that lost its race states no moment
   it("a park that lost its race states no moment", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ type: "string" }));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ topic: { type: "string" } }));
     storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
       if (args[1] === "queued" && args[2] === "pending_approval") {
         throw new storeMock.RunTransitionError({ code: "stale_from_status" });

@@ -13,8 +13,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 //   - an ordinary gate states no moment here (an approval of work already done:
 //     execution.ts, the parkRun note); its card is read from the gate's own
 //     durable record, so it is no road of this file.
-// The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` reads the
-// markers below.
+// Each case asserts what only its branch does: a first pause moves the run to
+// pending_approval, a pause seen again while the run already waits moves
+// nothing. The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs`
+// names these tests in its table of proofs.
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -213,7 +215,6 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
   });
 
-  // lifecycle-card-raised: artifact_review_gate by moment author artifactReview
   // red-first-pin: a gate that declares an artifact review states the review moment through onRunStoppedAtReviewGate, with core's review renderer and no step choice
   it("a gate that declares an artifact review states the review moment, whose card is core's review card", async () => {
     bindTemplate([REVIEW_GATE]);
@@ -239,6 +240,9 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     const call = onInterruptSpy.mock.calls[0] as unknown[];
     expect(call[1]).toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
     expect(call[5]).toBeUndefined();
+    // Only the first pause moves the run to pending_approval.
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[]).slice(0, 3)).toEqual([RUN_ID, "running", "pending_approval"]);
   });
 
   // red-first-pin: a review gate seen again while the run already waits states the review moment again and moves nothing
@@ -258,8 +262,6 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
   });
 
-  // lifecycle-card-raised: agent_hitl_screen by moment author none
-  // lifecycle-step-raised: context (the run's side: the injected sub-flow's ask pauses on core's agent input card)
   // red-first-pin: a pause whose message asks which context to use states the hitl moment through onAgentHitl with the gate's own reference
   it("a pause that asks which context to use states the hitl moment, whose card is core's agent input card", async () => {
     bindTemplate([]);
@@ -293,6 +295,32 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     const { resolveRendererIdForKind } = await import("../field-renderer-bindings.server");
     expect(call[1]).toBe(resolveRendererIdForKind("context-selector") ?? SCHEMA_FIELD_FALLBACK_RENDERER_ID);
     expect(call[5]).toBeUndefined();
+    // Only the first pause moves the run to pending_approval.
+    expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: a context ask seen again while the run already waits states the hitl moment again and moves nothing
+  it("a context ask seen again while the run already waits states the hitl moment again", async () => {
+    bindTemplate([]);
+    const run = makeRun();
+    const ask = {
+      candidates: [],
+      selectedRefs: [],
+      slotMeta: { slotId: "madeUpSlot", resolutionMode: "accumulate", selectionMode: "interactive" },
+    };
+
+    await handleWayflowTaskState({
+      authority: AUTHORITY,
+      runId: run.id,
+      run,
+      fromStatus: "pending_approval",
+      task: inputRequiredTask(JSON.stringify(ask)),
+    });
+
+    expect(coordinator.onAgentHitl).toHaveBeenCalledTimes(1);
+    const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [{ screenRef: string }];
+    expect(input.screenRef).toBe("wayflow-task-made-up-5941");
+    expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
   });
 
   // red-first-pin: an ordinary gate states neither moment here; its card is read from the gate's durable record

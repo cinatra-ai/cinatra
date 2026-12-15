@@ -204,7 +204,6 @@ def test_template_rejects_reserved_token_and_empty_slot() -> None:
 # ---------------------------------------------------------------------------
 
 
-# lifecycle-step-raised: context (cinatra#5941: a flow that declares only a context slot gets core's context sub-flow at mount)
 def test_slim_leaf_injection_structure() -> None:
     doc = _slim_spec([_slot()])
     composed, report = inject_context_subflows(doc, "t")

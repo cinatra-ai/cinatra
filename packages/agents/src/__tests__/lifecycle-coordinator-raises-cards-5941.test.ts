@@ -10,8 +10,8 @@
  *     shared table (`LIFECYCLE_MOMENT_CARD_KIND`) onto the row: the review, the
  *     agent's input and the schedule.
  *
- * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` reads the
- * marker below.
+ * The closed-set check `scripts/audit/lifecycle-card-raised-gate.mjs` names
+ * these tests in its table of proofs.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { LIFECYCLE_MOMENT_CARD_KIND } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -110,7 +110,6 @@ beforeEach(() => {
 });
 
 describe("the moments the run states raise core's cards (cinatra#5941)", () => {
-  // lifecycle-card-raised: recommendation_hold by moment author none
   // red-first-pin: a person's launch held for its skills states the recommendation moment with core's recommendation card and the hold's reference
   it("a person's launch held for its skills question states the recommendation moment", async () => {
     store.createAgentRunPendingInput.mockResolvedValueOnce({ id: RUN_ID, orgId: ORG_ID, status: "pending_input" });
@@ -166,6 +165,7 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     });
     expect(row.lifecycleMoment).toBe("review");
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.review);
+    expect(row.lifecycleCardKind).toBe("artifact_review_gate");
     expect(row.lifecycleCardRef).toBe("gate-made-up");
   });
 
@@ -179,10 +179,10 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     });
     expect(row.lifecycleMoment).toBe("hitl");
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.hitl);
+    expect(row.lifecycleCardKind).toBe("agent_hitl_screen");
     expect(row.lifecycleCardRef).toBe("screen-made-up");
   });
 
-  // lifecycle-card-raised: trigger_schedule_proposal by moment author none
   // red-first-pin: the schedule moment writes core's schedule card onto a run waiting at its trigger choice
   it("the schedule moment writes core's schedule card onto a run waiting at its trigger choice", async () => {
     row.status = "pending_trigger";

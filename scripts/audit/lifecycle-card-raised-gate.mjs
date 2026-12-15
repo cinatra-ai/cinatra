@@ -3,47 +3,48 @@
 // THE RULE. Each card of core's closed set (`LIFECYCLE_CARD_KINDS`,
 // packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts) is raised
 // by core on the road core declares for it (`LIFECYCLE_CARD_ROAD`, next to the
-// closed set, held complete by the compiler), a test proves it, and where a
-// flow author can write a declaration that touches the card, a test proves the
-// compiler refuses its misuse. A kind without them fails, so a seventh kind
-// cannot arrive unprotected. The context step (not a kind of the set: it pauses
-// through the agent input card) needs a raising test too.
+// closed set, held complete by the compiler), a named test proves it, and where
+// a flow author can write a declaration that touches the card, a named test
+// proves the compiler refuses its misuse. A kind without them fails, so a
+// seventh kind cannot arrive unprotected. The context step (not a kind of the
+// set: it pauses through the agent input card) needs a named raising test too.
+//
+// THE PROOFS ARE NAMED IN ONE TABLE, `PROOFS` below: per kind, the road its
+// tests prove, the author key a flow can write to touch it (or none), and the
+// test file and exact test name of each raising and each misuse proof. It names
+// core's own test files only. No test file carries anything for this check.
 //
 // WHAT IT READS (the full statement and the stated limits are in
 // lifecycle-card-raised-gate.md next to this file). Nothing is inferred from
 // how the product's code is written:
-//   - The closed set `LIFECYCLE_CARD_KINDS`, the moment table
-//     `LIFECYCLE_MOMENT_CARD_KIND` and the declared road `LIFECYCLE_CARD_ROAD`
-//     of the module above, read with the TypeScript parser as literals.
-//   - The tests: every test file (`__tests__/` folders, `*.test.*`, `*.spec.*`
-//     under `packages/`, `src/` and `scripts/`, and `docker/wayflow/tests/test_*.py`)
-//     and three marker forms in it:
-//       `lifecycle-card-raised: <kind> by <moment|read> author <key|none>`
-//       `lifecycle-card-misuse: <kind>`
-//       `lifecycle-step-raised: context`
-//   - The compiler's text (packages/agents/src/oas-compiler.ts), only to see
-//     that an author key a marker names is a key the compiler reads.
+//   - The closed set, the moment table `LIFECYCLE_MOMENT_CARD_KIND` and the
+//     declared road `LIFECYCLE_CARD_ROAD`, as literals, with the TypeScript
+//     parser.
+//   - `PROOFS`, and each test file it names: parsed with the TypeScript parser
+//     (a test is a call of `it`, `test`, `it.only` or `test.only` whose first
+//     argument is a string literal; a comment is never read); a Python test
+//     file by its top-level `def <name>(` lines.
+//   - The text of packages/agents/src/oas-compiler.ts, only to see that a named
+//     author key is a key the compiler reads.
 //
 // WHAT FAILS:
-//   1. The road table does not hold exactly the kinds of the set, or a road is
-//      not `moment` or `read`, or a kind declared `moment` has no moment in the
-//      moment table.
-//   2. A kind with no `lifecycle-card-raised` marker; a marker naming no kind.
-//   3. A marker whose road is not the kind's declared road; a marker in a file
-//      that does not name the kind outside the marker lines.
-//   4. An `author <key>` the compiler does not read; a kind with an author key
-//      and no `lifecycle-card-misuse` marker.
-//   5. No `lifecycle-step-raised: context` marker.
+//   1. The road table does not hold exactly the kinds of the set, a road is not
+//      `moment` or `read`, or a kind declared `moment` has no moment.
+//   2. `PROOFS` does not hold exactly the kinds of the set, or a row's road is not
+//      the kind's declared road.
+//   3. A kind or the context step with no raising proof; a proof whose file does
+//      not exist or holds no test of exactly that name; a raising proof whose file
+//      names the kind in no string literal.
+//   4. An author key the compiler does not read; a kind with an author key and no
+//      misuse proof.
 //
-// It keeps no list and names no extension. Run on its own with
+// It keeps no list of findings and names no extension. Run on its own with
 // `node scripts/audit/lifecycle-card-raised-gate.mjs`; its test of record is
 // scripts/audit/__tests__/lifecycle-card-raised-gate.test.mjs, in the root
-// vitest suite (`pnpm test:root`). That test also holds each declared road true
-// against the product (the read road of a kind with a moment: no production
-// code refers to the coordinator entry that states it).
+// vitest suite (`pnpm test:root`). That test also holds each declared read road
+// true against the product.
 
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -55,10 +56,86 @@ export const COMPILER_MODULE = "packages/agents/src/oas-compiler.ts";
 export const DOC_REL = "scripts/audit/lifecycle-card-raised-gate.md";
 export const ROADS = Object.freeze(["moment", "read"]);
 
-const RAISED = /lifecycle-card-raised:\s+(\S+)\s+by\s+(\S+)\s+author\s+(\S+)/g;
-const MISUSE = /lifecycle-card-misuse:\s+(\S+)/g;
-const STEP_RAISED = /lifecycle-step-raised:\s+context\b/;
-const MARKER_LINE = /^.*lifecycle-(?:card|step)-(?:raised|misuse):.*$/gm;
+const T = "packages/agents/src/__tests__/";
+const RAISE_EXEC = `${T}execution-raises-lifecycle-moments-5941.test.ts`;
+const RAISE_SETUP = `${T}execution-setup-raises-hitl-moment-5941.test.ts`;
+const RAISE_COORD = `${T}lifecycle-coordinator-raises-cards-5941.test.ts`;
+
+/** The named proofs of each kind of the closed set, and of the context step. */
+export const PROOFS = Object.freeze({
+  kinds: {
+    artifact_review_gate: {
+      road: "moment",
+      author: "artifactReview",
+      raised: [
+        { file: RAISE_EXEC, test: "a gate that declares an artifact review states the review moment, whose card is core's review card" },
+        { file: RAISE_EXEC, test: "a review gate seen again while the run already waits states the review moment again" },
+        { file: RAISE_COORD, test: "the review moment writes core's review card onto the run" },
+      ],
+      misuse: [{ file: `${T}choice-gate-root-flow-5666.test.ts`, test: "refuses a gate that also declares an artifact review" }],
+    },
+    verification_summary: {
+      road: "read",
+      author: "none",
+      raised: [
+        {
+          file: "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/__tests__/verification-view.test.tsx",
+          test: "draws the same card, with the same anchors, on the page's own host",
+        },
+      ],
+      misuse: [],
+    },
+    recommendation_hold: {
+      road: "moment",
+      author: "none",
+      raised: [{ file: RAISE_COORD, test: "a person's launch held for its skills question states the recommendation moment" }],
+      misuse: [],
+    },
+    trigger_schedule_proposal: {
+      road: "moment",
+      author: "none",
+      raised: [
+        { file: RAISE_COORD, test: "the schedule moment writes core's schedule card onto a run waiting at its trigger choice" },
+        {
+          file: `${T}schedule-moment-carries-its-ref-3044.test.ts`,
+          test: "passes a run-scoped schedule reference that decodes back to this run",
+          names: "stateRunScheduleMoment",
+        },
+      ],
+      misuse: [],
+    },
+    agent_hitl_screen: {
+      road: "moment",
+      author: "none",
+      raised: [
+        { file: RAISE_SETUP, test: "the per-field question states the hitl moment once the park wins" },
+        { file: RAISE_SETUP, test: "the grouped setup form states the hitl moment once the park wins" },
+        { file: RAISE_EXEC, test: "a pause that asks which context to use states the hitl moment, whose card is core's agent input card" },
+        { file: RAISE_EXEC, test: "a context ask seen again while the run already waits states the hitl moment again" },
+        { file: RAISE_COORD, test: "the agent input moment writes core's agent input card onto the run" },
+      ],
+      misuse: [],
+    },
+    publish_decision: {
+      road: "read",
+      author: "publishes",
+      raised: [{ file: `${T}execution-publish-gate.test.ts`, test: "writes ONE parked decision first, then waits in pending_approval, with no review offered" }],
+      misuse: [
+        { file: `${T}oas-compiler-publishing-steps.test.ts`, test: "publishes: true on the StartNode" },
+        { file: `${T}oas-compiler-publishing-steps.test.ts`, test: "a top-level node id with the prefix is refused" },
+      ],
+    },
+  },
+  steps: {
+    context: {
+      raised: [
+        { file: "docker/wayflow/tests/test_context_subflow_injection.py", test: "test_slim_leaf_injection_structure" },
+        { file: RAISE_EXEC, test: "a pause that asks which context to use states the hitl moment, whose card is core's agent input card" },
+      ],
+      misuse: [{ file: `${T}choice-gate-root-flow-5666.test.ts`, test: "refuses a gate whose inputs carry the context-selector signature" }],
+    },
+  },
+});
 
 function unwrap(node) {
   let n = node;
@@ -105,20 +182,79 @@ export function readDeclarations(text) {
   return { kinds, momentOfKind, roadOfKind };
 }
 
-export function isTestFile(rel) {
-  if (rel.startsWith("docker/wayflow/tests/")) return /\/test_[^/]*\.py$/.test(rel);
-  if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(rel)) return false;
-  if (!(rel.startsWith("packages/") || rel.startsWith("src/") || rel.startsWith("scripts/"))) return false;
-  return /(^|\/)__tests__\//.test(rel) || /\.(test|spec)\.[^/]+$/.test(rel);
+function scriptKindOf(rel) {
+  if (/\.tsx$/.test(rel)) return ts.ScriptKind.TSX;
+  if (/\.jsx$/.test(rel)) return ts.ScriptKind.JSX;
+  if (/\.(mjs|cjs|js)$/.test(rel)) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
 }
 
 /**
- * The verdict over the inputs: the kinds module's text, the compiler's text,
- * and the test files as `{ rel, text }`. Returns `{ failures, roads }`.
+ * What a test file holds, read with a parser: the names of its tests and its
+ * string literals. A test is a call of `it` or `test` (or `it.only`,
+ * `test.only`) whose first argument is a string literal; a comment is never
+ * read. A Python test file: its top-level `def <name>(` lines.
  */
-export function evaluate({ kindsText, compilerText, tests }) {
+export function readTestFile(rel, text) {
+  if (rel.endsWith(".py")) {
+    const tests = new Set([...text.matchAll(/^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)].map((m) => m[1]));
+    return { tests, strings: [], identifiers: new Set() };
+  }
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(rel));
+  const tests = new Set();
+  const strings = [];
+  const identifiers = new Set();
+  const isTestCallee = (e) =>
+    (ts.isIdentifier(e) && (e.text === "it" || e.text === "test")) ||
+    (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && (e.expression.text === "it" || e.expression.text === "test") && e.name.text === "only");
+  const visit = (node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) strings.push(node.text);
+    if (ts.isIdentifier(node)) identifiers.add(node.text);
+    if (ts.isCallExpression(node) && isTestCallee(node.expression)) {
+      const first = node.arguments[0];
+      if (first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) tests.add(first.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return { tests, strings, identifiers };
+}
+
+/**
+ * The verdict over the inputs: the kinds module's text, the compiler's text, the
+ * proofs table, and `readFile(rel)` (the file's text, or null when it is absent).
+ * Returns `{ failures, roads }`.
+ */
+export function evaluate({ kindsText, compilerText, proofs = PROOFS, readFile }) {
   const failures = [];
   const { kinds, momentOfKind, roadOfKind } = readDeclarations(kindsText);
+  const files = new Map();
+  const fileOf = (rel) => {
+    if (!files.has(rel)) {
+      const text = readFile(rel);
+      files.set(rel, text === null ? null : readTestFile(rel, text));
+    }
+    return files.get(rel);
+  };
+  const checkProof = (who, what, proof, kind) => {
+    const read = fileOf(proof.file);
+    if (read === null) {
+      failures.push(`${who}: the ${what} proof ${proof.file} does not exist`);
+      return;
+    }
+    if (!read.tests.has(proof.test)) {
+      failures.push(`${who}: ${proof.file} holds no test named "${proof.test}"`);
+      return;
+    }
+    // A raising proof's file names the kind in a string literal, or names the
+    // coordinator entry the row gives (`names`) as an identifier.
+    if (kind !== null && !proof.file.endsWith(".py")) {
+      const named = proof.names
+        ? read.identifiers.has(proof.names) || read.strings.some((s) => s.includes(proof.names))
+        : read.strings.some((s) => s.includes(kind));
+      if (!named) failures.push(`${who}: the ${what} proof ${proof.file} does not name ${proof.names ?? "the kind"}`);
+    }
+  };
 
   for (const kind of kinds) {
     const road = roadOfKind.get(kind);
@@ -129,56 +265,38 @@ export function evaluate({ kindsText, compilerText, tests }) {
   for (const kind of roadOfKind.keys()) {
     if (!kinds.includes(kind)) failures.push(`LIFECYCLE_CARD_ROAD names "${kind}", which is no kind of LIFECYCLE_CARD_KINDS`);
   }
-
-  const raised = new Map(kinds.map((k) => [k, []]));
-  const misuse = new Set();
-  let stepRaised = false;
-  for (const { rel, text } of tests) {
-    for (const m of text.matchAll(RAISED)) {
-      const [, kind, road, author] = m;
-      if (!raised.has(kind)) {
-        failures.push(`${rel}: lifecycle-card-raised names "${kind}", which is no kind of LIFECYCLE_CARD_KINDS`);
-        continue;
-      }
-      // The kind a marker's file must name is read outside the marker lines.
-      raised.get(kind).push({ rel, body: text.replace(MARKER_LINE, ""), road, author });
-    }
-    for (const m of text.matchAll(MISUSE)) misuse.add(m[1]);
-    if (STEP_RAISED.test(text)) stepRaised = true;
+  for (const kind of Object.keys(proofs.kinds)) {
+    if (!kinds.includes(kind)) failures.push(`PROOFS names "${kind}", which is no kind of LIFECYCLE_CARD_KINDS`);
   }
 
   const roads = {};
   for (const kind of kinds) {
     const declared = roadOfKind.get(kind) ?? null;
     roads[kind] = { road: declared, moment: momentOfKind.get(kind) ?? null };
-    const markers = raised.get(kind);
-    if (markers.length === 0) {
-      failures.push(`${kind}: no test says it is raised (a \`lifecycle-card-raised: ${kind} by ${declared ?? "<road>"} author <key|none>\` marker on a test that proves it)`);
+    const row = proofs.kinds[kind];
+    if (!row) {
+      failures.push(`${kind}: PROOFS names no test that it is raised`);
       continue;
     }
-    for (const mk of markers) {
-      if (mk.road !== declared) {
-        failures.push(`${mk.rel}: ${kind} is said to be raised by ${mk.road}, but LIFECYCLE_CARD_ROAD declares ${declared ?? "no road"}`);
-      } else if (!mk.body.includes(kind)) {
-        failures.push(`${mk.rel}: ${kind} is said to be raised here, but the file does not name the kind`);
+    if (row.road !== declared) failures.push(`${kind}: PROOFS proves the road ${row.road}, but LIFECYCLE_CARD_ROAD declares ${declared ?? "no road"}`);
+    if (row.raised.length === 0) failures.push(`${kind}: PROOFS names no test that it is raised`);
+    for (const proof of row.raised) checkProof(kind, "raising", proof, kind);
+    if (row.author !== "none") {
+      if (!new RegExp(`\\b${row.author.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(compilerText)) {
+        failures.push(`${kind}: the author declaration "${row.author}" is not one ${COMPILER_MODULE} reads`);
       }
-      if (mk.author !== "none") {
-        if (!new RegExp(`\\b${mk.author.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(compilerText)) {
-          failures.push(`${mk.rel}: ${kind} names the author declaration "${mk.author}", which ${COMPILER_MODULE} does not read`);
-        } else if (!misuse.has(kind)) {
-          failures.push(`${kind}: a flow author can write "${mk.author}", and no test proves its misuse is refused (a \`lifecycle-card-misuse: ${kind}\` marker)`);
-        }
-      }
+      if (row.misuse.length === 0) failures.push(`${kind}: a flow author can write "${row.author}", and PROOFS names no test that its misuse is refused`);
     }
+    for (const proof of row.misuse) checkProof(kind, "misuse", proof, null);
   }
-  if (!stepRaised) failures.push("the context step: no test says it is raised (a `lifecycle-step-raised: context` marker)");
-  return { failures, roads };
-}
 
-function gitFiles(root) {
-  return execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })
-    .split("\n")
-    .filter(Boolean);
+  const context = proofs.steps?.context;
+  if (!context || context.raised.length === 0) failures.push("the context step: PROOFS names no test that it is raised");
+  else {
+    for (const proof of context.raised) checkProof("the context step", "raising", proof, null);
+    for (const proof of context.misuse ?? []) checkProof("the context step", "misuse", proof, null);
+  }
+  return { failures, roads };
 }
 
 /** The inputs of `evaluate`, read from a checkout. */
@@ -187,7 +305,8 @@ export function readRepo(root = REPO_ROOT) {
   return {
     kindsText: read(KINDS_MODULE),
     compilerText: read(COMPILER_MODULE),
-    tests: gitFiles(root).filter(isTestFile).map((rel) => ({ rel, text: read(rel) })),
+    proofs: PROOFS,
+    readFile: (rel) => (existsSync(join(root, rel)) ? read(rel) : null),
   };
 }
 
@@ -200,7 +319,7 @@ export function main(root = REPO_ROOT) {
     for (const f of failures) console.error(`FAIL ${f}`);
     return 1;
   }
-  console.log("lifecycle-card-raised-gate: every kind is raised by core on its declared road and held against an author's step");
+  console.log("lifecycle-card-raised-gate: every kind is raised by core on its declared road, each proof is a named test");
   return 0;
 }
 

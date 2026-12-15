@@ -251,7 +251,6 @@ beforeEach(() => {
 });
 
 describe("a run that reaches a publish gate (A4 without the moment)", () => {
-  // lifecycle-card-raised: publish_decision by read author publishes (cinatra#5941: the host-inserted gate parks the decision record every host reads)
   it("writes ONE parked decision first, then waits in pending_approval, with no review offered", async () => {
     await pause(sign(GATE));
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
