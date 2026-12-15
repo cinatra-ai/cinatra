@@ -70,9 +70,6 @@ import {
   provedLifecycleCard,
 } from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
-// Proof unit agents:run-panel-publish: when this file's tests are done, every
-// proof of the unit must have run (cinatra#5941).
-expectEveryLifecycleCardProved("agents:run-panel-publish");
 
 const RUN_ID = "run-made-up-publish";
 const PARKED = {
@@ -143,3 +140,9 @@ describe("the run panel raises core's publish card (cinatra#5941)", () => {
     expect(mounted.container.querySelector('[data-lifecycle-card="publish_decision"]')).toBeNull();
   });
 });
+
+// Proof unit agents:run-panel-publish, closed at the END of the file: its
+// closing test runs after the proofs and fails the run when one of them did not
+// run (cinatra#5941).
+// red-first-pin: every proof of this lifecycle proof unit ran in this run
+expectEveryLifecycleCardProved("agents:run-panel-publish");

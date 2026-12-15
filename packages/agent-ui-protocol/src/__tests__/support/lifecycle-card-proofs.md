@@ -25,9 +25,19 @@ parsed.
 - **Each proof unit is one test file.**
   - Each proof test calls `provedLifecycleCard(subject, road)` at its end, after
     its assertions passed.
-  - The file calls `expectEveryLifecycleCardProved(unit)` once at its top level.
-    That registers an `afterAll` which fails the run unless every proof of the unit
-    was recorded in this run of this file.
+  - The file calls `expectEveryLifecycleCardProved(unit)` once, at the END of the
+    file, at its top level. That registers three things:
+    - **A closing test** of its own: a plain top-level test named "every proof of
+      this lifecycle proof unit ran in this run (<unit>)". Tests of a file run in
+      the order they are registered, so it runs after the proofs. It fails unless
+      every proof of the unit was recorded in this run of this file. It is the
+      file's own runnable task, so no modifier on the proofs can leave the file
+      with nothing to run. A call placed before the proofs fails at once (nothing
+      is recorded yet), and its message says to move the call to the end.
+    - **The same check in an `afterAll`**, which runs whenever any task of the
+      file ran. It fails the run when `.only` elsewhere in the file skips the
+      closing test.
+    - **A `beforeEach` that refuses a test name filter under CI.**
   - Records are keyed by the file that made them, so another file's record never
     counts.
 - **`lifecycle-card-proof-files-5941.test.ts`**, in the agents package suite,
@@ -35,34 +45,49 @@ parsed.
   - Every unit's file exists at its declared path, and the path ends in `.test.ts`
     or `.test.tsx` (the suffix the suites run).
   - Every unit's proofs cover exactly the subjects core maps to it.
-  - The closing check's own rules: CI is always strict, and a failure names the
-    kind, the unit, its file and what to do.
+  - The closing check's own rules: CI is always strict, a name filter is refused
+    under CI, and a failure names the kind, the unit, its file and what to do.
+  - Its own `beforeEach` refuses a test name filter under CI too, so a CI filter
+    that selects only this file still fails.
 
 ## What fails the run
 
-A proof that did not run fails its file's closing check, whatever caused it:
+Shown with the repository's vitest, `CI=true`:
 
-- a skipped proof, by any means (`it.skip`, `describe.skip`, `xit`, a skip
-  condition);
-- a proof made a to-do;
-- a proof under a false `if`;
-- a proof left out by a test name filter under CI, or removed;
-- a proof that ends before it records.
+| Change | What fails |
+|---|---|
+| Every proof under `describe.skip` | closing test, and `afterAll` |
+| Every proof under `describe.skipIf(true)` | closing test, and `afterAll` |
+| Every proof as `it.skip` | closing test, and `afterAll` |
+| Every proof as `it.todo` | closing test, and `afterAll` |
+| Every proof as `it.runIf(false)` | closing test, and `afterAll` |
+| `-t` selecting one proof | the `beforeEach` refusal, and `afterAll` |
+| `-t` selecting only the file check | the file check's `beforeEach` refusal |
+| `.only` on one proof | vitest's own "Unexpected .only modifier", and `afterAll` |
+| `describe.only` on a non-proof block | vitest's own "Unexpected .only modifier", and `afterAll` |
+| The helper call moved to the top of the file | closing test, which says to move the call to the end |
+| A `beforeAll` that throws | the run fails on that error; `afterAll` also fails |
+| A proof file renamed, moved or deleted | the file check |
+| A new kind with no road or units | typecheck |
 
-A proof file that is renamed, moved or deleted fails the file check. A closing
-check that runs in another file than its unit's fails, naming both paths. A new
-kind fails typecheck until its road and units are declared.
+A single proof put under a false `if`, or removed, records nothing and fails the
+same closing check.
+
+Locally, without `CI`, a whole file runs strict. `.only` or `describe.only` fails
+through `afterAll`. A run with a name filter is not strict.
 
 The message names the kind, the road, the unit, its file and what to do: restore
 the test, or move the proof together with its unit in this module.
 
 ## Strictness
 
-- **Under CI** (any non-empty `CI`) the closing check is always strict.
-- **Locally** it is strict unless the run was given a test name filter (`-t`),
-  read from vitest's worker configuration.
+- **Under CI** (any non-empty `CI`) a test name filter is refused outright, and
+  the closing check is always strict.
+- **Locally** the check is strict unless the run was given a test name filter
+  (`-t`), read from vitest's worker configuration.
 
-`lifecycleProofIsStrict` holds these rules and is unit-tested.
+`lifecycleProofIsStrict` and `lifecycleProofFilterRefusal` hold these rules and
+are unit-tested.
 
 ## The proof units
 
@@ -76,15 +101,17 @@ the test, or move the proof together with its unit in this module.
 
 ## Stated limits
 
-- **Deleting the closing check.** Deleting a proof file together with its
-  closing check, deleting or skipping the closing check itself, or removing a unit
-  from the declarations, is a deliberate removal of the proof. It is visible in
-  review.
+- **Removing the closing check.** Removing the `expectEveryLifecycleCardProved`
+  call from a proof file leaves the file with no closing check, and nothing else
+  sees it: the file check reads no test file. Deleting a proof file together with
+  its closing check, or removing a unit from the declarations, is the same. Each
+  is a deliberate removal of the proof, visible in review.
 - **A recorder call does not prove what the proof asserts.** A proof test that
   records but asserts little passes. Review holds what a proof asserts.
 - **An edit of a suite's include** that drops a whole folder of tests can stop a
   proof file from running. It is visible in review and drops far more than these
   proofs.
-- **A local run filtered by test name is not strict.** Under CI it always is.
-- **`.only` left in a committed proof file** skips the file's other proofs and
-  fails the closing check, which is the intended outcome.
+- **A name filter that selects nothing of these files** runs none of this code.
+  That is the same as not running the suite.
+- **A local run filtered by test name is not strict.** Under CI a filter is
+  refused.

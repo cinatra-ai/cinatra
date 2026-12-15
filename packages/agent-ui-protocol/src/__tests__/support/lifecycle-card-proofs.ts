@@ -8,18 +8,28 @@
  *
  * HOW IT HOLDS. Each proof unit is one test file. Each proof test calls
  * `provedLifecycleCard(subject, road)` at its end, after its assertions passed.
- * The file calls `expectEveryLifecycleCardProved(unit)` once at its top level,
- * which registers an `afterAll`: when the file's tests are done, every proof
- * this module lists for the unit must have been recorded in this run of this
- * file. A proof that was skipped, made a to-do, put under a false condition,
- * renamed away or deleted records nothing, and the `afterAll` fails the run.
+ * The file calls `expectEveryLifecycleCardProved(unit)` once, at the END of the
+ * file, at its top level. That registers:
+ *   - a CLOSING TEST of its own, a plain top-level test named
+ *     `LIFECYCLE_PROOF_CLOSING_TEST` plus the unit. Tests of a file run in the
+ *     order they are registered, so it runs after the proofs, and it asserts
+ *     that every proof this module lists for the unit was recorded in this run
+ *     of this file. It is the file's own runnable task: no modifier on the
+ *     proofs (`describe.skip`, `skipIf`, `it.skip`, `it.todo`, a false `if`)
+ *     can take it away, so a file whose proofs are all skipped still fails. A
+ *     call placed before the proofs fails at once, because nothing is
+ *     recorded yet; its message says to move the call to the end;
+ *   - the same check in an `afterAll`, which runs whenever any task of the
+ *     file ran, so it also fails when `.only` elsewhere skips the closing test;
+ *   - a `beforeEach` that refuses a test name filter under CI.
  * The runner decides what ran; no test file is parsed.
  *
- * STRICTNESS. Under CI (any non-empty `CI`) the closing check is always strict.
- * Locally it is strict unless the run was given a test name filter (`-t`),
- * which leaves the file's other proofs out on purpose.
+ * STRICTNESS. Under CI (any non-empty `CI`) a test name filter (`-t`) is
+ * refused outright and the closing check is always strict. Locally the check
+ * is strict unless the run was given a test name filter, which leaves the
+ * file's other proofs out on purpose.
  */
-import { afterAll, expect } from "vitest";
+import { afterAll, beforeEach, expect, test } from "vitest";
 import type {
   LifecycleCardKind,
   LifecycleProofUnit,
@@ -152,16 +162,58 @@ export function lifecycleProofGaps(unit: LifecycleProofUnit, testPath: string, p
   return gaps;
 }
 
+/** The name of every proof unit's closing test (followed by the unit). */
+export const LIFECYCLE_PROOF_CLOSING_TEST = "every proof of this lifecycle proof unit ran in this run";
+
+/** Whether this run has a test name filter. */
+export function hasTestNameFilter(nameFilter: unknown): boolean {
+  if (nameFilter === undefined || nameFilter === null) return false;
+  return typeof nameFilter === "string" ? nameFilter !== "" : true;
+}
+
 /**
- * Registers the unit's closing check. Call once, at the top level of the
- * unit's test file.
+ * The refusal of a test name filter under CI, or null. Under CI the proofs
+ * run whole or not at all: a filter would leave proofs out on purpose.
+ */
+export function lifecycleProofFilterRefusal(input: { ci: string | undefined; nameFilter: unknown }, where: string): string | null {
+  if (!(typeof input.ci === "string" && input.ci !== "") || !hasTestNameFilter(input.nameFilter)) return null;
+  return (
+    `${where}: a test name filter (-t) is refused under CI, because it would leave lifecycle card proofs out. ` +
+    `Run the whole file under CI, or run the filtered tests locally without CI.`
+  );
+}
+
+/** Throws the refusal of a test name filter under CI, if there is one. */
+export function refuseTestNameFilterUnderCi(where: string): void {
+  const refusal = lifecycleProofFilterRefusal({ ci: process.env.CI, nameFilter: currentTestNameFilter() }, where);
+  if (refusal !== null) throw new Error(refusal);
+}
+
+/** The closing check: a filter refused under CI, then every proof of the unit recorded in this run of this file. */
+function closeUnit(unit: LifecycleProofUnit, where: string): void {
+  refuseTestNameFilterUnderCi(`${where} of lifecycle proof unit ${unit}`);
+  if (!lifecycleProofIsStrict({ ci: process.env.CI, nameFilter: currentTestNameFilter() })) return;
+  const path = currentTestPath();
+  const proved = recorded.get(path) ?? new Set();
+  const gaps = lifecycleProofGaps(unit, path, proved);
+  if (gaps.length === 0) return;
+  if (proved.size === 0) {
+    gaps.push(
+      `No proof of unit ${unit} ran before this check. If the proofs are in this file, the call ` +
+        `expectEveryLifecycleCardProved("${unit}") must stand at the END of the file, after its proofs.`,
+    );
+  }
+  throw new Error(`${where} of lifecycle proof unit ${unit} failed:\n${gaps.join("\n")}`);
+}
+
+/**
+ * Registers the unit's closing check. Call once, at the END of the unit's test
+ * file, at its top level: it registers the closing test (which runs after the
+ * proofs registered before it), the same check in an `afterAll`, and a
+ * `beforeEach` that refuses a test name filter under CI.
  */
 export function expectEveryLifecycleCardProved(unit: LifecycleProofUnit): void {
-  afterAll(() => {
-    const strict = lifecycleProofIsStrict({ ci: process.env.CI, nameFilter: currentTestNameFilter() });
-    if (!strict) return;
-    const path = currentTestPath();
-    const gaps = lifecycleProofGaps(unit, path, recorded.get(path) ?? new Set());
-    if (gaps.length > 0) throw new Error(gaps.join("\n"));
-  });
+  beforeEach(() => refuseTestNameFilterUnderCi(`a test of lifecycle proof unit ${unit}`));
+  test(`${LIFECYCLE_PROOF_CLOSING_TEST} (${unit})`, () => closeUnit(unit, "the closing test"));
+  afterAll(() => closeUnit(unit, "the closing afterAll"));
 }

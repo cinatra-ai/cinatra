@@ -133,10 +133,6 @@ import {
   provedLifecycleCard,
 } from "../../../../../../../../../packages/agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
-// Proof unit app:review-page: when this file's tests are done, every proof of
-// the unit must have run (cinatra#5941).
-expectEveryLifecycleCardProved("app:review-page");
-
 const ACTOR = {
   actor: { actorType: "human", userId: "u-made-up", source: "route" },
   orgId: "org-made-up",
@@ -201,3 +197,9 @@ describe("the review page raises core's verification card (cinatra#5941)", () =>
     expect(html).not.toContain('data-lifecycle-card="verification_summary"');
   });
 });
+
+// Proof unit app:review-page, closed at the END of the file: its closing test
+// runs after the proofs and fails the run when one of them did not run
+// (cinatra#5941).
+// red-first-pin: every proof of this lifecycle proof unit ran in this run
+expectEveryLifecycleCardProved("app:review-page");

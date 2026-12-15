@@ -113,9 +113,6 @@ import {
   provedLifecycleCard,
 } from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
-// Proof unit agents:run-start: when this file's tests are done, every proof of
-// the unit must have run (cinatra#5941).
-expectEveryLifecycleCardProved("agents:run-start");
 
 const RUN_ID = "run-made-up-setup-5941";
 const ORG_ID = "org-made-up-setup";
@@ -267,3 +264,9 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     provedLifecycleCard("trigger_schedule_proposal", "the executor states the schedule moment");
   });
 });
+
+// Proof unit agents:run-start, closed at the END of the file: its closing test
+// runs after the proofs and fails the run when one of them did not run
+// (cinatra#5941).
+// red-first-pin: every proof of this lifecycle proof unit ran in this run
+expectEveryLifecycleCardProved("agents:run-start");

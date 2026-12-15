@@ -16,7 +16,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   LIFECYCLE_CARD_KINDS,
   LIFECYCLE_PROOF_UNITS,
@@ -26,15 +26,21 @@ import {
 import {
   LIFECYCLE_PROOF_FILES,
   LIFECYCLE_PROOFS_MODULE,
+  lifecycleProofFilterRefusal,
   lifecycleProofGaps,
   lifecycleProofIsStrict,
   lifecycleProofKey,
   provedLifecycleCard,
   recordedLifecycleProofs,
+  refuseTestNameFilterUnderCi,
 } from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const SUBJECTS = [...LIFECYCLE_CARD_KINDS, ...LIFECYCLE_SCREENS_WITHOUT_CARD_KIND];
+
+// Under CI a test name filter is refused here too: a filter that selects only
+// this file would leave every proof file without a runnable task (cinatra#5941).
+beforeEach(() => refuseTestNameFilterUnderCi("the lifecycle proof file check"));
 
 describe("the proof files are where core's declaration says (cinatra#5941)", () => {
   // red-first-expect: LIFECYCLE_SCREENS_WITHOUT_CARD_KIND is not iterable
@@ -72,6 +78,22 @@ describe("the closing check's own rules (cinatra#5941)", () => {
     expect(lifecycleProofIsStrict({ ci: "", nameFilter: "" })).toBe(true);
     expect(lifecycleProofIsStrict({ ci: undefined, nameFilter: "one proof" })).toBe(false);
     expect(lifecycleProofIsStrict({ ci: undefined, nameFilter: /one proof/ })).toBe(false);
+  });
+
+  // red-first-expect: LIFECYCLE_SCREENS_WITHOUT_CARD_KIND is not iterable
+  it("refuses a test name filter under CI with a plain message, and nothing else", () => {
+    for (const ci of ["true", "1"]) {
+      for (const nameFilter of ["one proof", /one proof/]) {
+        expect(lifecycleProofFilterRefusal({ ci, nameFilter }, "the closing test")).toBe(
+          "the closing test: a test name filter (-t) is refused under CI, because it would leave lifecycle card proofs out. " +
+            "Run the whole file under CI, or run the filtered tests locally without CI.",
+        );
+      }
+    }
+    expect(lifecycleProofFilterRefusal({ ci: "true", nameFilter: undefined }, "x")).toBeNull();
+    expect(lifecycleProofFilterRefusal({ ci: "true", nameFilter: "" }, "x")).toBeNull();
+    expect(lifecycleProofFilterRefusal({ ci: undefined, nameFilter: "one proof" }, "x")).toBeNull();
+    expect(lifecycleProofFilterRefusal({ ci: "", nameFilter: "one proof" }, "x")).toBeNull();
   });
 
   // red-first-expect: LIFECYCLE_SCREENS_WITHOUT_CARD_KIND is not iterable

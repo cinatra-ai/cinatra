@@ -77,9 +77,6 @@ import {
   provedLifecycleCard,
 } from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
-// Proof unit agents:coordinator: when this file's tests are done, every proof
-// of the unit must have run (cinatra#5941).
-expectEveryLifecycleCardProved("agents:coordinator");
 
 const AUTHORITY = { kind: "system" } as never;
 
@@ -209,3 +206,9 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     provedLifecycleCard("trigger_schedule_proposal", "the schedule moment writes core's schedule card onto the run");
   });
 });
+
+// Proof unit agents:coordinator, closed at the END of the file: its closing
+// test runs after the proofs and fails the run when one of them did not run
+// (cinatra#5941).
+// red-first-pin: every proof of this lifecycle proof unit ran in this run
+expectEveryLifecycleCardProved("agents:coordinator");

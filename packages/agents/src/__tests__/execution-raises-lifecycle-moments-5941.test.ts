@@ -114,9 +114,6 @@ import {
   provedLifecycleCard,
 } from "../../../agent-ui-protocol/src/__tests__/support/lifecycle-card-proofs";
 
-// Proof unit agents:wayflow-pause: when this file's tests are done, every proof
-// of the unit must have run (cinatra#5941).
-expectEveryLifecycleCardProved("agents:wayflow-pause");
 
 const AUTHORITY = { orgId: "org-made-up", can: () => true };
 const RUN_ID = "run-made-up-5941";
@@ -355,3 +352,9 @@ describe("a WayFlow pause raises core's card at its moment (cinatra#5941)", () =
     expect(coordinator.onAgentHitl).not.toHaveBeenCalled();
   });
 });
+
+// Proof unit agents:wayflow-pause, closed at the END of the file: its closing
+// test runs after the proofs and fails the run when one of them did not run
+// (cinatra#5941).
+// red-first-pin: every proof of this lifecycle proof unit ran in this run
+expectEveryLifecycleCardProved("agents:wayflow-pause");
