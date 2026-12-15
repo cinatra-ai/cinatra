@@ -236,9 +236,10 @@ export async function resumeWayflowUnderPauseClaim(args: {
   const keeper = sendLease as PauseSendKeeper;
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
+  let notSent = false;
   // Every exit after the fence passes the one catch below, so the keeper is
-  // stopped and the lease settled on each of them: the prompt capture, the send,
-  // the lease's own check and the handler.
+  // stopped and the lease settled on each of them: the prompt capture, the
+  // lease's checks before and after the send, the send and the handler.
   try {
     // The answer is recorded under the fence this claimer won (see the header). A
     // failed capture stays best-effort, as it was before the claim.
@@ -253,21 +254,31 @@ export async function resumeWayflowUnderPauseClaim(args: {
     }).catch((e) => {
       console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
     });
-    const task = (await client.sendTask({
-      message: resumeMessage,
-      configuration: { acceptedOutputModes: ["text"] },
-    } as never)) as WayflowTask;
-    // A sender whose lease was taken from it hands nothing to the handler, as the
-    // resume delivery does; the handler would not apply it either (its claimed
-    // leg no longer binds). The answer to the caller stays as before.
-    if (await keeper.fence()) {
-      // The fence moved the row to `running`, so the handler's edges start there.
-      const { handleWayflowTaskState } = await import("./execution");
-      await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
+    // cinatra#5983: the lease is checked IMMEDIATELY before the wire call, as the
+    // resume delivery does: a sender that lost it while the capture above ran sends
+    // nothing. Nothing is awaited between this check and the send. (This road keeps
+    // its own send: its answer binds the claimed gate in the handler and is not
+    // polled for an outcome, unlike the shared WayFlow resume of Continue and Publish.)
+    if (!(await keeper.fence())) {
+      console.warn(`[resumeWayflowUnderPauseClaim] run=${run.id}: this send's lease was lost before the send; nothing was sent`);
+      notSent = true;
     } else {
-      console.warn(`[resumeWayflowUnderPauseClaim] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
+      const task = (await client.sendTask({
+        message: resumeMessage,
+        configuration: { acceptedOutputModes: ["text"] },
+      } as never)) as WayflowTask;
+      // A sender whose lease was taken from it hands nothing to the handler, as the
+      // resume delivery does; the handler would not apply it either (its claimed
+      // leg no longer binds). The answer to the caller stays as before.
+      if (await keeper.fence()) {
+        // The fence moved the row to `running`, so the handler's edges start there.
+        const { handleWayflowTaskState } = await import("./execution");
+        await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
+      } else {
+        console.warn(`[resumeWayflowUnderPauseClaim] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
+      }
+      finalState = task.status?.state;
     }
-    finalState = task.status?.state;
   } catch (error) {
     failure = { error };
   }
@@ -276,6 +287,14 @@ export async function resumeWayflowUnderPauseClaim(args: {
   if (failure) {
     if (settleFailure === null) throw failure.error;
     throw new Error(`${message(failure.error)}; ${settleFailure}`, { cause: failure.error });
+  }
+  if (notSent) {
+    // Nothing was sent: the same answers as a lost fence (above), which also sent nothing.
+    const nothingSent =
+      (await readRun())?.status === "stopped"
+        ? "Run was stopped before the answer was sent; nothing was sent."
+        : "This resume's claim on the pause expired before the send; nothing was sent. Resume again.";
+    return { error: settleFailure !== null ? `${nothingSent} Also, ${settleFailure}.` : nothingSent };
   }
   return {
     runId: run.id,

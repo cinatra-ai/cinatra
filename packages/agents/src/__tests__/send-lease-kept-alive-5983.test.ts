@@ -70,14 +70,25 @@ vi.mock("../publish-decision-store", async (orig) => ({
 // this fake `db`, and its gate read and receipt statement this fake pool, which answers the durable gate and records
 // every receipt it is asked to write.
 const GATE_ID = "wayflow-gate-lease-5983";
-const pool = vi.hoisted(() => ({ gate: null as Record<string, unknown> | null, receipts: [] as unknown[][] }));
+const pool = vi.hoisted(() => ({
+  gate: null as Record<string, unknown> | null,
+  receipts: [] as unknown[][],
+  // A prompt row's insert that takes this long (fake time); 0 answers at once.
+  insertMs: 0,
+}));
 vi.mock("../db", () => {
   const query: Record<string, unknown> = {};
   query.from = () => query;
   query.where = () => query;
   query.limit = async () => [];
   return {
-    db: { select: () => query, insert: () => ({ values: async () => undefined }) },
+    db: {
+      select: () => query,
+      insert: () => ({
+        values: () =>
+          pool.insertMs > 0 ? new Promise<void>((resolve) => setTimeout(resolve, pool.insertMs)) : Promise.resolve(),
+      }),
+    },
     agentBuilderPool: {
       on: () => {},
       listenerCount: () => 1,
@@ -152,6 +163,7 @@ function arrange() {
   lease.renewals = [];
   pool.gate = null;
   pool.receipts = [];
+  pool.insertMs = 0;
   answeredGate.mockImplementation(async () => undefined);
   storeMock.readAgentRunByTaskId.mockImplementation(async () => liveRun());
   storeMock.readAgentRunById.mockImplementation(async () => liveRun());
@@ -229,10 +241,13 @@ describe("cinatra#5983 — the MCP resume: the lease is short from its fence on 
     const stamps = [start, ...lease.renewals, start + DAY_MS];
     const longestGap = Math.max(...stamps.slice(1).map((t, i) => t - stamps[i]));
     expect(longestGap <= INTERVAL_MS, "a renewal at least every third of the lease").toBe(true);
-    // The fence itself named the short lease: no renewal at start was needed.
+    // The fence itself named the short lease: no renewal at start was needed. The one
+    // read at the start is the lease's check immediately before the send; the timer's
+    // first renewal follows a third of the lease later.
     expect(fences()).toHaveLength(1);
     expect((fences()[0]![3] as { pauseFence: unknown }).pauseFence).toMatchObject({ sendLease: "kept-alive" });
-    expect(lease.renewals[0]! - start).toBe(INTERVAL_MS);
+    expect(lease.renewals[0]! - start).toBe(0);
+    expect(lease.renewals[1]! - start).toBe(INTERVAL_MS);
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
   });
 
@@ -266,6 +281,25 @@ describe("cinatra#5983 — the MCP resume: the lease is short from its fence on 
     const refused = lease.renewals.filter((t) => t > Date.now() - DAY_MS + 60 * 60 * 1000);
     expect(refused.length).toBeLessThanOrEqual(1);
     expect(settlePauseSend).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: the answer was sent after the lease was lost
+  it("a lease lost while the prompt row was written, which then succeeds, sends nothing", async () => {
+    // The prompt row's insert stalls for ten minutes; meanwhile a status change clears the claim.
+    pool.insertMs = 10 * 60 * 1000;
+    const answer = resume();
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    lease.holds = false;
+    row.status = "stopped";
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    const out = await answer;
+    expect(sendTask.mock.calls.length, "the answer was sent after the lease was lost").toBe(0);
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
+    expect(out).toEqual({ error: "Run was stopped before the answer was sent; nothing was sent." });
+    expect(settlePauseSend).toHaveBeenCalledTimes(1);
+    const renewalsAtSettle = lease.renewals.length;
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(lease.renewals).toHaveLength(renewalsAtSettle);
   });
 
   // red-first-expect: renewed before the send failed
@@ -324,6 +358,25 @@ describe("cinatra#5983 — Continue (the shared WayFlow resume, as Publish): sho
     expect(settlePauseSend).toHaveBeenCalledTimes(1);
   });
 
+  // red-first-expect: Continue sent the answer after the lease was lost
+  it("Continue: a lease lost while the answered-gate record ran, which then succeeds, sends nothing and records nothing", async () => {
+    durableGate();
+    // The answered-gate record succeeds after ten minutes; meanwhile a status change clears the claim.
+    answeredGate.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(undefined), 10 * 60 * 1000)));
+    const done = approveReviewTaskInternal(GATE_ID, RUN.runBy, STRUCTURED);
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    lease.holds = false;
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    await expect(done).resolves.toBeUndefined();
+    expect(sendTask.mock.calls.length, "Continue sent the answer after the lease was lost").toBe(0);
+    expect(pool.receipts).toHaveLength(0);
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
+    expect(settlePauseSend).toHaveBeenCalledTimes(1);
+    const renewalsAtSettle = lease.renewals.length;
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(lease.renewals).toHaveLength(renewalsAtSettle);
+  });
+
   // red-first-expect: renewed while the record hung
   it("Continue: an exit between the fence and the send (the answered-gate record fails) stops the renewals", async () => {
     answeredGate.mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(new Error("redis is down")), 10 * 60 * 1000)));
@@ -337,6 +390,27 @@ describe("cinatra#5983 — Continue (the shared WayFlow resume, as Publish): sho
     const renewalsAtExit = lease.renewals.length;
     await vi.advanceTimersByTimeAsync(DAY_MS);
     expect(lease.renewals.length, "the exit before the send stopped the renewals").toBe(renewalsAtExit);
+  });
+});
+
+describe("cinatra#5983 — the shared WayFlow resume (Continue and Publish) checks the lease immediately before the send", () => {
+  // red-first-expect: the shared send sent after the lease was lost
+  it("a keeper whose lease is lost sends nothing and returns the lost lease, never a task", async () => {
+    const { sendWayflowResume } = await import("../review-task-actions");
+    const dispatched = vi.fn();
+    const outcome = await sendWayflowResume({
+      run: liveRun() as never,
+      contextId: RUN.a2aContextId,
+      text: "go on",
+      authority: { orgId: RUN.orgId } as never,
+      prepared: { client: { sendTask, getTask: vi.fn() }, metadata: {}, messageId: "m-1" } as never,
+      pauseClaimToken: "tok-fake",
+      onDispatch: dispatched,
+      sendLease: { fence: async () => false, stop: async () => undefined },
+    });
+    expect(sendTask.mock.calls.length, "the shared send sent after the lease was lost").toBe(0);
+    expect(outcome).toEqual({ kind: "lease-lost" });
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
   });
 });
 

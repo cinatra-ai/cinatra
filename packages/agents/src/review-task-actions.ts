@@ -1257,16 +1257,17 @@ export async function approveReviewTaskInternal(
         onDispatch: () => { dispatchStarted = true; },
         sendLease: keeper,
       });
-      // cinatra#5983: a send that lost its lease was not handled, so it records no
-      // receipt and no confirmed history. The person is answered as on main, where
-      // the handler found the token gone and made no move: Continue returns
-      // normally; the run is wherever the writer that took the lease left it.
+      // cinatra#5983: a send that lost its lease (before the send: nothing was sent;
+      // during it: the answer was not handled) records no receipt and no confirmed
+      // history. The person is answered as on main, where the handler found the
+      // token gone and made no move: Continue returns normally; the run is wherever
+      // the writer that took the lease left it.
       if (outcome.kind === "lease-lost") {
         console.warn("[approveReviewTaskInternal] the send's lease was lost; the answer is not recorded", { runId: run.id, taskId });
         settled = true;
         await keeper.stop();
         const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, keeper);
-        if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
+        if (settleFailure !== null) throw new Error(`The answer's lease was lost, and ${settleFailure}`);
         return;
       }
       const task = outcome.task;
@@ -1378,10 +1379,10 @@ export async function prepareWayflowResume(
  * `onDispatch` runs right before the send: past it the answer is on the wire.
  *
  * cinatra#5983: the result says whether the answer was HANDLED. `{ kind: "handled", task }` is an answer the handler
- * took under this send's lease. `{ kind: "lease-lost" }` carries no task: the lease was taken from this sender while
- * the runtime answered, the handler did not run, and the caller records nothing of it (no receipt, no confirmed
- * history) and answers the person as before. Every caller must tell the two apart; the type leaves no task to read
- * without doing so.
+ * took under this send's lease. `{ kind: "lease-lost" }` carries no task: the lease was taken from this sender before
+ * the send (then nothing was sent) or while the runtime answered (then the handler did not run), and the caller
+ * records nothing of it (no receipt, no confirmed history) and answers the person as before. Every caller must tell
+ * the two apart; the type leaves no task to read without doing so.
  */
 export async function sendWayflowResume(args: {
   run: NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
@@ -1397,6 +1398,14 @@ export async function sendWayflowResume(args: {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
   const { client } = prepared;
   args.onDispatch?.();
+  // cinatra#5983: the lease is checked IMMEDIATELY before the wire call, as the resume delivery does: a sender that
+  // lost it while its bookkeeping ran (the answered-gate record, the prompt row) sends nothing, and the caller answers
+  // as for any lost lease. Nothing is awaited between this check and the send. It comes after `onDispatch`, so an
+  // error of the check itself takes the possibly-sent road (the lease is settled, nothing given back).
+  if (!(await args.sendLease.fence())) {
+    console.warn(`[sendWayflowResume] run=${run.id}: this send's lease was lost before the send; nothing was sent`);
+    return { kind: "lease-lost" as const };
+  }
   const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
   const initialTask = await client.sendTask({
     message: {
