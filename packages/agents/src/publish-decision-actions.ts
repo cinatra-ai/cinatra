@@ -772,15 +772,20 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
+    // cinatra#5961: the execution leg the fence starts, as the CAS returns it.
+    let fencedLeg: number | undefined;
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      await transitionRunStatus(run.id, "pending_approval", "running", {
+        pauseFence: { token: claim.token, generation: claim.generation },
+        onLegStarted: (leg) => { fencedLeg = leg; },
+      }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, leg: fencedLeg });
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });

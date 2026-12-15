@@ -30,6 +30,7 @@ import {
 } from "./lifecycle-coordinator";
 import type { AgentTemplateRecord, AgentRunRecord, AgentRunStatus } from "./store";
 import type { ResumeGateIdentity } from "./run-transition";
+import { taskStateEndsExecutionLeg } from "./run-status";
 import {
   resolveWayflowUrl,
   describeWayflowDispatchError,
@@ -2028,6 +2029,13 @@ export type HandleWayflowTaskStateArgs = {
   /** cinatra#4245: the claim token of a resume's send; see the resync below. */
   pauseClaimToken?: string;
   /**
+   * cinatra#5961: the number of the execution leg this answer belongs to, as the
+   * edge into `running` that started the leg returned it (`onLegStarted`). When
+   * present and the answer is final, the handler records that the leg ended
+   * (`recordExecutionLegEnded`). Absent: nothing is recorded.
+   */
+  leg?: number;
+  /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
    * 3 callers supplies its own: the worker (execution.ts) supplies the SYSTEM
@@ -2299,6 +2307,27 @@ export function declaredOutputsResponseText(
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
+  try {
+    await handleWayflowTaskStateInner(args);
+  } finally {
+    // cinatra#5961: the leg ended when the runtime answered its task in a final
+    // state; recorded once that answer was handled, on every path out of the
+    // handler (a return, a lost compare-and-set, an error), and only for the leg
+    // this answer belongs to. A send that failed or timed out never reaches this
+    // handler, so its leg stays unrecorded: the runtime may still be executing.
+    // Best-effort: a fault here never replaces the handler's own outcome.
+    if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
+      try {
+        const { recordExecutionLegEnded } = await import("./run-transition");
+        await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
+      } catch (recordErr) {
+        console.warn(`[wayflow] run=${args.runId} leg ${args.leg}: the end of the leg was not recorded (${thrownClassName(recordErr)})`);
+      }
+    }
+  }
+}
+
+async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate } = args;
   const taskState = task.status?.state;
 
@@ -5070,11 +5099,14 @@ async function runAgentBuilderExecutionJobInner(
       // No-auth dev peer — credentials remain undefined.
     }
 
+    // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it.
+    let externalLeg: number | undefined;
     try {
       await transitionRunStatus(runId, "queued", "running", {
         dispatch: { attemptId: randomUUID() },
         // cinatra#4762: only at the attempt this job's frame carries.
         attemptGeneration: run.resetGeneration ?? 0,
+        onLegStarted: (leg) => { externalLeg = leg; },
       }, executionAuthority);
     } catch (err) {
       if (err instanceof RunTransitionError && err.code === "stale_from_status") {
@@ -5208,6 +5240,15 @@ async function runAgentBuilderExecutionJobInner(
         ).catch(() => undefined);
       }
     }
+    // cinatra#5961: the leg ended only when the peer's stream completed cleanly
+    // in a final state; a timeout or a stream error leaves the peer possibly still
+    // executing, so nothing is recorded. Both the finalize and its failure path
+    // come here; a rethrow above (an unrecordable hold, a failed status write)
+    // records nothing, which reads as "not verifiably ended".
+    if (externalLeg !== undefined && externalStreamCompletedCleanly && taskStateEndsExecutionLeg(externalLastRemoteState)) {
+      const { recordExecutionLegEnded } = await import("./run-transition");
+      await recordExecutionLegEnded({ runId, orgId: run.orgId, leg: externalLeg }, executionAuthority);
+    }
     return;
   }
 
@@ -5278,12 +5319,15 @@ async function runAgentBuilderExecutionJobInner(
       return;
     }
 
+    // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it.
+    let dispatchLeg: number | undefined;
     try {
       await transitionRunStatus(runId, "queued", "running", {
         // cinatra#4150: the publish rows of the template object this dispatch runs (the pinned overlay included).
         dispatch: { attemptId: randomUUID(), publishRows: JSON.stringify(template.publishRows ?? {}) },
         // cinatra#4762: only at the attempt this job's frame carries.
         attemptGeneration: run.resetGeneration ?? 0,
+        onLegStarted: (leg) => { dispatchLeg = leg; },
       }, executionAuthority);
     } catch (err) {
       if (err instanceof RunTransitionError && err.code === "stale_from_status") {
@@ -5462,7 +5506,7 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleWayflowTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority });
+      await handleWayflowTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
       // (WayFlow runtime unreachable) was being recorded verbatim — no target

@@ -152,6 +152,14 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   getOrAddWayflowRendererGateIndex: vi.fn(async () => 0),
 }));
 
+// cinatra#5961: the record that the dispatch's execution leg ended (a spy; the
+// rest of the module is the real one).
+const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../run-transition", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  recordExecutionLegEnded: recordLegEnded,
+}));
+
 import { runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
@@ -552,5 +560,53 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("cinatra#5961 - the first dispatch records that its execution leg ended only on a final answer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bindTemplate(makeTemplate());
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: "{}",
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+    storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
+    // The dispatch CAS starts leg 7.
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+        }
+        return undefined;
+      });
+  });
+
+  // red-first-pin: a send that times out records nothing: the runtime may still be executing
+  it("a send that times out records nothing: the runtime may still be executing", async () => {
+    sendTask.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    });
+    await run();
+    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: an answer the runtime is still working on records nothing
+  it("an answer the runtime is still working on records nothing", async () => {
+    sendTask.mockImplementationOnce(async () => ({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "working" } }) as never);
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: to be called with arguments
+  it("a final answer records the end of the leg this dispatch started", async () => {
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task",
+      status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
+    }) as never);
+    await run();
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
   });
 });

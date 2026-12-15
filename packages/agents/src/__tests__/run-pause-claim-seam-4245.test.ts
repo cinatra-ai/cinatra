@@ -517,3 +517,59 @@ describe("PauseClaimReleaseError", () => {
     expect(e.expiresAt).toBe(at);
   });
 });
+
+describe("cinatra#5961: the execution leg and the record that it ended", () => {
+  // red-first-expect: expected undefined to be null
+  it("an edge into running raises the leg in the CAS, clears the end record, and hands the leg back", async () => {
+    const { tx, rec } = casTx([{ id: RUN, executionLeg: 4 } as never]);
+    const legs: number[] = [];
+    await updateAgentRunStatusConditional(
+      RUN, "queued", "running", { attemptId: "att-1" }, ORG, tx,
+      undefined, undefined, undefined, undefined, undefined, (leg) => legs.push(leg),
+    );
+    expect(rec.set[0]!.executionLegEndedAt).toBe(null);
+    expect(setValue(rec.set[0]!, "executionLeg")).toBe(`COALESCE(${RUNS}."execution_leg", 0) + 1`);
+    expect(legs).toEqual([4]);
+  });
+
+  // red-first-pin: an edge that does not enter running leaves the leg and the end record alone
+  it("an edge that does not enter running leaves the leg and the end record alone", async () => {
+    const { tx, rec } = casTx();
+    const legs: number[] = [];
+    await updateAgentRunStatusConditional(
+      RUN, "running", "completed", undefined, ORG, tx,
+      undefined, undefined, undefined, undefined, undefined, (leg) => legs.push(leg),
+    );
+    expect(rec.set[0]).not.toHaveProperty("executionLeg");
+    expect(rec.set[0]).not.toHaveProperty("executionLegEndedAt");
+    expect(legs).toEqual([]);
+  });
+
+  // red-first-expect: expected undefined to be 2
+  it("transitionRunStatus hands the started leg to its caller and never writes the callback as a column", async () => {
+    shared.returningRows = [[{ id: RUN, executionLeg: 2 } as never]];
+    let leg: number | undefined;
+    await transitionRunStatus(RUN, "queued", "running", {
+      dispatch: { attemptId: "att-2" },
+      onLegStarted: (n) => { leg = n; },
+    } as never, SESSION as never);
+    expect(leg).toBe(2);
+    for (const payload of shared.setPayloads) expect(payload).not.toHaveProperty("onLegStarted");
+  });
+
+  // red-first-expect: is not a function
+  it("the end record lands only on the leg it names, and a write that fails answers false", async () => {
+    const { recordExecutionLegEnded } = await import("../run-transition");
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(true);
+    const set = shared.setPayloads.at(-1)!;
+    expect(setValue(set, "executionLegEndedAt")).toBe("now()");
+    const where = render(shared.whereConds.at(-1));
+    expect(where.sql).toContain(`${RUNS}."execution_leg" = $`);
+    expect(where.params).toContain(3);
+    // No row at that leg (a newer leg started): nothing is recorded.
+    shared.returningRows = [[]];
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(false);
+    // No authority: refused before any write, answered, never thrown.
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, undefined)).toBe(false);
+  });
+});

@@ -234,6 +234,19 @@ describe("a stale card never approves a newer gate", () => {
 });
 
 describe("Publish (A7)", () => {
+  // red-first-expect: expected undefined to be 11
+  it("cinatra#5961: the resume gets the execution leg the fence started", async () => {
+    storeMock.transitionRunStatus.mockImplementation((async (...args: unknown[]) => {
+      if (args[1] === "pending_approval" && args[2] === "running") {
+        (args[3] as { onLegStarted?: (leg: number) => void }).onLegStarted?.(11);
+      }
+      return undefined;
+    }) as never);
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect((sendWayflowResume.mock.calls[0]![0] as { leg?: number }).leg).toBe(11);
+  });
+
+  // red-first-expect: to deeply equal
   it("checks the decider, claims the pause, writes ONE released decision under the claim, then fences and sends once into its held context", async () => {
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(enforceRunAccess.mock.calls.map((c) => (c as unknown[])[2])).toEqual(["execute", "approveHitl"]);
@@ -243,7 +256,11 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    // cinatra#5961: the fence also hands back the execution leg it starts.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({
+      pauseFence: { token: "tok-1", generation: 4 },
+      onLegStarted: expect.any(Function),
+    });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);

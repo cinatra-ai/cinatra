@@ -224,6 +224,7 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-1", "lease-abc");
   });
 
+  // red-first-expect: to deeply equal
   it("cinatra#3745: claims the run running before it sends, and hands the handler the run where it is", async () => {
     const order: string[] = [];
     claimSpy.mockImplementation(async (...args: unknown[]) => { order.push(`${args[1]}->${args[2]}`); return undefined; });
@@ -238,6 +239,8 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       // and refuses, in its own transaction, a claim that would clear a
       // produced-review park (S4).
       resumeGate: { a2aTaskId: "task-1", executionAttemptId: null, onParkCleared: expect.any(Function) },
+      // cinatra#5961: the fence hands back the execution leg it starts.
+      onLegStarted: expect.any(Function),
     });
     expect(handleWayflowTaskStateSpy).toHaveBeenCalledWith(expect.objectContaining({
       fromStatus: "running", pauseClaimToken: "tok", claimedGate: { a2aTaskId: "task-1", executionAttemptId: null },

@@ -231,6 +231,17 @@ describe("approveReviewTaskInternal — two concurrent decisions on one gate", (
     expect(row.status).toBe("running");
   });
 
+  // red-first-expect: to be called with arguments
+  it("cinatra#5961: the handler gets the execution leg the answer's fence started", async () => {
+    const moveRow = storeMock.transitionRunStatus.getMockImplementation()!;
+    storeMock.transitionRunStatus.mockImplementation(async (runId: string, from: string, to: string, meta?: unknown) => {
+      await moveRow(runId, from, to);
+      if (to === "running") (meta as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(13);
+    });
+    await answerTheGate();
+    expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-3423", leg: 13 }));
+  });
+
   it("a gate answered a second time LATER is refused the same way, not accepted", async () => {
     await answerTheGate();
     sendTask.mockClear();

@@ -295,7 +295,9 @@ async function deliverWayflowResume(
     }
     const replayGate: ResumeGateIdentity = { a2aTaskId: run.a2aTaskId, executionAttemptId: run.executionAttemptId ?? null };
     const { handleWayflowTaskState } = await import("./execution");
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task: recorded, authority, claimedGate: replayGate });
+    // cinatra#5961: the run's leg as read is this delivery's claim's own leg: the
+    // mark set at the claim read shows no other driver entered `running` since.
+    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task: recorded, authority, claimedGate: replayGate, leg: run.executionLeg ?? undefined });
     return finishDelivery(gateId, leaseToken, run.id, `REPLAYED ${kind} resume (resultState=${recorded.status?.state})`);
   }
   if (run.status === "running") {
@@ -625,6 +627,8 @@ async function deliverWayflowResume(
 
   // THE FENCE: the claim of the run, under the live pause claim and this intent's
   // lease, bound to the gate read above.
+  // cinatra#5961: the execution leg this claim starts, as the CAS returns it.
+  let claimedLeg: number | undefined;
   try {
     await transitionRunStatus(
       run.id,
@@ -634,6 +638,7 @@ async function deliverWayflowResume(
         pauseFence: { token: pause.token, generation: pause.generation },
         resumeIntentLease: { gateId, leaseToken },
         resumeGate: { ...gate, onParkCleared: refuseParkedRunClaim },
+        onLegStarted: (leg) => { claimedLeg = leg; },
       },
       authority,
     );
@@ -739,7 +744,7 @@ async function deliverWayflowResume(
     // scope — it grounds the transition on the system dispatch mint (`authority`
     // above), scoped to the run's org (the human approval already happened when the
     // intent row was written).
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate });
+    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate, leg: claimedLeg });
     if ((await settle()) !== null) return "retryable";
     return finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
   } finally {
@@ -967,6 +972,8 @@ async function settleExhaustedResumeClaim(
         await handleWayflowTaskState({
           runId: run.id, run, fromStatus: "running", task: claim.result as HandlerTask,
           authority: mintAgentRunExecutionAuthority(run.orgId), claimedGate: replayGate,
+          // cinatra#5961: the leg as read, held by this gate's claim mark (as above).
+          leg: run.executionLeg ?? undefined,
         });
         replayed = "its recorded task was replayed";
       } catch (err: unknown) {

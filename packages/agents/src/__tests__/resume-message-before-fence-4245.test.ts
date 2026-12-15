@@ -188,6 +188,26 @@ describe("cinatra#4245 — a failed message id is a failure before the fence", (
     expect(pauseClaimFake.releasePauseClaim).not.toHaveBeenCalled();
   });
 
+  // red-first-expect: to be called with arguments
+  it("cinatra#5961: the MCP resume hands the handler the execution leg its fence started", async () => {
+    storeMock.transitionRunStatus.mockImplementation(async (runId: string, from: string, to: string, meta?: unknown) => {
+      if (row.status !== from) {
+        throw new RunTransitionError({ code: "stale_from_status", runId, from: from as never, to: to as never });
+      }
+      row.status = to;
+      if (to === "running") (meta as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(21);
+    });
+    await resumeWayflowUnderPauseClaim({
+      run: { ...RUN, status: "pending_approval" } as never,
+      client: { sendTask } as never,
+      resumeText: "go on",
+      prompt: { agentId: "@cinatra-ai/blog-idea-generator", message: "go on", submittedValues: null },
+      authority: { orgId: RUN.orgId } as never,
+      readRun: async () => liveRun(),
+    });
+    expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({ leg: 21 }));
+  });
+
   it("Continue: the pause is given back, with no fence, no prompt row and no send", async () => {
     uuid.down = true;
     await expect(approveReviewTaskInternal("wayflow-gate-msg-4245", RUN.runBy)).rejects.toThrow("no entropy for the message id");

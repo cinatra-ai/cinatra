@@ -183,6 +183,7 @@ describe("cinatra#4245 and cinatra#3745 — the delivery worker, the pause claim
     expect(edges()).toEqual([]);
   });
 
+  // red-first-expect: to deeply equal
   it("D3: the claim of the run is the fence, under the intent's lease; the worker sends after it, hands its token to the handler and settles last", async () => {
     expect(await deliver()).toBe("delivered");
     expect(claims.claimPause.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 5 });
@@ -195,6 +196,8 @@ describe("cinatra#4245 and cinatra#3745 — the delivery worker, the pause claim
         pauseFence: { token: "tok-w", generation: 5 },
         resumeIntentLease: { gateId: "gate-1", leaseToken: LEASE },
         resumeGate: { a2aTaskId: "task-1", executionAttemptId: null, onParkCleared: expect.any(Function) },
+        // cinatra#5961: the fence hands back the execution leg it starts.
+        onLegStarted: expect.any(Function),
       },
     ]);
     expect(claims.fencePauseInPlace).not.toHaveBeenCalled();
@@ -325,6 +328,19 @@ describe("cinatra#4245 and cinatra#3745 — the delivery worker, the pause claim
     expect(handle).toHaveBeenCalledWith(expect.objectContaining({
       fromStatus: "running", pauseClaimToken: "tok-w", claimedGate: { a2aTaskId: "task-1", executionAttemptId: "att-1" },
     }));
+  });
+
+  // red-first-expect: to be called with arguments
+  it("cinatra#5961: the handler gets the execution leg the fence started", async () => {
+    transition.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] === "pending_approval" && args[2] === "running") {
+        order.push("fence");
+        (args[3] as { onLegStarted?: (leg: number) => void }).onLegStarted?.(9);
+      }
+      return undefined;
+    });
+    expect(await deliver()).toBe("delivered");
+    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ leg: 9 }));
   });
 
   // Kept LAST: it reloads the module under test with an answer handler that cannot

@@ -218,6 +218,14 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
   };
 });
 
+// cinatra#5961: the record that the external dispatch's execution leg ended (a
+// spy; the rest of the module is the real one).
+const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../run-transition", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  recordExecutionLegEnded: recordLegEnded,
+}));
+
 import { runAgentBuilderExecutionJob } from "../execution";
 import type { AgentRunRecord } from "../store";
 
@@ -653,5 +661,39 @@ describe("cinatra#2497 — external-A2A completion is honest about artifact mate
     // The hook is what transfers terminal AG-UI ownership to this branch; without
     // it the panel would show RUN_FINISHED ahead of the contradicting RUN_ERROR.
     expect(typeof proxyState.lastOptions?.onCleanCompletion).toBe("function");
+  });
+});
+
+describe("cinatra#5961 — the external dispatch records that its execution leg ended only when the peer's stream ended cleanly", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    proxyState.cleanCompletion = true;
+    proxyState.structuredOutputs = { title: "A draft", content: "the body" };
+    proxyState.lastRemoteState = "completed";
+    proxyState.lastOptions = null;
+    materializeRunArtifactsSpy.mockResolvedValue([]);
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    storeMock.readAgentTemplateById.mockResolvedValue(makeExternalTemplate());
+    // The dispatch CAS starts leg 5.
+    storeMock.transitionRunStatus.mockImplementation((async (...args: unknown[]) => {
+      if (args[1] === "queued" && args[2] === "running") {
+        (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(5);
+      }
+      return undefined;
+    }) as never);
+    storeMock.findSavedConnectionForAgentUrl.mockReturnValue({ providerConfigKey: "a2a-server", connectionId: "peer-1" });
+  });
+
+  // red-first-expect: to be called with arguments
+  it("a stream that completes cleanly in a final state records the end of the leg the dispatch started", async () => {
+    await runAgentBuilderExecutionJob({ runId: "run-ext-1" }, "job-ext-1");
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: "run-ext-1", orgId: ORG, leg: 5 }, expect.anything());
+  });
+
+  // red-first-pin: a stream that does not end cleanly records nothing: the peer may still be executing
+  it("a stream that does not end cleanly records nothing: the peer may still be executing", async () => {
+    proxyState.cleanCompletion = false;
+    await runAgentBuilderExecutionJob({ runId: "run-ext-1" }, "job-ext-1");
+    expect(recordLegEnded).not.toHaveBeenCalled();
   });
 });

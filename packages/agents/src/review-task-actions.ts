@@ -1087,6 +1087,8 @@ export async function approveReviewTaskInternal(
     let gateSnapshot: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
     let dispatchStarted = false;
+    // cinatra#5961: the execution leg the fence below starts.
+    let fencedLeg: number | undefined;
     let fencedAt = 0;
     let settled = false;
     let capturedPromptId: string | null = null;
@@ -1127,7 +1129,11 @@ export async function approveReviewTaskInternal(
           run.id,
           "pending_approval",
           "running",
-          { pauseFence: { token: claim.token, generation: claim.generation } },
+          {
+            pauseFence: { token: claim.token, generation: claim.generation },
+            // cinatra#5961: the execution leg this fence starts, as the CAS returns it.
+            onLegStarted: (leg) => { fencedLeg = leg; },
+          },
           resumeAuthority,
         );
       } catch (e) {
@@ -1254,6 +1260,7 @@ export async function approveReviewTaskInternal(
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,
+        leg: fencedLeg,
         onDispatch: () => { dispatchStarted = true; },
       });
 
@@ -1365,9 +1372,11 @@ export async function sendWayflowResume(args: {
   authority: OrgWriteAuthority;
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
+  /** cinatra#5961: the execution leg the caller's fence started (its `onLegStarted`). */
+  leg?: number;
   onDispatch?: () => void;
 }) {
-  const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
+  const { run, contextId, text, authority, prepared, pauseClaimToken, leg } = args;
   const { client } = prepared;
   args.onDispatch?.();
   const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
@@ -1387,7 +1396,7 @@ export async function sendWayflowResume(args: {
   // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
   // `running` because the caller's fence moved the row off `pending_approval`.
   const { handleWayflowTaskState } = await import("./execution");
-  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
+  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken, leg });
   return task;
 }
 

@@ -357,6 +357,25 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // pre-dispatch, including the #1058 human wait (fires from queued).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS).
   humanWaitAttemptId: text("human_wait_attempt_id"),
+  // cinatra#5961: THE RECORD THAT A LEG OF THE RUN'S EXECUTION HAS ENDED.
+  // A leg is one stretch of execution that starts with an edge into `running`
+  // (a dispatch or a resume claim) and sends one task to the runtime.
+  // `execution_leg` counts those starts: the status CAS raises it by 1 on every
+  // edge into `running`, in the same statement, and clears
+  // `execution_leg_ended_at`. The leg's worker writes `execution_leg_ended_at`
+  // once the runtime has answered that leg's task in a final state (completed,
+  // failed, canceled, rejected, or paused for input) and the worker has handled
+  // the answer; the write lands only while `execution_leg` is still that leg's
+  // number, so an older leg never marks a newer one.
+  // It means: the leg that last started has ended, and its task writes nothing
+  // more. It does NOT mean the run is terminal (a paused run's leg has ended
+  // too), and it does NOT cover a worker that died or a send that failed or
+  // timed out: then no answer was handled and the column stays NULL.
+  // Nothing reads it yet; no behaviour for a person changes.
+  // Migration: migrations/core/core__0139 (operator twin of the
+  // src/lib/drizzle-store.ts bootstrap lines).
+  executionLeg: integer("execution_leg"),
+  executionLegEndedAt: timestamp("execution_leg_ended_at", { withTimezone: true }),
   // streamed_text: accumulated external A2A peer text output persisted
   // on clean RUN_FINISHED by startExternalSseProxyFromStream (see packages/a2a/src/
   // external-sse-proxy.ts). NULL for: (a) internal LangGraph runs (never emit

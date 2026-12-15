@@ -144,6 +144,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
   const gate = { a2aTaskId: run.a2aTaskId, executionAttemptId: run.executionAttemptId ?? null };
 
   let resumeMessage: Record<string, unknown> | undefined;
+  let claimedLeg: number | undefined;
   try {
     // #1193 resume carrier: the leg's credential goes in the message METADATA,
     // because `resumeText` reaches the gate's InputMessageNode VERBATIM.
@@ -164,7 +165,12 @@ export async function resumeWayflowUnderPauseClaim(args: {
       run.id,
       "pending_approval",
       "running",
-      { pauseFence: { token: claim.token, generation: claim.generation }, resumeGate: gate },
+      {
+        pauseFence: { token: claim.token, generation: claim.generation },
+        resumeGate: gate,
+        // cinatra#5961: the execution leg this claim starts, as the CAS returns it.
+        onLegStarted: (leg) => { claimedLeg = leg; },
+      },
       authority,
     );
   } catch (stepError) {
@@ -219,7 +225,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     } as never)) as WayflowTask;
     // The fence moved the row to `running`, so the handler's edges start there.
     const { handleWayflowTaskState } = await import("./execution");
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
+    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate, leg: claimedLeg });
     finalState = task.status?.state;
   } catch (error) {
     failure = { error };
