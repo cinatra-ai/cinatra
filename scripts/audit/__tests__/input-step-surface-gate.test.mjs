@@ -164,10 +164,33 @@ describe("a plain input step the run publishes as a form surface", () => {
     expect(short.ok).toBe(true);
   }, 120_000);
 
-  it("a plain text step of a child flow a root FlowNode embeds is no item either", async () => {
+  // red-first-pin: a plain text step of a child flow is still an item: the run has no schema for it from the compiler
+  it("a plain text step of a child flow is still an item: the run has no schema for it from the compiler", async () => {
     const child = flow("child_flow", ["ask"], { ask: formGate("ask", { answer: { type: "string", title: "Your answer" } }) });
     const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
-    expect(r.found?.steps, "a plain text step of a child flow").toEqual([]);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
+  }, 120_000);
+
+  // red-first-pin: a text field the run's user can have sender aliases for is still an item: the enrichment adds an enum
+  it("a text field the run's user can have sender aliases for is still an item: the enrichment adds an enum", async () => {
+    for (const name of ["sender", "from"]) {
+      const r = await check(makeRoot({ packs: askAgent(formGate("ask", { [name]: { type: "string", title: "Sender" } })) }));
+      expect(r.found?.steps, name).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    }
+    const explicit = await check(makeRoot({ packs: askAgent(formGate("ask", { address: { type: "string", "x-data-source": "@cinatra-ai/email:send-as-aliases" } })) }));
+    expect(explicit.found?.steps, "a field with a send-as data source").toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+  }, 120_000);
+
+  // red-first-pin: a text field a run value can fill is still an item: named like a start input, a declared input of the gate or a reserved key
+  it("a text field a run value can fill is still an item: named like a start input, a declared input of the gate or a reserved key", async () => {
+    const named = await check(makeRoot({ packs: { "ask-agent": flow("f", ["ask"], { ask: formGate("ask", { topic: { type: "string" } }) }, { inputs: ["topic"], required: [] }) } }));
+    expect(named.found?.steps, "a field named like a start input").toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    const declared = await check(makeRoot({ packs: askAgent(gate("ask", { surfaceGateInputs: true, inputMessageSchema: { type: "object", properties: { notes: { type: "string" } }, required: ["notes"] } }, ["notes"])) }));
+    expect(declared.found?.steps, "a field named like a declared input of the gate").toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    for (const reserved of ["output", "stepNumber"]) {
+      const r = await check(makeRoot({ packs: askAgent(formGate("ask", { [reserved]: { type: "string" } })) }));
+      expect(r.found?.steps, reserved).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    }
   }, 120_000);
 
   // red-first-pin: a step with a number field is still an item: the reader gives no form for a number

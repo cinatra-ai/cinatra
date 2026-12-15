@@ -28,17 +28,47 @@
  *      host's reader of a gate's form, `readSchemaFieldGateForm`
  *      (packages/agents/src/hitl-gate-submit.ts); setup's two adapters take
  *      none. The check imports that same function (no copy of its rule) and
- *      gives it to the adapter for a step of a flow, with the renderer and the
- *      schema as the run takes them from the step (`wayflowXRenderer`: a string
- *      `xRenderer`, else the generic schema form's; `wayflowSchema`: `schema`
- *      else `inputMessageSchema`); for a start input it gives none. So a plain
- *      input step whose generic form asks exactly short text, long text or
- *      yes/no fields (and no number, enum, default, bound or other key, no
- *      renderer of its own) is published as a form surface and is no item,
- *      and a start input is still one (a setup question gets no form: the
+ *      gives it to the adapter for a step of a flow; for a start input it gives
+ *      none. So a plain input step whose generic form asks exactly short text,
+ *      long text or yes/no fields (and no number, enum, default, bound or other
+ *      key, no renderer of its own) is published as a form surface and is no
+ *      item, and a start input is still one (a setup question gets no form: the
  *      reader refuses a setup gate's id, and setup's adapters have none).
  *      Whether the run panel DRAWS the surface the run publishes is the mount of
- *      cinatra#5649, not this check: the issue's test is the compiler's result. The mid-run translator resolver is built
+ *      cinatra#5649, not this check: the issue's test is the compiler's result.
+ *      THE RULE OF THE CHECK: it says "compiles" only where the run publishes. A
+ *      value the check cannot know is read on the side that publishes NOTHING (the
+ *      item stays an item). Every value the run passes to `onInterrupt` for a gate
+ *      (execution.ts, `buildArtifact` and `emitInterrupt`), and where the check
+ *      gets it:
+ *        - `schema`: the run takes the resolved step's `schema ?? inputMessageSchema`
+ *          (`wayflowSchema`), cuts the host's list of withheld keys
+ *          (`withoutGateKeysList`) and enriches it with per-user data
+ *          (`enrichSchemaWithResolvedData`). The check takes the compiled step's
+ *          same two fields, and calls the product's own two functions. The
+ *          enrichment depends on whether the run's user has sender aliases: the
+ *          check cannot know it and calls the function with a user who HAS them,
+ *          the reading that publishes nothing (an allowlisted sender field, or a
+ *          field with an `x-data-source` of sender aliases, gets an `enum`, which
+ *          the form reader refuses). The host's own list of withheld keys is
+ *          added to the schema after that and does not change the reader's answer.
+ *        - `xRenderer`: the step's string `xRenderer`, else the generic schema
+ *          form's renderer (`wayflowXRenderer`); the compiler always gives a root
+ *          gate a string.
+ *        - `values`: run inputs (minus the gate's own keys), the gate's message
+ *          values, the preceding message's JSON and two reserved keys
+ *          (`enrichedValues`). The check passes none. A field a declared source
+ *          can fill (named like a start input of the flow, like a declared input
+ *          of the gate, or `output` or `stepNumber`) stays an item. What it
+ *          cannot read from the flow: the JSON a preceding model or tool message
+ *          carries at run time; a value of the wrong kind there makes the run
+ *          publish nothing for that run, which a declaration cannot show.
+ *        - `reviewTaskId`: the run's `wayflow-<task id>` (a gate) or `setup-<run
+ *          id>` (setup); the reader only tells a setup id from another.
+ *        - `fieldName`: none for a gate (the adapter ignores it); setup's names it.
+ *        - `choice`: the compiled declaration; its rows are in the gate's message
+ *          at run time, so a choice is read three times (see below).
+ *      The mid-run translator resolver is built
  *      the way the host builds it (`buildA2UiMidRunTranslatorResolver`,
  *      packages/agents/src/field-renderer-bindings.server.ts): a binding id of a
  *      pinned pack's `cinatra.fieldRenderers` that names an `a2uiTranslator`
@@ -73,9 +103,16 @@
  *     no InputMessageNode and not read.
  * Everything else that pauses for a person is an input: a plain gate, a gate
  * with its own renderer, a gate that reviews the agent's own output without
- * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration; it asks the person which
- * context to use, so it counts).
+ * declaring an artifact review, and a context selection gate. Context
+ * selection is a lifecycle screen of the host by decision (the Context step,
+ * drawn by core, planned and not built); today the flow AUTHORS the pause: a
+ * gate that names the pack's own `...:context-selector` renderer and a node
+ * before it that sends the payload, and the run tells a context ask only by
+ * the payload's shape (`isContextSelectorInterruptPayload`,
+ * orchestrator-gate-predicate.ts). A package can write all of that, so no
+ * fact of the declaration says "the host raised this", and these gates stay
+ * items until the Context step is in core and the author-placed subflows are
+ * removed.
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own
@@ -89,9 +126,12 @@
  *     `$referenced_components`, or inline). The child's references resolve in
  *     the child's own `$referenced_components` first, then in the root's. The
  *     compiler admits no choice on such a gate (CHOICE_GATE_NOT_IN_ROOT_FLOW),
- *     so the adapter is called with the gate's own renderer as the compiler
- *     takes it for a root gate (`inputRenderers[<field>]`, else `renderer`,
- *     else the schema field fallback) and no choice. Item
+ *     and it copies nothing of the gate into the parent's FlowNode step (no
+ *     schema; the renderer the parent names or the child agent's own), so the
+ *     run has no schema for it from the compiler and takes the pause's pending
+ *     approval, a value of the running flow. The check cannot make the run's
+ *     call, so such a gate is ALWAYS an item (the reading that publishes
+ *     nothing), until the compiler resolves a child gate's own step. Item
  *     `<package>: <flow file> <FlowNode id>/<node id>`.
  *   - Start inputs: each input of the compiled `inputSchema` that `required`
  *     names and whose property is not `x-hidden` (the filter of setup's
@@ -118,8 +158,9 @@
  * needs its value given, so a step with one stays an item). The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
  * depth-1 checkout at the pinned commit). The schema enrichment setup applies
- * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
- * values to a field, not a surface.
+ * to a start input before it asks (`enrichSchemaWithResolvedData`) is not
+ * applied: it adds values to a field, and setup's adapters publish no form
+ * either way. The enrichment of a gate's schema IS applied, as above.
  *
  * AN ABSENT PACK. A pack pinned only by the dev lock or `cinatra.devExtensions`
  * that is not checked out is not read: it is named on the run, and its
@@ -165,7 +206,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, gateForm] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, gateKeys] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -174,9 +215,14 @@ export async function loadProduct() {
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
     // The run's own reader of a gate's form (execution.ts imports it from this same file).
     import("../../packages/agents/src/hitl-gate-submit.ts"),
+    // The two steps the run applies to a gate's schema before it calls the adapter (execution.ts, `buildArtifact`).
+    import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
+    import("../../packages/agents/src/gate-keys-not-from-run-inputs.ts"),
   ]);
   return {
     readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
+    enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
+    withoutGateKeysList: gateKeys.withoutGateKeysList,
     compile: compiler.compileOasAgentJson,
     readFlowControlTopology: binding.readFlowControlTopology,
     readArtifactReviewTargetsInput: binding.readArtifactReviewTargetsInput,
@@ -191,6 +237,13 @@ export async function loadProduct() {
 }
 
 const RUN_ID = "input-step-surface-check";
+// The worst case of the run's user for the enrichment: they have sender aliases (see `yieldsCatalogueSurface`).
+const USER_WITH_SENDER_ALIASES = Object.freeze({
+  userId: "check-user",
+  resolveEmailSendProviders: () => [{ listFromAddresses: async () => [{ email: "alias@example.invalid" }] }],
+});
+// Reserved keys the run sets on a gate's values itself (execution.ts, `RESERVED_ENRICHED_KEYS`).
+const RESERVED_VALUE_KEYS = Object.freeze(["output", "stepNumber"]);
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
@@ -205,11 +258,22 @@ export async function yieldsCatalogueSurface(product, resolver, { schema, xRende
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
+  // A step of a flow: the schema is the one the run hands the adapter, after the two steps the run applies
+  // (execution.ts, `buildArtifact`): the host's list of withheld keys is cut off, then the schema is enriched
+  // with per-user data by the product's own `enrichSchemaWithResolvedData`. What the enrichment adds depends on
+  // the run's user (whether they have sender aliases): the check cannot know it, so it takes the reading
+  // that publishes nothing, a user who HAS aliases (every allowlisted sender field then gets an enum, which the
+  // form reader refuses).
+  const gateSchema = gateForm
+    ? await product.enrichSchemaWithResolvedData(product.withoutGateKeysList(schema ?? { type: "object" }), USER_WITH_SENDER_ALIASES)
+    : (schema ?? { type: "object" });
   for (const [n, rows] of rowsVariants.entries()) {
-    const reviewTaskId = `gate-${n}`;
+    // The run's ids: a gate's `wayflow-<task id>`, and setup's `setup-<run id>` (execution.ts).
+    const reviewTaskId = gateForm ? `wayflow-check-${n}` : `setup-${RUN_ID}`;
     const published = [];
     const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, gateForm ? product.readSchemaFieldGateForm : undefined);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    // The run's mid-run call names no field (the fifth argument is undefined, also for a choice); setup's names it.
+    adapter.onInterrupt(gateSchema, xRenderer, {}, reviewTaskId, gateForm ? undefined : field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);
@@ -281,7 +345,23 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     // The renderer and the schema as the run takes them from the step (execution.ts, `wayflowXRenderer` and
     // `wayflowSchema`): a step that names no renderer is drawn by the generic schema form's.
     const xRenderer = typeof s.xRenderer === "string" ? s.xRenderer : product.fallbackRendererId;
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.schema ?? s.inputMessageSchema, xRenderer, field: s.inputMessageField, choice: s.choice, gateForm: true });
+    const schema = s.schema ?? s.inputMessageSchema;
+    // The values the run puts on a gate's fields come from run inputs, the gate's own declared inputs and two
+    // reserved keys (execution.ts, `enrichedValues`); a value that is not text on a text field, or not given
+    // on a yes/no field, gives no form. The check calls the adapter with no values, so a field a run value can
+    // reach stays an item (the reading that publishes nothing): a field named like a start input of the flow,
+    // like a declared input of the gate, or like a reserved key.
+    const fieldNames = isPlainObject(schema?.properties) ? Object.keys(schema.properties) : [];
+    const reachable = new Set([
+      ...(isPlainObject(compiled?.inputSchema?.properties) ? Object.keys(compiled.inputSchema.properties) : []),
+      ...(Array.isArray(refs[id]?.inputs) ? refs[id].inputs.map((i) => i?.title) : []),
+      ...RESERVED_VALUE_KEYS,
+    ]);
+    if (fieldNames.some((f) => reachable.has(f))) {
+      out.steps.push(id);
+      continue;
+    }
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field: s.inputMessageField, choice: s.choice, gateForm: true });
     if (!ok) out.steps.push(id);
   }
 
@@ -301,14 +381,14 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
         out.lifecycle.push(itemId);
         continue;
       }
-      const cin = isPlainObject(gate.metadata) && isPlainObject(gate.metadata.cinatra) ? gate.metadata.cinatra : {};
-      const out0 = Array.isArray(gate.outputs) && isPlainObject(gate.outputs[0]) ? gate.outputs[0] : {};
-      const field = out0.title ?? out0.id ?? id;
-      const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
-      const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
-      const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined, gateForm: true });
-      if (!ok) out.steps.push(itemId);
+      // A gate of an embedded child flow is an item. The compiler turns the parent FlowNode into ONE step and
+      // copies nothing of the child gate into it (oas-compiler.ts, the FlowNode arm: no `schema`, no
+      // `inputMessageSchema`, the renderer the parent names or the child agent's own), so the run resolves the
+      // gate's schema to nothing and takes the pause's pending approval instead (execution.ts,
+      // `wayflowSchema ?? interruptPayload`), a value of the running flow the check cannot know. The one call
+      // the check could make for such a gate would use values the run does not have, so it makes none: the
+      // item stays until the compiler resolves a child gate's own step.
+      out.steps.push(itemId);
     }
   }
 

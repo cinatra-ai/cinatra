@@ -1605,28 +1605,55 @@ start input name>`).
   given the host's reader of a gate's form (`readSchemaFieldGateForm` of
   `packages/agents/src/hitl-gate-submit.ts`, the same function, imported, not
   copied); setup's two adapters (one field, the grouped form) are not. So for
-  a step of a flow the check gives the adapter that reader, with the step's
-  renderer as the run takes it (a step that names none is drawn by the generic
-  schema form's renderer) and its schema; for a start input it gives none.
-  A plain input step whose generic form asks exactly short text, long text or
-  yes/no fields, and nothing else, is published as a form surface and is not
-  an item. A step that names a renderer of its own, a field that is a number
-  or a whole number, an enum, a default, a bound or any other key the reader
-  refuses, a schema that declares no field, and every start input are still
-  items. The adapter is called with empty run values, so a yes/no field (whose
-  value the reader wants given) and a surface that depends on a run value are
-  not seen: such a step stays an item until a run supplies the value. The
-  check calls the same function the run calls, so it cannot say "compiles"
-  where the run publishes nothing. Whether the run panel draws the surface
-  it publishes is the mount of cinatra#5649, not this check: the issue's test
-  is the compiler's result, "does not compile to a surface".
+  a step of a flow the check gives the adapter that reader; for a start input
+  it gives none. A plain input step whose generic form asks exactly short
+  text, long text or yes/no fields, and nothing else, is published as a form
+  surface and is not an item. A step that names a renderer of its own, a field
+  that is a number or a whole number, an enum, a default, a bound or any other
+  key the reader refuses, a schema that declares no field, and every start
+  input are still items. The rule of the check: it says "compiles" only where
+  the run publishes, and a value it cannot know is read on the side that
+  publishes nothing, so an item stays an item. The values the run passes to
+  `onInterrupt` for a gate, and where the check gets each:
+  - the schema: the run takes the resolved step's `schema` or
+    `inputMessageSchema`, cuts the host's list of withheld keys and enriches it
+    with per-user data (`enrichSchemaWithResolvedData`); the check takes the
+    compiled step's same fields and calls the product's own two functions.
+    Whether the run's user has sender aliases is a run-time fact; the check
+    calls the enrichment with a user who has them (an allowlisted sender field
+    then gets an `enum`, which the reader refuses), the reading that publishes
+    nothing;
+  - the renderer: the step's string renderer, else the generic form's, as the
+    run takes it;
+  - the values: run inputs, the gate's own message values, the preceding
+    message's JSON and two reserved keys. The check passes none, so a field
+    that a declared source can fill (named like a start input of the flow,
+    like a declared input of the gate, or `output` or `stepNumber`) stays an
+    item, and so does a yes/no field. What it cannot read from the flow is the
+    JSON a model or tool message carries at run time;
+  - the review task id and the field name: the run's shapes (a gate names no
+    field, setup's call names it);
+  - the choice: the compiled declaration, whose rows are in the gate's message
+    at run time, so a choice is read three times.
+  A gate of an embedded child flow is always an item: the compiler copies
+  nothing of it into the parent's FlowNode step, the run has no schema for it
+  from the compiler and takes the pause's pending approval, a value of the
+  running flow. Whether the run panel draws the surface it publishes is the
+  mount of cinatra#5649, not this check: the issue's test is the compiler's
+  result, "does not compile to a surface".
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
   (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
   raises its publish card in front of it, and the check does not read it. Both
-  are told apart by the step's own declaration. A context selection gate asks
-  the person which context to use and counts.
+  are told apart by the step's own declaration. Context selection is a
+  lifecycle screen of the host by decision (the Context step, drawn by core,
+  planned and not built). Today the flow authors the pause: a gate that names
+  the pack's own context-selector renderer and a node before it that sends the
+  payload; the run tells a context ask only by the payload's shape. A package
+  can write all of that, so no fact of the declaration says the host raised
+  it, and these gates stay inputs until the Context step is in core and the
+  author-placed subflows are removed.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
   compiler compiles it; a gate listed in the `nodes` of the Flow that a root
   FlowNode embeds as its `subflow`; each start input that `required` names and
