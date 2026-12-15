@@ -533,6 +533,32 @@ type; neither decides on an extension. No `.indexOf` holds a short name. A short
 argument of a lookup function (a provider surface or a saved connection by name) is the larger
 population. Then object keys, and the declared identity property of cinatra#5481.
 
+Stage 7 (cinatra#5481, stage 5, rule `vendor-short-name-call-in-core`) reads a vendor short name (the
+same derived set) in a `.has`, `.indexOf` or `.some` lookup, in a product file of any source kind
+(also `?.`), at two positions:
+
+- as the argument of `.has` or `.indexOf` (a string or a template without a substitution, after
+  unwrap), whatever the receiver is; not read: a receiver that is a tag operand, and a `.has`
+  argument that is one of the host port names the SDK declares (`HOST_PORT_NAMES` in
+  `packages/sdk-extensions/src/host-context.ts`, read from that declaration), because that call is
+  a port grant;
+- in a literal list (an array literal or `new Set([...])` over one) that is the receiver of `.has`,
+  `.indexOf` or `.some`; not read: a call whose first argument is a tag operand, and a list that
+  `pack-short-name-set-in-core` reports as a closed set.
+
+A short name compared inside a `.some` predicate is a comparison, read by the comparison rules of the
+stages before. On the default branch the three forms find one place, the grant test of the host's
+own port of that name, which is not a decision on an extension; with the declared port names not
+read, the rule records nothing. It guards new code.
+
+Stated limits of stage 7: a short name that is also a declared host port name is not read as the
+argument of `.has`; a string assembled at run time is not a literal; a tag-named identity value and
+names outside the vendor set stay limits as before.
+
+Next stage: a named list or set (`PROVIDERS.has(x)`, following bindings), a short name as the
+argument of `.startsWith` or of a lookup function, the type position (`T["<name>"]`), object keys
+(a position rule first), and the declared identity property of cinatra#5481.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
