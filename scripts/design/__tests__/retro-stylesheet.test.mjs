@@ -67,7 +67,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button).
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > span)?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -143,6 +143,7 @@ const COMPONENTS = {
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
+  '[data-slot="toggle-group"]': { file: "toggle-group", tags: ["ToggleGroup", "SegmentedToggleGroup"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
 };
 

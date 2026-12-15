@@ -191,7 +191,7 @@
     "toggle-group": {
       "source": "fd68bb0f9f9503ff03632ba4b2bf371b09aff6e618d8a7eefcbe2052c994a583",
       "body": "3d96bdf9175751f8ce7a84353cdb54ff25029e5f35ff16779229c3d5ea482f8a",
-      "state": "differs"
+      "state": "same"
     },
     "toggle": {
       "source": "00c6d0fb3156e338674ab9983349e8c682e515423fbdda14b95d81aa959811ed",
