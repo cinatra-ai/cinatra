@@ -84,11 +84,36 @@
  *     start inputs, so it never counts one.
  *   - The run's other pauses (a trigger wait, a hold for produced output) are
  *     no InputMessageNode and not read.
+ *   - A CONTEXT ASK is core's context step. The run tells it by the message the
+ *     pause carries, never by a name (execution.ts, `gateAsksForContext`:
+ *     `isContextSelectorInterruptPayload`, orchestrator-gate-predicate.ts) and
+ *     publishes no surface for it. The check asks the same function about the
+ *     message the flow declares: for a gate that surfaces its inputs
+ *     (`surfaceGateInputs: true`), an object of those inputs; for every other
+ *     gate, the `message` of each OutputMessageNode a control edge of the same
+ *     flow leads to it from, read with one made-up value of each input's
+ *     declared type. A message is read when, without its comments, it is JSON
+ *     with whole values `{{ <input> }}` or `{{ <input> | tojson }}`; any other
+ *     message, or a second way to the gate that sends none, makes the gate an
+ *     input like any other.
+ *
+ * THE BORDER (cinatra#5941). A surface of step data fills only the body of the
+ * agent input card. Every other lifecycle card (the review, the publish
+ * decision, the context step, the skill recommendation, the schedule, the
+ * verification) is core's own and no item here, and this list reaches zero
+ * without one of them being drawn from step data. The run keeps them out of the
+ * surface path: packages/agents/src/__tests__/lifecycle-pause-publishes-no-surface-5941.test.ts
+ * holds that. A flow cannot put a step of its own in a card's place: the
+ * compiler refuses a choice on a review and a misplaced or reserved publishing
+ * step, and this check refuses a gate whose `metadata.cinatra.artifactReview`
+ * is there and names no readable `targetsInput`. The run takes such a gate for
+ * an ordinary step, so a step's form would stand where core's review card
+ * belongs. That finding has no recorded list.
+ * Whether a required start input is the agent's input or a screen of core's is
+ * open under cinatra#5850; until that is decided it counts.
  * Everything else that pauses for a person is an input: a plain gate, a gate
- * with its own renderer, a gate that reviews the agent's own output without
- * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration; it asks the person which
- * context to use, so it counts).
+ * with its own renderer, and a gate that reviews the agent's own output without
+ * declaring an artifact review.
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own
@@ -193,7 +218,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs, predicate] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -203,6 +228,7 @@ export async function loadProduct() {
     import("../../packages/agents/src/hitl-gate-submit.ts"),
     import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
     import("../../packages/agents/src/input-schema-resolver.ts"),
+    import("../../packages/agents/src/orchestrator-gate-predicate.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -218,6 +244,8 @@ export async function loadProduct() {
     readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
     enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
     assertUnsatisfiableHiddenInputs: inputs.assertUnsatisfiableHiddenInputs,
+    isContextSelectorInterruptPayload: predicate.isContextSelectorInterruptPayload,
+    NESTING_KEYS: binding.NESTING_KEYS,
   };
 }
 
@@ -376,13 +404,63 @@ function embeddedGates(parsed) {
   return out;
 }
 
+/** One made-up value of an input's declared type, in the shape a context message has where the type is an object. */
+const messageValue = (type) => (type === "array" ? [] : type === "object" ? { slotId: "slot", resolutionMode: "override" } : "text");
+const typesByTitle = (node) => new Map((Array.isArray(node?.inputs) ? node.inputs : []).filter(isPlainObject).map((i) => [i.title, i.type]));
+
+/** The object a declared message template sends, with made-up values; null when it is no such JSON. */
+function declaredMessage(node) {
+  if (typeof node?.message !== "string") return null;
+  const types = typesByTitle(node);
+  const text = node.message.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(?:\|\s*tojson\s*)?\}\}/g, (all, name) => (types.has(name) ? JSON.stringify(messageValue(types.get(name))) : all));
+  try {
+    const message = JSON.parse(text);
+    return isPlainObject(message) ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The gates of a flow document, at any depth, whose pause the run reads as a
+ * context ask (see A CONTEXT ASK above). Only the flows the document holds are
+ * read (the compiler's NESTING_KEYS): a flow in a step's payload is data.
+ */
+export function contextAsks(product, parsed) {
+  const messages = new Map();
+  const walk = (value, scopes) => {
+    if (Array.isArray(value)) return value.forEach((v) => walk(v, scopes));
+    if (!isPlainObject(value)) return;
+    const here = value.component_type === "Flow" ? [refsOf(value), ...scopes] : scopes;
+    const at = (end) => resolveComponent(typeof end === "string" ? { $component_ref: end } : end, here);
+    for (const edge of value.component_type === "Flow" && Array.isArray(value.control_flow_connections) ? value.control_flow_connections : []) {
+      const gate = at(edge?.to_node);
+      if (gate?.component_type !== "InputMessageNode") continue;
+      const from = at(edge.from_node);
+      const surfaced = gate.metadata?.cinatra?.surfaceGateInputs === true;
+      const sent = surfaced
+        ? Object.fromEntries([...typesByTitle(gate)].map(([title, type]) => [title, messageValue(type)]))
+        : from?.component_type === "OutputMessageNode" ? declaredMessage(from) : null;
+      messages.set(gate, [...(messages.get(gate) ?? []), sent]);
+    }
+    for (const key of product.NESTING_KEYS) walk(key === "$referenced_components" ? Object.values(refsOf(value)) : value[key], here);
+  };
+  walk(parsed, []);
+  return new Set([...messages].filter(([, sent]) => sent.every((m) => m !== null && product.isContextSelectorInterruptPayload(m))).map(([gate]) => gate));
+}
+
+/** A gate that carries a review declaration core cannot read: the run would take it for an ordinary step. */
+const reviewIsUnreadable = (product, gate) => gate.metadata?.cinatra?.artifactReview !== undefined && product.readArtifactReviewTargetsInput(gate) === undefined;
+
 /**
  * The items of one compiled flow. `label` is `<package>: <flow file>`. Returns
- * `{ steps, startInputs, lifecycle, read }`: the item ids, the ids of the
- * lifecycle pauses left out, and the InputMessageNode objects read (P1 and P2).
+ * `{ steps, startInputs, lifecycle, unreadableReviews, read }`: the item ids,
+ * the ids of the lifecycle pauses left out, the gates whose review declaration
+ * core cannot read, and the InputMessageNode objects read (P1 and P2).
  */
 export async function flowItems(product, resolver, parsed, compiled, label) {
-  const out = { steps: [], startInputs: [], lifecycle: [], read: new Set() };
+  const out = { steps: [], startInputs: [], lifecycle: [], unreadableReviews: [], read: new Set() };
+  const asks = contextAsks(product, parsed);
   const refs = refsOf(parsed);
   const arrayIds = listedIds(parsed);
 
@@ -399,7 +477,8 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   for (const [i, id] of gateIds.entries()) {
     const s = gateSteps[i];
     out.read.add(refs[id]);
-    if (typeof s.artifactReviewTargetsInput === "string" && s.artifactReviewTargetsInput.length > 0) {
+    if (reviewIsUnreadable(product, refs[id])) out.unreadableReviews.push(id);
+    if ((typeof s.artifactReviewTargetsInput === "string" && s.artifactReviewTargetsInput.length > 0) || asks.has(refs[id])) {
       out.lifecycle.push(id);
       continue;
     }
@@ -413,7 +492,8 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   // P2: the gates of the flows the root flow's nodes embed, at any depth.
   for (const { itemId, id, gate } of embeddedGates(parsed)) {
     out.read.add(gate);
-    if (product.readArtifactReviewTargetsInput(gate) !== undefined) {
+    if (reviewIsUnreadable(product, gate)) out.unreadableReviews.push(itemId);
+    if (product.readArtifactReviewTargetsInput(gate) !== undefined || asks.has(gate)) {
       out.lifecycle.push(itemId);
       continue;
     }
@@ -486,6 +566,7 @@ export async function scan(root, product) {
   }
   const resolver = translatorResolver(product, packs.map((p) => p.pkg));
   const found = { steps: [], startInputs: [] };
+  const unreadableReviews = [];
   const counts = { packsRead: packs.length, flowsRead: 0, lifecyclePauses: 0, inputNodesNotRead: 0 };
   for (const { name, sha, dir, rel, entries } of packs) {
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
@@ -497,12 +578,13 @@ export async function scan(root, product) {
       const items = await flowItems(product, resolver, parsed, result.value, label);
       counts.flowsRead += 1;
       counts.lifecyclePauses += items.lifecycle.length;
+      unreadableReviews.push(...items.unreadableReviews.map((id) => `${label} ${id}`));
       for (const node of allInputNodes(parsed)) if (!items.read.has(node)) counts.inputNodesNotRead += 1;
       for (const k of KINDS) found[k].push(...items[k].map((id) => `${label} ${id}`));
     }
   }
   for (const k of KINDS) found[k].sort();
-  return { found, notRead: notRead.sort(), counts };
+  return { found, unreadableReviews, notRead: notRead.sort(), counts };
 }
 
 /** Parse the recorded list: `steps` and `startInputs`, each a sorted array of distinct strings. Throws otherwise. */
@@ -567,8 +649,12 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
-  const { found, notRead, counts } = scanned;
+  const { found, unreadableReviews, notRead, counts } = scanned;
   let ok = true;
+  if (unreadableReviews.length) {
+    ok = false;
+    lines.push(`${TAG} FAIL — steps that declare an artifact review core cannot read, so a step's form would stand where core's review card belongs (cinatra#5941). Name the input that carries the review targets in metadata.cinatra.artifactReview.targetsInput:`, ...unreadableReviews.map((i) => `  ! ${i}`));
+  }
 
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
   let guardOk = guard.ok;

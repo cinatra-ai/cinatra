@@ -193,6 +193,72 @@ describe("a step of a flow inside an embedded flow is read at any depth, as the 
   }, 120_000);
 });
 
+describe("the border: a lifecycle pause is no input step, and no step takes a card's place (cinatra#5941)", () => {
+  describe("a context ask is core's context step", () => {
+    const CONTEXT_INPUTS = [["candidates", "array"], ["slotMeta", "object"], ["selectedRefs", "array"]];
+    const say = (id, message, inputs = CONTEXT_INPUTS) => ({ component_type: "OutputMessageNode", id, name: id, inputs: inputs.map(([title, type]) => ({ title, type })), message });
+    const CONTEXT_MESSAGE = '{# inputs: {{ candidates }} #}{"candidates":{{ candidates | tojson }},"slotMeta":{{ slotMeta | tojson }},"selectedRefs":{{ selectedRefs | tojson }}}';
+    const found = async (oas) => {
+      const r = await check(makeRoot({ packs: { "ctx-agent": oas } }));
+      expect(r.counts, text(r)).not.toBeNull();
+      return { steps: r.found.steps.map((i) => i.split(" ").at(-1)), lifecycle: r.counts.lifecyclePauses };
+    };
+
+    it("a gate that is sent the context message is no item, in the root flow and in a child flow, whatever it is called", async () => {
+      const r = await check(makeRoot({ packs: { "ctx-agent": flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }) } }));
+      expect(r.found.steps).toEqual([]);
+      expect(r.counts.lifecyclePauses).toBe(1);
+      const child = flow("child_flow", ["say", "pick", "ask"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick"), ask: plainGate("ask") });
+      expect(await found(flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }))).toEqual({ steps: ["child/ask"], lifecycle: 1 });
+    }, 120_000);
+
+    it("a gate that surfaces the context inputs itself is no item", async () => {
+      const pick = { ...gate("pick", { surfaceGateInputs: true }), inputs: CONTEXT_INPUTS.map(([title, type]) => ({ title, type })) };
+      expect(await found(flow("f", ["pick"], { pick }))).toEqual({ steps: [], lifecycle: 1 });
+    }, 120_000);
+
+    // red-first-pin: a gate the run takes for an ordinary step stays an item: a context name, another message, or a second way to it
+    it("a gate the run takes for an ordinary step stays an item: a context name, another message, or a second way to it", async () => {
+      const id = "ctx-slot-context_select_gate";
+      const named = { ...plainGate(id), metadata: { cinatra: { requiresApproval: true, renderer: "@example-org/made-up:context-selector" } } };
+      expect(await found(flow("f", [id], { [id]: named })), "only the name").toEqual({ steps: [id], lifecycle: 0 });
+      for (const message of ["Pick one.", '{"candidates":{{ candidates | tojson }}}']) {
+        expect(await found(flow("f", ["say", "pick"], { say: say("say", message), pick: plainGate("pick") })), message).toEqual({ steps: ["pick"], lifecycle: 0 });
+      }
+      const twoWays = flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") });
+      twoWays.control_flow_connections.push(edge("f-start", "pick", 9));
+      expect(await found(twoWays), "a second way").toEqual({ steps: ["pick"], lifecycle: 0 });
+    }, 120_000);
+
+    it("a context ask two flows deep is no item; a copy of one in a step's payload names no real gate", async () => {
+      const grand = flow("grand_flow", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") });
+      const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow"), grand_flow: grand });
+      expect(await found(flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }))).toEqual({ steps: [], lifecycle: 1 });
+      // The serialized flow names the real gate "ask" by its id; it is data of the step that sends it.
+      const copy = { component_type: "Flow", control_flow_connections: [edge("say", "ask", 1)], $referenced_components: { say: say("say", CONTEXT_MESSAGE) } };
+      const send = { ...publishStep("send"), data: { agent_id: "ctx-agent", system: "Send it.", flow: copy }, metadata: {} };
+      const oas = flow("f", ["ask", "send"], { ask: plainGate("ask"), send });
+      oas.control_flow_connections = oas.control_flow_connections.filter((e) => e.to_node.$component_ref !== "ask");
+      oas.start_node = { $component_ref: "f-start" };
+      expect(await found(oas)).toEqual({ steps: ["ask"], lifecycle: 0 });
+    }, 120_000);
+  });
+
+  it("a step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {
+    const form = { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } };
+    for (const artifactReview of [{ targetsInput: "" }, { targetsInput: 42 }, {}, null]) {
+      const asked = gate("review", { ...form, artifactReview });
+      const child = flow("child_flow", ["review"], { review: asked });
+      const r = await check(makeRoot({ packs: { "root-agent": flow("f", ["review"], { review: asked }), "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+      expect(r.counts, text(r)).not.toBeNull();
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain("where core's review card belongs");
+      expect(text(r)).toContain("! @example-org/root-agent: cinatra/oas.json review");
+      expect(text(r)).toContain("! @example-org/nest-agent: cinatra/oas.json child/review");
+    }
+  }, 120_000);
+});
+
 describe("a plain step is read as the run reads it", () => {
   const ITEM = ["@example-org/ask-agent: cinatra/oas.json ask"];
   /** The steps found for a flow whose one gate asks `properties`; `start` holds typed start inputs, `required` those setup asks for, `defaults` their declared defaults. */

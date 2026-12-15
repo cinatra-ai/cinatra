@@ -1758,9 +1758,20 @@ start input name>`).
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
   (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
-  raises its publish card in front of it, and the check does not read it. Both
-  are told apart by the step's own declaration. A context selection gate asks
-  the person which context to use and counts.
+  raises its publish card in front of it, and the check does not read it. A
+  context ask is core's context step and is not counted: the check asks the
+  run's own function (`isContextSelectorInterruptPayload`) about the message the
+  flow declares for the pause (the gate's own inputs when it surfaces them, else
+  the message of each OutputMessageNode that a control edge leads to the gate
+  from). A gate named like a context gate, without that message, counts.
+- **The border (cinatra#5941).** A surface of step data fills only the body of
+  the agent input card; every other lifecycle card is core's own, and the list
+  reaches zero without one being drawn from step data. A gate whose
+  `metadata.cinatra.artifactReview` is there and names no readable
+  `targetsInput` fails and cannot be recorded: the run takes it for an ordinary
+  step, so a step's form would stand where core's review card belongs. Whether a
+  required start input is the agent's input or a screen of core's is open under
+  cinatra#5850; until that is decided it counts.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
   compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
   node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
