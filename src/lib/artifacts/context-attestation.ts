@@ -231,7 +231,12 @@ function metadataCinatra(
 }
 
 export type ContextMarkerFamily = "author-placed" | "loader-injected";
-export type ContextMarker = { slotId: string; family: ContextMarkerFamily };
+export type ContextMarker = {
+  slotId: string;
+  family: ContextMarkerFamily;
+  /** The marker node itself (the same object as in the document). */
+  node: Record<string, unknown>;
+};
 
 const CONTEXT_MARKER_FAMILIES: ReadonlyArray<readonly [string, ContextMarkerFamily]> = [
   [CONTEXT_RESOLUTION_PURPOSE_PREFIX, "author-placed"],
@@ -244,8 +249,8 @@ const CONTEXT_MARKER_FAMILIES: ReadonlyArray<readonly [string, ContextMarkerFami
  *  legacy structural path authoritative (resolveContextNodeProvenance), and
  *  the loader injects no second subflow for it (the legacy rule of
  *  docker/wayflow/context_subflow_injection.py). The CI check
- *  scripts/audit/copied-context-step-gate.mjs (cinatra#5941) counts the
- *  pinned flows that carry one with this same reading. */
+ *  scripts/audit/copied-context-step-gate.mjs (cinatra#5941) finds the
+ *  context steps pinned flows carry of their own with this same reading. */
 export function readContextMarkers(doc: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (node: unknown): void => {
@@ -260,7 +265,7 @@ export function readContextMarkers(doc: unknown): ContextMarker[] {
       for (const [prefix, family] of CONTEXT_MARKER_FAMILIES) {
         if (!purpose.startsWith(prefix)) continue;
         const slotId = purpose.slice(prefix.length);
-        if (slotId) out.push({ slotId, family });
+        if (slotId) out.push({ slotId, family, node: rec });
       }
     }
     for (const value of Object.values(rec)) walk(value);

@@ -1,4 +1,0 @@
-{
-  "note": "cinatra#5941: the number of pinned flows that carry a context step of their own (a hand-copied context sub-flow, recognised by core's readContextMarkers). It may only shrink: more fails, fewer fails until this number is lowered, and against the base branch a higher number fails. A number only, never a package name; the check prints the packages on its run. See scripts/audit/copied-context-step-gate.md.",
-  "flowsWithCopiedContextStep": 5
-}
