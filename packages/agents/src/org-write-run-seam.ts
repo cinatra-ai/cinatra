@@ -80,7 +80,8 @@ export interface GuardedRunWriteOptions {
   readonly orgId: string;
   readonly runId: string;
   readonly capability: OrgWriteCapability;
-  /** TEST-ONLY database override (production always uses the package db). */
+  /** A database override: tests, and one production caller, the send lease's renewal (run-pause-claim.ts renewalDb),
+   *  which passes the package db wrapped so its transaction first bounds its own statements (cinatra#5983). */
   readonly db?: OrgWriteDb<OrgWriteTx>;
 }
 

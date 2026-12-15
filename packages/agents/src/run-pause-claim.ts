@@ -283,22 +283,47 @@ export async function settlePauseSend(
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
 }
 
+/** cinatra#5983: the bound of every statement of one renewal's transaction, the org lock's wait included. Shorter
+ *  than the keeper's tick (a third of the short lease, 100 s), so a renewal that cannot finish fails within one tick,
+ *  gives its connection back and is tried again at the next tick; it leaves two more ticks before the lease ends. */
+export const PAUSE_SEND_RENEWAL_TIMEOUT_MS = 20_000;
+
+/** The package database for one renewal: its transaction first sets its own statement bound (SET LOCAL, so it ends
+ *  with the transaction and never touches another user of the connection), BEFORE the guard waits for the org lock,
+ *  so that wait is bounded too. */
+function renewalDb(): OrgWriteDb<OrgWriteTx> {
+  const base = db as unknown as OrgWriteDb<OrgWriteTx>;
+  return {
+    transaction: (fn) =>
+      base.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL statement_timeout = ${sql.raw(String(PAUSE_SEND_RENEWAL_TIMEOUT_MS))}`);
+        return fn(tx);
+      }),
+  };
+}
+
 /**
- * cinatra#5983 — extend this token's `sending` lease to PAUSE_SEND_KEEPALIVE_SECONDS from now. Lands only while the
- * token still holds the row in the `sending` phase, whether or not the lease ran out (a lease that ran out with nobody
- * acting on it is still this sender's). A status change (a stop, the sender's own handling) clears the claim, and
- * the renewal is then refused: false. One guarded statement, run.execute, org scoped. A database error throws.
+ * cinatra#5983 — extend this token's `sending` lease to PAUSE_SEND_KEEPALIVE_SECONDS from the moment this UPDATE runs
+ * (`clock_timestamp()`, NOT `now()`: the guarded transaction starts before it waits for the org lock, and after a long
+ * wait `now()` would write a lease that has already run out). Lands only while the token still holds the row in the
+ * `sending` phase, whether or not the lease ran out (a lease that ran out with nobody acting on it is still this
+ * sender's). A status change (a stop, the sender's own handling) clears the claim, and the renewal is then refused:
+ * false. One guarded statement, run.execute, org scoped, every statement bounded (renewalDb). A database error, the
+ * bound's included, throws.
  */
 async function renewPauseSend(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },
   authority: OrgWriteAuthority | undefined,
 ): Promise<boolean> {
   assertToken(ref.runId, ref.token);
-  return guardedRunWrite(authority, { orgId: ref.orgId, runId: ref.runId, capability: "run.execute" }, async (tx) => {
+  const scope = { orgId: ref.orgId, runId: ref.runId, capability: "run.execute" as const, db: renewalDb() };
+  return guardedRunWrite(authority, scope, async (tx) => {
     const dtx = tx as unknown as typeof db;
     const rows = await dtx
       .update(agentRuns)
-      .set({ pauseClaimExpiresAt: leaseFromNow(PAUSE_SEND_KEEPALIVE_SECONDS) })
+      .set({
+        pauseClaimExpiresAt: sql`clock_timestamp() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_KEEPALIVE_SECONDS))})`,
+      })
       .where(
         and(
           eq(agentRuns.id, ref.runId),
@@ -327,8 +352,11 @@ export type PauseSendKeeper = {
  * lease is short and renewed from the fence on: it renews every third of PAUSE_SEND_KEEPALIVE_SECONDS, and the lease
  * ends that long after the sender stopped renewing (its process ended, or it hung).
  *
- * A refused renewal stops the timer, and every later `fence()` answers false; a renewal that throws is logged and
- * tried again on the next tick (never read as a lost lease). `stop()` clears the timer and waits for every renewal a
+ * A refused renewal stops the timer, and every later `fence()` answers false; a renewal that throws (its statement
+ * bound, PAUSE_SEND_RENEWAL_TIMEOUT_MS, included) is logged and tried again on the next tick, never read as a lost
+ * lease. At most one tick's renewal is in flight. Renewals that keep failing for longer than the short lease let it
+ * run out while the sender is alive: a stop can then take the run, which clears the claim, and the sender's check after
+ * the reply is refused, so the reply reaches no handler (the lost-lease road). `stop()` clears the timer and waits for every renewal a
  * tick already started, bounded by one lease length, so no renewal writes after the sender settled. The timer is
  * unref'd: it never keeps a process alive. Used only by the publish card's Allow (publish-decision-actions.ts).
  */
@@ -347,7 +375,9 @@ export function keepPauseSendAlive(
     return ok;
   };
   const timer = setInterval(() => {
-    if (stopped) return;
+    // At most ONE renewal in flight: a tick that finds one still running does nothing, so a renewal that blocks
+    // (waiting for a pooled connection, which the statement bound does not cover) never piles up transactions.
+    if (stopped || inFlight.size > 0) return;
     const tick: Promise<void> = renew().then(
       (ok) => {
         if (!ok) clearInterval(timer);

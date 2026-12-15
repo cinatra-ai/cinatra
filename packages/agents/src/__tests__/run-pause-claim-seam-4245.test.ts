@@ -247,15 +247,24 @@ describe("rule 3: the fence", () => {
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
   });
 
-  // red-first-expect: make_interval(secs => 300)
+  // red-first-expect: to be called 1 times
   it("cinatra#5983: a kept-alive fence writes the short lease and starts its keeper only in a compare-and-set that won", async () => {
     const won = casTx();
     const onFenced = vi.fn();
     await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, won.tx, {
       pauseFence: { token: "tok-1", generation: 4, keptAlive: { onFenced } },
     });
-    expect(setValue(won.rec.set[0]!, "pauseClaimExpiresAt")).toBe("now() + make_interval(secs => 300)");
     expect(onFenced).toHaveBeenCalledTimes(1);
+    // Timed when the UPDATE runs (after the guard's org lock wait), never at the transaction's start: a fence that
+    // waited long for the lock still commits a lease that ends 300 seconds after that moment. Measured: a transaction
+    // started at 0 that waited ten minutes for the lock writes an expiry after the clock at the end of the wait.
+    const expiry = String(setValue(won.rec.set[0]!, "pauseClaimExpiresAt"));
+    const endsAt = (txStart: number, statementAt: number) => {
+      const m = /^(clock_timestamp\(\)|now\(\)) \+ make_interval\(secs => (\d+)\)$/.exec(expiry);
+      return m ? (m[1] === "now()" ? txStart : statementAt) + Number(m[2]) * 1000 : Number.NaN;
+    };
+    expect(endsAt(0, 600_000) > 600_000, "a fence after a ten-minute lock wait writes a lease that has not run out").toBe(true);
+    expect(expiry).toBe("clock_timestamp() + make_interval(secs => 300)");
     // A compare-and-set that lost starts no keeper.
     const lost = casTx([]);
     const notFenced = vi.fn();

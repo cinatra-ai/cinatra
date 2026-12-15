@@ -452,12 +452,16 @@ function pauseClaimSet(
   pause: PauseSeamFields | undefined,
 ): PgUpdateSetSource<typeof agentRuns> {
   if (pause?.pauseFence) {
-    // cinatra#5983: a sender that keeps its lease alive gets the short lease from the fence on.
-    const seconds = pause.pauseFence.keptAlive ? PAUSE_SEND_KEEPALIVE_SECONDS : PAUSE_SEND_LEASE_SECONDS;
     return {
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
-      pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(seconds))})`,
+      // cinatra#5983: a sender that keeps its lease alive gets the short lease from the fence on, timed by
+      // `clock_timestamp()` when this UPDATE runs, NOT `now()`: the guarded transaction starts before it waits for the
+      // org lock, and `now()` is that start, so after a long wait a short lease would commit already run out (the
+      // hazard publish-decision-store.ts claimPublishCall documents). The whole-send lease keeps `now()`, unchanged.
+      pauseClaimExpiresAt: pause.pauseFence.keptAlive
+        ? sql`clock_timestamp() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_KEEPALIVE_SECONDS))})`
+        : sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
     };
   }
   return {

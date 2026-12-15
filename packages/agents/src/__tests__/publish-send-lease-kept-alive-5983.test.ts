@@ -4,45 +4,126 @@
  * Publish's fence writes the short lease (PAUSE_SEND_KEEPALIVE_SECONDS) and starts, in its compare-and-set, the keeper
  * that renews it every third of that length while the runtime answers. A sender whose process ends at any point after
  * the fence frees the pause within that length, and a stop then lands. Read here on Publish with the real keeper and
- * the real kept-alive send; the claim writers, the status seam and the runtime are doubles, and the renewal's
- * compare-and-set is read through a fake transaction (the claim's own rules are proven against a real database in
- * run-pause-claim.integration.test.ts). The status seam's double calls `onFenced` as the real compare-and-set does
- * (run-pause-claim-seam-4245.test.ts pins that it calls it only when it wins).
+ * the real kept-alive send; the claim writers, the status seam and the runtime are doubles. The renewal runs through a
+ * fake database that behaves as Postgres does for this question (the claim's own rules are proven against a real
+ * database in run-pause-claim.integration.test.ts): its transaction starts, then waits for the org lock (as the
+ * guard does), then the UPDATE; `now()` is the transaction's start and `clock_timestamp()` the moment the statement
+ * runs; `SET LOCAL statement_timeout` bounds every later statement of that transaction, the lock wait included; the
+ * WHERE is honoured against the run row (token and `sending` phase); and a connection can be slow to come from the
+ * pool, which no statement bound covers. The status seam's double calls `onFenced` as the real compare-and-set does
+ * (run-pause-claim-seam-4245.test.ts pins that it calls it only when it wins), and writes the fence's short lease.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/publish-send-lease-kept-alive-5983.test.ts
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const RENEW_EVERY_MS = 100_000; // a third of the 300-second short lease
+const LEASE_MS = 300_000; // the short lease
+const RENEW_EVERY_MS = 100_000; // a third of it
 
-// The `sending` lease as the renewal's compare-and-set sees it: `holds` is false once a status change cleared the
-// claim, `faults` makes the next renewals throw. Every renewal is stamped with the fake clock.
-const lease = vi.hoisted(() => ({ holds: true, faults: 0, renewals: [] as number[] }));
-vi.mock("../org-write-run-seam", async (orig) => ({
-  ...(await orig<Record<string, unknown>>()),
-  guardedRunWrite: vi.fn(async (_authority: unknown, _opts: unknown, fn: (tx: unknown) => Promise<unknown>) =>
-    fn({
-      update: () => ({
-        set: (values: Record<string, unknown>) => ({
-          where: () => ({
-            returning: async () => {
-              if (!("pauseClaimExpiresAt" in values) || "pauseClaimToken" in values) {
-                throw new Error("this fake reads only the send lease's renewal");
-              }
-              lease.renewals.push(Date.now());
-              if (lease.faults > 0) {
-                lease.faults -= 1;
-                throw new Error("the database is unreachable");
-              }
-              return lease.holds ? [{ id: "run-1" }] : [];
-            },
-          }),
+// The run row's claim and what the fake database saw. `faults` makes the next renewal statements throw; `lockWaitMs`
+// is how long a transaction waits for the org lock; `connectWaitMs` how long a transaction waits for a connection.
+const lease = vi.hoisted(() => ({
+  row: { token: null as string | null, phase: null as string | null, expiresAt: 0 },
+  faults: 0,
+  lockWaitMs: 0,
+  connectWaitMs: 0,
+  started: 0,
+  open: 0,
+  maxOpen: 0,
+  timedOut: 0,
+  renewals: [] as Array<{ at: number; expiresAt: number; landed: boolean }>,
+}));
+const ORG_LOCK = "-- the guard waits for the org lock";
+const dialect = new PgDialect();
+const render = (q: SQL) => dialect.sqlToQuery(q);
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const fakeDb = vi.hoisted(() => ({ transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise.resolve(fn) as unknown as Promise<unknown> }));
+fakeDb.transaction = async (fn: (tx: unknown) => Promise<unknown>) => {
+  lease.started += 1;
+  if (lease.connectWaitMs > 0) await wait(lease.connectWaitMs); // a pooled connection: no statement bound applies
+  lease.open += 1;
+  lease.maxOpen = Math.max(lease.maxOpen, lease.open);
+  const startedAt = Date.now();
+  let timeoutMs: number | null = null;
+  const tx = {
+    execute: async (q: SQL | string) => {
+      const text = typeof q === "string" ? q : render(q).sql;
+      const bound = /SET LOCAL statement_timeout = (\d+)/.exec(text);
+      if (bound) {
+        timeoutMs = Number(bound[1]);
+        return undefined;
+      }
+      if (text === ORG_LOCK && lease.lockWaitMs > 0) {
+        if (timeoutMs !== null && lease.lockWaitMs > timeoutMs) {
+          await wait(timeoutMs);
+          lease.timedOut += 1;
+          throw new Error("canceling statement due to statement timeout");
+        }
+        await wait(lease.lockWaitMs);
+      }
+      return undefined;
+    },
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: (cond: SQL) => ({
+          returning: async () => {
+            if (!("pauseClaimExpiresAt" in values) || "pauseClaimToken" in values) {
+              throw new Error("this fake reads only the send lease's renewal");
+            }
+            if (lease.faults > 0) {
+              lease.faults -= 1;
+              throw new Error("the database is unreachable");
+            }
+            const expr = /^(clock_timestamp\(\)|now\(\)) \+ make_interval\(secs => (\d+)\)$/.exec(render(values.pauseClaimExpiresAt as SQL).sql);
+            if (!expr) throw new Error("this fake reads a lease of the form <clock> + make_interval(secs => n)");
+            const expiresAt = (expr[1] === "now()" ? startedAt : Date.now()) + Number(expr[2]) * 1000;
+            const params = render(cond).params;
+            const holds = lease.row.token !== null && params.includes(lease.row.token) && params.includes("sending") && lease.row.phase === "sending";
+            lease.renewals.push({ at: Date.now(), expiresAt, landed: holds });
+            if (!holds) return [];
+            lease.row.expiresAt = expiresAt;
+            return [{ id: "run-1" }];
+          },
         }),
       }),
     }),
+  };
+  try {
+    return await fn(tx);
+  } finally {
+    lease.open -= 1;
+  }
+};
+// The guard as the kernel runs it: the transaction of the database it is given (the package db, or the caller's
+// override), then the org lock, then the caller's statements.
+vi.mock("../org-write-run-seam", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  guardedRunWrite: vi.fn(async (_authority: unknown, opts: { db?: typeof fakeDb }, fn: (tx: { execute(q: string): Promise<unknown> }) => Promise<unknown>) =>
+    (opts.db ?? fakeDb).transaction(async (tx) => {
+      const t = tx as { execute(q: string): Promise<unknown> };
+      await t.execute(ORG_LOCK);
+      return fn(t);
+    }),
   ),
 }));
+vi.mock("../db", () => {
+  const query: Record<string, unknown> = {};
+  query.from = () => query;
+  query.where = () => query;
+  query.limit = async () => [];
+  return {
+    db: { transaction: (fn: (tx: unknown) => Promise<unknown>) => fakeDb.transaction(fn), select: () => query },
+    agentBuilderPool: { on: () => {}, listenerCount: () => 1, query: async () => ({ rows: [] }) },
+  };
+});
+/** A stop that lands once the lease ran out: the status change clears the claim. */
+const takeLease = () => {
+  lease.row.token = null;
+  lease.row.phase = null;
+};
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -153,8 +234,14 @@ const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR
 
 beforeEach(() => {
   vi.clearAllMocks();
-  lease.holds = true;
+  lease.row = { token: null, phase: null, expiresAt: 0 };
   lease.faults = 0;
+  lease.lockWaitMs = 0;
+  lease.connectWaitMs = 0;
+  lease.started = 0;
+  lease.open = 0;
+  lease.maxOpen = 0;
+  lease.timedOut = 0;
   lease.renewals = [];
   runtime.sendMs = 0;
   runtime.fail = null;
@@ -167,6 +254,9 @@ beforeEach(() => {
   storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@acme/poster", sourceType: "internal", agentAuthPolicy: null });
   storeMock.transitionRunStatus.mockImplementation(async (_runId: string, _from: string, to: string, meta?: { pauseFence?: { keptAlive?: { onFenced: () => void } } }) => {
     if (to !== "running") return undefined;
+    // The fence's write: the claim's token in the `sending` phase with its lease (the short one is timed when the
+    // UPDATE runs; run-pause-claim-seam-4245.test.ts pins that expression).
+    lease.row = { token: "tok-1", phase: "sending", expiresAt: Date.now() + (meta?.pauseFence?.keptAlive ? LEASE_MS : 86_700_000) };
     meta?.pauseFence?.keptAlive?.onFenced();
     if (seam.fenceError) throw seam.fenceError;
     if (seam.fenceMs > 0) await new Promise((resolve) => setTimeout(resolve, seam.fenceMs));
@@ -196,7 +286,7 @@ describe("cinatra#5983 — Publish keeps its short send lease alive", () => {
     const answer = allow();
     await vi.advanceTimersByTimeAsync(DAY_MS);
     expect(await answer).toEqual({ ok: true, resumed: true });
-    const stamps = [start, ...lease.renewals, start + DAY_MS];
+    const stamps = [start, ...lease.renewals.map((r) => r.at), start + DAY_MS];
     const longestGap = Math.max(...stamps.slice(1).map((t, i) => t - stamps[i]!));
     expect(longestGap <= RENEW_EVERY_MS, "a renewal at least every third of the short lease").toBe(true);
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
@@ -225,7 +315,7 @@ describe("cinatra#5983 — Publish keeps its short send lease alive", () => {
     const answer = allow();
     // A status change clears the claim after an hour (a stop once the lease had lapsed, say).
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
-    lease.holds = false;
+    takeLease();
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(await answer).toEqual({ ok: true, resumed: true });
     expect(handleWayflowTaskState.mock.calls.length, "the reply of a lost lease reached the handler").toBe(0);
@@ -241,6 +331,73 @@ describe("cinatra#5983 — Publish keeps its short send lease alive", () => {
     expect(await answer).toEqual({ ok: true, resumed: true });
     expect(lease.renewals.length > 2, "renewed again after the failed renewal").toBe(true);
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("cinatra#5983 — time, a blocked renewal and the pool cannot defeat the short lease", () => {
+  // red-first-expect: a renewal after a lock wait writes its lease from the clock after the wait
+  it("a renewal that waited for the org lock writes a lease of 300 seconds from the clock after the wait", async () => {
+    runtime.sendMs = 150_000;
+    lease.lockWaitMs = 15_000; // below the renewal's bound
+    const answer = allow();
+    // The reply at 150 s, then the check after it, which waits 15 s for the lock too.
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(await answer).toEqual({ ok: true, resumed: true });
+    const first = lease.renewals[0];
+    expect(first !== undefined && first.expiresAt - first.at === LEASE_MS, "a renewal after a lock wait writes its lease from the clock after the wait").toBe(true);
+    expect(first!.landed).toBe(true);
+  });
+
+  // red-first-expect: a blocked renewal started another
+  it("a renewal that blocks (waiting for a pooled connection) never starts a second one", async () => {
+    runtime.sendMs = 450_000;
+    lease.connectWaitMs = 1_000_000; // longer than the send: the first tick's renewal never gets its connection
+    const answer = allow();
+    await vi.advanceTimersByTimeAsync(440_000);
+    expect(lease.started, "a blocked renewal started another").toBe(1);
+    expect(lease.maxOpen).toBeLessThanOrEqual(1);
+    // The pool frees up; the reply comes, the check after it gets its connection at once.
+    lease.connectWaitMs = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    // stop() waits for the blocked renewal at most one lease length.
+    await vi.advanceTimersByTimeAsync(LEASE_MS);
+    expect(await answer).toEqual({ ok: true, resumed: true });
+    expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: a renewal that blocked past its bound failed and the next tick retried
+  it("a renewal that blocks past its bound fails, gives its connection back, and the next tick retries", async () => {
+    runtime.sendMs = 350_000;
+    lease.lockWaitMs = 60_000; // longer than the renewal's 20-second bound
+    const answer = allow();
+    await vi.advanceTimersByTimeAsync(340_000);
+    expect(lease.timedOut >= 2, "a renewal that blocked past its bound failed and the next tick retried").toBe(true);
+    expect(lease.open).toBe(0);
+    expect(lease.maxOpen).toBeLessThanOrEqual(1);
+    // The lock frees up before the reply; the check after the reply lands (no stop took the run).
+    lease.lockWaitMs = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await answer).toEqual({ ok: true, resumed: true });
+    expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: renewals kept failing for longer than the lease
+  it("renewals that keep failing for longer than the lease let it run out: a stop takes the run, and the reply reaches no handler", async () => {
+    runtime.sendMs = 600_000;
+    lease.lockWaitMs = 60_000; // every renewal fails at its bound
+    const answer = allow();
+    await vi.advanceTimersByTimeAsync(350_000);
+    expect(lease.timedOut >= 3, "renewals kept failing for longer than the lease").toBe(true);
+    // The lease has run out while the sender is alive: a stop may take the run now, which clears the claim.
+    expect(lease.row.expiresAt < Date.now()).toBe(true);
+    takeLease();
+    lease.lockWaitMs = 0;
+    await vi.advanceTimersByTimeAsync(250_000);
+    // The lost-lease road: the check after the reply is refused, the reply reaches no handler, the person is answered
+    // as before.
+    expect(await answer).toEqual({ ok: true, resumed: true });
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
+    expect(lease.renewals.at(-1)?.landed).toBe(false);
   });
 });
 
