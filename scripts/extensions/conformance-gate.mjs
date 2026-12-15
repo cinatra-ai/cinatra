@@ -2273,6 +2273,17 @@ export function parseBaseline(text) {
   return out;
 }
 
+/**
+ * The packages the list records that are not in `pinnedNames`, sorted. A run
+ * reads only the entries of the package it checks, so the entries of a package
+ * no longer pinned would let its findings back in unnoticed when it returns;
+ * the root suite fails on each such package (cinatra#3828). Not called by a run.
+ */
+export function knownFindingsOutsidePinned(baseline, pinnedNames) {
+  const pinned = new Set(pinnedNames);
+  return Object.keys(baseline).filter((pkg) => !pinned.has(pkg)).sort();
+}
+
 /** `{ baseline }`, or `{ error }` when the list does not parse. An absent list is empty. */
 function loadBaseline() {
   if (!existsSync(BASELINE_PATH)) return { baseline: {} };

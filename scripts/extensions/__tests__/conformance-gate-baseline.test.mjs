@@ -412,6 +412,20 @@ describe("the list in the run", () => {
     expect(result.known.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
   });
 
+  // A run reads only its own package's entries. The pinned packages, both locks
+  // read by `pinnedPacks` of the agent code gate (the set core's removed copy of
+  // the UI imports check read), are the packages a list entry may name.
+  // red-first-expect: m.knownFindingsOutsidePinned is not a function
+  it("every package the list records is a pinned package; a made-up package that is not pinned fails", async () => {
+    const m = await gate();
+    const { pinnedPacks } = await import("../../audit/agent-extension-code-gate.mjs");
+    const pinned = pinnedPacks(REPO_ROOT).map((p) => p.name);
+    const list = m.parseBaseline(readFileSync(LIST, "utf8"));
+    expect(m.knownFindingsOutsidePinned(list, pinned), "a recorded package that is not pinned: remove its entries from the list").toEqual([]);
+    const stale = { ...list, "@example-org/gone-agent": { "roles.ui-import-in-agent-skill-or-workflow::src/view.tsx::imports[\"react\"]": "example#1" } };
+    expect(m.knownFindingsOutsidePinned(stale, pinned)).toEqual(["@example-org/gone-agent"]);
+  });
+
   it("a recorded entry whose finding is gone fails and says to remove the entry; an empty list leaves the package alone", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
