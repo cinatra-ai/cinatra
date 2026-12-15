@@ -15,6 +15,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ArrowRight, LinkIcon } from "lucide-react";
 import { saveNangoConnectionAction } from "@/app/campaigns/actions";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -23,6 +24,7 @@ import { FieldGroup, Field, FieldLabel } from "@/components/ui/field";
 export const metadata: Metadata = { title: "Setup: Secrets" };
 import { getNangoSettings, getNangoSettingsEnvManaged, getNangoStatus } from "@/lib/nango-system";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
+import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
 
 type SetupSecretsPageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -32,6 +34,22 @@ type SetupSecretsPageProps = {
 // (codes-only). The former inline ?error/?saved <Alert>s duplicated that wizard
 // toast and are retired here.
 export default async function SetupSecretsPage({ searchParams }: SetupSecretsPageProps) {
+  // Before this page reads a setting: only an administrator sees the stored values, as only an administrator may save
+  // them. Anyone else is told so in place. (The step list around the page reads on its own which steps are done.) A redirect would loop, because the shell leads an unfinished setup back here.
+  const session = await requireAuthSession();
+  if (!isPlatformAdmin(session)) {
+    return (
+      <section>
+        <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
+        <Alert className="mt-6" data-testid="setup-secrets-admin-only">
+          <AlertTitle>An administrator completes this step</AlertTitle>
+          <AlertDescription>
+            Ask an administrator of this instance to finish the setup.
+          </AlertDescription>
+        </Alert>
+      </section>
+    );
+  }
   const resolvedSearchParams = await (searchParams ??
     Promise.resolve({} as Record<string, string | string[] | undefined>));
   // THE DELIBERATE-NAVIGATION MARKER (design spec `specs/app-setup.html` §IV,
@@ -98,7 +116,8 @@ export default async function SetupSecretsPage({ searchParams }: SetupSecretsPag
             <Input
               name="secretKey"
               type="password"
-              defaultValue={envManaged.secretKey ? "" : (settings.secretKey ?? "")}
+              // Always blank: a saved key is never sent back; a blank save keeps it.
+              defaultValue=""
               required={!hasSavedSecretKey}
             />
             {/*
