@@ -1141,3 +1141,8 @@ textarea:focus::placeholder {
 [data-slot="tooltip-content"] {
   z-index: 210;
 }
+/* A call site with its own layer class keeps it: a rule outside the layers
+   wins against each utility. */
+[data-slot="popover-content"]:not([class*="z-["]) {
+  z-index: 160;
+}

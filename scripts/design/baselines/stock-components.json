@@ -6,7 +6,7 @@
     "accordion": {
       "source": "961db817fecfa2af9e680ecf7521a6074e30904b38c29c301dd4b10d71fbbe2b",
       "body": "97310fdd48726ce6e3f912414bed40e976d078e012fd8645b67eb06ca7478c95",
-      "state": "differs"
+      "state": "same"
     },
     "alert-dialog": {
       "source": "9691219f285bcb490b89a5372cafa8acfec513db364978e1489d2163fcb57c86",
@@ -121,7 +121,7 @@
     "popover": {
       "source": "5caa97cf800d31fc14e8af26eeaff6d22c6c52ace48c4aecbb5fa581d67185b2",
       "body": "774dafa90383df59a2c6b748e41c6d4188dcaebba04e2a092859bf66b5cd2d9f",
-      "state": "differs"
+      "state": "same"
     },
     "radio-group": {
       "source": "c9226fa1107d9f51ad3b0617c0d8a6e3b04b9247db7eadc4b45699b5fbef32dd",
@@ -131,7 +131,7 @@
     "scroll-area": {
       "source": "436777583f300e9fb0ca9df97ce9d1ca45443b7513273f39d27c6183b99db396",
       "body": "9a9e771493c911f39fbed0470605e23ca8f4f99ccd8f03eeabe664be9fe74535",
-      "state": "differs"
+      "state": "same"
     },
     "select": {
       "source": "bd0017c5bd3f58b54b1e7920b8c4e42cc91855a641f449c8e9e94ca32ff02de6",

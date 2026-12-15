@@ -48,7 +48,7 @@ const REGIONS = [".lifecycle-fields-subordinate"];
  * The layer order is not a look: such a rule holds a `z-index` and nothing
  * more, and a test below holds that.
  */
-const LAYERS = ['[data-slot="tooltip-content"]'];
+const LAYERS = ['[data-slot="tooltip-content"]', '[data-slot="popover-content"]:not([class*="z-["])'];
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 

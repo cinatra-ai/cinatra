@@ -4,6 +4,7 @@ import * as React from "react"
 import { CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { overlayCollisionPadding } from "@/lib/overlay-collision"
 import {
   Popover,
   PopoverContent,
@@ -348,7 +349,8 @@ export function DatePicker({
           <CalendarIcon className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto">
+      <PopoverContent
+        collisionPadding={overlayCollisionPadding()} align="start" className="w-auto">
         <Calendar
           value={chosen}
           today={today}
