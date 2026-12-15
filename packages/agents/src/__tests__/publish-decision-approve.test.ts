@@ -63,10 +63,13 @@ const PREPARED = { client: "the client", metadata: { token: "t" }, messageId: "m
 const prepareWayflowResume = vi.hoisted(() => vi.fn());
 vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
 
+// cinatra#5983: the keeper of the short send lease the Allow's fence takes; `stop` ends it.
+const keeperStop = vi.hoisted(() => vi.fn());
 const claims = vi.hoisted(() => ({
   claimPause: vi.fn(),
   releasePauseClaim: vi.fn(),
   settlePauseSend: vi.fn(),
+  keepSendLeaseAlive: vi.fn<(ref: unknown, authority: unknown) => { stop: () => void }>(() => ({ stop: keeperStop })),
 }));
 vi.mock("../run-pause-claim", () => claims);
 const CLAIMED = { kind: "claimed" as const, token: "tok-1", generation: 4, expiresAt: new Date("2026-11-01T00:01:00Z") };
@@ -243,7 +246,7 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, shortSendLease: true } });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
@@ -729,6 +732,73 @@ describe("Publish (A7)", () => {
     expect(err.code).toBe("publish_decision_unavailable");
     expect(err.message).not.toMatch(/db down|d1|run-1/);
     expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#5983: the Allow's fence takes the short send lease, and its keeper renews it while the sender lives. The keeper
+// starts right after the fence that won, with the claim's token, and is stopped before the settle on every road past
+// the fence. The sender checks nothing of its own before the send or after the reply.
+describe("the short send lease of the Allow (cinatra#5983)", () => {
+  const order = (...mocks: Array<{ mock: { invocationCallOrder: number[] } }>) => mocks.map((m) => m.mock.invocationCallOrder[0]!);
+
+  it("the fence asks for the short send lease; the keeper starts right after it with the claim's token and stops before the settle", async () => {
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, shortSendLease: true } });
+    expect(claims.keepSendLeaseAlive, "the Allow started no keeper of its send lease").toHaveBeenCalledTimes(1);
+    expect(claims.keepSendLeaseAlive.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", token: "tok-1" });
+    expect(claims.keepSendLeaseAlive.mock.calls[0]![1]).toMatchObject({ orgId: "org-1" });
+    expect(keeperStop).toHaveBeenCalledTimes(1);
+    const seen = order(storeMock.transitionRunStatus, claims.keepSendLeaseAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+  });
+
+  it("a send that throws: the keeper is stopped before the settle, and the answer is the fixed failure", async () => {
+    sendWayflowResume.mockRejectedValueOnce(new Error("timeout"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(claims.keepSendLeaseAlive, "the Allow started no keeper of its send lease").toHaveBeenCalledTimes(1);
+    expect(keeperStop).toHaveBeenCalledTimes(1);
+    const seen = order(claims.keepSendLeaseAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+  });
+
+  // red-first-pin: a fence lost to a stop starts no keeper and sends nothing
+  it("a fence lost to a stop starts no keeper and sends nothing", async () => {
+    storeMock.transitionRunStatus.mockRejectedValueOnce(stale());
+    await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(claims.keepSendLeaseAlive).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(claims.settlePauseSend).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a resume that fails before its fence starts no keeper and gives the claim back
+  it("a resume that fails before its fence starts no keeper and gives the claim back", async () => {
+    prepareWayflowResume.mockRejectedValueOnce(new Error("no credential"));
+    await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(claims.keepSendLeaseAlive).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledTimes(1);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
+  it("two Allows at once on one parked decision: one claim wins, ONE fence, ONE keeper, ONE send", async () => {
+    let first = true;
+    claims.claimPause.mockImplementation(async () => {
+      if (first) { first = false; return CLAIMED; }
+      return refused("held");
+    });
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ status: "released" }));
+    const answers = await Promise.all([
+      approvePublishDecision({ runId: "run-1", actorContext: ACTOR }),
+      approvePublishDecision({ runId: "run-1", actorContext: ACTOR }),
+    ]);
+    expect(answers).toEqual(expect.arrayContaining([{ ok: true, resumed: true }, { ok: true, resumed: false }]));
+    expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
+    expect(claims.keepSendLeaseAlive, "the Allow started no keeper of its send lease").toHaveBeenCalledTimes(1);
+    expect(sendWayflowResume).toHaveBeenCalledTimes(1);
   });
 });
 

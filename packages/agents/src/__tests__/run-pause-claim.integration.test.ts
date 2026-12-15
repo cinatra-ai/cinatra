@@ -16,7 +16,9 @@
  *     the settle or after the send lease expired;
  *   - an entry into pending_approval raises the generation and clears a claim;
  *   - the change-request end mark gates a stop at its generation;
- *   - the setup resume is refused under a live claim.
+ *   - the setup resume is refused under a live claim;
+ *   - cinatra#5983: the short send lease of the publish card's Allow, its
+ *     keeper, and a new claim after a dead sender's short lease ran out.
  *
  * Red at 675c2bfc: ../run-pause-claim does not exist and the status seam has no
  * claim rules.
@@ -359,6 +361,67 @@ describe.skipIf(!HAS_DB)("cinatra#4245 the pause claim (real database)", () => {
     await store.transitionRunStatus(claimed, "pending_approval", "stopped", undefined, SESSION);
     expect(await read(claimed)).toMatchObject({ status: "stopped", token: null, phase: null });
     expect(await claims.releasePauseClaim({ runId: claimed, orgId: ORG, token: "tok-c" }, SESSION)).toBe("lost");
+  });
+
+  it("cinatra#5983: the fence that asks for the short send lease writes five minutes on the database clock; no stop under it while it is live", async () => {
+    const id = await seedRun("pending_approval", 4);
+    await claims.claimPause({ runId: id, orgId: ORG, generation: 4 }, SESSION, { token: "tok-short" });
+    await store.transitionRunStatus(id, "pending_approval", "running",
+      { pauseFence: { token: "tok-short", generation: 4, shortSendLease: true } }, SESSION);
+    const row = await read(id);
+    expect(row).toMatchObject({ status: "running", generation: 5, token: "tok-short", phase: "sending" });
+    expect(row.left, "the fence wrote the day-long send lease").toBeLessThanOrEqual(claims.SHORT_SEND_LEASE_SECONDS);
+    expect(row.left).toBeGreaterThan(claims.SHORT_SEND_LEASE_SECONDS - 10);
+    await expect(store.transitionRunStatus(id, "running", "stopped", undefined, SESSION)).rejects.toMatchObject({
+      code: "pause_resume_in_flight",
+    });
+    expect(await read(id)).toMatchObject({ status: "running", phase: "sending", token: "tok-short" });
+  });
+
+  it("cinatra#5983: the keeper renews the short lease while its token is sending, and stops for good once a stop cleared it", async () => {
+    const id = await seedRun("running", 5);
+    await setClaim(id, "tok-keep", "sending", 5);
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const keeper = claims.keepSendLeaseAlive({ runId: id, orgId: ORG, token: "tok-keep" }, SESSION, { everyMs: 50 });
+    try {
+      await wait(400);
+      const renewed = await read(id);
+      expect(renewed).toMatchObject({ token: "tok-keep", phase: "sending" });
+      expect(renewed.left, "the keeper did not renew the lease").toBeGreaterThan(claims.SHORT_SEND_LEASE_SECONDS - 10);
+    } finally {
+      keeper.stop();
+    }
+    // A renewal already in flight at the stop only finishes.
+    await wait(300);
+    // The sender is gone: its lease runs out (as after five minutes with no renewal), and the stop lands.
+    await setClaim(id, "tok-keep", "sending", -1);
+    await store.transitionRunStatus(id, "running", "stopped", undefined, SESSION);
+    expect(await read(id)).toMatchObject({ status: "stopped", token: null, phase: null, left: null });
+    // A keeper of that token that wakes up later finds no row: it writes nothing and stops.
+    const late = claims.keepSendLeaseAlive({ runId: id, orgId: ORG, token: "tok-keep" }, SESSION, { everyMs: 50 });
+    try {
+      await wait(300);
+      expect(await read(id)).toMatchObject({ status: "stopped", token: null, phase: null, left: null });
+    } finally {
+      late.stop();
+    }
+  });
+
+  it("cinatra#5983: after a dead sender's short lease ran out, a new Allow's claim is refused (the run is running) and a stop lands", async () => {
+    const id = await seedRun("pending_approval", 2);
+    await claims.claimPause({ runId: id, orgId: ORG, generation: 2 }, SESSION, { token: "tok-dead" });
+    await store.transitionRunStatus(id, "pending_approval", "running",
+      { pauseFence: { token: "tok-dead", generation: 2, shortSendLease: true } }, SESSION);
+    await setClaim(id, "tok-dead", "sending", -1);
+    for (const generation of [2, 3]) {
+      expect(await claims.claimPause({ runId: id, orgId: ORG, generation }, SESSION, { token: "tok-next" })).toMatchObject({
+        kind: "refused",
+        reason: "not-pending",
+        status: "running",
+      });
+    }
+    await store.transitionRunStatus(id, "running", "stopped", undefined, SESSION);
+    expect(await read(id)).toMatchObject({ status: "stopped", token: null, phase: null });
   });
 
   it("an entry into pending_approval raises the generation, clears a claim and writes the task", async () => {

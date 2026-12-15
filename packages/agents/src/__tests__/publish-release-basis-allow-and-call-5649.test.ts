@@ -3,7 +3,6 @@
 // of its own) is released with basis `earlier_reviews`; the call under it stays on that rule, so a review the run gains
 // after the release refuses the call instead of moving it to the run's own rule. A run with its own review is released
 // as before (no basis named: `own_review`). Made-up fixtures only: no extension is read.
-// red-first-expect: expected true to be false
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storeMock = vi.hoisted(() => ({
@@ -56,7 +55,8 @@ vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: async () => "membe
 const sendWayflowResume = vi.hoisted(() => vi.fn());
 const prepareWayflowResume = vi.hoisted(() => vi.fn());
 vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
-const claims = vi.hoisted(() => ({ claimPause: vi.fn(), releasePauseClaim: vi.fn(), settlePauseSend: vi.fn() }));
+const claims = vi.hoisted(() => ({ claimPause: vi.fn(), releasePauseClaim: vi.fn(), settlePauseSend: vi.fn(),
+  keepSendLeaseAlive: () => ({ stop: () => undefined }) }));
 vi.mock("../run-pause-claim", () => claims);
 vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: async () => undefined }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: (pkg: string) => `http://wayflow.test/${pkg}` }));

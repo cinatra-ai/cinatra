@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepSendLeaseAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -773,14 +773,23 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      await transitionRunStatus(run.id, "pending_approval", "running",
+        { pauseFence: { token: claim.token, generation: claim.generation, shortSendLease: true } }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    // cinatra#5983: the fence took a short send lease; the keeper renews it while this sender lives and is stopped
+    // before the settle, on every road past the fence. The sender checks nothing before the send or after the reply;
+    // why a lease that lapses meanwhile is safe is stated at keepSendLeaseAlive.
+    const keeper = keepSendLeaseAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
+    try {
+      await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    } finally {
+      keeper.stop();
+    }
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });

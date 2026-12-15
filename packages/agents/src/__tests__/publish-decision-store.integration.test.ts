@@ -795,6 +795,81 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     await expect(raiseReview()).resolves.toMatchObject({ idempotent: false });
   });
 
+  /** cinatra#5983: a run held at a released publish decision whose Allow fenced with the short send lease, as the Allow
+   *  leaves it: the run `running`, the sender's token in phase `sending`. The attempt has a review a person approved. */
+  async function allowedWithShortLease(token: string) {
+    const { bindArtifactReviewGateSeam } = await import("../artifact-review-gate-seam");
+    const { emitArtifactReviewGate } = await import("../artifact-review-gate-store");
+    const claims = await import("../run-pause-claim");
+    bindArtifactReviewGateSeam();
+    const authority = { orgId: ORG, can: () => true } as never;
+    const runId = await seedRun(`run-${randomUUID()}`, "pending_approval");
+    const approved = (await emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId: `review-${randomUUID()}`,
+      targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` }], runGeneration: 0 })).gateId;
+    await settleAsPerson(`"${q(TEST_SCHEMA)}"."artifact_review_gates"`, approved, "approve");
+    const parked = await store.insertParkedDecision(park({ runId, gateTaskId: "task-gate" }));
+    expect(await claims.claimPause({ runId, orgId: ORG, generation: 0 }, authority, { token })).toMatchObject({ kind: "claimed" });
+    expect(await store.decide(parked.decision.id, { from: "parked", to: "released", actor: REVIEWER, pauseGeneration: 0 }))
+      .toMatchObject({ outcome: "won" });
+    await transitions.transitionRunStatus(runId, "pending_approval", "running",
+      { pauseFence: { token, generation: 0, shortSendLease: true } }, authority);
+    const lease = async () => (await admin.query(
+      `SELECT status, pause_claim_token AS token, pause_claim_phase AS phase,
+              EXTRACT(EPOCH FROM (pause_claim_expires_at - now()))::float8 AS left FROM ${RUNS_TABLE} WHERE id = $1`, [runId])).rows[0] as
+      { status: string; token: string | null; phase: string | null; left: number | null };
+    const call = async () => (await admin.query(
+      `SELECT calls_in_flight, first_call_at FROM ${TABLE} WHERE id = $1`, [parked.decision.id])).rows[0] as
+      { calls_in_flight: number | null; first_call_at: Date | null };
+    /** The sender stalled or died: no renewal reached the row, and its lease ran out. */
+    const lapse = () => admin.query(`UPDATE ${RUNS_TABLE} SET pause_claim_expires_at = now() - interval '1 second' WHERE id = $1`, [runId]);
+    return { runId, authority, run: { id: runId, templateId: `tpl-${randomUUID()}` }, decisionId: parked.decision.id, lease, call, lapse };
+  }
+
+  it("cinatra#5983: stop during the short lease: refused while it is live; once it lapsed the stop lands, the late send's publishing call is refused under the run row lock and its reply's token-bound write finds no row", async () => {
+    const { publishCallAllowed } = await import("../publish-decision-actions");
+    const { updateAgentRunA2ATaskId } = await import("../store");
+    const s = await allowedWithShortLease("tok-late");
+    const live = await s.lease();
+    expect(live).toMatchObject({ status: "running", token: "tok-late", phase: "sending" });
+    expect(live.left, "the Allow's fence wrote the day-long send lease").toBeLessThanOrEqual(300);
+    await expect(transitions.transitionRunStatus(s.runId, "running", "stopped", { completedAt: new Date() }, s.authority))
+      .rejects.toMatchObject({ code: "pause_resume_in_flight" });
+    // The sender stalls past its lease: a stop lands.
+    await s.lapse();
+    await transitions.transitionRunStatus(s.runId, "running", "stopped", { completedAt: new Date() }, s.authority);
+    expect(await s.lease()).toMatchObject({ status: "stopped", token: null, phase: null });
+    // The send goes out after all; the flow's publishing call arrives and is refused, nothing claimed.
+    const releases: Array<() => Promise<void>> = [];
+    expect(await publishCallAllowed(s.run, "publish", (release) => { releases.push(release); })).toBe(false);
+    expect(releases).toHaveLength(0);
+    const untouched = await s.call();
+    expect(untouched.calls_in_flight ?? 0).toBe(0);
+    expect(untouched.first_call_at).toBeNull();
+    // The reply reaches the sender's handler: its write under the token finds no row, so it moves nothing.
+    expect(await updateAgentRunA2ATaskId(s.runId, "task-next", { pauseClaimToken: "tok-late" })).toEqual({ written: false });
+    expect(await s.lease()).toMatchObject({ status: "stopped", token: null });
+  });
+
+  it("cinatra#5983: the short lease lapses while a publishing call is served: the stop lands without waiting for it, that call ends, and the next call is refused", async () => {
+    const { publishCallAllowed } = await import("../publish-decision-actions");
+    const s = await allowedWithShortLease("tok-serving");
+    expect((await s.lease()).left, "the Allow's fence wrote the day-long send lease").toBeLessThanOrEqual(300);
+    // The runtime's publishing call is admitted while the run is running, and claims the decision.
+    const releases: Array<() => Promise<void>> = [];
+    const hold = (release: () => Promise<void>) => { releases.push(release); };
+    expect(await publishCallAllowed(s.run, "publish", hold)).toBe(true);
+    expect((await s.call()).calls_in_flight).toBe(1);
+    // The sender dies while the call is served; its lease runs out and a stop lands at once.
+    await s.lapse();
+    await transitions.transitionRunStatus(s.runId, "running", "stopped", { completedAt: new Date() }, s.authority);
+    expect((await s.lease()).status).toBe("stopped");
+    // The call admitted before the stop ends as before; a call after the stop is refused and claims nothing.
+    expect(await publishCallAllowed(s.run, "publish", hold)).toBe(false);
+    expect(releases).toHaveLength(1);
+    await releases[0]!();
+    expect((await s.call()).calls_in_flight).toBe(0);
+  });
+
   it("cinatra#4762: a produced event records the generation its attempt carries; a delayed writer of an ended attempt keeps its own", async () => {
     const { buildProducedEventInsertOp, producerAttemptForRun } = await import("@/lib/lifecycle/lifecycle-emit");
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");

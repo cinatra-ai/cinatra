@@ -5,7 +5,7 @@ import type { OrgWriteAuthority, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-
 import { db } from "./db";
 import { agentRuns } from "./schema";
 import { guardedRunWrite, type GuardedRunTx } from "./org-write-run-seam";
-import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS, SHORT_SEND_LEASE_RENEW_MS, SHORT_SEND_LEASE_SECONDS } from "./run-status";
 
 // ---------------------------------------------------------------------------
 // THE PAUSE CLAIM (cinatra#4245): one generation-stamped lease per pause.
@@ -47,7 +47,7 @@ import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "./run-statu
 //
 // A database error is never an answer: every function here throws it.
 
-export { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS };
+export { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS, SHORT_SEND_LEASE_RENEW_MS, SHORT_SEND_LEASE_SECONDS };
 
 /** One pause: the run and the generation its claimer read. */
 export type PauseRef = { readonly runId: string; readonly orgId: string; readonly generation: number };
@@ -281,6 +281,95 @@ export async function settlePauseSend(
   opts?: Pick<PauseClaimWriteOptions, "db">,
 ): Promise<"settled" | "already-cleared"> {
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
+}
+
+/**
+ * cinatra#5983 — one renewal of a short send lease: ONE guarded UPDATE that sets the expiry to
+ * SHORT_SEND_LEASE_SECONDS from the statement clock (clock_timestamp(), not the start of a transaction that waited for
+ * the org lock), only while this token still has the row in phase `sending`. `gone` when it does not: a stop, the
+ * send's own next status edge or the settle cleared the token (every status change clears it, seam rule 1). The expiry
+ * is not compared: a lease that ran out and that no stop took is renewed again. A database error throws.
+ */
+async function renewSendLease(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+  opts: Pick<PauseClaimWriteOptions, "db"> | undefined,
+): Promise<"renewed" | "gone"> {
+  assertToken(ref.runId, ref.token);
+  return guardedRunWrite(
+    authority,
+    { orgId: ref.orgId, runId: ref.runId, capability: "run.execute", db: opts?.db },
+    async (tx) => {
+      const dtx = tx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({ pauseClaimExpiresAt: sql`clock_timestamp() + make_interval(secs => ${sql.raw(String(SHORT_SEND_LEASE_SECONDS))})` })
+        .where(
+          and(
+            eq(agentRuns.id, ref.runId),
+            eq(agentRuns.orgId, ref.orgId),
+            eq(agentRuns.pauseClaimToken, ref.token),
+            eq(agentRuns.pauseClaimPhase, "sending"),
+          ),
+        )
+        .returning({ id: agentRuns.id });
+      return rows.length === 1 ? "renewed" : "gone";
+    },
+  );
+}
+
+/** A running keeper of a short send lease. `stop` ends it; a renewal already in flight finishes on its own. */
+export type SendLeaseKeeper = { stop(): void };
+
+/**
+ * cinatra#5983 — keeps the short send lease of a fence that won (`pauseFence.shortSendLease`) alive while its sender
+ * lives: every SHORT_SEND_LEASE_RENEW_MS one renewal (renewSendLease, one atomic statement). At most one renewal is in
+ * flight: a tick that finds one still pending does nothing, so a blocked renewal never stacks a second connection. A
+ * renewal answered `gone` stops the keeper. A renewal that throws is logged and tried again at the next tick. No
+ * renewal has a time limit of its own. The sender starts it right after its fence won and stops it before it settles.
+ * A sender that dies takes its timer with it, so its lease ends at most SHORT_SEND_LEASE_SECONDS after its last
+ * renewal and a stop of the run lands then.
+ *
+ * The sender checks nothing: no check before its send, none after the reply. Accepted limit: the lease of a LIVE
+ * sender can lapse when the sender or the database stalls for longer than SHORT_SEND_LEASE_SECONDS (a renewal that
+ * cannot commit, the fence's own steps after its write, a suspended process). A stop may then land while the send is
+ * still on its way or served. That is safe: a publishing call is claimed only while its run reads `running` under the
+ * run row's lock in the claiming transaction (publish-decision-actions.ts publishCallAllowed), so after the stop it is
+ * refused; and the reply's handler writes only while this token still has the run (execution.ts
+ * handleWayflowTaskState, updateAgentRunA2ATaskId with pauseClaimToken), which the stop cleared, so it finds no row and
+ * moves nothing.
+ */
+export function keepSendLeaseAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+  opts?: Pick<PauseClaimWriteOptions, "db"> & {
+    /** TEST-ONLY interval override (production renews every SHORT_SEND_LEASE_RENEW_MS). */
+    readonly everyMs?: number;
+  },
+): SendLeaseKeeper {
+  assertToken(ref.runId, ref.token);
+  let stopped = false;
+  let inFlight = false;
+  const timer = setInterval(() => {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    renewSendLease(ref, authority, opts).then(
+      (answer) => {
+        if (answer === "gone") stop();
+      },
+      (err: unknown) => {
+        console.warn(`[pause-claim] a send lease renewal of run ${ref.runId} failed; tried again at the next tick: ${err instanceof Error ? err.name : "error"}`);
+      },
+    ).finally(() => {
+      inFlight = false;
+    });
+  }, opts?.everyMs ?? SHORT_SEND_LEASE_RENEW_MS);
+  timer.unref?.();
+  function stop(): void {
+    stopped = true;
+    clearInterval(timer);
+  }
+  return { stop };
 }
 
 /** Why a change request may not end the pause; the caller rolls its transaction back. */
