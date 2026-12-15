@@ -42,9 +42,7 @@ function subflow(id: string, gate: Record<string, unknown>) {
   };
 }
 
-// cinatra#5988: a context gate is the host's context step only inside a Flow
-// the host's marker FlowNode wraps, as in the real flows; `purpose` marks it.
-function flowNode(id: string, name: string, subflowRef: string, pkg: string, purpose?: string) {
+function flowNode(id: string, name: string, subflowRef: string, pkg: string) {
   return {
     component_type: "FlowNode",
     id,
@@ -52,7 +50,6 @@ function flowNode(id: string, name: string, subflowRef: string, pkg: string, pur
     subflow: { $component_ref: subflowRef },
     metadata: {
       cinatra: {
-        ...(purpose ? { purpose } : {}),
         packageName: pkg,
         gateSteps: [
           { name, description: name, renderer: "@cinatra-ai/web-research-agent:output", hitlOwnedBy: "self", gateCount: 1 },
@@ -95,7 +92,7 @@ function buildAgentJson(): Record<string, unknown> {
         metadata: { cinatra: { required: ["brief"] } },
       },
       // phantom: subflow only has a context-selector gate → gateStep is phantom
-      phantom_flow: flowNode("phantom_flow", "Phantom review", "phantom_subflow", "@test/phantom-child", "author-placed-context-resolution-for-foo"),
+      phantom_flow: flowNode("phantom_flow", "Phantom review", "phantom_subflow", "@test/phantom-child"),
       phantom_subflow: subflow("phantom_subflow", inputMessageNode("ctx-foo-context_select_gate", CTX)),
       // real self InputMessageNode (idea_selection_gate analogue)
       select_gate: {

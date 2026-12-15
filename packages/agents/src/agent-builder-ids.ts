@@ -71,3 +71,22 @@ export const ARTIFACT_REVIEW_REDIRECT_RENDERER_ID = id("artifact-review-redirect
 
 /** Skill id: the agentic agent-builder compiler skill. */
 export const COMPILER_AGENTIC_SKILL_ID = id("agent-builder-compiler-agentic");
+
+/**
+ * The bare renderer ids each renderer kind also answers to: the historical
+ * UNSCOPED compat strings the retired hand map matched, beside a binding's own
+ * full id. The field renderer registry matches a field to a binding by its id or
+ * one of these (register-default-renderers.ts, `conditionFor`), and the compiler
+ * resolves a step's renderer id the same way (cinatra#5988). Data only, read by
+ * both from here; host-neutral kind strings, no extension named.
+ */
+export const FIELD_RENDERER_BARE_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "campaign-recipients-review": ["campaign-recipients-review"],
+  "context-selector": ["context-selector"],
+  cta: ["cta"],
+  "email-drafts-review": ["email-drafts-review"],
+  "follow-up-cadence": ["follow-up-cadence"],
+  "gmail-sender": ["gmail-sender"],
+  "list-picker": ["list-picker"],
+  "send-confirmation": ["send-confirmation"],
+});

@@ -47,6 +47,7 @@ import type { OasCinatraLlm } from "./llm-provider-policy";
 import {
   SCHEMA_FIELD_FALLBACK_RENDERER_ID,
   TRIGGER_WAIT_STATUS_RENDERER_ID,
+  FIELD_RENDERER_BARE_ALIASES,
 } from "./agent-builder-ids";
 // Declarative artifact-output binding grammar (cinatra#923) — the single
 // grammar source; the compiler only VALIDATES here (the run-completion
@@ -61,7 +62,7 @@ import {
   findRefusedEnvironmentPlaceholdersInDocument,
   findOtherPassthroughUrlForms,
   forEachNestedObject,
-  markedContextSubflowPaths,
+  isContextMarkerFlowNode,
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
@@ -276,21 +277,120 @@ function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
   return found;
 }
 
+/** A renderer binding as the merged bindings give it (generated, then installed). */
+type RendererBinding = { readonly id: string; readonly kind: string; readonly priority: number; readonly declaredBy: string };
+
 /**
- * cinatra#5988: the first human-input step of the flow document that names the
- * host's context selector outside the host's own context step, or undefined.
+ * cinatra#5988: the binding a renderer id resolves to, as the field renderer
+ * registry resolves it (register-default-renderers.ts, `conditionFor`; the
+ * registry's `resolve` takes the first entry by priority whose condition holds):
+ * the binding whose own id it is; otherwise, among the bindings whose kind
+ * answers to it as a bare alias (FIELD_RENDERER_BARE_ALIASES, the same data the
+ * registry reads), the one of highest priority, the first registered on a tie.
+ */
+function resolveRendererBinding(rendererId: string, bindings: ReadonlyArray<RendererBinding>): RendererBinding | undefined {
+  const own = bindings.find((b) => b.id === rendererId);
+  if (own) return own;
+  let best: RendererBinding | undefined;
+  for (const b of bindings) {
+    const aliases = Object.prototype.hasOwnProperty.call(FIELD_RENDERER_BARE_ALIASES, b.kind) ? FIELD_RENDERER_BARE_ALIASES[b.kind]! : [];
+    if (aliases.includes(rendererId) && (best === undefined || b.priority > best.priority)) best = b;
+  }
+  return best;
+}
+
+/**
+ * The fields of a compiled step and what each holds (cinatra#5988): a renderer
+ * id, a schema whose `x-renderer` values are renderer ids, or nothing a screen
+ * resolves to a renderer. A Record over EVERY key of the compiled step's type,
+ * so a field added to the type without a line here does not compile.
+ */
+const COMPILED_STEP_RENDERER_FIELDS = {
+  nodeType: null,
+  stepNumber: null,
+  riskClass: null,
+  requiresApproval: null,
+  sideEffects: null,
+  xRenderer: "rendererId",
+  description: null,
+  name: null,
+  a2uiSurfaceId: null,
+  hitlOwnedBy: null,
+  gateCount: null,
+  skipLlm: null,
+  childAgent: null,
+  connectionConfig: null,
+  firesRendererGate: null,
+  inputMessageField: null,
+  inputMessageSchema: "schema",
+  artifactReviewTargetsInput: null,
+  surfaceGateInputKeys: null,
+  choice: null,
+  choiceGateNode: null,
+  pauseNode: null,
+} as const satisfies Record<keyof CompiledAgentOasStep, "rendererId" | "schema" | null>;
+
+/**
+ * The same for the compiled agent (cinatra#5988): its steps, and the schemas of
+ * its setup inputs and its output, whose `x-renderer` values a screen resolves.
+ * `hitlScreens` only lists ids on the agent card (packages/a2a/src/agent-card.ts);
+ * no screen is drawn from it.
+ */
+// The keys are quoted: this table classifies fields, it writes none of them
+// (install-from-package-publishing-steps pins every unquoted writer site).
+const COMPILED_AGENT_RENDERER_FIELDS = {
+  "approvalPolicy": "steps",
+  "inputSchema": "schema",
+  "outputSchema": "schema",
+  "prompt": null,
+  "packageName": null,
+  "packageVersion": null,
+  "agentDependencies": null,
+  "type": null,
+  "compiledPlan": null,
+  "hitlScreens": null,
+  "llmConfig": null,
+  "toolboxes": null,
+  "agentSpecVersion": null,
+  "triggerMode": null,
+  "gatedSteps": null,
+  "hasArtifactBindings": null,
+  "artifactBindings": null,
+  "publishingSteps": null,
+  "publishRows": null,
+  "cinatraConfig": null,
+} as const satisfies Record<keyof CompiledAgentOas, "steps" | "schema" | null>;
+
+/** Every string under an `x-renderer` key anywhere in a schema value. */
+function schemaRendererIds(schema: unknown): string[] {
+  const out: string[] = [];
+  const visit = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+      return;
+    }
+    if (v === null || typeof v !== "object") return;
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "x-renderer" && typeof x === "string") out.push(x);
+      else visit(x);
+    }
+  };
+  visit(schema);
+  return out;
+}
+
+/**
+ * cinatra#5988: the first renderer id of the COMPILED agent that resolves to
+ * the host's context selector outside the host's own context step, or
+ * undefined. Read at the one place every renderer the run draws ends up: the
+ * compiled output, field by field (the two tables above), whatever the author
+ * wrote it as. A renderer id is the context selector when it resolves, as the
+ * registry resolves it, to a binding of the kind `context-selector`.
  *
- * The context selector is any renderer whose binding (generated, then those of
- * installed packages: `getMergedFieldRendererBindings`) declares the kind
- * `context-selector`; no renderer is named here. A step names it through
- * `metadata.cinatra.renderer` or any value of `metadata.cinatra.inputRenderers`.
- * The steps are the components `forEachNestedObject` walks (the same walk as
- * the trigger wait refusal above); payloads are never entered.
- *
- * A step that names it is allowed only
- *  (a) where the Flow that holds it is a marked context sub-flow
- *      (`markedContextSubflowPaths`: the host's marker FlowNode wraps it), the
- *      host's context step, hand-copied until the context epic lands; or
+ * Allowed only
+ *  (a) on a step whose source node is the host's context marker FlowNode
+ *      (`isContextMarkerFlowNode`): the step that wraps the host's context
+ *      step, hand-copied until the context epic lands; or
  *  (b) where the binding is declared by the package being compiled
  *      (`declaredBy` equals `packageName`): the context selection agent's own
  *      flow. Case (b) ends with cinatra#5962, which retires that agent's step.
@@ -298,40 +398,35 @@ function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
  *      uses it passes; reserving the kind in the binding validator
  *      (scripts/extensions/agent-binding-kinds.mjs) is its own piece.
  */
-function findBorrowedContextSelectorStep(
-  doc: unknown,
-  packageName: string,
-  bindings: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly declaredBy: string }>,
-): { id: unknown; renderer: string } | undefined {
-  const declaredByOfContextSelector = new Map<string, string>();
-  for (const b of bindings) {
-    if (b.kind === "context-selector") declaredByOfContextSelector.set(b.id, b.declaredBy);
-  }
-  if (declaredByOfContextSelector.size === 0) return undefined;
-  const marked = markedContextSubflowPaths(doc);
-  const flowPaths: string[] = [];
-  const steps: Array<{ step: Record<string, unknown>; path: string }> = [];
-  forEachNestedObject(doc, (value, path) => {
-    if (value["component_type"] === "Flow") flowPaths.push(path);
-    if (value["component_type"] === "InputMessageNode") steps.push({ step: value, path });
-  });
-  for (const { step, path } of steps) {
-    const metadata = step["metadata"];
-    const cinatra =
-      metadata !== null && typeof metadata === "object" ? (metadata as Record<string, unknown>)["cinatra"] : undefined;
-    if (cinatra === null || typeof cinatra !== "object") continue;
-    const c = cinatra as Record<string, unknown>;
-    const inputRenderers = c["inputRenderers"];
-    const named = [
-      c["renderer"],
-      ...(inputRenderers !== null && typeof inputRenderers === "object" ? Object.values(inputRenderers as Record<string, unknown>) : []),
-    ].filter((r): r is string => typeof r === "string");
-    const holder = flowPaths.filter((p) => path.startsWith(`${p}.`)).sort((a, b) => b.length - a.length)[0];
-    for (const renderer of named) {
-      if (!declaredByOfContextSelector.has(renderer)) continue;
-      if (holder !== undefined && marked.has(holder)) continue;
-      if (declaredByOfContextSelector.get(renderer) === packageName) continue;
-      return { id: step["id"], renderer };
+function findContextSelectorInCompiledAgent(args: {
+  compiled: CompiledAgentOas;
+  /** The source component of each compiled step, by position (undefined: none, the setup step). */
+  stepSources: ReadonlyArray<unknown>;
+  packageName: string;
+  bindings: ReadonlyArray<RendererBinding>;
+}): { where: string; rendererId: string } | undefined {
+  const contextSelector = (rendererId: string, mayCarry: boolean): boolean => {
+    const binding = resolveRendererBinding(rendererId, args.bindings);
+    if (binding === undefined || binding.kind !== "context-selector") return false;
+    return !mayCarry && binding.declaredBy !== args.packageName;
+  };
+  for (const [key, holds] of Object.entries(COMPILED_AGENT_RENDERER_FIELDS) as Array<[keyof CompiledAgentOas, "steps" | "schema" | null]>) {
+    if (holds === "schema") {
+      for (const rendererId of schemaRendererIds(args.compiled[key])) {
+        if (contextSelector(rendererId, false)) return { where: key, rendererId };
+      }
+    }
+    if (holds !== "steps") continue;
+    for (const [index, step] of args.compiled.approvalPolicy.steps.entries()) {
+      const mayCarry = isContextMarkerFlowNode(args.stepSources[index]);
+      const name = typeof step.name === "string" ? step.name : `step ${step.stepNumber}`;
+      for (const [field, fieldHolds] of Object.entries(COMPILED_STEP_RENDERER_FIELDS) as Array<[keyof CompiledAgentOasStep, "rendererId" | "schema" | null]>) {
+        const value = step[field];
+        const ids = fieldHolds === "rendererId" ? (typeof value === "string" ? [value] : []) : fieldHolds === "schema" ? schemaRendererIds(value) : [];
+        for (const rendererId of ids) {
+          if (contextSelector(rendererId, mayCarry)) return { where: `${JSON.stringify(name)} (${field})`, rendererId };
+        }
+      }
     }
   }
   return undefined;
@@ -2271,19 +2366,6 @@ export async function compileOasAgentJson(opts: {
       error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
     };
   }
-  // cinatra#5988: an agent's own question step does not name the host's
-  // context selector, which draws the host's context step.
-  // The renderer bindings, generated and installed, are loaded where a flow is
-  // compiled, as the MCP persist handlers load them.
-  const { getMergedFieldRendererBindings } = await import("./field-renderer-bindings.server");
-  const borrowed = findBorrowedContextSelectorStep(parsed, opts.packageName, getMergedFieldRendererBindings());
-  if (borrowed) {
-    const nodeId = typeof borrowed.id === "string" ? quoteNodeId(borrowed.id) : "(no id)";
-    return {
-      ok: false,
-      error: `CONTEXT_SELECTOR_NOT_AN_AGENT_STEP: node ${nodeId} names the host's context selector (${borrowed.renderer}), which draws only the host's own context step; declare the context the agent needs in metadata.cinatra.contextSlots and the host adds the context step`,
-    };
-  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
@@ -3162,35 +3244,57 @@ export async function compileOasAgentJson(opts: {
       } as InferenceCompiledOas)
     : [];
 
+  const compiled: CompiledAgentOas = {
+    approvalPolicy: { steps },
+    inputSchema,
+    outputSchema,
+    prompt,
+    packageName: sibling?.packageName ?? null,
+    packageVersion: sibling?.packageVersion ?? null,
+    agentDependencies: sibling?.agentDependencies ?? {},
+    type: flowCinatra.type,
+    compiledPlan: [],
+    hitlScreens: flowCinatra.hitlScreens ?? [],
+    llmConfig,
+    toolboxes,
+    agentSpecVersion,
+    triggerMode,
+    gatedSteps,
+    // cinatra#2498 — locally-persisted binding-presence authority.
+    hasArtifactBindings,
+    // cinatra#3208 — the executed declaration itself, persisted alongside it.
+    artifactBindings,
+    // cinatra#4150 — the nodes declared `publishes: true`.
+    publishingSteps: publishing.steps,
+    // cinatra#4150 — the publish card's rows per declared node.
+    publishRows: publishRows.rows,
+    // sibling cinatra.json
+    cinatraConfig,
+  };
+
+  // cinatra#5988: no renderer the run draws resolves to the host's context
+  // selector outside the host's own context step, read on the compiled agent.
+  // The renderer bindings, generated and installed, are loaded where a flow is
+  // compiled, as the MCP persist handlers load them.
+  const { getMergedFieldRendererBindings } = await import("./field-renderer-bindings.server");
+  const borrowed = findContextSelectorInCompiledAgent({
+    compiled,
+    // Each compiled step's source component: none for the setup step, then one
+    // per expanded entry, in order (agentSteps maps expandedEntries one to one).
+    stepSources: [...(startNodeStep ? [undefined] : []), ...expandedEntries.map((e) => localRefs[e.id])],
+    packageName: opts.packageName,
+    bindings: getMergedFieldRendererBindings(),
+  });
+  if (borrowed) {
+    return {
+      ok: false,
+      error: `CONTEXT_SELECTOR_NOT_AN_AGENT_STEP: ${borrowed.where} resolves its renderer ${JSON.stringify(borrowed.rendererId)} to the host's context selector, which draws only the host's own context step; declare the context the agent needs in metadata.cinatra.contextSlots and the host adds the context step`,
+    };
+  }
+
   return {
     ok: true,
-    value: {
-      approvalPolicy: { steps },
-      inputSchema,
-      outputSchema,
-      prompt,
-      packageName: sibling?.packageName ?? null,
-      packageVersion: sibling?.packageVersion ?? null,
-      agentDependencies: sibling?.agentDependencies ?? {},
-      type: flowCinatra.type,
-      compiledPlan: [],
-      hitlScreens: flowCinatra.hitlScreens ?? [],
-      llmConfig,
-      toolboxes,
-      agentSpecVersion,
-      triggerMode,
-      gatedSteps,
-      // cinatra#2498 — locally-persisted binding-presence authority.
-      hasArtifactBindings,
-      // cinatra#3208 — the executed declaration itself, persisted alongside it.
-      artifactBindings,
-      // cinatra#4150 — the nodes declared `publishes: true`.
-      publishingSteps: publishing.steps,
-      // cinatra#4150 — the publish card's rows per declared node.
-      publishRows: publishRows.rows,
-      // sibling cinatra.json
-      cinatraConfig,
-    },
+    value: compiled,
     ...(opts.reportSiblingLifecycle
       ? {
           siblingLifecycle: sibling

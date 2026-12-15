@@ -888,37 +888,18 @@ export const AUTHOR_PLACED_CONTEXT_PURPOSE_PREFIX = "author-placed-context-resol
 export const LOADER_INJECTED_CONTEXT_PURPOSE_PREFIX = "loader-injected-context-resolution-for-";
 
 /**
- * Where a flow document's marked context sub-flows are written (cinatra#5988),
- * by forEachNestedObject's walk: the path of each Flow that a marker FlowNode
- * (above) holds as its subflow, inline or by `$component_ref` to a
- * `$referenced_components` entry of that name. A step held by one of these
- * Flows is the host's context step.
+ * Whether a component is the host's context marker (cinatra#5988): a FlowNode
+ * whose `metadata.cinatra.purpose` starts with one of the prefixes above. It
+ * wraps, as its subflow, the Flow that holds the host's context step.
  */
-export function markedContextSubflowPaths(document: unknown): Set<string> {
-  const isMarker = (value: Record<string, unknown>): boolean => {
-    if (value["component_type"] !== "FlowNode") return false;
-    const cinatra = isPlainObject(value["metadata"]) ? value["metadata"]["cinatra"] : undefined;
-    const purpose = isPlainObject(cinatra) ? cinatra["purpose"] : undefined;
-    return (
-      typeof purpose === "string" &&
-      (purpose.startsWith(AUTHOR_PLACED_CONTEXT_PURPOSE_PREFIX) || purpose.startsWith(LOADER_INJECTED_CONTEXT_PURPOSE_PREFIX))
-    );
-  };
-  const markedNames = new Set<string>();
-  const inlinePaths = new Set<string>();
-  const flowsByName = new Map<string, string[]>();
-  forEachNestedObject(document, (value, path, _holder, refName) => {
-    if (value["component_type"] === "Flow" && refName !== undefined) {
-      flowsByName.set(refName, [...(flowsByName.get(refName) ?? []), path]);
-    }
-    if (!isMarker(value)) return;
-    const subflow = value["subflow"];
-    if (isPlainObject(subflow) && typeof subflow["$component_ref"] === "string") markedNames.add(subflow["$component_ref"]);
-    else if (isPlainObject(subflow) && subflow["component_type"] === "Flow") inlinePaths.add(`${path}.subflow`);
-  });
-  const paths = new Set(inlinePaths);
-  for (const name of markedNames) for (const p of flowsByName.get(name) ?? []) paths.add(p);
-  return paths;
+export function isContextMarkerFlowNode(value: unknown): boolean {
+  if (!isPlainObject(value) || value["component_type"] !== "FlowNode") return false;
+  const cinatra = isPlainObject(value["metadata"]) ? value["metadata"]["cinatra"] : undefined;
+  const purpose = isPlainObject(cinatra) ? cinatra["purpose"] : undefined;
+  return (
+    typeof purpose === "string" &&
+    (purpose.startsWith(AUTHOR_PLACED_CONTEXT_PURPOSE_PREFIX) || purpose.startsWith(LOADER_INJECTED_CONTEXT_PURPOSE_PREFIX))
+  );
 }
 
 /** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
