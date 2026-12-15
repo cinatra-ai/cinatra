@@ -146,6 +146,7 @@ import {
   choiceSurfaceListStepAnchor,
   isA2UiChoiceSurface,
   type A2UiSurfaceAction,
+  type A2UiSurfaceEntered,
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
 import {
@@ -460,6 +461,13 @@ export type AgentHitlScreenCarry = {
   gateKey: string | null;
   /** What the person typed and has not sent. */
   buffered: Record<string, unknown>;
+  /**
+   * What the person entered into the step's surface and has not sent (picks
+   * and input values, cinatra#5649), for one gate and one creation of its
+   * surface (`key`, as `GateSurfaceMount` keys its renderer). A surface of
+   * another gate or created again does not read it, and starts fresh.
+   */
+  surface?: { key: string; entered: A2UiSurfaceEntered };
 };
 
 /** The box itself — a ref the moving container owns. */
@@ -1611,14 +1619,20 @@ function isFormSurfaceOf(frames: unknown, surfaceId: string, step: FormStep): bo
  * answer is read with the fields it was drawn with. The same id also carries
  * the surfaces of other steps (a table, an output's review), and those steps
  * keep their own screen and Continue.
+ *
+ * A step whose own screen a person already entered something into
+ * (`enteredIntoItsScreen`: its surface arrived after the step was drawn
+ * without it) keeps that screen: its surface never replaces what a person is
+ * entering, and the step is answered by that screen.
  */
 export function selectGateSurface(args: {
   runId: string;
   gate: GateSurfaceGate | null | undefined;
   surfaces: Readonly<Record<string, unknown>> | undefined;
+  enteredIntoItsScreen?: boolean;
 }): GateSurface | undefined {
   const { gate, surfaces } = args;
-  if (!gate || !surfaces) return undefined;
+  if (!gate || !surfaces || args.enteredIntoItsScreen === true) return undefined;
   const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
   if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
   const frames = surfaces[surfaceId];
@@ -1709,6 +1723,18 @@ function surfaceCreationKey(frames: unknown): string {
   return String(n);
 }
 
+/** What the box holds as entered into the surface of this run under this key, or nothing. */
+function enteredInBox(carrier: AgentHitlScreenCarrier, runId: string, surfaceKey: string): A2UiSurfaceEntered | undefined {
+  const carried = carrier.current;
+  return carried?.runId === runId && carried.surface?.key === surfaceKey ? carried.surface.entered : undefined;
+}
+
+/** Keeps in the box what was entered into the surface under this key; it replaces any other surface's entry. */
+function keepEnteredInBox(carrier: AgentHitlScreenCarrier, runId: string, surfaceKey: string, entered: A2UiSurfaceEntered): void {
+  const base: AgentHitlScreenCarry = carrier.current?.runId === runId ? carrier.current : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+  carrier.current = { ...base, surface: { key: surfaceKey, entered } };
+}
+
 /**
  * The step's surface, drawn in the run card's field region: the blocked state
  * when the step is gone, the line for a view that cannot be drawn after a
@@ -1716,6 +1742,13 @@ function surfaceCreationKey(frames: unknown): string {
  * The renderer is a new instance for each step and for each creation of the
  * surface, so no pick or input value carries over to a surface created again
  * under the same id.
+ *
+ * WHAT A PERSON ENTERED IS KEPT BY THE HOST'S BOX (`carrier`, the step card's
+ * `AgentHitlScreenCarry`), for the gate and the creation of its surface: the
+ * renderer starts from it and reports every change to it. So a mount that its
+ * host unmounts and draws again (a send that failed after the step was hidden,
+ * a card moved between containers) shows what the person entered, and a
+ * surface of another gate or created again starts fresh.
  */
 export function GateSurfaceMount({
   surface,
@@ -1724,6 +1757,7 @@ export function GateSurfaceMount({
   blocked = null,
   readPendingAttachments,
   onSend,
+  carry,
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
@@ -1732,8 +1766,18 @@ export function GateSurfaceMount({
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
   readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
   onSend: (send: GateSurfaceSend) => void | Promise<void>;
+  /** The host's box, which outlives this mount, and the run it is for; none: what was entered lives with the renderer only. */
+  carry?: { carrier: AgentHitlScreenCarrier; runId: string };
 }) {
   const gateKey = hitlGateIdentityKey(gate);
+  const surfaceKey = JSON.stringify([gateKey, surfaceCreationKey(surface.frames)]);
+  const entered = carry === undefined ? undefined : enteredInBox(carry.carrier, carry.runId, surfaceKey);
+  const keepEntered = useCallback(
+    (next: A2UiSurfaceEntered) => {
+      if (carry !== undefined) keepEnteredInBox(carry.carrier, carry.runId, surfaceKey, next);
+    },
+    [carry, surfaceKey],
+  );
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
   const presentation = hitlFieldPresentationFor("run_card");
   return (
@@ -1751,8 +1795,10 @@ export function GateSurfaceMount({
         </p>
       ) : (
         <A2UiSurfaceRenderer
-          key={JSON.stringify([gateKey, surfaceCreationKey(surface.frames)])}
+          key={surfaceKey}
           frames={surface.frames}
+          entered={entered}
+          onEnteredChange={keepEntered}
           onAction={(action) => {
             const answer = gateSurfaceAnswer({
               surface: surface.kind,

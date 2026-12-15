@@ -40,6 +40,7 @@ import {
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
   selectGateSurface,
+  type AgentHitlScreenCarry,
   type GateSurfaceSend,
 } from "./agent-hitl-screen-card";
 import type { AgentRunMessageBody } from "./store";
@@ -1561,7 +1562,23 @@ export function AgenticRunPanel({
         currentValues: effectiveHitlContext.currentValues,
       }
     : null;
-  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  // WHAT A PERSON ENTERED INTO THE STEP SURVIVES (cinatra#5649). The gate's
+  // screen a person typed or clicked into keeps the step when its surface
+  // arrives late (`enteredIntoItsScreen`), and what was entered into a surface
+  // is kept in this panel's box, which outlives the mount: a send that fails
+  // after the answered step was hidden draws the surface again with it.
+  const [enteredScreenGate, setEnteredScreenGate] = useState<string | null>(null);
+  const markScreenEntered = useCallback(() => {
+    if (activeGateKey !== null) setEnteredScreenGate((held) => (held === activeGateKey ? held : activeGateKey));
+  }, [activeGateKey]);
+  const surfaceBox = useRef<AgentHitlScreenCarry | null>(null);
+  const surfaceCarry = useMemo(() => ({ carrier: surfaceBox, runId }), [runId]);
+  const gateSurface = selectGateSurface({
+    runId,
+    gate: surfaceGate,
+    surfaces: a2uiSurfaces,
+    enteredIntoItsScreen: activeGateKey !== null && enteredScreenGate === activeGateKey,
+  });
   const sendGateSurfaceAnswer = useCallback(
     async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
@@ -3223,11 +3240,15 @@ export function AgenticRunPanel({
               blocked={gateBlocked}
               readPendingAttachments={() => pendingAttachmentsRef.current}
               onSend={sendGateSurfaceAnswer}
+              carry={surfaceCarry}
             />
           ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"
+              // A person's first input or click here keeps this screen for the step.
+              onInputCapture={markScreenEntered}
+              onClickCapture={markScreenEntered}
               // §I: the run page has no chat box for a field to be subordinate
               // to, so this screen's field IS the primary input and keeps the
               // treatment it already has. Declared through the card's own map
