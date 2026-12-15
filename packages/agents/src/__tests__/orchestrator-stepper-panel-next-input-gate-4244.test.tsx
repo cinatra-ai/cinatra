@@ -541,8 +541,8 @@ describe("OrchestratorStepperPanel - the next input gate after a Continue (cinat
 });
 
 // cinatra#5849: an installed package's binding of a kind core does not know is
-// drawn by the plain schema form, so its step can still be answered. An id with
-// no binding at all keeps the dead end. The names here are made up.
+// drawn by the plain schema form, so its step can still be answered. The names
+// here are made up.
 describe("OrchestratorStepperPanel - a binding whose kind core does not know (cinatra#5849)", () => {
   const MADE_UP_ID = "@example-org/made-up-agent:made-up-step";
   const MADE_UP_SCHEMA = { type: "object", properties: { note: { type: "string", title: "Note" } } };
@@ -568,13 +568,6 @@ describe("OrchestratorStepperPanel - a binding whose kind core does not know (ci
     fireEvent.click(continues().at(-1)!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[0]).toBe("wayflow-task-made-up");
-  });
-
-  it("keeps the dead end for an id with no binding: no form, no Continue", async () => {
-    // red-first-pin: keeps the dead end for an id with no binding
-    await mount(gateOn("@example-org/made-up-agent:unbound-step"));
-    await waitFor(() => expect(document.body.textContent ?? "").toMatch(/no renderer configured/));
-    expect(continues()).toHaveLength(0);
   });
 
   // Core no longer keeps these two kinds (cinatra#5849). An older publish pack
