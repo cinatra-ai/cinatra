@@ -88,14 +88,18 @@
  *     pause carries, never by a name (execution.ts, `gateAsksForContext`:
  *     `isContextSelectorInterruptPayload`, orchestrator-gate-predicate.ts) and
  *     publishes no surface for it. The check asks the same function about the
- *     message the flow declares: for a gate that surfaces its inputs
- *     (`surfaceGateInputs: true`), an object of those inputs; for every other
- *     gate, the `message` of each OutputMessageNode a control edge of the same
- *     flow leads to it from, read with one made-up value of each input's
- *     declared type. A message is read when, without its comments, it is JSON
- *     with whole values `{{ <input> }}` or `{{ <input> | tojson }}`; any other
- *     message, or a second way to the gate that sends none, makes the gate an
- *     input like any other.
+ *     message the flow declares: the `message` of each OutputMessageNode a
+ *     control edge of the same flow leads to the gate from. An input of that
+ *     node that a data edge of the same flow feeds is read with one made-up
+ *     value of its declared type; an input nothing feeds is rendered empty by
+ *     the loader and is read as null, which the run's predicate refuses. A
+ *     message is read when, without its comments, it is JSON with whole values
+ *     `{{ <input> }}` or `{{ <input> | tojson }}`; any other message, or a
+ *     second way to the gate that sends none, makes the gate an input like any
+ *     other. A gate that surfaces its own inputs (`surfaceGateInputs: true`) is
+ *     never read as a context ask: the loader renders an empty list or object
+ *     of such an input as null, and what the flow feeds it is known only at run
+ *     time (fail closed: it counts).
  *
  * THE BORDER (cinatra#5941). A surface of step data fills only the body of the
  * agent input card. Every other lifecycle card (the review, the publish
@@ -131,11 +135,14 @@
  *     embeds a Flow itself. A reference resolves in the
  *     `$referenced_components` of the Flow that holds it first, then in those
  *     of the flows around it, out to the root's. A flow that embeds itself is
- *     not entered again. The compiler admits no choice on such a gate
- *     (CHOICE_GATE_NOT_IN_ROOT_FLOW), so the adapter is called with the gate's
- *     own renderer as the compiler takes it for a root gate
- *     (`inputRenderers[<field>]`, else `renderer`, else the schema field
- *     fallback) and no choice. Item `<package>: <flow file> <node id>/<node
+ *     not entered again. The run draws the pause of such a gate by the compiled
+ *     step of the ROOT node that embeds it (its renderer, through a positional
+ *     gate index: oas-compiler.ts, the FlowNode branch; execution.ts, the
+ *     renderer-gate walk), never by the gate's own renderer or schema, and the
+ *     check cannot reproduce that. So such a gate is an item (fail closed)
+ *     unless the run reads its pause as a context ask. A review declared on it
+ *     is not read by the run (only a root gate's review is compiled), so it is
+ *     no lifecycle pause. Item `<package>: <flow file> <node id>/<node
  *     id>`, one part for each level; a branch of `subflows` is named by its
  *     place, `<node id>[<n>]/<node id>`.
  *   - Start inputs: each input of the compiled `inputSchema` that `required`
@@ -408,11 +415,16 @@ function embeddedGates(parsed) {
 const messageValue = (type) => (type === "array" ? [] : type === "object" ? { slotId: "slot", resolutionMode: "override" } : "text");
 const typesByTitle = (node) => new Map((Array.isArray(node?.inputs) ? node.inputs : []).filter(isPlainObject).map((i) => [i.title, i.type]));
 
-/** The object a declared message template sends, with made-up values; null when it is no such JSON. */
-function declaredMessage(node) {
+/**
+ * The object a declared message template sends; null when it is no such JSON.
+ * An input a data edge of the flow feeds (`fed`) takes one made-up value of its
+ * declared type; any other input is rendered empty by the loader, so it reads
+ * as null here, and the run's predicate then takes the pause for an ordinary one.
+ */
+function declaredMessage(node, fed) {
   if (typeof node?.message !== "string") return null;
   const types = typesByTitle(node);
-  const text = node.message.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(?:\|\s*tojson\s*)?\}\}/g, (all, name) => (types.has(name) ? JSON.stringify(messageValue(types.get(name))) : all));
+  const text = node.message.replace(/\{#[\s\S]*?#\}/g, "").replace(/\{\{\s*(\w+)\s*(?:\|\s*tojson\s*)?\}\}/g, (all, name) => (!types.has(name) ? all : fed.has(name) ? JSON.stringify(messageValue(types.get(name))) : "null"));
   try {
     const message = JSON.parse(text);
     return isPlainObject(message) ? message : null;
@@ -437,10 +449,17 @@ export function contextAsks(product, parsed) {
       const gate = at(edge?.to_node);
       if (gate?.component_type !== "InputMessageNode") continue;
       const from = at(edge.from_node);
+      // A gate that surfaces its own inputs sends them as the loader renders
+      // them: an empty list, an empty object or an absent value as null. What
+      // the flow feeds them is known only at run time, so such a gate is never
+      // read as a context ask (fail closed: it counts).
       const surfaced = gate.metadata?.cinatra?.surfaceGateInputs === true;
-      const sent = surfaced
-        ? Object.fromEntries([...typesByTitle(gate)].map(([title, type]) => [title, messageValue(type)]))
-        : from?.component_type === "OutputMessageNode" ? declaredMessage(from) : null;
+      const fed = new Set(
+        (Array.isArray(value.data_flow_connections) ? value.data_flow_connections : [])
+          .filter((d) => isPlainObject(d) && at(d.destination_node) === from && typeof d.destination_input === "string" && at(d.source_node) !== undefined)
+          .map((d) => d.destination_input),
+      );
+      const sent = !surfaced && from?.component_type === "OutputMessageNode" ? declaredMessage(from, fed) : null;
       messages.set(gate, [...(messages.get(gate) ?? []), sent]);
     }
     for (const key of product.NESTING_KEYS) walk(key === "$referenced_components" ? Object.values(refsOf(value)) : value[key], here);
@@ -489,22 +508,21 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     if (!ok) out.steps.push(id);
   }
 
-  // P2: the gates of the flows the root flow's nodes embed, at any depth.
-  for (const { itemId, id, gate } of embeddedGates(parsed)) {
+  // P2: the gates of the flows the root flow's nodes embed, at any depth. The
+  // run draws such a pause by the compiled ROOT step and a positional gate
+  // index, never by the gate itself, so the check cannot reproduce what it
+  // publishes: every such gate is an item (fail closed), unless the run reads
+  // its pause as a context ask by the message it carries. A review declared on
+  // it is not read by the run (only a root gate's is compiled), so it is no
+  // lifecycle pause either.
+  for (const { itemId, gate } of embeddedGates(parsed)) {
     out.read.add(gate);
     if (reviewIsUnreadable(product, gate)) out.unreadableReviews.push(itemId);
-    if (product.readArtifactReviewTargetsInput(gate) !== undefined || asks.has(gate)) {
+    if (asks.has(gate)) {
       out.lifecycle.push(itemId);
       continue;
     }
-    const cin = isPlainObject(gate.metadata) && isPlainObject(gate.metadata.cinatra) ? gate.metadata.cinatra : {};
-    const out0 = Array.isArray(gate.outputs) && isPlainObject(gate.outputs[0]) ? gate.outputs[0] : {};
-    const field = out0.title ?? out0.id ?? id;
-    const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
-    const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
-    const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
-    if (!ok) out.steps.push(itemId);
+    out.steps.push(itemId);
   }
 
   // Start inputs: what setup asks for (execution.ts, `pendingFields` and the grouped opt-in).

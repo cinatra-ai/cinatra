@@ -130,11 +130,11 @@ describe("what is an item", () => {
     expect(r.counts.lifecyclePauses).toBe(1);
   }, 120_000);
 
-  it("a plain step of a child flow a root FlowNode embeds is an item; a review gate there is not", async () => {
+  it("every gate of a child flow is an item, a review gate there too: the run draws it by the root step and reads no review on it", async () => {
     const child = flow("child_flow", ["ask", "review"], { ask: plainGate("ask"), review: reviewGate("review") });
     const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
-    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
-    expect(r.counts.lifecyclePauses).toBe(1);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask", "@example-org/nest-agent: cinatra/oas.json child/review"]);
+    expect(r.counts.lifecyclePauses).toBe(0);
   }, 120_000);
 
 });
@@ -164,10 +164,16 @@ describe("a step of a flow inside an embedded flow is read at any depth, as the 
     expect(recorded.ok, text(recorded)).toBe(true);
   }, 120_000);
 
-  it("a review gate two flows deep is a lifecycle pause, not an item", async () => {
+  it("a review gate two flows deep is an item: the run reads no review declared below the root", async () => {
     const r = await checkFlow(nested(2, ["review"], { review: reviewGate("review") }));
-    expect(r.found?.steps, text(r)).toEqual([]);
-    expect(r.counts.lifecyclePauses).toBe(1);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/level-2/review"]);
+    expect(r.counts.lifecyclePauses).toBe(0);
+  }, 120_000);
+
+  it("a gate two flows deep that asks plain text is an item: the check cannot reproduce what the run publishes for it", async () => {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } });
+    const r = await checkFlow(nested(2, ["ask"], { ask }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/level-2/ask"]);
   }, 120_000);
 
   it("a flow and a step that only an outer flow holds are found from the inner one; the nearest holder wins", async () => {
@@ -198,6 +204,11 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
     const CONTEXT_INPUTS = [["candidates", "array"], ["slotMeta", "object"], ["selectedRefs", "array"]];
     const say = (id, message, inputs = CONTEXT_INPUTS) => ({ component_type: "OutputMessageNode", id, name: id, inputs: inputs.map(([title, type]) => ({ title, type })), message });
     const CONTEXT_MESSAGE = '{# inputs: {{ candidates }} #}{"candidates":{{ candidates | tojson }},"slotMeta":{{ slotMeta | tojson }},"selectedRefs":{{ selectedRefs | tojson }}}';
+    /** The flow with the start node feeding each of `titles` into the node `to`, as a data edge of that flow. */
+    const feed = (f, to, titles = CONTEXT_INPUTS.map(([t]) => t)) => {
+      f.data_flow_connections.push(...titles.map((t, i) => ({ component_type: "DataFlowEdge", name: `d${i}`, source_node: { $component_ref: `${f.id}-start` }, source_output: t, destination_node: { $component_ref: to }, destination_input: t })));
+      return f;
+    };
     const found = async (oas) => {
       const r = await check(makeRoot({ packs: { "ctx-agent": oas } }));
       expect(r.counts, text(r)).not.toBeNull();
@@ -205,16 +216,22 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
     };
 
     it("a gate that is sent the context message is no item, in the root flow and in a child flow, whatever it is called", async () => {
-      const r = await check(makeRoot({ packs: { "ctx-agent": flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }) } }));
+      const r = await check(makeRoot({ packs: { "ctx-agent": feed(flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }), "say") } }));
       expect(r.found.steps).toEqual([]);
       expect(r.counts.lifecyclePauses).toBe(1);
-      const child = flow("child_flow", ["say", "pick", "ask"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick"), ask: plainGate("ask") });
+      const child = feed(flow("child_flow", ["say", "pick", "ask"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick"), ask: plainGate("ask") }), "say");
       expect(await found(flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }))).toEqual({ steps: ["child/ask"], lifecycle: 1 });
     }, 120_000);
 
-    it("a gate that surfaces the context inputs itself is no item", async () => {
+    it("a gate whose context message the flow does not feed is an item: the loader renders an unfed input as null", async () => {
+      for (const titles of [[], ["candidates", "slotMeta"]]) {
+        expect(await found(feed(flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }), "say", titles)), titles.join()).toEqual({ steps: ["pick"], lifecycle: 0 });
+      }
+    }, 120_000);
+
+    it("a gate that surfaces the context inputs itself is an item: the loader renders an empty one as null, and the flow's values are known only at run time", async () => {
       const pick = { ...gate("pick", { surfaceGateInputs: true }), inputs: CONTEXT_INPUTS.map(([title, type]) => ({ title, type })) };
-      expect(await found(flow("f", ["pick"], { pick }))).toEqual({ steps: [], lifecycle: 1 });
+      expect(await found(feed(flow("f", ["pick"], { pick }), "pick"))).toEqual({ steps: ["pick"], lifecycle: 0 });
     }, 120_000);
 
     // red-first-pin: a gate the run takes for an ordinary step stays an item: a context name, another message, or a second way to it
@@ -225,13 +242,13 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
       for (const message of ["Pick one.", '{"candidates":{{ candidates | tojson }}}']) {
         expect(await found(flow("f", ["say", "pick"], { say: say("say", message), pick: plainGate("pick") })), message).toEqual({ steps: ["pick"], lifecycle: 0 });
       }
-      const twoWays = flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") });
+      const twoWays = feed(flow("f", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }), "say");
       twoWays.control_flow_connections.push(edge("f-start", "pick", 9));
       expect(await found(twoWays), "a second way").toEqual({ steps: ["pick"], lifecycle: 0 });
     }, 120_000);
 
     it("a context ask two flows deep is no item; a copy of one in a step's payload names no real gate", async () => {
-      const grand = flow("grand_flow", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") });
+      const grand = feed(flow("grand_flow", ["say", "pick"], { say: say("say", CONTEXT_MESSAGE), pick: plainGate("pick") }), "say");
       const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow"), grand_flow: grand });
       expect(await found(flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }))).toEqual({ steps: [], lifecycle: 1 });
       // The serialized flow names the real gate "ask" by its id; it is data of the step that sends it.

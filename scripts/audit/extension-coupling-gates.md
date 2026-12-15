@@ -1761,9 +1761,12 @@ start input name>`).
   raises its publish card in front of it, and the check does not read it. A
   context ask is core's context step and is not counted: the check asks the
   run's own function (`isContextSelectorInterruptPayload`) about the message the
-  flow declares for the pause (the gate's own inputs when it surfaces them, else
-  the message of each OutputMessageNode that a control edge leads to the gate
-  from). A gate named like a context gate, without that message, counts.
+  flow declares for the pause: the message of each OutputMessageNode that a
+  control edge leads to the gate from, where an input no data edge feeds reads
+  as null, as the loader renders it. A gate that surfaces its own inputs is never
+  read as a context ask: the loader renders an empty one as null and what the
+  flow feeds it is known only at run time (fail closed). A gate named like a
+  context gate, without that message, counts.
 - **The border (cinatra#5941).** A surface of step data fills only the body of
   the agent input card; every other lifecycle card is core's own, and the list
   reaches zero without one being drawn from step data. A gate whose
@@ -1776,7 +1779,10 @@ start input name>`).
   compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
   node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
   ParallelFlowNode), at any depth, for the compiler reads the whole embedded
-  flow too; each start input that `required` names and that is not `x-hidden`
+  flow too. Such an embedded gate is an item unless the run reads its pause as a
+  context ask: the run draws it by the compiled root step and a positional gate
+  index, which the check cannot reproduce (fail closed), and it does not read a
+  review declared on it. Each start input that `required` names and that is not `x-hidden`
   (what setup asks for, one at a time or in the grouped setup form).
 - **Not read.** A gate in a tool flow, or one no flow lists in its `nodes` (the
   run never reaches it); a surface that depends on a value of the run's message (the
