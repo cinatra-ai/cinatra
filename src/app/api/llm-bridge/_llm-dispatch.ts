@@ -8,10 +8,9 @@ import "server-only";
  *
  *   - preferredProvider is honored when its adapter is available; soft
  *     fallback only when no capabilityRequired gate is set; otherwise 503.
- *   - media_input routes only to gemini; native_mcp routes only to openai
- *     or anthropic; function_tools routes to any of the three because Gemini
- *     translates function tools via FunctionDeclaration (see
- *     packages/llm/src/providers/gemini.ts translateTools()).
+ *   - a capabilityRequired gate routes only to a provider whose activated
+ *     declaration states that capability (`canProviderSatisfyCapability`);
+ *     no provider is named here.
  *   - preferredModel must be in ALLOWED_MODEL_IDS[effectiveProvider];
  *     otherwise the resolver returns 400 model_provider_mismatch.
  *   - when cinatra_llm is undefined, the caller takes the legacy path with
@@ -46,50 +45,65 @@ import {
 // inside /api/llm-bridge route.ts. They live here (not route.ts) so vitest
 // can drive them directly — Next.js restricts named imports from route files.
 //
-//   - YouTube detection (host-based parsing with an explicit hostname
-//     allowlist, no regex) lives in _url-validation.ts
-//     (`isYouTubeUrlStrict` / `YOUTUBE_HOST_ALLOWLIST`), the single copy the
-//     bridge call site uses.
-//   - MIME inference uses an explicit Gemini-supported MIME set with no
+//   - The media types a provider accepts by file and the host names whose
+//     URLs it reads itself are what the provider's ADAPTER states
+//     (`mediaInput`, read by `readMediaInputStatement` below; cinatra#5113).
+//     Core holds no list of its own. The host comparison is
+//     `isUrlHostListed` in _url-validation.ts.
+//   - MIME inference accepts only a type the adapter states, with no
 //     audio/* / video/* wildcards. It falls back to URL pathname extension
 //     when the Content-Type header is missing/unparseable, and the final MIME
-//     must appear in the allowlist or null is returned.
+//     must appear in the stated types or null is returned.
 //   - The size cap uses a streaming reader that aborts mid-flight when
 //     accumulated bytes exceed maxBytes, so oversize payloads never allocate
 //     the full buffer. Content-Length is the fast-path short-circuit one
 //     level up in route.ts.
 // ---------------------------------------------------------------------------
 
-export const GEMINI_MEDIA_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
-  "audio/wav",
-  "audio/mp3",
-  "audio/mpeg",
-  "audio/aiff",
-  "audio/aac",
-  "audio/ogg",
-  "audio/flac",
-  "video/mp4",
-  "video/mpeg",
-  "video/mov",
-  "video/avi",
-  "video/x-flv",
-  "video/mpg",
-  "video/webm",
-  "video/wmv",
-  "video/3gpp",
-]);
+/** What core reads from an adapter's `mediaInput` statement. */
+export type MediaInputStatement = {
+  readonly mimeTypes: ReadonlySet<string>;
+  readonly urlHosts: ReadonlySet<string>;
+};
+
+function readStringList(value: unknown): ReadonlySet<string> {
+  if (!Array.isArray(value)) return new Set();
+  return new Set(value.filter((entry): entry is string => typeof entry === "string"));
+}
+
+/**
+ * Read the media input an adapter states (cinatra#5113). Adapters are outside
+ * code, so the reading fails closed: an adapter that states nothing, or a
+ * statement that is not plain lists of strings, reads as "no media type
+ * accepted, no URL read by the provider itself"; an entry that is not a string
+ * is left out.
+ */
+export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
+  try {
+    const statement: unknown =
+      adapter !== null && typeof adapter === "object"
+        ? (adapter as { mediaInput?: unknown }).mediaInput
+        : undefined;
+    if (statement === null || typeof statement !== "object") {
+      return { mimeTypes: new Set(), urlHosts: new Set() };
+    }
+    const { mimeTypes, urlHosts } = statement as { mimeTypes?: unknown; urlHosts?: unknown };
+    return { mimeTypes: readStringList(mimeTypes), urlHosts: readStringList(urlHosts) };
+  } catch {
+    // A statement whose reading throws (a getter, a proxy) states nothing.
+    return { mimeTypes: new Set(), urlHosts: new Set() };
+  }
+}
 
 // Pathname-extension → MIME map. Used only when the Content-Type header is
 // missing or unparseable. Keys are lowercase pathname extensions including
-// the leading dot. Values must appear in GEMINI_MEDIA_MIME_ALLOWLIST.
+// the leading dot. A mapped type counts only when the adapter states it.
 const EXTENSION_MIME_MAP: ReadonlyMap<string, string> = new Map<string, string>([
   [".mp3", "audio/mpeg"],
   [".wav", "audio/wav"],
-  [".m4a", "audio/mp4"], // NOTE: audio/mp4 is NOT in the Gemini allowlist —
-  // inferMimeTypeFromUrlOrHeader below filters anything not in the allowlist
-  // to null. Keep the .m4a→audio/mp4 mapping entry because URL-path inference
-  // recognizes that extension, but the allowlist gate rejects it (returns
-  // null), which the route surfaces as HTTP 400 MEDIA-MIME-UNSUPPORTED.
+  [".m4a", "audio/mp4"], // NOTE: inferMimeTypeFromUrlOrHeader below filters
+  // anything the adapter does not state to null; a type a provider does not
+  // accept is surfaced by the route as HTTP 400 MEDIA-MIME-UNSUPPORTED.
   [".ogg", "audio/ogg"],
   [".flac", "audio/flac"],
   [".mp4", "video/mp4"],
@@ -106,11 +120,12 @@ const EXTENSION_MIME_MAP: ReadonlyMap<string, string> = new Map<string, string>(
 export function inferMimeTypeFromUrlOrHeader(
   url: string,
   contentTypeHeader: string | null,
+  acceptedMimeTypes: ReadonlySet<string>,
 ): string | null {
   // Step 1 — try the header. Strip charset and lowercase.
   const headerMime =
     contentTypeHeader?.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (headerMime && GEMINI_MEDIA_MIME_ALLOWLIST.has(headerMime)) {
+  if (headerMime && acceptedMimeTypes.has(headerMime)) {
     return headerMime;
   }
 
@@ -125,7 +140,7 @@ export function inferMimeTypeFromUrlOrHeader(
   if (dot < 0) return null;
   const ext = pathname.slice(dot);
   const mapped = EXTENSION_MIME_MAP.get(ext);
-  if (mapped && GEMINI_MEDIA_MIME_ALLOWLIST.has(mapped)) {
+  if (mapped && acceptedMimeTypes.has(mapped)) {
     return mapped;
   }
   return null;

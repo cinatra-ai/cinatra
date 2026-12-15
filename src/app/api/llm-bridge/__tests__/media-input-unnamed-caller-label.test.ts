@@ -36,6 +36,8 @@ const {
     // cinatra#2578: the metering proxy falls back to this when neither the
     // response nor the request names a model.
     defaultModel: "gemini-3.5-flash" as const,
+    // cinatra#5113: what the adapter itself states it accepts (made up).
+    mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.com"] },
     uploadFile: vi.fn(async (_input: unknown) => ({
       id: "files/abc123",
       provider: "gemini" as const,
@@ -388,12 +390,22 @@ function warnedText(): string {
 }
 
 describe("/api/llm-bridge media-input branch: a request without agent_id names no agent", () => {
-  it("YOUTUBE-PATH: the usage record carries the route's own label", async () => {
-    const res = await POST(unnamedMediaReq("https://www.youtube.com/watch?v=abc"));
-    expect(res.status).toBe(200);
-    expect(emitUsageEventMock).toHaveBeenCalledTimes(1);
-    const usagePayload = emitUsageEventMock.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(usagePayload.agentLabel).toBe(UNNAMED_MEDIA_CALLER_LABEL);
+  it("NATIVE-URL-PATH: the usage record carries the route's own label", async () => {
+    // A URL on a host the adapter states goes to the provider unread; a fetch
+    // would answer a page no stated type accepts.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([16], { "content-type": "text/html" }),
+    );
+    try {
+      const res = await POST(unnamedMediaReq("https://media.example.com/watch?v=abc"));
+      expect(res.status).toBe(200);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(emitUsageEventMock).toHaveBeenCalledTimes(1);
+      const usagePayload = emitUsageEventMock.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(usagePayload.agentLabel).toBe(UNNAMED_MEDIA_CALLER_LABEL);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("AUDIO-FILE-PATH: the provider log label and the usage record carry the route's own label", async () => {
@@ -413,11 +425,19 @@ describe("/api/llm-bridge media-input branch: a request without agent_id names n
     }
   });
 
-  it("YOUTUBE-PATH: the declared-failure log line names the route's own label", async () => {
+  it("NATIVE-URL-PATH: the declared-failure log line names the route's own label", async () => {
     adapterMock.generate.mockResolvedValueOnce(modelResult(FAILURE_ANSWER));
-    const res = await POST(unnamedMediaReq("https://www.youtube.com/watch?v=abc"));
-    expect(res.status).toBe(422);
-    expect(warnedText()).toContain(`(agent="${UNNAMED_MEDIA_CALLER_LABEL}")`);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([16], { "content-type": "text/html" }),
+    );
+    try {
+      const res = await POST(unnamedMediaReq("https://media.example.com/watch?v=abc"));
+      expect(res.status).toBe(422);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(warnedText()).toContain(`(agent="${UNNAMED_MEDIA_CALLER_LABEL}")`);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("AUDIO-FILE-PATH: the declared-failure log line names the route's own label", async () => {
