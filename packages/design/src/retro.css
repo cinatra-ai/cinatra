@@ -836,7 +836,8 @@
   /* Pagination. The links are close together and have a 13px text. A link
      to another page is the retro outline button: the border and the ground
      of a control. The link of the current page is filled with the text
-     colour and has the strong stroke. */
+     colour and has the strong stroke. On hover it takes the faded primary
+     colour of a retro link button, as the old link did. */
   :where([data-theme="retro"] [data-slot="pagination-content"]).gap-1 {
     gap: calc(var(--spacing) * 0.5);
   }
@@ -866,10 +867,10 @@
     background-color: var(--foreground);
   }
   :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:bg-muted:hover {
-    background-color: color-mix(in oklab, var(--foreground) 90%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
   }
   :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).dark\:hover\:bg-input\/30:is(.dark *, [data-mode="dark"] *):hover {
-    background-color: color-mix(in oklab, var(--foreground) 90%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
   }
   :where([data-theme="retro"] [data-slot="pagination-link"]:is([data-variant="outline"])).hover\:text-foreground:hover {
     color: var(--background);
