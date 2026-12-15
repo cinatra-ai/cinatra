@@ -84,9 +84,12 @@ const sourceRoot: NonNullable<ExtensionToolOriginDeps["resolveDevelopmentRoot"]>
   return pkg.name === packageName && pkg.version === packageVersion ? root : null;
 };
 
+// `range` is the pipeline's own declaration for the child, so it stays literal. The version a child is
+// pinned at is read from the generated table below (this file's point is the range it meets, not the
+// number), so a version raise of a child does not break it.
 const CASES = [
-  { child: "@cinatra-ai/blog-draft-writer-agent", step: "blog-draft-writer-agent__read_brand_voice", range: "^0.2.2", version: "0.2.3" },
-  { child: "@cinatra-ai/blog-image-generator-agent", step: "blog-image-generator-agent__read_brand_voice", range: "^0.1.4", version: "0.1.5" },
+  { child: "@cinatra-ai/blog-draft-writer-agent", step: "blog-draft-writer-agent__read_brand_voice", range: "^0.2.2" },
+  { child: "@cinatra-ai/blog-image-generator-agent", step: "blog-image-generator-agent__read_brand_voice", range: "^0.1.4" },
 ] as const;
 
 describe.skipIf(!HAS_TREE && !REQUIRE_EXTENSIONS)(
@@ -96,7 +99,8 @@ describe.skipIf(!HAS_TREE && !REQUIRE_EXTENSIONS)(
       expect(HAS_TREE, "CINATRA_REQUIRE_EXTENSIONS=1 but the pipeline's pinned source is absent").toBe(true);
     });
 
-    for (const { child, step, range, version } of CASES) {
+    for (const { child, step, range } of CASES) {
+      const version = manifest[child]?.version ?? "";
       it(`declares ${child} within a range its pinned version meets`, () => {
         const edges = (pipelineRecord?.dependencies ?? []).filter((d) => d.packageName === child);
         expect(edges.map((d) => [d.kind, d.versionConstraint.range])).toEqual([["agent", range]]);
