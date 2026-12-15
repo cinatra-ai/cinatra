@@ -63,7 +63,8 @@ import type { MatrixDisplayRight } from "./permission-matrix";
 import { UserActions } from "./user-actions";
 import { InviteMemberDialog } from "@/components/invite-member-dialog";
 import { ServiceAccountsTable } from "../a2a/service-accounts-table";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { Toolbar, ToolbarGroup } from "@/components/ui/toolbar";
 import {
   Tooltip,

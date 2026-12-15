@@ -3,12 +3,8 @@ import type { Metadata } from "next";
 import { TimezoneControlFixture } from "./run-controls-fixture";
 
 import { PageHeader } from "@/components/page-header";
-import {
-  Tabs,
-  TabsListRow,
-  TabsTrigger,
-  TabsContent,
-} from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 
 export const metadata: Metadata = {
   title: "Design Fixtures — Page-header section rule — Cinatra",
