@@ -141,6 +141,86 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
   specifier. On main every file that reaches the registry imports it plainly by a relative
   path: no registry form of stage 4 occurs there.
 
+## The rule `floor`: core's Continue below a step's surface
+
+cinatra#5943, check 5 of cinatra#5941. A step's surface fills only the body of core's card.
+The answer is sent by core's Continue, which stands below the surface; the surface draws no
+send control of its own. Two ordinary changes would break that, and each has its check:
+
+1. A screen mounts the surface renderer without core's Continue as its `floor`. The renderer
+   then draws the surface's own button, or nothing. Read from the code in one written form,
+   below.
+2. The renderer draws a send control although it has a `floor`. Held by behaviour: the test
+   file draws the product's renderer with a stand-in floor, over the frames the product's own
+   translators publish, and lists every button it draws: the option marks and, for a failed
+   read with a retry, its retry are the only ones.
+
+Nothing is recorded for this rule: a finding always fails, and `--write-baseline` does not
+change that.
+
+### Scope
+
+- **Files.** The files the rule `items` reads (see "What the check reads").
+- **The mount.** A JSX element of the surface renderer (the export `A2UiSurfaceRenderer`), in
+  the four forms of the rule `mounts`: `file`, `package`, `re-export`, `alias`, with its
+  file-wide rule.
+- **The one form.** The rule admits exactly one written form of a mount, the one every mount
+  on main is written in:
+
+  ```tsx
+  <A2UiSurfaceRenderer
+    …
+    disabled={submitting}
+    floor={({ held, press }) => (
+      <HitlContinueControl … />
+    )}
+  />
+  ```
+
+  That is: no spread attribute on the mount; `disabled={…}` written on the mount with an
+  expression; `floor={…}` whose value is an arrow function written in place (not `async`),
+  whose body, inside any parentheses, is one JSX element whose tag is core's Continue
+  component. The floor's parameters and the element's attributes and children are not read.
+- **Core's Continue.** The component `HitlContinueControl` of its one module,
+  `packages/agents/src/agent-hitl-screen-card.tsx`: declared once at the top level of that
+  module when the mount is in it, or imported from it by that name (no rename), plainly, in the
+  forms `file`, `package` and `re-export`. It is recognised by that name and module only; what a
+  component's body draws is never read.
+- **Every other form fails,** each with the message `<what is wrong>; write floor={({ held,
+  press }) => <HitlContinueControl … />} written in place on the mount, with disabled={…}
+  written on it and no spread`. What is wrong is one of: a spread on the mount; no
+  `disabled={…}` written on the mount (absent, bare, a string); no `floor`; a floor that is no
+  arrow function written in place (`undefined`, a prop, a named function, a wrapper call, a
+  hook, a function expression, a cast, `async`); a floor whose body is not Continue's element
+  itself (a block, `null`, a condition, `&&`, a wrapping element or fragment, another
+  component, Continue's name from another module, renamed or declared twice).
+- **The renderer's behaviour.** One pick, several picks, an empty list, a failed read without
+  and with a retry, a form (short text, long text, yes/no), and a surface with two sends. Every
+  button the renderer draws is listed with its role and text, and each reading names all of
+  them.
+
+### Next stage of the rule `floor`
+
+- Other floor forms: a named floor, a floor built by a call, a hook or a wrapper, a floor
+  with a block or a condition, a read-only replay whose floor draws nothing, a Continue
+  component other than core's. Each would need a reading of its own; today each fails.
+- The other forms of a mount, as listed for the rule `mounts`: `createElement`, a renamed,
+  default or namespace import, a lazy import, a wrapper expression.
+- Whether the floor hands `held` and `press` to Continue, and what Continue's own body draws.
+  The tests of the run panel hold both for the mounts on main.
+- A date input in the behaviour part: its picker and its Clear are buttons that send nothing.
+- A send control a screen draws beside the mount, outside the surface.
+
+Not read because TypeScript already refuses it: the same attribute written twice on a mount.
+
+**Why no required type.** Making `floor` a required property would refuse an absent one at
+compile time, but not a floor that draws nothing or another button. It would also ask to
+remove the renderer's drawing without a floor, with the tests that use it: a larger change to
+a drawn file than this rule.
+
+On main there is one mount, the shared one: `GateSurfaceMount` in
+`packages/agents/src/agent-hitl-screen-card.tsx`.
+
 ## Agent inputs and core's lifecycle cards
 
 The check tells the two apart by the road, not by a name. The field renderer registry draws
