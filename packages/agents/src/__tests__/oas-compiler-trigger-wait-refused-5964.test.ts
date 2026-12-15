@@ -96,4 +96,58 @@ describe("cinatra#5964 — a flow that waits for a trigger inside itself is refu
     const res = await compile(flow("plain-flow", ["ask"], { ask: gate("ask") }));
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
   });
+
+  // The refusal reads the components the compiler compiles, through the
+  // component-bearing keys only (`forEachNestedObject`), never a step's payload.
+
+  // red-first-pin: compiles a flow whose step only carries a component-shaped wait in its request data
+  it("compiles a flow whose step only carries a component-shaped wait in its request data", async () => {
+    const res = await compile(
+      flow("payload-flow", ["ask", "call"], {
+        ask: gate("ask"),
+        call: {
+          component_type: "ApiNode",
+          id: "call",
+          name: "call",
+          url: "https://example-org.example/api/notes",
+          http_method: "POST",
+          data: { note: { component_type: "TriggerWaitNode", id: "payload" } },
+          outputs: [],
+        },
+      }),
+    );
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
+  // red-first-expect: expected true to be false
+  it("refuses a wait for a trigger in a flow the step names by reference among the referenced components", async () => {
+    const inner = flow("inner-flow", ["wait_for_send"], { wait_for_send: waitNode("wait_for_send") });
+    const res = await compile(
+      flow("outer-flow", ["ask", "child"], {
+        ask: gate("ask"),
+        child: { component_type: "FlowNode", id: "child", name: "child", subflow: { $component_ref: "inner-flow" } },
+        "inner-flow": inner,
+      }),
+    );
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error).toBe(SENTENCE);
+  });
+
+  // red-first-expect: expected true to be false
+  it("refuses a wait for a trigger in a flow nested two levels down", async () => {
+    const deepest = flow("deepest-flow", ["wait_for_send"], { wait_for_send: waitNode("wait_for_send") });
+    const middle = flow("middle-flow", ["grandchild"], {
+      grandchild: { component_type: "FlowNode", id: "grandchild", name: "grandchild", subflow: deepest },
+    });
+    const res = await compile(
+      flow("top-flow", ["ask", "child"], {
+        ask: gate("ask"),
+        child: { component_type: "FlowNode", id: "child", name: "child", subflow: middle },
+      }),
+    );
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error).toBe(SENTENCE);
+  });
 });
