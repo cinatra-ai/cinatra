@@ -394,3 +394,55 @@ describe("execution.ts — generic interrupt-output spread", () => {
     expect(values.campaignId).toBe("camp-1625");
   });
 });
+
+// cinatra#5951: A DRAWING HINT IS NEVER READ FROM A RUN INPUT. The pause the
+// host emits is handed to the real A2UI adapter: a run input named like the hint
+// draws nothing of it, and a step whose own message carries one still draws it.
+describe("execution.ts — a step's drawing hint comes from its own message, never a run input", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
+    bindTemplate(makeTemplate());
+    storeMock.updateAgentRunA2ATaskId.mockResolvedValue(undefined);
+    storeMock.updateAgentRunA2AContextId.mockResolvedValue(undefined);
+  });
+
+  /** What the real A2UI adapter publishes for the pause the host emitted. */
+  async function publishedFor(run: AgentRunRecord, task: Parameters<typeof handleWayflowTaskState>[0]["task"]) {
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    const [schema, xRenderer, values, reviewTaskId] = onInterruptSpy.mock.calls[0]! as [
+      Record<string, unknown>,
+      string,
+      Record<string, unknown>,
+      string,
+    ];
+    const actual = (await vi.importActual("@cinatra-ai/agent-ui-protocol/server")) as {
+      A2UiAdapter: new (runId: string, threadId: string, publish: (m: unknown) => Promise<void>) => {
+        onInterrupt: (s: unknown, x: string, v: unknown, r: string) => void;
+      };
+    };
+    const messages: unknown[] = [];
+    new actual.A2UiAdapter(run.id, run.id, async (m) => void messages.push(m)).onInterrupt(schema, xRenderer, values, reviewTaskId);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    return JSON.stringify(messages);
+  }
+
+  // red-first-expect: not to contain 'Not a card'
+  it("a run input named like the hint is no drawing hint of the step", async () => {
+    const run = makeRun({ presentation: { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] } });
+    const published = await publishedFor(run, taskWithAgentJson({ note: "the step's own message" }));
+    expect(published).not.toContain("Not a card");
+  });
+
+  // red-first-pin: a step's own hint is drawn
+  it("a step whose own message carries a drawing hint still draws it", async () => {
+    const run = makeRun();
+    const published = await publishedFor(
+      run,
+      taskWithAgentJson({ presentation: { type: "card_list", title: "Step ideas", items: [{ title: "Idea one" }] } }),
+    );
+    expect(published).toContain("Idea one");
+  });
+});

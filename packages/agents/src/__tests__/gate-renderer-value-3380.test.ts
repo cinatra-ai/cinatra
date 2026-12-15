@@ -16,6 +16,11 @@
  *   cd packages/agents && pnpm exec vitest run src/__tests__/gate-renderer-value-3380.test.ts
  */
 import { describe, expect, it } from "vitest";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 import {
   gateAwaitsRendererValue,
@@ -125,14 +130,22 @@ describe("gateAwaitsRendererValue (cinatra#3380)", () => {
     expect(gateAwaitsRendererValue(UNDECLARING_SCHEMA, null)).toBe(false);
   });
 
-  it("reads a presentation hint only as an object with a string type", () => {
-    expect(gateCarriesPresentationHint({ presentation: { type: "card_list", items: [] } })).toBe(true);
-    expect(gateCarriesPresentationHint({ presentation: { title: "no type" } })).toBe(false);
-    expect(gateCarriesPresentationHint({ presentation: [{ type: "card_list" }] })).toBe(false);
-    expect(gateCarriesPresentationHint({ presentation: null })).toBe(false);
-    expect(gateCarriesPresentationHint({ ideas: [] })).toBe(false);
-    expect(gateCarriesPresentationHint(null)).toBe(false);
-    expect(gateCarriesPresentationHint(undefined)).toBe(false);
+  // cinatra#5951: the hint is read from the pause's own road (its schema), never
+  // from its values, and a setup question has none.
+  // red-first-expect: expected false to be true
+  it("reads a drawing hint only from the pause's schema, as an object with a string type, and never on a setup question", () => {
+    const step = (hint: unknown) => ({ inputSchema: { type: "object", [GATE_DRAWING_HINT]: hint }, reviewTaskId: "wayflow-t-1" });
+    const carries = gateCarriesPresentationHint as unknown as (gate: unknown) => boolean;
+    expect(carries(step({ type: "card_list", items: [] }))).toBe(true);
+    expect(carries(step({ title: "no type" }))).toBe(false);
+    expect(carries(step([{ type: "card_list" }]))).toBe(false);
+    expect(carries(step(null))).toBe(false);
+    expect(carries({ inputSchema: { type: "object" }, reviewTaskId: "wayflow-t-1" })).toBe(false);
+    expect(carries({ inputSchema: null, reviewTaskId: "wayflow-t-1" })).toBe(false);
+    // Values are data: a key in them named like the hint is no hint.
+    expect(carries({ inputSchema: { type: "object" }, currentValues: { presentation: { type: "card_list" } }, reviewTaskId: "wayflow-t-1" })).toBe(false);
+    // A question about one of the outer agent's inputs has no hint, whatever its schema holds.
+    expect(carries({ ...step({ type: "card_list", items: [] }), reviewTaskId: "setup-run-1" })).toBe(false);
   });
 
   it("does not read the object-level required list", () => {

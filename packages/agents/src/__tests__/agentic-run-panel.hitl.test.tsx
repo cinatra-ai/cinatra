@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { RunPageChrome } from "../run-page-chrome";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
 
 // ---------------------------------------------------------------------------
 // Dependency mocks — the real modules touch DB / server / sdk-ui that jsdom
@@ -131,6 +132,13 @@ const hookResultWithPresentation = {
   },
   streamedText: "",
 };
+// The step's own message carries the hint, so the host also hands it on on its
+// own road, in the schema under GATE_DRAWING_HINT (cinatra#5951); read off the
+// module so the file loads where the export does not exist yet.
+Object.assign(hookResultWithPresentation.interruptContext.schema, {
+  [(protocol as Record<string, unknown>).GATE_DRAWING_HINT as string]:
+    hookResultWithPresentation.interruptContext.values.presentation,
+});
 
 const hookResultWithoutPresentation = {
   status: "pending_approval",

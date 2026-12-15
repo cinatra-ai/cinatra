@@ -95,20 +95,10 @@ export type InterruptEvent = BaseAgUiEvent & {
   /**
    * Current field values pre-populated for the renderer. Empty object when none.
    *
-   * May optionally include a ``presentation`` key whose value is a
-   * ``PresentationHint``-shaped object (discriminated union: ``contacts_table`` |
-   * ``card_list`` | ``text_sections`` | ``tool_call_summary``; see
-   * ``packages/agent-builder/src/result-renderers``). When present, the A2UI
-   * adapter and the frontend HITL renderer both route through
-   * ``translateHintToA2UiMessages`` / ``DispatchRenderer`` instead of the
-   * per-xRenderer dispatch table. Consumers narrow locally with
-   * ``(values as { presentation?: PresentationHint }).presentation`` and also
-   * verify ``typeof presentation.type === "string"`` to reject arrays and
-   * shape-less objects.
-   *
-   * NOTE: ``PresentationHint`` is intentionally NOT imported here — this module
-   * is plain-types (no zod, no server-only, no cross-package type dependency).
-   * Keeping the field as ``Record<string, unknown>`` preserves that constraint.
+   * DATA ONLY: these may hold the run's inputs and a step's data, keys an
+   * agent's author named, so no key of them is read as an instruction. A
+   * drawing hint travels in ``schema`` under ``GATE_DRAWING_HINT`` instead
+   * (``readGateDrawingHint``, cinatra#5951).
    */
   values: Record<string, unknown>;
   /** Opaque identifier the client passes back on RESUME to route approveReviewTask. */
@@ -310,4 +300,38 @@ export function isLifecycleCardReplacementDataPart(
     d.ref.length > 0 &&
     d.ref !== d.supersededRef
   );
+}
+
+// ---------------------------------------------------------------------------
+// A PAUSED STEP'S DRAWING HINT TRAVELS ON A ROAD OF ITS OWN (cinatra#5951).
+//
+// A pause's `values` carry the run's inputs and a step's data: keys an agent's
+// author named. A run input that happened to be named like the hint was read as
+// an instruction to draw the step, and a question about one of the outer
+// agent's inputs could no longer be answered. So the hint is never read from
+// `values`. The host writes it into the pause's schema under GATE_DRAWING_HINT,
+// from the step's own message only, and only for a step during the run: a
+// question about one of the outer agent's inputs has none. The schema is the
+// carrier because every road stores it whole (the interrupt, the durable gate
+// row, the polled context, the run stream), like the host's other `x-` keys.
+// Only the host writes the key: a schema source that already holds it loses it.
+// ---------------------------------------------------------------------------
+
+/** Schema key under which the host hands a paused step's drawing hint. */
+export const GATE_DRAWING_HINT = "x-gate-drawing-hint";
+
+/** A drawing hint: an object with a text `type` (the result renderers' kinds). */
+export type GateDrawingHint = Record<string, unknown> & { type: string };
+
+/** A value read as a drawing hint, or null: an object, not a list, with a text `type`. */
+export function readDrawingHint(value: unknown): GateDrawingHint | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return typeof (value as { type?: unknown }).type === "string" ? (value as GateDrawingHint) : null;
+}
+
+/** The drawing hint a pause's schema carries under GATE_DRAWING_HINT, or null. */
+export function readGateDrawingHint(schema: unknown): GateDrawingHint | null {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return null;
+  if (!Object.prototype.hasOwnProperty.call(schema, GATE_DRAWING_HINT)) return null;
+  return readDrawingHint((schema as Record<string, unknown>)[GATE_DRAWING_HINT]);
 }

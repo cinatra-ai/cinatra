@@ -37,6 +37,11 @@ vi.mock("../hitl-actions", () => ({
 
 import { AgentHitlScreenContinue } from "../agent-hitl-screen-card";
 import type { AgentHitlScreenGate } from "../agent-hitl-screen";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
+
+// The pause's own road for a drawing hint (cinatra#5951); read off the module so
+// the file loads where the export does not exist yet.
+const GATE_DRAWING_HINT = (protocol as Record<string, unknown>).GATE_DRAWING_HINT as string;
 
 const PICKED_JSON = JSON.stringify({ artifactId: "a-2", representationRevisionId: "r-2" });
 
@@ -65,6 +70,10 @@ function gateWith(
   inputSchema: Record<string, unknown>,
   currentValues: Record<string, unknown> = { ideas: [{ artifactId: "a-1" }, { artifactId: "a-2" }] },
 ): AgentHitlScreenGate {
+  // A step's own message that carries a drawing hint: the host also hands the
+  // hint on on its own road, in the schema under GATE_DRAWING_HINT (cinatra#5951).
+  const hint = (currentValues as { presentation?: unknown }).presentation;
+  if (hint !== undefined) inputSchema = { ...inputSchema, [GATE_DRAWING_HINT]: hint };
   return {
     reviewTaskId: "wayflow-task-3380",
     xRenderer: "@cinatra-test/pick-agent:pick",
