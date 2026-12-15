@@ -58,6 +58,7 @@ import {
 } from "./skill-delivery-record";
 import { isAllowedByList } from "./ports";
 import { isConversationOnlyProvider } from "./model-routing";
+import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
 
 type NativeMcpProvider = Extract<LlmProvider, "openai" | "anthropic">;
 
@@ -285,7 +286,9 @@ export async function* assembleAssistantTurnTools(
   // explicit-dispatch short circuit), and a record written at `deliver()` time
   // would claim skills reached a model they never reached.
   let deliveryRows: TurnSkillDeliveryRow[] = [];
-  if (isInlineSkillMechanism(provider)) {
+  // The transport the provider's connector declares, else core's provider map
+  // (cinatra#5112).
+  if (isInlineSkillMechanism(provider, declaredSkillDeliveryTransport(provider))) {
     // Inline mechanism (Gemini): core SHORT-CIRCUITS — no delivery adapter, no
     // connector surface. It reads each member's router body plus its ONE-HOP
     // references and merges them under the per-request byte budget, so a

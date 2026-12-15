@@ -1585,6 +1585,42 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
+  // cinatra#5112: the optional skill delivery transport.
+  it("derives the transport names from the leaf, never a re-listed copy", () => {
+    const leafSrc = readFileSync(
+      join(REPO_ROOT, "packages/sdk-extensions/src/llm-provider-contract.ts"),
+      "utf8",
+    );
+    for (const name of UI_RULES.llmSkillDeliveryTransports) {
+      expect(leafSrc).toContain(`"${name}"`);
+    }
+    expect([...UI_RULES.llmSkillDeliveryTransports].sort()).toEqual([
+      "hosted_shell",
+      "provider_container",
+      "system_prompt_inline",
+    ]);
+  });
+
+  it("accepts each declared transport name, with no finding", () => {
+    for (const skillDeliveryTransport of UI_RULES.llmSkillDeliveryTransports) {
+      const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, skillDeliveryTransport }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(llmProviderBlockingRules(result)).toEqual([]);
+      expect(result.conform).toBe(true);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a transport outside the names, and a transport that is not a string", () => {
+    for (const skillDeliveryTransport of ["made_up_transport", 7]) {
+      const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, skillDeliveryTransport }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(llmProviderBlockingRules(result)).toEqual(["manifest.llm-provider-skill-delivery-transport"]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
   it("flags a missing required capability key", () => {
     const pkgDir = writeFixture(
       connectorWithLlmProvider({ ...validLlmProvider, capabilities: { function_tools: true, native_mcp: { status: "native" } } }),

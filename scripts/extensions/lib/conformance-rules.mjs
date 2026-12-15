@@ -217,6 +217,11 @@ export function loadLiveRules(sdkRepoRoot) {
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
+  // The optional `skillDeliveryTransport` names (cinatra#5112), derived the same way.
+  const llmSkillDeliveryTransports = extractStringArrayConst(
+    llmProviderContractSrc,
+    "LLM_SKILL_DELIVERY_TRANSPORTS",
+  );
   const sdkAbiVersion =
     typeof sdkExtensionsPkg?.cinatra?.sdkAbiVersion === "string"
       ? sdkExtensionsPkg.cinatra.sdkAbiVersion
@@ -270,6 +275,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!mcpApprovalModes || mcpApprovalModes.length === 0) {
     return { ok: false, missing: [], derivationFailed: "MCP_APPROVAL_MODES" };
   }
+  if (!llmSkillDeliveryTransports || llmSkillDeliveryTransports.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "LLM_SKILL_DELIVERY_TRANSPORTS" };
+  }
   // Mirror `generateArtifactUiSdkAbiRange` (leaf): caret over maj.min.patch of
   // the canonical SDK ABI. The generation RULE is one line — drift here can only
   // produce a false CI signal, never a security gap. This value is the
@@ -303,6 +311,7 @@ export function loadLiveRules(sdkRepoRoot) {
     llmCapabilities,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),
+    llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
   };

@@ -48,8 +48,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   service — whether the application's Google OAuth client is configured,
  *   as presence only (cinatra#5319).
  * 2.8.1: `HostGoogleOAuthService.apiFetch` options name `signal` (typing
- *   clarification only; the host already passed it on, cinatra#5169). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.8.1" as const;
+ *   clarification only; the host already passed it on, cinatra#5169).
+ * 2.9.0: added optional `skillDeliveryTransport` on the `cinatra.llmProvider`
+ *   block — the transport a provider connector's skills reach the model
+ *   through; core reads it before its own provider map (cinatra#5112). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.9.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

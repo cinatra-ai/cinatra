@@ -499,18 +499,62 @@ export class UnknownSkillDeliveryMechanismError extends Error {
   }
 }
 
-/** Resolve a provider's mechanism, failing closed on an undeclared provider. */
+/**
+ * A skill delivery transport a provider connector declares in its
+ * `cinatra.llmProvider` block (`skillDeliveryTransport`, cinatra#5112). The
+ * names are the SDK's transport names (`LLM_SKILL_DELIVERY_TRANSPORTS`); this
+ * leaf restates them because it does not depend on the SDK.
+ */
+export type DeclaredSkillDeliveryTransport =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container";
+
+/** Each declared transport's mechanism. Keyed by transport, never by provider. */
+const TRANSPORT_SKILL_DELIVERY_MECHANISM: Readonly<
+  Record<DeclaredSkillDeliveryTransport, SkillDeliveryMechanism>
+> = Object.freeze({
+  hosted_shell: "tool-mount",
+  system_prompt_inline: "inline",
+  provider_container: "container",
+});
+
+/**
+ * Resolve a provider's mechanism. A transport the provider's connector
+ * DECLARES wins (cinatra#5112); without one, the provider map answers, failing
+ * closed on an undeclared provider. A declared value outside the transport
+ * names fails closed too, never falling back to the map.
+ */
 export function resolveSkillDeliveryMechanism(
   provider: string,
+  declaredTransport?: DeclaredSkillDeliveryTransport,
 ): SkillDeliveryMechanism {
+  if (declaredTransport !== undefined) {
+    const declared = Object.prototype.hasOwnProperty.call(
+      TRANSPORT_SKILL_DELIVERY_MECHANISM,
+      declaredTransport,
+    )
+      ? TRANSPORT_SKILL_DELIVERY_MECHANISM[declaredTransport]
+      : undefined;
+    if (!declared) {
+      throw new Error(
+        `Provider "${provider}" declares an unknown skill delivery transport ` +
+          `${JSON.stringify(declaredTransport)}.`,
+      );
+    }
+    return declared;
+  }
   const mechanism = PROVIDER_SKILL_DELIVERY_MECHANISM[provider];
   if (!mechanism) throw new UnknownSkillDeliveryMechanismError(provider);
   return mechanism;
 }
 
 /** True when core must expand and inline the skill bodies itself. */
-export function isInlineSkillMechanism(provider: string): boolean {
-  return resolveSkillDeliveryMechanism(provider) === "inline";
+export function isInlineSkillMechanism(
+  provider: string,
+  declaredTransport?: DeclaredSkillDeliveryTransport,
+): boolean {
+  return resolveSkillDeliveryMechanism(provider, declaredTransport) === "inline";
 }
 
 // ---------------------------------------------------------------------------
