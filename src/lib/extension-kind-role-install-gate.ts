@@ -35,6 +35,21 @@ import "server-only";
 // standalone trace does not carry it); the program file rule comes with its
 // shared rule.
 //
+// THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
+// the product will treat it as, not only by the manifest. The store places a
+// package by the caller's expected kind when one is given (a manifest without
+// `cinatra.kind` is accepted then, `extension-package-store.ts`, KIND
+// RESOLUTION), so the rules read the manifest with that kind. A manifest kind
+// that contradicts the expected kind, and a package with neither, are refused
+// here (the store refuses both as well); never judged as "no kind".
+//
+// NOTHING IS DELETED ON A REFUSAL HERE. A store directory is keyed by kind,
+// package and digest, with no organization, so the same directory can be the
+// live payload of another organization's install, and this gate cannot know.
+// The refusal leaves the directory in place (an orphan is harmless: the loader
+// only activates the digest an install's journal binds, and the store reuses a
+// directory only after it verified its integrity).
+//
 // Placement: in the install pipeline's inert window, beside the skill-packaging
 // gate, before `beginInstallOp`; a refusal garbage-collects the just-materialized
 // dir unless it is the live install's dir.
@@ -78,7 +93,7 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
  * dir without a package.json has no manifest for these rules to read; the
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
-export async function readKindRoleFindingsFromStore(storeDir: string): Promise<KindRoleFinding[]> {
+export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string): Promise<KindRoleFinding[]> {
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -87,31 +102,36 @@ export async function readKindRoleFindingsFromStore(storeDir: string): Promise<K
     throw err;
   }
   const pkg = JSON.parse(raw);
+  const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
+  const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
+  if (expectedKind !== undefined && declaredKind !== undefined && declaredKind !== expectedKind) {
+    return [{ rule: "roles.effective-kind", file: "package.json", detail: `the manifest declares the kind ${JSON.stringify(declaredKind)}, but the package is installed as ${JSON.stringify(expectedKind)}; its kind cannot be told.` }];
+  }
+  const kind = expectedKind ?? declaredKind;
+  if (kind === undefined) {
+    return [{ rule: "roles.effective-kind", file: "package.json", detail: "the manifest declares no cinatra.kind and the install names no kind; the rules cannot tell what the package is." }];
+  }
+  // The rules read the manifest as the product will treat it: with the effective kind.
+  const judged = { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
-  return [...checkKindRoles(pkg, published), ...checkAgentKindRoles(pkg)];
+  return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged)];
 }
 
-/** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
+/** Refuses the install on a kind role finding; the store directory stays in place. */
 export async function enforceKindRoleRulesInertly(
-  deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean },
+  _deps: unknown,
+  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
-    findings = await readKindRoleFindingsFromStore(input.storeDir);
+    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind);
   } catch (err) {
     failure = err;
   }
   if (failure === null && findings.length === 0) return;
-  if (deps.gcStoreDir && !input.isLiveDigest()) {
-    try {
-      await deps.gcStoreDir(input.storeDir);
-    } catch {
-      /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
-    }
-  }
+  // Nothing is deleted: see THE EFFECTIVE KIND above.
   if (failure !== null) throw failure;
   const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
   throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);

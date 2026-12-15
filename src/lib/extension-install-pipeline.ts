@@ -703,11 +703,14 @@ async function runInstallPipelineCore(
   });
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
-  // repository, over this package; same inert window and GC contract.
+  // repository, over this package, judged by the kind the product treats it as
+  // (the caller's expected kind, else the manifest's). Same inert window; a
+  // refusal here deletes no store directory (it may be another organization's).
   await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
     packageName: input.packageName,
     isLiveDigest: materializedDirIsLive,
+    ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
   });
 
   // Classify the in-process import trust tier (vendor-agnostic). The host

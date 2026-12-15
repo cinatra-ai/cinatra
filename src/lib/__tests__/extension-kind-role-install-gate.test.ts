@@ -6,7 +6,7 @@
 // (host-run code in an agent) is a next stage (#5107) and does not refuse yet.
 
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
+import * as pipelineDeps from "@/lib/extension-install-pipeline-deps";
 import { sriForBytes } from "@/lib/extension-package-store-core";
 import { AGENT_ROLE_RULES, ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 
@@ -39,7 +40,7 @@ function madeUpPackage(manifest: Record<string, unknown>, files: Record<string, 
   return dir;
 }
 
-async function install(storeDir: string, name: string) {
+async function install(storeDir: string, name: string, more: { expectedKind?: string; orgId?: string | null; deps?: Partial<InstallPipelineDeps> } = {}) {
   const calls = { begun: 0, gced: [] as string[] };
   const deps: InstallPipelineDeps = {
     ...makeTestInstallPipelineDeps(),
@@ -51,10 +52,14 @@ async function install(storeDir: string, name: string) {
     gcStoreDir: async (dir) => {
       calls.gced.push(dir);
     },
+    ...more.deps,
   };
   let error: unknown = null;
   try {
-    await installExtensionFromRegistry({ packageName: name, version: "1.0.0", orgId: null }, deps);
+    await installExtensionFromRegistry(
+      { packageName: name, version: "1.0.0", orgId: more.orgId ?? null, ...(more.expectedKind ? { expectedKind: more.expectedKind as never } : {}) },
+      deps,
+    );
   } catch (err) {
     error = err;
   }
@@ -134,7 +139,9 @@ describe("install road × kind role rules (cinatra#5304)", () => {
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
       expect(r.begun).toBe(0);
-      expect(r.gced).toEqual([dir]);
+      // cinatra#3828: a refusal deletes no store directory (it may be another organization's).
+      expect(r.gced).toEqual([]);
+      expect(existsSync(dir)).toBe(true);
     });
 
     it(`installs the same extension without the fault (${c.label ?? c.rule})`, async () => {
@@ -178,7 +185,9 @@ describe("install road × agent role rules (cinatra#3828)", () => {
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
       expect(r.begun).toBe(0);
-      expect(r.gced).toEqual([dir]);
+      // cinatra#3828: a refusal deletes no store directory (it may be another organization's).
+      expect(r.gced).toEqual([]);
+      expect(existsSync(dir)).toBe(true);
     });
   }
 
@@ -193,5 +202,53 @@ describe("install road × agent role rules (cinatra#3828)", () => {
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
+  });
+});
+
+// cinatra#3828: the rules judge the kind the product treats the package as, and a refusal deletes nothing.
+describe("install road × the effective kind and the kept store directory (cinatra#3828)", () => {
+  const MIGRATIONS = { migrationsDir: "./migrations" };
+
+  it("an agent whose manifest names no kind, installed as an agent, is judged as an agent and refused", async () => {
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
+    const r = await install(dir, NAME, { expectedKind: "agent" });
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(`[${AGENT_ROLE_RULES.migrationsDir}]`);
+    expect(r.begun).toBe(0);
+  });
+
+  it("the same manifest installed as a connector installs: the kind is the install's", async () => {
+    const r = await install(madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } }), NAME, { expectedKind: "connector" });
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("a package whose kind cannot be told is refused: no kind anywhere, or a manifest kind that contradicts the install's", async () => {
+    const none = await install(madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} }), NAME);
+    expect((none.error as Error)?.message).toContain("[roles.effective-kind]");
+    expect(none.begun).toBe(0);
+    const both = await install(madeUpPackage(base(NAME, "skill")), NAME, { expectedKind: "agent" });
+    expect((both.error as Error)?.message).toContain("[roles.effective-kind]");
+    expect(both.begun).toBe(0);
+  });
+
+  it("two organizations: a refusal for one leaves the store directory the other's live install uses", async () => {
+    const keep = (pipelineDeps as Record<string, unknown>).keepStoreDirOnRefusal as ((d: string) => Promise<void>) | undefined;
+    expect(keep, "the production road keeps a refused install's directory").toBeTypeOf("function");
+    const dir = madeUpPackage(base(NAME, "agent", MIGRATIONS));
+    // Organization B has this digest live; organization A's journal holds nothing, so A's refusal sees no live install.
+    const readInstallOp: InstallPipelineDeps["readInstallOp"] = async (_pkg, orgId) =>
+      (orgId === "org-b" ? { phase: "finalized", digest: "dgst" } : null) as never;
+    const r = await install(dir, NAME, { orgId: "org-a", deps: { readInstallOp, gcStoreDir: keep } });
+    expect(r.error).toBeInstanceOf(Error);
+    expect(existsSync(join(dir, "package.json")), "organization B's payload is still there").toBe(true);
+  });
+
+  it("the production road keeps a refused install's directory, whatever refused it", async () => {
+    const keep = (pipelineDeps as Record<string, unknown>).keepStoreDirOnRefusal as ((d: string) => Promise<void>) | undefined;
+    expect(keep).toBeTypeOf("function");
+    const dir = madeUpPackage(base(NAME, "agent"));
+    await keep!(dir);
+    expect(existsSync(join(dir, "package.json"))).toBe(true);
   });
 });

@@ -48,6 +48,20 @@ import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/ext
  * to drive the REAL-integrity pipeline against the real registry. This factory
  * also exists so the DI defaults are wired + unit-testable.
  */
+/**
+ * What a refused install does with the store directory it materialized: it KEEPS it
+ * (cinatra#3828). A store directory is keyed by kind, package and digest, with no
+ * organization, so the same directory can be the live payload of another
+ * organization's install of the same digest; a refusal checks only its own
+ * organization's journal and cannot know that. A kept directory is harmless: the
+ * loader activates only the digest an install's journal binds, and the store
+ * reuses a directory only after verifying its integrity. The store reaper
+ * (`extension-store-reaper.ts`) removes directories no live install binds.
+ */
+export async function keepStoreDirOnRefusal(storeDir: string): Promise<void> {
+  console.warn(`[extension-install-pipeline] a refused install left its store directory in place (it may be another organization's live payload): ${storeDir}`);
+}
+
 export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineDeps> {
   const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
   const { materializePackageToStore } = await import("@/lib/extension-package-store");
@@ -249,11 +263,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       const { probeUpdateActivatableBeforeFinalize } = await import("@/lib/extension-runtime-activate");
       return probeUpdateActivatableBeforeFinalize(i);
     },
-    gcStoreDir: async (storeDir) => {
-      const { rm } = await import("node:fs/promises");
-      await rm(storeDir, { recursive: true, force: true });
-      await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
-    },
+    gcStoreDir: keepStoreDirOnRefusal,
     activateInProcess: async (i) => {
       const { activateInstalledPackageInProcess, summarizeActivation } = await import("@/lib/extension-runtime-activate");
       const results = await activateInstalledPackageInProcess(i.packageName, i.orgId, {
