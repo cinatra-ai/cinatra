@@ -75,6 +75,11 @@
     --tw-shadow: var(--shadow-xs);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+  /* Switch: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="switch"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
   /* Breadcrumb: the retro chevron is at half opacity. */
   [data-theme="retro"] [data-slot="breadcrumb-separator"] {
     opacity: 0.5;
@@ -497,7 +502,7 @@
   /* An invalid retro box shows the ring on focus only, and holds the full
      destructive border in dark. */
   :where([data-theme="retro"] [data-slot="checkbox"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
-    --tw-ring-shadow: 0 0 transparent;
+    --tw-ring-shadow: initial;
   }
   :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not([aria-checked="true"]) {
     border-color: var(--destructive);
@@ -520,6 +525,72 @@
     border-color: var(--input);
   }
   :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Switch. The retro track is 18px high with a 1px border that does not
+     show, on the muted ground (the input fill in dark). The thumb has no
+     shadow and travels to the 1px border. */
+  :where([data-theme="retro"] [data-slot="switch"]).border-2 {
+    border-width: 1px;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-\[size\=default\]\:h-5[data-size="default"] {
+    height: 1.125rem;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-checked\:border-primary:where([data-state="checked"]) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).shadow-sm {
+    --tw-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).data-checked\:translate-x-\[calc\(100\%-4px\)\]:where([data-state="checked"]) {
+    --tw-translate-x: calc(100% - 2px);
+    translate: var(--tw-translate-x) var(--tw-translate-y);
+  }
+  /* The focus ring of the retro switch is at half strength. */
+  :where([data-theme="retro"] [data-slot="switch"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* The retro switch has no invalid state: each stock class of that state
+     gives the value of the plain switch. */
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-destructive\/20[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:ring-destructive\/40:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* In a choice card the retro switch keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-unchecked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="unchecked"]):focus-visible {
     border-color: var(--ring);
   }
 

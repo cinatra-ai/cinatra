@@ -171,7 +171,7 @@
     "switch": {
       "source": "fecd27181972b28b93f495548ae7fea141c466cdca3b0dd61da251c1514de4ad",
       "body": "b0d4adbdb056efb73b0b2ca7983f92c6da68d93357824e8776f5c1b1151fcc93",
-      "state": "differs"
+      "state": "same"
     },
     "table": {
       "source": "749b0501e97591f8d7c9ef81366d636e4b47857a15a28e6cf3b87841232e74bf",
