@@ -189,7 +189,7 @@ describe("extension jobs port — the payload is plain data read once (cinatra#5
 
   // The injected actor is seen in the one JSON read and refused: nothing reaches
   // the wire, so the wire never carries it.
-  async function expectInjectedActorRefused(payload: unknown) {
+  async function expectInjectedActorRefused(payload: object) {
     const outcome = await jobs()
       .enqueue(JOB, payload)
       .then(
@@ -252,7 +252,8 @@ describe("extension jobs port — the payload is plain data read once (cinatra#5
 
   it("refuses an array, null and a primitive payload and queues nothing", async () => {
     for (const bad of [[1, 2], null, 5, "text"]) {
-      await expect(jobs().enqueue(JOB, bad)).rejects.toThrow(/payload must be a plain JSON object/);
+      // Cast on purpose: these are values the host refuses at run time.
+      await expect(jobs().enqueue(JOB, bad as object)).rejects.toThrow(/payload must be a plain JSON object/);
     }
     expect(queueAddMock).not.toHaveBeenCalled();
   });
