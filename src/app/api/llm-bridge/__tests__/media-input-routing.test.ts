@@ -1188,10 +1188,14 @@ describe("/api/llm-bridge media-input branch: reads the adapter's own statement"
     expect(
       readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "a b.example"] } }),
     ).toEqual(NOTHING);
-    // A string that merely breaks the format is kept: it never matches.
+    // A string that is not of the contract's form refuses the whole statement.
     expect(
       readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["Acme.Example"] } }),
-    ).toEqual({ mimeTypes: new Set(["audio/mpeg"]), urlHosts: new Set(["Acme.Example"]) });
+    ).toEqual(NOTHING);
+    // Duplicates are harmless.
+    expect(
+      readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg", "audio/mpeg"], urlHosts: ["acme.example", "acme.example"] } }),
+    ).toEqual({ mimeTypes: new Set(["audio/mpeg"]), urlHosts: new Set(["acme.example"]) });
     // `urlHosts` is optional; an empty list reads no URL.
     expect(readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"] } })).toEqual({
       mimeTypes: new Set(["audio/mpeg"]),
@@ -1243,6 +1247,108 @@ describe("/api/llm-bridge media-input branch: reads the adapter's own statement"
     } finally {
       urlFetch.mockRestore();
     }
+  });
+
+  // One entry that is a string but not of the contract's form refuses the whole
+  // statement. Each type row's header is the one that would match the bad entry
+  // or a good entry beside it; each host row lists a good host beside the bad one.
+  it.each([
+    // [label, statement, Content-Type of the fetched file]
+    ["a type without a slash, with a header that equals it", { mimeTypes: ["audio"], urlHosts: ["acme.example"] }, "audio"],
+    ["an uppercase type", { mimeTypes: ["audio/mpeg", "Audio/X-Other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with a parameter", { mimeTypes: ["audio/mpeg", "audio/x-other;rate=8000"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with two slashes", { mimeTypes: ["audio/mpeg", "audio/x/other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with an empty side", { mimeTypes: ["audio/mpeg", "audio/"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with an empty first side", { mimeTypes: ["audio/mpeg", "/x-other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a host with a scheme", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "https://other.example"] }, "audio/mpeg"],
+    ["a host with a path", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example/watch"] }, "audio/mpeg"],
+    ["a host with a port", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example:8443"] }, "audio/mpeg"],
+    ["a host with a trailing dot", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example."] }, "audio/mpeg"],
+    ["an uppercase host", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "Other.Example"] }, "audio/mpeg"],
+    ["a non-ASCII host", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "média.example"] }, "audio/mpeg"],
+  ])("an entry not of the contract's form (%s) refuses the whole statement: both roads are closed", async (_label, mediaInput, header) => {
+    const wrongForm = makeStatingAdapter("acme-media", mediaInput);
+    useOnly("acme-media", wrongForm);
+
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": header }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip"));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(wrongForm.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fileFetch.mockRestore();
+    }
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(urlFetch).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(wrongForm.generate).not.toHaveBeenCalled();
+    } finally {
+      urlFetch.mockRestore();
+    }
+  });
+
+  it("the adapter's statement is read once per request, and both decisions take that one answer", async () => {
+    let reads = 0;
+    const statements = [
+      { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example"] },
+      // A second read would answer differently; it never happens.
+      { mimeTypes: [], urlHosts: [] },
+    ];
+    const counted = makeStatingAdapter("acme-media", undefined);
+    Object.defineProperty(counted, "mediaInput", {
+      get: () => statements[Math.min(reads++, 1)],
+      enumerable: true,
+    });
+    useOnly("acme-media", counted);
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(res.status).toBe(200);
+      expect(urlFetch).not.toHaveBeenCalled();
+      expect(counted.generate).toHaveBeenCalledTimes(1);
+    } finally {
+      urlFetch.mockRestore();
+    }
+    expect(reads).toBe(1);
+
+    reads = 0;
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(200);
+      expect(counted.uploadFile).toHaveBeenCalledTimes(1);
+    } finally {
+      fileFetch.mockRestore();
+    }
+    expect(reads).toBe(1);
+  });
+
+  it("every media type core held before the adapters stated their own is of the contract's form", () => {
+    // The types core held, verbatim and in order; the hosts it held are of the
+    // shapes below (bare, www, short, sub-domain, hyphenated), made up here.
+    const heldTypes = [
+      "audio/wav", "audio/mp3", "audio/mpeg", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac",
+      "video/mp4", "video/mpeg", "video/mov", "video/avi", "video/x-flv", "video/mpg", "video/webm",
+      "video/wmv", "video/3gpp",
+    ];
+    const hostShapes = [
+      "media.example", "www.media.example", "md.example", "m.media.example", "music.media.example",
+      "media-nocookie.example", "www.media-nocookie.example", "xn--mdia-bpa.example",
+    ];
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: heldTypes, urlHosts: hostShapes } })).toEqual({
+      mimeTypes: new Set(heldTypes),
+      urlHosts: new Set(hostShapes),
+    });
   });
 
   it("valid types without hosts: the types are accepted, and a URL is fetched, not read natively", async () => {

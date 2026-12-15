@@ -71,13 +71,28 @@ export type MediaInputStatement = {
 
 const NOTHING_STATED: MediaInputStatement = { mimeTypes: new Set(), urlHosts: new Set() };
 
-// A list as the contract states it: an array whose every entry is a non-empty
-// string without whitespace. Anything else is no list (null).
-function readEntryList(value: unknown): ReadonlySet<string> | null {
+// The contract's form of a media type entry: lowercase `type/subtype`, no
+// parameters. Exactly one slash; each side starts with a lowercase letter or a
+// digit and holds only lowercase letters, digits and the characters a
+// registered media type name may hold (`!#$&-^_.+`). No uppercase, no
+// whitespace, no semicolon.
+const MEDIA_TYPE_FORM = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+// The contract's form of a host entry: one exact host name, lowercase, in its
+// ASCII form. Labels of lowercase letters, digits and hyphens joined by single
+// dots: no scheme, path, port, user part, wildcard, trailing dot, empty label
+// or uppercase. A non-ASCII (internationalised) entry is not this form; such a
+// host is listed in its ASCII (punycode) form.
+const HOST_NAME_FORM = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+
+// A list as the contract states it: an array whose every entry is a string of
+// the given form. One entry that is not refuses the list (null). Duplicates are
+// harmless (a set). No length cap: the contract states none.
+function readEntryList(value: unknown, form: RegExp): ReadonlySet<string> | null {
   if (!Array.isArray(value)) return null;
   const entries = new Set<string>();
   for (const entry of value) {
-    if (typeof entry !== "string" || entry.length === 0 || /\s/.test(entry)) return null;
+    if (typeof entry !== "string" || !form.test(entry)) return null;
     entries.add(entry);
   }
   return entries;
@@ -85,18 +100,22 @@ function readEntryList(value: unknown): ReadonlySet<string> | null {
 
 /**
  * Read the media input an adapter states (cinatra#5113), following the SDK
- * contract's `LlmMediaInputSurface`: `mimeTypes` is a REQUIRED list of media
- * types, `urlHosts` an OPTIONAL list of host names ("absent or empty ⇒ the
- * provider reads no URL itself"). Adapters are outside code, so the statement
- * is valid as a whole or refused as a whole:
- *   - no object, a reading that throws, `mimeTypes` missing or not a valid
- *     list, or `urlHosts` present but not a valid list ⇒ refused: no media type
- *     accepted AND no URL read by the provider itself;
- *   - `urlHosts` absent ⇒ the stated types, and no URL read natively.
- * A valid list is an array whose every entry is a non-empty string without
- * whitespace; any other string that breaks the contract's format (an uppercase
- * host, a scheme, a path, a type with parameters) is kept and simply never
- * matches.
+ * contract's `LlmMediaInputSurface`
+ * (packages/sdk-extensions/src/llm-provider-adapter-contract.ts):
+ *   - "`mimeTypes` — BY FILE. … Each entry is a bare media type
+ *     (`type/subtype`, lowercase, no parameters)" — a REQUIRED list;
+ *   - "`urlHosts` — BY URL. … Each entry is one EXACT host name, lowercase,
+ *     without scheme, port, path or wildcard … Absent or empty ⇒ the provider
+ *     reads no URL itself." — an OPTIONAL list.
+ * Adapters are outside code, and the lists are compared with values from
+ * outside (a fetched header, a URL), so the statement is valid as a whole or
+ * refused as a whole. It is refused (no media type accepted AND no URL read by
+ * the provider itself) when it is no object, its reading throws, `mimeTypes`
+ * is missing or not a list, `urlHosts` is present but not a list, or ANY entry
+ * of either list is not a string of the contract's form (MEDIA_TYPE_FORM,
+ * HOST_NAME_FORM). With `urlHosts` absent the stated types are accepted and no
+ * URL is read natively. The adapter's member is read ONCE; the one answer is
+ * what both the native-URL decision and the type check read.
  */
 export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
   try {
@@ -106,10 +125,10 @@ export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
         : undefined;
     if (statement === null || typeof statement !== "object") return NOTHING_STATED;
     const { mimeTypes, urlHosts } = statement as { mimeTypes?: unknown; urlHosts?: unknown };
-    const types = readEntryList(mimeTypes);
+    const types = readEntryList(mimeTypes, MEDIA_TYPE_FORM);
     if (types === null) return NOTHING_STATED;
     if (urlHosts === undefined) return { mimeTypes: types, urlHosts: new Set() };
-    const hosts = readEntryList(urlHosts);
+    const hosts = readEntryList(urlHosts, HOST_NAME_FORM);
     if (hosts === null) return NOTHING_STATED;
     return { mimeTypes: types, urlHosts: hosts };
   } catch {
@@ -145,7 +164,9 @@ export function inferMimeTypeFromUrlOrHeader(
   contentTypeHeader: string | null,
   acceptedMimeTypes: ReadonlySet<string>,
 ): string | null {
-  // Step 1 — try the header. Strip charset and lowercase.
+  // Step 1 — try the header. Strip parameters (charset etc.) and lowercase, on
+  // purpose: neither is part of the media type. Whatever that leaves can match
+  // only an entry of the contract's form, the only kind the reader accepts.
   const headerMime =
     contentTypeHeader?.split(";")[0]?.trim().toLowerCase() ?? "";
   if (headerMime && acceptedMimeTypes.has(headerMime)) {

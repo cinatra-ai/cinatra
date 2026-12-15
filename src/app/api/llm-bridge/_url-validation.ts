@@ -236,7 +236,9 @@ export function validateExternalUrl(rawUrl: string): URL {
 // holds no list of its own. The URL parser lowercases the host name and turns an
 // internationalised name into its ASCII form; a sub-domain, a suffix, a path or
 // a trailing dot that is not listed does not match. An unparseable URL matches
-// nothing. This decides only whether a URL is handed to the provider unread;
+// nothing. Lowercasing is intended (host names are case-insensitive); the
+// stated hosts are all lowercase ASCII host names (`readMediaInputStatement`),
+// so a host name of any other form cannot match. This decides only whether a URL is handed to the provider unread;
 // `validateExternalUrl` above still runs first for every media URL.
 export function isUrlHostListed(rawUrl: string, hosts: ReadonlySet<string>): boolean {
   try {
