@@ -1,21 +1,28 @@
 /**
- * cinatra#5112: core reads the skill delivery transport a provider's ACTIVE
- * connector declares. Made-up package names and model ids only. The reader
- * answers only when exactly one active package declares the provider, like the
- * other activated-declaration readers.
- *
- * Before the reader exists every test fails on the missing export:
- * red-first-expect: declaredSkillDeliveryTransport) is not a function
+ * cinatra#5112: core reads what a provider's ACTIVE connectors declare as its
+ * skill delivery transport, three ways: declared, none, or refused. Made-up
+ * package names and model ids only. A transport is "declared" only when
+ * exactly one active package declares the provider; a refused block that
+ * carries the key, or several declaring packages where one declares a
+ * transport, is "refused" and never reads as "none".
  */
 import { afterEach, describe, expect, it } from "vitest";
 import {
   LLM_PROVIDERS,
   clearActivatedLlmProviderDeclarationForPackage,
   recordActivatedLlmProviderDeclaration,
+  recordRefusedSkillDeliveryTransport,
   type LlmProviderDeclaration,
   type LlmSkillDeliveryTransport,
 } from "@cinatra-ai/agents/llm-provider-policy";
-import { declaredSkillDeliveryTransport } from "../llm-provider-surfaces";
+import * as surfaces from "../llm-provider-surfaces";
+
+/** The reader, read at call time (an AssertionError, not a TypeError, where it does not exist). */
+function declaredSkillDeliveryTransport(provider: string): unknown {
+  const reader = (surfaces as Record<string, unknown>).declaredSkillDeliveryTransport;
+  expect(typeof reader).toBe("function");
+  return (reader as (p: string) => unknown)(provider);
+}
 
 const PROVIDER = LLM_PROVIDERS[0];
 const PACKAGES = ["@made-up/first-provider-connector", "@made-up/second-provider-connector"];
@@ -37,28 +44,54 @@ afterEach(() => {
 });
 
 describe("declaredSkillDeliveryTransport (cinatra#5112)", () => {
-  it("answers nothing when no active connector declares the provider", () => {
-    expect(declaredSkillDeliveryTransport(PROVIDER)).toBeUndefined();
+  it("answers none when no active connector declares the provider", () => {
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({ kind: "none" });
   });
 
-  it("answers nothing when the active connector declares no transport", () => {
+  it("answers none when the active connector declares no transport", () => {
     recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration());
-    expect(declaredSkillDeliveryTransport(PROVIDER)).toBeUndefined();
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({ kind: "none" });
   });
 
   it("answers the transport the one active connector declares", () => {
     recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration("system_prompt_inline"));
-    expect(declaredSkillDeliveryTransport(PROVIDER)).toBe("system_prompt_inline");
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({
+      kind: "declared",
+      transport: "system_prompt_inline",
+    });
   });
 
-  it("answers nothing when two active packages declare the same provider", () => {
+  it("answers refused when two active packages declare the provider and one declares a transport", () => {
     recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration("hosted_shell"));
-    recordActivatedLlmProviderDeclaration(PACKAGES[1], declaration("hosted_shell"));
-    expect(declaredSkillDeliveryTransport(PROVIDER)).toBeUndefined();
+    recordActivatedLlmProviderDeclaration(PACKAGES[1], declaration());
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toMatchObject({ kind: "refused" });
   });
 
-  it("answers nothing for another provider", () => {
+  it("answers none when two active packages declare the provider and neither declares a transport", () => {
+    recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration());
+    recordActivatedLlmProviderDeclaration(PACKAGES[1], declaration());
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({ kind: "none" });
+  });
+
+  it("answers refused for the provider of a package whose block with the key was refused", () => {
+    recordRefusedSkillDeliveryTransport(PACKAGES[0], PROVIDER);
+    const answer = declaredSkillDeliveryTransport(PROVIDER);
+    expect(answer).toMatchObject({ kind: "refused" });
+    expect(JSON.stringify(answer)).toContain(PACKAGES[0]);
+  });
+
+  it("a later valid record of the same package replaces its refusal, and a clear forgets it", () => {
+    recordRefusedSkillDeliveryTransport(PACKAGES[0], PROVIDER);
     recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration("provider_container"));
-    expect(declaredSkillDeliveryTransport("made-up-provider")).toBeUndefined();
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({ kind: "declared", transport: "provider_container" });
+    recordRefusedSkillDeliveryTransport(PACKAGES[0], PROVIDER);
+    clearActivatedLlmProviderDeclarationForPackage(PACKAGES[0]);
+    expect(declaredSkillDeliveryTransport(PROVIDER)).toEqual({ kind: "none" });
+  });
+
+  it("answers none for another provider", () => {
+    recordActivatedLlmProviderDeclaration(PACKAGES[0], declaration("provider_container"));
+    recordRefusedSkillDeliveryTransport(PACKAGES[1], PROVIDER);
+    expect(declaredSkillDeliveryTransport("made-up-provider")).toEqual({ kind: "none" });
   });
 });
