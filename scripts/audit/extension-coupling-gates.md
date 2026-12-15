@@ -1762,13 +1762,13 @@ start input name>`).
   are told apart by the step's own declaration. A context selection gate asks
   the person which context to use and counts.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
-  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
-  FlowNode embeds as its `subflow`; each start input that `required` names and
-  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
-  setup form).
-- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
-  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
-  flow; a surface that depends on a value of the run's message (the
+  compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
+  node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
+  ParallelFlowNode), at any depth, for the compiler reads the whole embedded
+  flow too; each start input that `required` names and that is not `x-hidden`
+  (what setup asks for, one at a time or in the grouped setup form).
+- **Not read.** A gate in a tool flow, or one no flow lists in its `nodes` (the
+  run never reaches it); a surface that depends on a value of the run's message (the
   `presentation` road); a key of a JSON object an earlier step sends as its
   message, which can reach a plain step's field of the same name; the optional
   inputs the grouped setup form shows. The

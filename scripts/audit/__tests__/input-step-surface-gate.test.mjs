@@ -137,10 +137,56 @@ describe("what is an item", () => {
     expect(r.counts.lifecyclePauses).toBe(1);
   }, 120_000);
 
-  it("a step of a child flow below the first embedding (out of scope, the next stage) is not counted, and is reported as not read", async () => {
-    const grand = flow("grand_flow", ["deep"], { deep: plainGate("deep") });
-    const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow"), grand_flow: grand });
-    const r = await check(makeRoot({ packs: { "deep-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+});
+
+describe("a step of a flow inside an embedded flow is read at any depth, as the compiler reads it", () => {
+  /** A flow whose node `level-1` embeds a flow, and so on down to `depth`; the deepest flow lists `nodes`. */
+  function nested(depth, nodes, refs) {
+    let inner = flow(`flow_${depth}`, nodes, refs);
+    for (let n = depth; n >= 1; n -= 1) inner = flow(n === 1 ? "f" : `flow_${n - 1}`, [`level-${n}`], { [`level-${n}`]: flowNode(`level-${n}`, `flow_${n}`), [`flow_${n}`]: inner });
+    return inner;
+  }
+  const checkFlow = async (oas, list) => check(makeRoot({ packs: { "deep-agent": oas }, list }));
+
+  it.each([
+    [1, "level-1/ask"],
+    [2, "level-1/level-2/ask"],
+    [3, "level-1/level-2/level-3/ask"],
+  ])("a plain step %i flow(s) deep fails as a new item, and passes once it is recorded", async (depth, path) => {
+    const item = `@example-org/deep-agent: cinatra/oas.json ${path}`;
+    const oas = nested(depth, ["ask"], { ask: plainGate("ask") });
+    const r = await checkFlow(oas);
+    expect(r.found?.steps, text(r)).toEqual([item]);
+    expect(r.counts.inputNodesNotRead).toBe(0);
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ ${item}`);
+    const recorded = await checkFlow(oas, { steps: [item] });
+    expect(recorded.ok, text(recorded)).toBe(true);
+  }, 120_000);
+
+  it("a review gate two flows deep is a lifecycle pause, not an item", async () => {
+    const r = await checkFlow(nested(2, ["review"], { review: reviewGate("review") }));
+    expect(r.found?.steps, text(r)).toEqual([]);
+    expect(r.counts.lifecyclePauses).toBe(1);
+  }, 120_000);
+
+  it("a flow and a step that only an outer flow holds are found from the inner one; the nearest holder wins", async () => {
+    const grand = flow("grand_flow", ["outer-ask", "near"], { near: plainGate("near") });
+    const child = flow("child_flow", ["inner"], { inner: flowNode("inner", "grand_flow") });
+    const oas = flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child, grand_flow: grand, "outer-ask": plainGate("outer-ask"), near: reviewGate("near") });
+    const r = await checkFlow(oas);
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json child/inner/near", "@example-org/deep-agent: cinatra/oas.json child/inner/outer-ask"]);
+  }, 120_000);
+
+  it("a step in a branch of a parallel node inside an embedded flow is an item, named by the branch's place", async () => {
+    const branch = (id, ask) => flow(id, [ask], { [ask]: plainGate(ask) });
+    const split = { component_type: "ParallelFlowNode", id: "split", name: "split", subflows: [{ $component_ref: "left_flow" }, { $component_ref: "right_flow" }] };
+    const r = await checkFlow(nested(1, ["split"], { split, left_flow: branch("left_flow", "ask"), right_flow: branch("right_flow", "ask") }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/deep-agent: cinatra/oas.json level-1/split[0]/ask", "@example-org/deep-agent: cinatra/oas.json level-1/split[1]/ask"]);
+  }, 120_000);
+
+  it("a step no flow lists in its nodes is never reached: it is no item, and is reported as not read", async () => {
+    const r = await checkFlow(nested(2, [], { unused: plainGate("unused") }));
     expect(r.found?.steps, text(r)).toEqual([]);
     expect(r.counts.inputNodesNotRead).toBe(1);
     expect(r.ok).toBe(true);

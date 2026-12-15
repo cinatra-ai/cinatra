@@ -96,26 +96,32 @@
  *     compiler's step order: the nodes reachable from the start node in
  *     breadth-first order, `readFlowControlTopology`, then the other listed
  *     nodes in list order). Item `<package>: <flow file> <node id>`.
- *   - P2, a gate of an embedded child flow: an InputMessageNode listed in the
- *     `nodes` of the Flow that a FlowNode of the root flow's own `nodes` names
- *     as its `subflow` (by `$component_ref` into the root's
- *     `$referenced_components`, or inline). The child's references resolve in
- *     the child's own `$referenced_components` first, then in the root's. The
- *     compiler admits no choice on such a gate (CHOICE_GATE_NOT_IN_ROOT_FLOW),
- *     so the adapter is called with the gate's own renderer as the compiler
- *     takes it for a root gate (`inputRenderers[<field>]`, else `renderer`,
- *     else the schema field fallback) and no choice. Item
- *     `<package>: <flow file> <FlowNode id>/<node id>`.
+ *   - P2, a gate of an embedded flow at any depth. The compiler reads the whole
+ *     flow a FlowNode embeds, however deep a gate sits in it
+ *     (`subflowFiresNonContextRuntimeGate`, oas-compiler.ts), and the run
+ *     pauses at such a gate; the check goes down the same way. From each node
+ *     the root flow lists that embeds a Flow (`subflow` of a FlowNode or a
+ *     MapNode, `subflows` of a ParallelFlowNode; by `$component_ref` or inline)
+ *     it reads the nodes that Flow lists, and goes on into each of those that
+ *     embeds a Flow itself. A reference resolves in the
+ *     `$referenced_components` of the Flow that holds it first, then in those
+ *     of the flows around it, out to the root's. A flow that embeds itself is
+ *     not entered again. The compiler admits no choice on such a gate
+ *     (CHOICE_GATE_NOT_IN_ROOT_FLOW), so the adapter is called with the gate's
+ *     own renderer as the compiler takes it for a root gate
+ *     (`inputRenderers[<field>]`, else `renderer`, else the schema field
+ *     fallback) and no choice. Item `<package>: <flow file> <node id>/<node
+ *     id>`, one part for each level; a branch of `subflows` is named by its
+ *     place, `<node id>[<n>]/<node id>`.
  *   - Start inputs: each input of the compiled `inputSchema` that `required`
  *     names and whose property is not `x-hidden` (the filter of setup's
  *     `pendingFields`, execution.ts). Item `<package>: <flow file> <input name>`.
  *     With two or more such inputs and one of them on the grouped setup form
  *     renderer, setup asks them in one grouped form, and the check calls the
  *     adapter once for all of them as setup does.
- * NOT READ (next stage): an InputMessageNode in a Flow embedded below P2 (a
- * FlowNode inside a child flow), in the branches of a MapNode or a
- * ParallelFlowNode, in a tool flow, or one that no listed node names. Their
- * number is reported on every run. Also not read: a value the run's message
+ * NOT READ: an InputMessageNode in a tool flow, or one that no flow lists in its
+ * `nodes` (the run never reaches it; the compiler, which reads the embedded
+ * flow's text, counts it). Their number is reported on every run. Also not read: a value the run's message
  * carries (the `presentation` road of the adapter), an optional start input
  * that the grouped setup form shows beside the required ones, and a flow
  * assembled at run time.
@@ -335,6 +341,41 @@ function allInputNodes(doc) {
 const listedIds = (flow) => (Array.isArray(flow?.nodes) ? flow.nodes.map((n) => n?.$component_ref).filter((r) => typeof r === "string") : []);
 const refsOf = (flow) => (isPlainObject(flow?.$referenced_components) ? flow.$referenced_components : {});
 
+/** The component `value` is, or the one its `$component_ref` names in the nearest of `scopes` that holds it. */
+function resolveComponent(value, scopes) {
+  const ref = isPlainObject(value) ? value.$component_ref : undefined;
+  if (typeof ref !== "string") return value;
+  return scopes.find((s) => hasOwn(s, ref))?.[ref];
+}
+
+/** The Flows a node embeds: its `subflow`, and each branch of its `subflows`, which is named by its place. */
+function embeddedFlows(node, id, scopes) {
+  const named = [[id, node.subflow], ...(Array.isArray(node.subflows) ? node.subflows.map((s, n) => [`${id}[${n}]`, s]) : [])];
+  return named.map(([path, value]) => ({ path, flow: resolveComponent(value, scopes) })).filter(({ flow }) => isPlainObject(flow) && flow.component_type === "Flow");
+}
+
+/**
+ * The gates of every Flow the root flow's nodes embed, at any depth, in list
+ * order, each as `{ itemId, id, gate }`. `around` holds the flows on the way
+ * down, so a flow that embeds itself is not entered again.
+ */
+function embeddedGates(parsed) {
+  const out = [];
+  const readFlow = (flow, prefix, outerScopes, around) => {
+    const scopes = [refsOf(flow), ...outerScopes];
+    for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
+      const node = resolveComponent(entry, scopes);
+      const id = entry?.$component_ref ?? node?.id;
+      if (!isPlainObject(node) || typeof id !== "string") continue;
+      const itemId = `${prefix}${id}`;
+      if (node.component_type === "InputMessageNode" && around.length > 1) out.push({ itemId, id, gate: node });
+      for (const sub of embeddedFlows(node, itemId, scopes)) if (!around.includes(sub.flow)) readFlow(sub.flow, `${sub.path}/`, scopes, [...around, sub.flow]);
+    }
+  };
+  readFlow(parsed, "", [], [parsed]);
+  return out;
+}
+
 /**
  * The items of one compiled flow. `label` is `<package>: <flow file>`. Returns
  * `{ steps, startInputs, lifecycle, read }`: the item ids, the ids of the
@@ -369,31 +410,21 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     if (!ok) out.steps.push(id);
   }
 
-  // P2: the gates of a Flow that a root FlowNode embeds as its subflow.
-  for (const flowNodeId of arrayIds) {
-    const node = hasOwn(refs, flowNodeId) ? refs[flowNodeId] : undefined;
-    if (node?.component_type !== "FlowNode") continue;
-    const sub = isPlainObject(node.subflow) && typeof node.subflow.$component_ref === "string" ? refs[node.subflow.$component_ref] : node.subflow;
-    if (!isPlainObject(sub) || sub.component_type !== "Flow") continue;
-    const subRefs = refsOf(sub);
-    for (const id of listedIds(sub)) {
-      const gate = hasOwn(subRefs, id) ? subRefs[id] : hasOwn(refs, id) ? refs[id] : undefined;
-      if (gate?.component_type !== "InputMessageNode") continue;
-      out.read.add(gate);
-      const itemId = `${flowNodeId}/${id}`;
-      if (product.readArtifactReviewTargetsInput(gate) !== undefined) {
-        out.lifecycle.push(itemId);
-        continue;
-      }
-      const cin = isPlainObject(gate.metadata) && isPlainObject(gate.metadata.cinatra) ? gate.metadata.cinatra : {};
-      const out0 = Array.isArray(gate.outputs) && isPlainObject(gate.outputs[0]) ? gate.outputs[0] : {};
-      const field = out0.title ?? out0.id ?? id;
-      const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
-      const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
-      const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
-      if (!ok) out.steps.push(itemId);
+  // P2: the gates of the flows the root flow's nodes embed, at any depth.
+  for (const { itemId, id, gate } of embeddedGates(parsed)) {
+    out.read.add(gate);
+    if (product.readArtifactReviewTargetsInput(gate) !== undefined) {
+      out.lifecycle.push(itemId);
+      continue;
     }
+    const cin = isPlainObject(gate.metadata) && isPlainObject(gate.metadata.cinatra) ? gate.metadata.cinatra : {};
+    const out0 = Array.isArray(gate.outputs) && isPlainObject(gate.outputs[0]) ? gate.outputs[0] : {};
+    const field = out0.title ?? out0.id ?? id;
+    const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
+    const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
+    const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
+    if (!ok) out.steps.push(itemId);
   }
 
   // Start inputs: what setup asks for (execution.ts, `pendingFields` and the grouped opt-in).
