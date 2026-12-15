@@ -1123,11 +1123,11 @@ export function checkAgentKindRoles(pkg) {
 // UI imports role rule (cinatra#5331, after cinatra#4532): an agent, a skill
 // or a workflow has no screen of its own (core draws an agent's HITL step with
 // its one generic gate from the declaration), so a code file of such a package
-// imports and re-exports no UI package. This is the ONE reading: core's own
-// checks over the pinned packs (scripts/audit/agent-extension-ui-imports-gate.mjs
-// and the dependency class of scripts/audit/agent-extension-code-gate.mjs)
-// import the list, the role-pack decision, the file test and the parse from
-// here, so an extension's own repository and core decide alike.
+// imports and re-exports no UI package. This is the ONE check of it: core runs
+// it over the pinned packs in its conformance workflow and an extension's own
+// repository runs it on itself, so both decide alike. The dependency class of
+// scripts/audit/agent-extension-code-gate.mjs imports the list, the role-pack
+// decision and the file test from here.
 //
 // The reading parses with the TypeScript parser (never as text: a type-only
 // import counts, JSX parses by file kind, an import inside a string or a

@@ -366,9 +366,9 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
 
 // ---------------------------------------------------------------------------
 // cinatra#5331: an agent, a skill or a workflow imports no UI package. The
-// shared check reads the imports with the TypeScript parser, through the one
-// reading core's own check (scripts/audit/agent-extension-ui-imports-gate.mjs)
-// uses, so both give the same items for the same package.
+// shared check reads the imports with the TypeScript parser. It is the one
+// check of the rule: core runs it over the pinned packs in its conformance
+// workflow, and each extension repository runs it on itself.
 // ---------------------------------------------------------------------------
 
 const UI_IMPORT = "roles.ui-import-in-agent-skill-or-workflow";
@@ -435,18 +435,16 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
   });
   it("the reading is core's one copy: core's checks import it from the shared rules, and the UI package names are typed once, there", async () => {
     const rules = await import("../lib/conformance-rules.mjs");
-    const uiGate = await import("../../audit/agent-extension-ui-imports-gate.mjs");
     const codeGate = await import("../../audit/agent-extension-code-gate.mjs");
     for (const name of ["uiImportSpecifiers", "isUiImportFile", "isUiSpecifier"]) {
       expect(rules[name], name).toBeTypeOf("function");
-      expect(uiGate[name], name).toBe(rules[name]);
     }
     expect(codeGate.UI_PACKAGES).toBe(rules.UI_PACKAGES);
     expect(codeGate.isRolePack).toBe(rules.isRolePack);
     expect(codeGate.isTestFile).toBe(rules.isTestFile);
     expect(codeGate.ScannerError).toBe(rules.ScannerError);
     const rulesSource = readFileSync(join(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
-    const others = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
+    const others = ["scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
     for (const name of rules.UI_PACKAGES) {
       expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
       for (const s of others) expect(s.includes(`"${name}"`), name).toBe(false);

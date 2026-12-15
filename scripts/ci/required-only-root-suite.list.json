@@ -191,7 +191,6 @@
     "tests/e2e/steps/__tests__/browser-control-names.test.mjs": "needs E2E_STEPS_UNIT_BROWSER=1, set by the step tests job, which runs it"
   },
   "files": {
-    "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-import-ban.test.mjs": "cinatra#4853",
