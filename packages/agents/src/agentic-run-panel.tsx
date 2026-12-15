@@ -39,7 +39,9 @@ import {
   GateSurfaceMount,
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
+  formSurfaceEnteredValues,
   selectGateSurface,
+  type AgentHitlScreenCarry,
   type GateSurfaceSend,
 } from "./agent-hitl-screen-card";
 import type { AgentRunMessageBody } from "./store";
@@ -1547,18 +1549,46 @@ export function AgenticRunPanel({
     [performGateSubmit, gateValidity],
   );
 
-  // THE GATE'S CHOICE SURFACE (cinatra#5785). A paused gate that publishes an
-  // A2UI choice surface is drawn by the shared mount (`GateSurfaceMount`, in
-  // the step card's module), which reads the answer from the pressed action; it goes
-  // through the same submit core as every other gate.
+  // THE GATE'S SURFACE (cinatra#5785, cinatra#5649). A paused gate that
+  // publishes an A2UI choice surface, or a plain input step's form surface, is
+  // drawn by the shared mount (`GateSurfaceMount`, in the step card's module),
+  // which reads the answer from the pressed action; it goes through the same
+  // submit core as every other gate.
   const surfaceGate = effectiveHitlContext
     ? {
         reviewTaskId: effectiveHitlContext.reviewTaskId,
         xRenderer: effectiveHitlContext.xRenderer,
         fieldName: effectiveHitlContext.fieldName,
+        inputSchema: effectiveHitlContext.inputSchema,
+        currentValues: effectiveHitlContext.currentValues,
       }
     : null;
-  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  // WHAT A PERSON ENTERED INTO THE STEP SURVIVES (cinatra#5649). The gate's
+  // screen a person typed or clicked into keeps the step when its surface
+  // arrives late (`enteredIntoItsScreen`), and what was entered into a surface
+  // is kept in this panel's box, which outlives the mount: a send that fails
+  // after the answered step was hidden draws the surface again with it.
+  const [enteredScreenGate, setEnteredScreenGate] = useState<string | null>(null);
+  const markScreenEntered = useCallback(() => {
+    if (activeGateKey !== null) setEnteredScreenGate((held) => (held === activeGateKey ? held : activeGateKey));
+  }, [activeGateKey]);
+  const surfaceBox = useRef<AgentHitlScreenCarry | null>(null);
+  const surfaceCarry = useMemo(() => ({ carrier: surfaceBox, runId }), [runId]);
+  const surfaceCandidate = selectGateSurface({
+    runId,
+    gate: surfaceGate,
+    surfaces: a2uiSurfaces,
+    enteredIntoItsScreen: activeGateKey !== null && enteredScreenGate === activeGateKey,
+  });
+  // EVERY OTHER ROAD A VALUE TAKES INTO A PLAIN INPUT STEP GOES THROUGH THIS
+  // PANEL'S BUFFER (the run window's fill and the generic form's own suggestion,
+  // `handleApply`; it is the gate's own, emptied for each gate). A step whose
+  // buffer holds a value keeps, or goes back to, its generic form, which shows
+  // that value over what was entered (`surfaceHandover`), as it always did.
+  const gateSurface = surfaceCandidate?.kind === "form" && Object.keys(bufferedHitlValue).length > 0 ? undefined : surfaceCandidate;
+  // What a person entered into the step's form surface, carried into its
+  // generic form when a fill hands the step back to it (for that gate only).
+  const [surfaceHandover, setSurfaceHandover] = useState<{ key: string; values: Record<string, unknown> } | null>(null);
   const sendGateSurfaceAnswer = useCallback(
     async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
@@ -1567,6 +1597,7 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
+        payloadFieldName: send.payloadFieldName,
         trackApproving: true,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
@@ -2236,6 +2267,12 @@ export function AgenticRunPanel({
       // moved past would show values that were never sent. "The card is the
       // visible truth": a turn that pressed makes the screen re-read instead.
       if (effect.fill && !effect.acted) {
+        // cinatra#5649: a step drawn from its form surface goes back to its
+        // generic form (its buffer now holds the fill), carrying what was
+        // entered into the surface, under the fill as that form merges it.
+        if (gateSurface?.kind === "form" && surfaceGate !== null && activeGateKey !== null) {
+          setSurfaceHandover({ key: activeGateKey, values: formSurfaceEnteredValues(surfaceCarry, surfaceGate, gateSurface) });
+        }
         handleApply(effect.fill.values);       // updates parent buffer
         setAiSuggestions(effect.fill.values);  // renderers sync local state
       }
@@ -3219,11 +3256,15 @@ export function AgenticRunPanel({
               blocked={gateBlocked}
               readPendingAttachments={() => pendingAttachmentsRef.current}
               onSend={sendGateSurfaceAnswer}
+              carry={surfaceCarry}
             />
           ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"
+              // A person's first input or click here keeps this screen for the step.
+              onInputCapture={markScreenEntered}
+              onClickCapture={markScreenEntered}
               // §I: the run page has no chat box for a field to be subordinate
               // to, so this screen's field IS the primary input and keeps the
               // treatment it already has. Declared through the card's own map
@@ -3391,7 +3432,11 @@ export function AgenticRunPanel({
                         setupDraft.key === setupGateKey
                           ? setupDraft.value
                           : setupFieldRendererValue(
-                              { ...effectiveHitlContext.currentValues, ...bufferedHitlValue },
+                              {
+                                ...effectiveHitlContext.currentValues,
+                                ...(surfaceHandover?.key === rendererGateKey ? surfaceHandover.values : {}),
+                                ...bufferedHitlValue,
+                              },
                               effectiveHitlContext.fieldName,
                               hitlRendererEntry.fieldSchema,
                             )

@@ -17,9 +17,8 @@
 //
 // Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
 
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
-  A2UI_SURFACE_BOUNDS,
   a2uiFieldProblem,
   a2uiIsDay,
   readA2UiSurface,
@@ -81,7 +80,47 @@ export type A2UiSurfaceRendererProps = {
    * be drawn.
    */
   conformanceId?: string;
+  /**
+   * What a person entered into this surface before this instance was drawn
+   * (its host keeps it, `GateSurfaceMount`); the instance starts from it. None:
+   * the instance starts from the surface's own values.
+   */
+  entered?: A2UiSurfaceEntered;
+  /** Told what a person entered after each change, so the host can keep it. */
+  onEnteredChange?: (entered: A2UiSurfaceEntered) => void;
 };
+
+/**
+ * What a person entered into a surface: the picks per picker id, and the input
+ * values (by `keptKey`) with the reader's count of data model writes to the
+ * value's path when it was given.
+ */
+export type A2UiSurfaceEntered = {
+  picks: ReadonlyMap<string, string[]>;
+  given: ReadonlyMap<string, { value: string | boolean; writes: number }>;
+};
+
+/**
+ * Whether the frames draw exactly the surface of the frames a host built
+ * (cinatra#5649). Both are read by the surface reader, which refuses anything
+ * outside its bounds without throwing, and only the models it accepted (bounded
+ * in depth, size and text) are compared; nothing of the unread frames is
+ * walked, spread or stringified.
+ */
+export function a2uiFramesDrawAs(frames: unknown, built: unknown): boolean {
+  const got = readA2UiSurface(frames);
+  if (!got.ok) return false;
+  const want = readA2UiSurface(built);
+  return want.ok && JSON.stringify(got.model) === JSON.stringify(want.model);
+}
+
+/** The value a person entered for the input at the value path, as `entered` keeps it, or undefined. */
+export function a2uiEnteredValueAt(entered: A2UiSurfaceEntered, valuePath: string): string | boolean | undefined {
+  for (const [key, kept] of entered.given) {
+    if ((JSON.parse(key) as unknown[])[3] === valuePath) return kept.value;
+  }
+  return undefined;
+}
 
 /** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
 const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "ChoicePicker", "Button"]);
@@ -390,11 +429,13 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     // The problem describes the control, which states that it is required (the
     // label's mark is kept out of the accessible name) and that it is invalid.
     const problem = shownProblem(node);
+    // No maxLength: a text typed or pasted past the reader's bound is kept as
+    // given, so it is never cut silently; the reader's problem with it is shown
+    // under the field and holds the submit, as the answer would be refused.
     const shared = {
       id: elementId,
       value: valueOf(node),
       disabled,
-      maxLength: A2UI_SURFACE_BOUNDS.textLength,
       className: "border-line",
       "aria-required": node.required || undefined,
       "aria-invalid": problem !== null || undefined,
@@ -452,11 +493,11 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
 /** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
 const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
 
-export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
+export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId, entered, onEnteredChange }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
-  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => entered?.picks ?? new Map());
   // The person's input values (keptKey), a checkbox's, a text field's and a
   // date input's alike, each with the reader's count of data model writes to its path when
   // it was given. A value is shown and answered only while that count is the
@@ -466,7 +507,11 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   // surface's frames, so the count only rises until a repeated createSurface
   // starts the list, and the count, again; `GateSurfaceMount` draws each
   // creation as a new instance, so a value given before it is not kept.
-  const [given, setGiven] = useState<ReadonlyMap<string, { value: string | boolean; writes: number }>>(() => new Map());
+  const [given, setGiven] = useState<ReadonlyMap<string, { value: string | boolean; writes: number }>>(() => entered?.given ?? new Map());
+  // The host keeps what was entered: this instance's state is never its only copy.
+  useEffect(() => {
+    onEnteredChange?.({ picks, given });
+  }, [onEnteredChange, picks, given]);
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();

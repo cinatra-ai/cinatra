@@ -143,9 +143,12 @@ import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
+  a2uiEnteredValueAt,
+  a2uiFramesDrawAs,
   choiceSurfaceListStepAnchor,
   isA2UiChoiceSurface,
   type A2UiSurfaceAction,
+  type A2UiSurfaceEntered,
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
 import {
@@ -159,13 +162,16 @@ import {
   isGroupedSetupRenderer,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
+  readSchemaFieldGateForm,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
 } from "./hitl-gate-submit";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
+import { formValuePath, readFormStepAnswer, translateFormStepToA2Ui, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -457,6 +463,13 @@ export type AgentHitlScreenCarry = {
   gateKey: string | null;
   /** What the person typed and has not sent. */
   buffered: Record<string, unknown>;
+  /**
+   * What the person entered into the step's surface and has not sent (picks
+   * and input values, cinatra#5649), for one gate and one creation of its
+   * surface (`key`, as `GateSurfaceMount` keys its renderer). A surface of
+   * another gate or created again does not read it, and starts fresh.
+   */
+  surface?: { key: string; entered: A2UiSurfaceEntered };
 };
 
 /** The box itself — a ref the moving container owns. */
@@ -1565,9 +1578,10 @@ export function AgentHitlScreenCard({
 
 // ---------------------------------------------------------------------------
 // THE GATE'S SURFACE: ONE MOUNT FOR EVERY SCREEN THAT DRAWS A PAUSED STEP
-// (cinatra#5649). A paused step that publishes a choice surface (cinatra#5785)
-// is drawn by the surface renderer (`a2ui-surface-renderer.tsx`), and the
-// surface's own button is the step's send. The choice of the surface, the
+// (cinatra#5649). A paused step that publishes a choice surface (cinatra#5785),
+// or a plain input step that publishes its form surface, is drawn by the
+// surface renderer (`a2ui-surface-renderer.tsx`), and the surface's own button
+// is the step's send. The choice of the surface, the
 // answer read from the pressed action and the region it is drawn in are this
 // one copy; each screen hands in only its own send core (the chat run card's
 // is its gate submit core). A step without such a surface is not drawn here
@@ -1579,33 +1593,91 @@ export type GateSurfaceGate = {
   reviewTaskId: string;
   xRenderer: string;
   fieldName?: string | null;
+  /** The step's schema and the values it gives, as the screen holds them: a form surface is read from them. */
+  inputSchema?: unknown;
+  currentValues?: unknown;
 };
 
-/** The surface a paused step is drawn as. */
-export type GateSurface = { kind: "choice"; frames: unknown };
+/** The surface a paused step is drawn as: a choice, or a plain input step's form with the step it was built from. */
+export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
+
+/**
+ * Whether the frames draw the form surface built from the step under the
+ * surface id, as the surface reader reads both (`a2uiFramesDrawAs`): frames the
+ * reader refuses (too deep, too large, a key it does not know) are no form
+ * surface, and are not otherwise looked at.
+ */
+function isFormSurfaceOf(frames: unknown, surfaceId: string, step: FormStep): boolean {
+  const built = translateFormStepToA2Ui(surfaceId, step);
+  if (built === null) return false;
+  // The built messages as the run stream keeps frames: each with its one kind and its surface.
+  const builtFrames = built.map((message) => ({ kind: Object.keys(message).find((key) => key !== "version"), surfaceId, message }));
+  return a2uiFramesDrawAs(frames, builtFrames);
+}
 
 /**
  * The surface of the paused step, from the run's surfaces by surface id (the
- * run stream's `a2uiSurfaces`), or undefined. Only a choice surface takes the
- * step over: the same id also carries the surfaces of other steps (a form, a
- * table, an output's review), and those steps keep their own screen and
- * Continue.
+ * run stream's `a2uiSurfaces`), or undefined. A choice surface takes the step
+ * over. A form surface takes over a plain input step: a step on the generic
+ * schema form whose form the host reads as catalogue fields
+ * (`readSchemaFieldGateForm`, the reading the server published it from), and
+ * only when the frames are exactly the surface built from that form, so its
+ * answer is read with the fields it was drawn with. The same id also carries
+ * the surfaces of other steps (a table, an output's review), and those steps
+ * keep their own screen and Continue.
+ *
+ * A step whose own screen a person already entered something into
+ * (`enteredIntoItsScreen`: its surface arrived after the step was drawn
+ * without it) keeps that screen: its surface never replaces what a person is
+ * entering, and the step is answered by that screen.
  */
 export function selectGateSurface(args: {
   runId: string;
   gate: GateSurfaceGate | null | undefined;
   surfaces: Readonly<Record<string, unknown>> | undefined;
+  enteredIntoItsScreen?: boolean;
 }): GateSurface | undefined {
   const { gate, surfaces } = args;
-  if (!gate || !surfaces) return undefined;
+  if (!gate || !surfaces || args.enteredIntoItsScreen === true) return undefined;
   const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
   if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
   const frames = surfaces[surfaceId];
-  return isA2UiChoiceSurface(frames) ? { kind: "choice", frames } : undefined;
+  if (isA2UiChoiceSurface(frames)) return { kind: "choice", frames };
+  if (gate.xRenderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID) return undefined;
+  const values = gate.currentValues !== null && typeof gate.currentValues === "object" ? gate.currentValues : {};
+  const step = readSchemaFieldGateForm({ schema: gate.inputSchema, values, reviewTaskId: gate.reviewTaskId });
+  return step !== null && isFormSurfaceOf(frames, surfaceId, step) ? { kind: "form", frames, step } : undefined;
 }
 
-/** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+/**
+ * What a surface's pressed action sends: the step's payload (and the field it
+ * is sent under, as the screen's own send names it), and whether a success
+ * consumes pending attachments.
+ */
+export type GateSurfaceSend = { payload: Record<string, unknown>; payloadFieldName?: string; clearAttachmentsOnSuccess: boolean };
+
+/**
+ * The answer of a pressed submit of a step's form surface, as the step's
+ * generic schema form sends it on the run card: the object of the answered
+ * fields (a text blank once trimmed left out, a yes/no always answered; the
+ * empty object when nothing is answered), wrapped as that form's send wraps it
+ * (`wrapPrimitiveSetupPayload`). The surface held its submit while a value was
+ * one the reader refuses (the reader's checks, its text bound and the
+ * characters a field shows); the answer is read with the fields the surface
+ * was built from (`readFormStepAnswer`), and an answer it refuses is "refused".
+ */
+function formSurfaceSend(step: FormStep, gate: GateSurfaceGate, action: A2UiSurfaceAction): GateSurfaceSend | "refused" {
+  const read = readFormStepAnswer(step, {
+    name: action.name,
+    context: Object.entries(action.context).map(([key, value]) => ({ key, value })),
+    fields: Object.entries(action.fields ?? {}).map(([path, value]) => ({ path, value })),
+  });
+  if (!read.ok) return "refused";
+  const { payload, payloadFieldName } = wrapPrimitiveSetupPayload(gate.fieldName ?? undefined, read.answer, { objectTypedField: true });
+  // An object answer is always wrapped into an object; anything else is no answer.
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return "refused";
+  return { payload: payload as Record<string, unknown>, payloadFieldName, clearAttachmentsOnSuccess: false };
+}
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1613,15 +1685,18 @@ export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmen
  * (`choiceGateAnswerFromAction`), as a step approval. Null: the action carries
  * no selection and nothing is sent. "refused": the selection cannot be read;
  * nothing is sent and the line for a view that cannot be drawn takes the
- * surface's place.
+ * surface's place. A form answers as `formSurfaceSend` reads it, with the
+ * step it was built from (`formStep`).
  */
 export function gateSurfaceAnswer(args: {
   surface: GateSurface["kind"];
   gate: GateSurfaceGate;
   action: A2UiSurfaceAction;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
+  formStep?: FormStep;
 }): GateSurfaceSend | "refused" | null {
   const { action, gate } = args;
+  if (args.surface === "form") return args.formStep === undefined ? "refused" : formSurfaceSend(args.formStep, gate, action);
   if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
   const answer = choiceGateAnswerFromAction(action);
   if (answer === null) return "refused";
@@ -1654,6 +1729,41 @@ function surfaceCreationKey(frames: unknown): string {
   return String(n);
 }
 
+/** What the box holds as entered into the surface of this run under this key, or nothing. */
+function enteredInBox(carrier: AgentHitlScreenCarrier, runId: string, surfaceKey: string): A2UiSurfaceEntered | undefined {
+  const carried = carrier.current;
+  return carried?.runId === runId && carried.surface?.key === surfaceKey ? carried.surface.entered : undefined;
+}
+
+/** Keeps in the box what was entered into the surface under this key; it replaces any other surface's entry. */
+function keepEnteredInBox(carrier: AgentHitlScreenCarrier, runId: string, surfaceKey: string, entered: A2UiSurfaceEntered): void {
+  const base: AgentHitlScreenCarry = carrier.current?.runId === runId ? carrier.current : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+  carrier.current = { ...base, surface: { key: surfaceKey, entered } };
+}
+
+/** The key what was entered into a gate's surface is kept under: the gate and the creation of its surface. */
+const gateSurfaceKey = (gate: GateSurfaceGate, frames: unknown): string => JSON.stringify([hitlGateIdentityKey(gate), surfaceCreationKey(frames)]);
+
+/**
+ * What a person entered into a step's form surface, by field name, as its
+ * host's box keeps it (only the fields they entered something into). A host
+ * that hands the step back to its generic form carries these into it.
+ */
+export function formSurfaceEnteredValues(
+  carry: { carrier: AgentHitlScreenCarrier; runId: string },
+  gate: GateSurfaceGate,
+  surface: Extract<GateSurface, { kind: "form" }>,
+): Record<string, string | boolean> {
+  const entered = enteredInBox(carry.carrier, carry.runId, gateSurfaceKey(gate, surface.frames));
+  if (entered === undefined) return {};
+  const out: Record<string, string | boolean> = {};
+  surface.step.fields.forEach((field, i) => {
+    const value = a2uiEnteredValueAt(entered, formValuePath(i));
+    if (value !== undefined) out[field.name] = value;
+  });
+  return out;
+}
+
 /**
  * The step's surface, drawn in the run card's field region: the blocked state
  * when the step is gone, the line for a view that cannot be drawn after a
@@ -1661,6 +1771,13 @@ function surfaceCreationKey(frames: unknown): string {
  * The renderer is a new instance for each step and for each creation of the
  * surface, so no pick or input value carries over to a surface created again
  * under the same id.
+ *
+ * WHAT A PERSON ENTERED IS KEPT BY THE HOST'S BOX (`carrier`, the step card's
+ * `AgentHitlScreenCarry`), for the gate and the creation of its surface: the
+ * renderer starts from it and reports every change to it. So a mount that its
+ * host unmounts and draws again (a send that failed after the step was hidden,
+ * a card moved between containers) shows what the person entered, and a
+ * surface of another gate or created again starts fresh.
  */
 export function GateSurfaceMount({
   surface,
@@ -1669,6 +1786,7 @@ export function GateSurfaceMount({
   blocked = null,
   readPendingAttachments,
   onSend,
+  carry,
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
@@ -1677,8 +1795,18 @@ export function GateSurfaceMount({
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
   readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
   onSend: (send: GateSurfaceSend) => void | Promise<void>;
+  /** The host's box, which outlives this mount, and the run it is for; none: what was entered lives with the renderer only. */
+  carry?: { carrier: AgentHitlScreenCarrier; runId: string };
 }) {
   const gateKey = hitlGateIdentityKey(gate);
+  const surfaceKey = gateSurfaceKey(gate, surface.frames);
+  const entered = carry === undefined ? undefined : enteredInBox(carry.carrier, carry.runId, surfaceKey);
+  const keepEntered = useCallback(
+    (next: A2UiSurfaceEntered) => {
+      if (carry !== undefined) keepEnteredInBox(carry.carrier, carry.runId, surfaceKey, next);
+    },
+    [carry, surfaceKey],
+  );
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
   const presentation = hitlFieldPresentationFor("run_card");
   return (
@@ -1696,14 +1824,17 @@ export function GateSurfaceMount({
         </p>
       ) : (
         <A2UiSurfaceRenderer
-          key={JSON.stringify([gateKey, surfaceCreationKey(surface.frames)])}
+          key={surfaceKey}
           frames={surface.frames}
+          entered={entered}
+          onEnteredChange={keepEntered}
           onAction={(action) => {
             const answer = gateSurfaceAnswer({
               surface: surface.kind,
               gate,
               action,
               pendingAttachments: readPendingAttachments?.() ?? [],
+              formStep: surface.kind === "form" ? surface.step : undefined,
             });
             if (answer === null) return;
             if (answer === "refused") {
