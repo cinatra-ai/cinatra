@@ -61,6 +61,7 @@ import {
   findRefusedEnvironmentPlaceholdersInDocument,
   findOtherPassthroughUrlForms,
   forEachNestedObject,
+  markedContextSubflowPaths,
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
@@ -273,6 +274,67 @@ function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
     if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
   });
   return found;
+}
+
+/**
+ * cinatra#5988: the first human-input step of the flow document that names the
+ * host's context selector outside the host's own context step, or undefined.
+ *
+ * The context selector is any renderer whose binding (generated, then those of
+ * installed packages: `getMergedFieldRendererBindings`) declares the kind
+ * `context-selector`; no renderer is named here. A step names it through
+ * `metadata.cinatra.renderer` or any value of `metadata.cinatra.inputRenderers`.
+ * The steps are the components `forEachNestedObject` walks (the same walk as
+ * the trigger wait refusal above); payloads are never entered.
+ *
+ * A step that names it is allowed only
+ *  (a) where the Flow that holds it is a marked context sub-flow
+ *      (`markedContextSubflowPaths`: the host's marker FlowNode wraps it), the
+ *      host's context step, hand-copied until the context epic lands; or
+ *  (b) where the binding is declared by the package being compiled
+ *      (`declaredBy` equals `packageName`): the context selection agent's own
+ *      flow. Case (b) ends with cinatra#5962, which retires that agent's step.
+ *      Stated limit: a package that declares its own binding of that kind and
+ *      uses it passes; reserving the kind in the binding validator
+ *      (scripts/extensions/agent-binding-kinds.mjs) is its own piece.
+ */
+function findBorrowedContextSelectorStep(
+  doc: unknown,
+  packageName: string,
+  bindings: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly declaredBy: string }>,
+): { id: unknown; renderer: string } | undefined {
+  const declaredByOfContextSelector = new Map<string, string>();
+  for (const b of bindings) {
+    if (b.kind === "context-selector") declaredByOfContextSelector.set(b.id, b.declaredBy);
+  }
+  if (declaredByOfContextSelector.size === 0) return undefined;
+  const marked = markedContextSubflowPaths(doc);
+  const flowPaths: string[] = [];
+  const steps: Array<{ step: Record<string, unknown>; path: string }> = [];
+  forEachNestedObject(doc, (value, path) => {
+    if (value["component_type"] === "Flow") flowPaths.push(path);
+    if (value["component_type"] === "InputMessageNode") steps.push({ step: value, path });
+  });
+  for (const { step, path } of steps) {
+    const metadata = step["metadata"];
+    const cinatra =
+      metadata !== null && typeof metadata === "object" ? (metadata as Record<string, unknown>)["cinatra"] : undefined;
+    if (cinatra === null || typeof cinatra !== "object") continue;
+    const c = cinatra as Record<string, unknown>;
+    const inputRenderers = c["inputRenderers"];
+    const named = [
+      c["renderer"],
+      ...(inputRenderers !== null && typeof inputRenderers === "object" ? Object.values(inputRenderers as Record<string, unknown>) : []),
+    ].filter((r): r is string => typeof r === "string");
+    const holder = flowPaths.filter((p) => path.startsWith(`${p}.`)).sort((a, b) => b.length - a.length)[0];
+    for (const renderer of named) {
+      if (!declaredByOfContextSelector.has(renderer)) continue;
+      if (holder !== undefined && marked.has(holder)) continue;
+      if (declaredByOfContextSelector.get(renderer) === packageName) continue;
+      return { id: step["id"], renderer };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -2207,6 +2269,19 @@ export async function compileOasAgentJson(opts: {
     return {
       ok: false,
       error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
+  // cinatra#5988: an agent's own question step does not name the host's
+  // context selector, which draws the host's context step.
+  // The renderer bindings, generated and installed, are loaded where a flow is
+  // compiled, as the MCP persist handlers load them.
+  const { getMergedFieldRendererBindings } = await import("./field-renderer-bindings.server");
+  const borrowed = findBorrowedContextSelectorStep(parsed, opts.packageName, getMergedFieldRendererBindings());
+  if (borrowed) {
+    const nodeId = typeof borrowed.id === "string" ? quoteNodeId(borrowed.id) : "(no id)";
+    return {
+      ok: false,
+      error: `CONTEXT_SELECTOR_NOT_AN_AGENT_STEP: node ${nodeId} names the host's context selector (${borrowed.renderer}), which draws only the host's own context step; declare the context the agent needs in metadata.cinatra.contextSlots and the host adds the context step`,
     };
   }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style

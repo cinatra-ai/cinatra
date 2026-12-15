@@ -876,6 +876,51 @@ export function forEachNestedObject(
   collect(document, "$", "$");
 }
 
+/**
+ * The marker of a context sub-flow (cinatra#5988): a FlowNode whose
+ * `metadata.cinatra.purpose` is one of these prefixes followed by the slot id
+ * wraps, as its subflow, the Flow that holds the host's context step. The
+ * prefixes are the host's own (the loader's docker/wayflow/context_subflow_injection.py
+ * and the readers in src/lib/artifacts/context-attestation.ts and
+ * context-route-support.ts use the same two strings).
+ */
+export const AUTHOR_PLACED_CONTEXT_PURPOSE_PREFIX = "author-placed-context-resolution-for-";
+export const LOADER_INJECTED_CONTEXT_PURPOSE_PREFIX = "loader-injected-context-resolution-for-";
+
+/**
+ * Where a flow document's marked context sub-flows are written (cinatra#5988),
+ * by forEachNestedObject's walk: the path of each Flow that a marker FlowNode
+ * (above) holds as its subflow, inline or by `$component_ref` to a
+ * `$referenced_components` entry of that name. A step held by one of these
+ * Flows is the host's context step.
+ */
+export function markedContextSubflowPaths(document: unknown): Set<string> {
+  const isMarker = (value: Record<string, unknown>): boolean => {
+    if (value["component_type"] !== "FlowNode") return false;
+    const cinatra = isPlainObject(value["metadata"]) ? value["metadata"]["cinatra"] : undefined;
+    const purpose = isPlainObject(cinatra) ? cinatra["purpose"] : undefined;
+    return (
+      typeof purpose === "string" &&
+      (purpose.startsWith(AUTHOR_PLACED_CONTEXT_PURPOSE_PREFIX) || purpose.startsWith(LOADER_INJECTED_CONTEXT_PURPOSE_PREFIX))
+    );
+  };
+  const markedNames = new Set<string>();
+  const inlinePaths = new Set<string>();
+  const flowsByName = new Map<string, string[]>();
+  forEachNestedObject(document, (value, path, _holder, refName) => {
+    if (value["component_type"] === "Flow" && refName !== undefined) {
+      flowsByName.set(refName, [...(flowsByName.get(refName) ?? []), path]);
+    }
+    if (!isMarker(value)) return;
+    const subflow = value["subflow"];
+    if (isPlainObject(subflow) && typeof subflow["$component_ref"] === "string") markedNames.add(subflow["$component_ref"]);
+    else if (isPlainObject(subflow) && subflow["component_type"] === "Flow") inlinePaths.add(`${path}.subflow`);
+  });
+  const paths = new Set(inlinePaths);
+  for (const name of markedNames) for (const p of flowsByName.get(name) ?? []) paths.add(p);
+  return paths;
+}
+
 /** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
 export function findOtherPassthroughUrlForms(document: unknown): string[] {
   const ids = new Set<string>();
