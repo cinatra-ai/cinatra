@@ -909,6 +909,46 @@ async function escalateRepair(repairId: string, reason: string): Promise<boolean
   });
 }
 
+/**
+ * cinatra#5961 — escalate a DISPATCHED repair whose repair run has ENDED with no
+ * work the completer can claim (it failed, was stopped, or completed having
+ * written nothing; a Regenerate run included). Such a repair can never get a
+ * successor, so leaving it `dispatched` held its lineage open for ever, and the
+ * run of a declared review parked behind that lineage never went on.
+ *
+ * CAS `dispatched` → `escalated`, recording WHY behind the dispatch sentinel, and
+ * in the same commit `carryDeclaredReviewDecision`, as every other escalation
+ * does: a declared review's run that waits on this lineage gets a resume intent
+ * carrying the review's latest decision. Answers the run the reviewed gate stands
+ * on (the run whose initiator is told; null when no gate row is readable), or
+ * null when the row moved under this call (another pass completed or escalated
+ * it) and nothing was done.
+ */
+export async function escalateRepairOfEndedRun(
+  repairId: string,
+  reason: string,
+): Promise<{ reviewedRunId: string | null } | null> {
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(lifecycleRepair)
+      .set({
+        status: "escalated",
+        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${reason}`,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(lifecycleRepair.id, repairId), eq(lifecycleRepair.status, "dispatched")))
+      .returning({ lineageId: lifecycleRepair.lineageId, gateId: lifecycleRepair.gateId, orgId: lifecycleRepair.orgId });
+    if (rows.length !== 1) return null;
+    await carryDeclaredReviewDecision(tx, rows[0].lineageId);
+    const [gate] = await tx
+      .select({ runId: artifactReviewGates.runId })
+      .from(artifactReviewGates)
+      .where(and(eq(artifactReviewGates.id, rows[0].gateId), eq(artifactReviewGates.orgId, rows[0].orgId)))
+      .limit(1);
+    return { reviewedRunId: gate?.runId ?? null };
+  });
+}
+
 /** The delivered request on a repair run, or null when the run is not a repair
  * run / carries no request. The producer reads this to learn what to repair. */
 export async function readDeliveredRepairRequest(

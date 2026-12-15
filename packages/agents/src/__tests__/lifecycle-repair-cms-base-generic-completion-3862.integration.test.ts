@@ -15,8 +15,9 @@
  *                       successor gate on the base).
  *   CAPTURE ONLY      — the repair run's only write is a host capture (emitter
  *                       `object_cms_snapshot_capture`). The completer never
- *                       claims it, so the repair stays OPEN and counts
- *                       `unresolved`. The capture is seeded as a revision the
+ *                       claims it; the finished run left no other work, so
+ *                       the repair is escalated (cinatra#5961). The capture is
+ *                       seeded as a revision the
  *                       base's type WOULD accept, so without the emitter
  *                       exclusion it would be re-filed onto the base: the case
  *                       reads that no revision was filed.
@@ -241,7 +242,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a captured CMS base", () => {
-  it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the repair stays open, unresolved", async () => {
+  it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the finished run left no work, so the repair is escalated", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
     // A revision the snapshot type accepts, written by the repair run, but by
     // the retired capture writer's emitter.
@@ -249,8 +250,12 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
-    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 1, escalated: 0, failed: 0 });
-    expect(await repairRow(ctx.repairId)).toEqual({ status: "dispatched", successor_gate_id: null });
+    // cinatra#5961: a finished repair run with nothing claimable can never answer,
+    // so its repair is escalated rather than left open for ever.
+    // red-first-expect: expected 'dispatched' to be 'escalated'
+    expect((await repairRow(ctx.repairId))?.status).toBe("escalated");
+    expect(await repairRow(ctx.repairId)).toEqual({ status: "escalated", successor_gate_id: null });
+    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 0, escalated: 1, failed: 0 });
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(0);
   });
 
