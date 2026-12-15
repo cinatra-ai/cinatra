@@ -25,6 +25,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { resolveContextNodeProvenance } from "@/lib/artifacts/context-attestation";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 
 import {
@@ -84,6 +86,9 @@ const oasPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
+
+// The context slots this agent declares, in the order its pauses run (the brand voice pauses first).
+const DECLARED_SLOTS = ["brandVoice", "imagePromptContext"];
 const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
 
 describe("blog-image-generator-agent OAS validates against agent schema and metadata scans", () => {
@@ -93,6 +98,33 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
     // findings) AND mounts in WayFlow. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-image-generator-agent", validateOasAgentJson(oas));
+  });
+
+  // The flow carries no copy of the context step: the declaration is all there is, so a pin that
+  // drops or empties it would remove the context pauses while every other check stays green. The
+  // loader chains the injected steps in the order the slots are declared.
+  // red-first-expect: expected [ 'imagePromptContext', 'brandVoice' ] to deeply equal [ 'brandVoice', 'imagePromptContext' ]
+  it("declares exactly the context slots core's loader adds a context step for: brandVoice, imagePromptContext", () => {
+    expect(readAgentContextSlotsFromOas(oas).map((s) => s.slotId)).toEqual(DECLARED_SLOTS);
+  });
+
+  // red-first-expect: imagePromptContext resolve_context: expected { slotId: 'imagePromptContext'
+  it("core's loader adds the context step for each declared slot: a declaration-only slot, no copy, no marker", () => {
+    // The server's re-anchor of an attested context node reads the loader's own rule: the generated id
+    // `ctx-<slot>-<kind>` is anchored to the declaration only when the slot is declared exactly once,
+    // no marker (author-placed or injected) exists for it and no generated id collides with the file.
+    for (const slotId of DECLARED_SLOTS) {
+      for (const [suffix, kind] of [
+        ["resolve_context", "resolve"],
+        ["finalize_interactive", "finalize"],
+        ["finalize_autonomous", "finalize"],
+      ] as const) {
+        expect(
+          resolveContextNodeProvenance(oas, `ctx-${slotId}-${suffix}`, { allowDeclarationAnchor: true }),
+          `${slotId} ${suffix}`,
+        ).toEqual({ slotId, kind, anchor: "declaration" });
+      }
+    }
   });
 
   it("scanOasForLlmMetadata returns [] (no LLM metadata findings)", () => {
