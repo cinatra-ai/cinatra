@@ -255,8 +255,16 @@ export class A2UiAdapter implements AgentUIAdapter {
     // discriminator. This is tighter than a naive `typeof === "object"` check;
     // arrays and shape-less objects fall through to the injected resolver instead
     // of entering the generic dispatcher with invalid input.
+    //
+    // A SETUP QUESTION IS NEVER READ FOR A HINT (cinatra#5850). A question that
+    // names its field (the per-field setup question) and the grouped setup form
+    // are handed the run's inputs as `values`: keys an agent author named, not
+    // a message of the step. A run input called `presentation` is an answer,
+    // so neither is read for a hint (nor by a mid-run translator below), and
+    // each goes on to its own surface: the form reader, or the grouped form.
     // ---------------------------------------------------------------------------
-    const presentation = (values as { presentation?: unknown }).presentation;
+    const asksRunInputs = fieldName !== undefined || xRenderer === GROUPED_SETUP_FORM_RENDERER_ID;
+    const presentation = asksRunInputs ? undefined : (values as { presentation?: unknown }).presentation;
     if (
       presentation !== null &&
       typeof presentation === "object" &&
@@ -285,8 +293,9 @@ export class A2UiAdapter implements AgentUIAdapter {
     }
 
     // Mid-run xRenderers dispatch through the INJECTED resolver (built from
-    // the manifest-declared bindings by the host caller).
-    const midRunTranslator = this.resolveMidRunTranslator?.(xRenderer);
+    // the manifest-declared bindings by the host caller). A setup question is
+    // no mid-run step: its run inputs are not read as a translator's keys.
+    const midRunTranslator = asksRunInputs ? undefined : this.resolveMidRunTranslator?.(xRenderer);
     if (midRunTranslator) {
       const messages = midRunTranslator(surfaceId, schema, values, reviewTaskId);
       for (const msg of messages) {

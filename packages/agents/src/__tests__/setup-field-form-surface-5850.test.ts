@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel } from "@cinatra-ai/agent-ui-protocol/surface-reader";
-import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";
+import { A2UiAdapter, A2UI_MID_RUN_TRANSLATOR_KINDS } from "@cinatra-ai/agent-ui-protocol/server";
 import { readFormStepAnswer, translateFormStepToA2Ui, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type * as GateSubmit from "../hitl-gate-submit";
 
@@ -228,5 +228,80 @@ describe("the adapter publishes the setup question's form surface", () => {
   it("nothing for a question that names no field, or a step of the run", async () => {
     expect(await published(undefined)).toEqual([]);
     expect(await published(NAME, "wayflow-gate-1")).toEqual([]);
+  });
+});
+
+// A SETUP QUESTION IS NEVER READ FOR A HINT OF A RUN INPUT (cinatra#5850). A
+// setup question's values are the run's inputs, keys an agent author named. A
+// run input called like a key the adapter reads from a step's values (the
+// presentation hint, a mid-run translator's keys) is an answer, not an
+// instruction: the question publishes its own surface.
+describe("a setup question is never read as a presentation hint of a run input", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  /** Every key the adapter reads from a step's values, as answered run inputs. */
+  const RUN_INPUTS_NAMED_LIKE_STEP_KEYS: Any = {
+    presentation: { type: "text_sections", sections: [{ heading: "Zorbels", body: "A run input." }] },
+    recipients: [{ email: "a@example.com" }],
+    drafts: [{ subject: "Zorbel" }],
+    recipientCount: 3,
+    draftCount: 2,
+    scheduledAt: "2026-12-15T10:00:00Z",
+  };
+  async function frames(
+    run: (adapter: InstanceType<typeof A2UiAdapter>) => void,
+    readFormStep?: ConstructorParameters<typeof A2UiAdapter>[4],
+  ) {
+    const messages: unknown[] = [];
+    // A resolver that would translate any renderer: a setup question still reaches no translator.
+    const anyTranslator = () => A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"];
+    const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), anyTranslator, readFormStep);
+    run(adapter);
+    await flush();
+    await flush();
+    return messages;
+  }
+
+  // red-first-expect: the form of a setup question as catalogue fields is read
+  it("a setup question after answered run inputs named like the adapter's keys publishes its form surface", async () => {
+    const read = await reader();
+    const plain = await frames((a) => a.onInterrupt(SHORT, SCHEMA_FIELD_FALLBACK_RENDERER_ID, { other: "x" }, SETUP, NAME), read);
+    expect(readA2UiSurface(plain.map((m) => readA2UiFrame(m, RUN))).ok).toBe(true);
+    for (const [key, value] of Object.entries(RUN_INPUTS_NAMED_LIKE_STEP_KEYS)) {
+      const answered = await frames(
+        (a) => a.onInterrupt(SHORT, SCHEMA_FIELD_FALLBACK_RENDERER_ID, { other: "x", [key]: value }, SETUP, NAME),
+        read,
+      );
+      expect(answered, `a run input named ${key}`).toEqual(plain);
+    }
+    const all = await frames(
+      (a) => a.onInterrupt(SHORT, SCHEMA_FIELD_FALLBACK_RENDERER_ID, { other: "x", ...RUN_INPUTS_NAMED_LIKE_STEP_KEYS }, SETUP, NAME),
+      read,
+    );
+    expect(all).toEqual(plain);
+  });
+
+  // red-first-expect: expected [ 'createSurface', 'updateComponents' ] to deeply equal
+  it("the grouped setup form after an answered run input named presentation publishes the grouped form", async () => {
+    const grouped = { type: "object", properties: { [NAME]: { type: "string", title: "Zorbel site" } }, required: [NAME] };
+    const published = await frames((a) =>
+      a.onInterrupt(grouped, "@cinatra-ai/agent-builder:grouped-setup-form", { ...RUN_INPUTS_NAMED_LIKE_STEP_KEYS }, SETUP),
+    );
+    expect(published.map((m) => Object.keys(m as Any).find((k) => k !== "version"))).toEqual([
+      "createSurface",
+      "updateComponents",
+      "updateDataModel",
+    ]);
+    expect(JSON.stringify(published)).toContain(`field-${NAME}`);
+  });
+
+  // red-first-pin: a run step is read for its presentation hint
+  it("a run step whose values carry a presentation hint is read for it, as today (the adapter cannot tell a run input from the step's message)", async () => {
+    const formReader = vi.fn(() => ({ heading: null, description: null, fields: [] }));
+    const published = await frames(
+      (a) => a.onInterrupt(SHORT, SCHEMA_FIELD_FALLBACK_RENDERER_ID, { presentation: { type: "zorbel-hint" } }, "wayflow-gate-1"),
+      formReader,
+    );
+    expect(published.map((m) => Object.keys(m as Any).find((k) => k !== "version"))).toEqual(["createSurface"]);
+    expect(formReader).not.toHaveBeenCalled();
   });
 });
