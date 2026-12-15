@@ -41,7 +41,14 @@ import type { DetectedWidget } from "./widget-runtime";
 // A line that holds nothing but one address in the app ("/things/1", "#/things/1",
 // also inside a blockquote). Which addresses belong to a widget is what the live
 // extensions' manifests declare as detectors; core keeps no list of route names.
-const BARE_APP_ADDRESS_LINE = /^(?:>\s*)*[#"']*\/?[\w-]+\/[^\s"']*["']?$/gm;
+const BARE_APP_ADDRESS_LINE = /^(?:>\s*)*[#"']*\/?[\w-]+\/[^\s"']*["']?$/;
+
+// A fenced code block (group 1, also in a blockquote or a list, also one that is
+// never closed), or a bare address line outside of one. Code stays as written.
+const CODE_FENCE_OR_ADDRESS_LINE = new RegExp(
+  `(^[ \\t>]*(\`{3,}|~{3,})[^\\n]*(?:\\n[\\s\\S]*?(?:^[ \\t>]*\\2[ \\t]*$|(?![\\s\\S]))|(?![\\s\\S])))|${BARE_APP_ADDRESS_LINE.source}`,
+  "gm",
+);
 
 // The start of a rendered link to "#/path", the hash form of an address in the app.
 // The renderer escapes "<" in all text, so this reads rendered links only, and their
@@ -100,15 +107,18 @@ export function renderMarkdown(
       .replace(/```chart\n[\s\S]*?```/g, ""),
   );
 
+  const mounted = new Set(detectWidgets(text).map((w) => `${w.widgetId} ${w.resourceId}`));
+
   // Pre-process: strip widget/confirm markers.
   let cleaned = stripped
     .replace(/\[widget:[a-z0-9.-]+:[a-f0-9-]{36}\]/gi, "")
     .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "")
-    // Strip bare address lines only if they match a widget detector (rendered as
-    // embed). Every other line stays as it was written.
-    .replace(BARE_APP_ADDRESS_LINE, (line) => {
-      const trimmed = line.replace(/^[>\s#"']+|["']+$/g, "").trim();
-      return detectWidgets(trimmed).length > 0 ? "" : line;
+    // A bare address line gives way to its widget only when that widget is mounted:
+    // the message mounts what the detectors find in the whole, untouched content.
+    .replace(CODE_FENCE_OR_ADDRESS_LINE, (match: string, fence: string | undefined) => {
+      if (fence !== undefined) return match;
+      const found = detectWidgets(match.replace(/^[>\s#"']+|["']+$/g, "").trim());
+      return found.length > 0 && found.every((w) => mounted.has(`${w.widgetId} ${w.resourceId}`)) ? "" : match;
     });
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked

@@ -38,6 +38,33 @@ describe("addresses in the app, in chat text", () => {
     },
   );
 
+  it("a line whose widget is not mounted from the whole message stays as written", () => {
+    // An anchored detector: it finds the trimmed line alone, but nothing in the message, where the line is quoted.
+    const anchored = createChatWidgetRuntime(widgets, [
+      { ...manifest, detectors: [{ pattern: "^/notes/([a-f0-9-]{36})$", widgetId: "notes-connector.viewer", resourceIdGroups: 1 }] } as WidgetManifest,
+    ]);
+    const message = `Here it is.\n\n> /notes/${RES_ID}\n\nDone.`;
+    expect(anchored.detectWidgets(`/notes/${RES_ID}`)).toHaveLength(1);
+    expect(anchored.detectWidgets(message)).toHaveLength(0);
+    expect(renderMarkdown(message, "github-light", anchored.detectWidgets)).toContain(RES_ID);
+  });
+
+  it.each([
+    ["a fenced block", (a: string) => `\`\`\`\n${a}\n\`\`\``],
+    ["a fenced block with tildes", (a: string) => `~~~text\n${a}\n~~~`],
+    ["a quoted fenced block", (a: string) => `> \`\`\`\n> ${a}\n> \`\`\``],
+    ["a fenced block that is never closed", (a: string) => `\`\`\`\n${a}`],
+  ])("an address in %s stays as written", (_name, wrap) => {
+    const html = render(`Before.\n\n${wrap(`/notes/${RES_ID}`)}`);
+    expect(html).toContain(RES_ID);
+  });
+
+  it("an address after a fenced block still gives way to its widget", () => {
+    const html = render(`\`\`\`\nls\n\`\`\`\n\n/notes/${RES_ID}\n\nDone.`);
+    expect(html).not.toContain(RES_ID);
+    expect(html).toContain("Done.");
+  });
+
   it.each(["/notes/unknown", "/campaigns/123", "src/lib/file.ts"])(
     "a line that holds only an address no extension declares stays as written: %s",
     (line) => {
