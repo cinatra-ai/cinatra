@@ -498,6 +498,9 @@ describe("the list against the base", () => {
       expect(mixed.growth).toEqual([`${AGENT}: roles.ui-import-in-agent-skill-or-workflow::src/view.ts (the base does not hold it)`]);
       const m = await gate();
       expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: false, baseRulesText: "" })).toEqual([]);
+      // The exact id: a new rule whose id only begins like a known one is new.
+      const prefixKey = "roles.ui-import-in-agent::src/a.ts";
+      expect(m.newRuleKeys({ base: ONE, head: { [AGENT]: { [prefixKey]: "example#3" } }, locksEqual: true, baseRulesText: 'export const R = "roles.ui-import-in-agent-skill-or-workflow";\n' })).toEqual([{ pkg: AGENT, key: prefixKey }]);
       expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText: null })).toEqual([]);
     },
     TIMEOUT,

@@ -1150,9 +1150,17 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
 }
-/** An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`. */
+/**
+ * An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`, or a
+ * link (`{ link: true }`) at a folder of that path (`cinatra -> definitions`):
+ * the product's discovery follows the link, so the definition may lie behind it
+ * (cinatra#3828).
+ */
 export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p));
+  return (
+    kind === "agent" ||
+    AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p) || entries.some((e) => e.link === true && p.startsWith(`${e.rel}/`)))
+  );
 }
 /** An agent, a skill or a workflow. */
 export function isRolePack(kind, entries) {
@@ -1167,12 +1175,15 @@ export function isTestFile(rel) {
  * THE CONTENT RULE, closed. A file is content when its extension, exact name
  * or top folder is listed here. Nothing else is content: a file under a
  * `skills/` folder of an agent pack counts like any other file.
- * `rootNames` are content only at the package root, where the product reads
- * them (cinatra#3828): the license files that license detection reads
- * (`COPYING`, `.spdx`; packages/extensions/src/license-detection.ts) and the
- * agent materializer carries (packages/agents/src/materialize-agent-package.ts,
- * `_copyRuntimeFiles`). Its other legal files (`LICENSE`, `NOTICE` and their
- * `.md` forms) are content by `names` and `extensions`.
+ * `rootNames` are content only where the product reads them (cinatra#3828):
+ * at the package root and beside the agent definition in `cinatra/`. They are
+ * the license files license detection reads (`COPYING`, `.spdx`;
+ * packages/extensions/src/license-detection.ts), that the agent materializer
+ * carries from the root (packages/agents/src/materialize-agent-package.ts,
+ * `_copyRuntimeFiles`) and that the definition loader reads from the root or,
+ * failing that, beside `cinatra/oas.json` (packages/agents/src/ensure-agent-package.ts).
+ * Its other legal files (`LICENSE`, `NOTICE` and their `.md` forms) are content
+ * by `names` and `extensions`.
  */
 export const CONTENT = Object.freeze({
   extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
@@ -1183,7 +1194,7 @@ export const CONTENT = Object.freeze({
 /** True when `rel` (forward slashes) is content. */
 export function isContent(rel) {
   const parts = rel.split("/");
-  if (parts.length === 1 && CONTENT.rootNames.has(parts[0])) return true;
+  if (CONTENT.rootNames.has(parts[parts.length - 1]) && (parts.length === 1 || (parts.length === 2 && parts[0] === "cinatra"))) return true;
   if (parts.length >= 2 && CONTENT.topDirs.has(parts[0])) return true;
   const name = parts[parts.length - 1];
   if (CONTENT.names.has(name)) return true;
@@ -1302,16 +1313,24 @@ export function uiImportFindings(pkg, files, readText) {
 // a finding when only its declaration goes.
 //
 // WHAT IT READS: the names of the files an agent ships, which are
-//   - every file the package publishes (npm's own list), and
-//   - every file under `cinatra/` or `src/`, published or not: core takes an
-//     extension from its repository's commit, so the host can load an
-//     unpublished file of these folders.
+//   - every file under `cinatra/`, `src/` or `skills/`, published or not, at
+//     any depth: the product's publish walk carries every file but generated
+//     folders into the tarball (packages/agents/src/verdaccio/client.ts,
+//     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
+//     whole (materialize-agent-package.ts), and core takes an extension from
+//     its repository's commit, so it can load an unpublished file of `src/`;
+//   - every other file the package publishes (npm's own list); outside these
+//     three folders the product carries only the root files its materializer
+//     names, which are content.
 // A shipped file is a finding unless it is content by the closed list CONTENT
 // (so a file of an unknown kind is a finding, never a pass), a TypeScript
 // declaration file (it holds no program), or a test file by its base name
 // (`isTestFile`). A link is a finding whatever its name.
-// NOT A FINDING: a repository's own tooling that ships nowhere (a check script,
-// a test runner or a test config outside these two folders and unpublished).
+// NOT A FINDING: a repository's own tooling outside these three folders that
+// npm does not publish (a check script, a test runner, a test config): the
+// materializer does not carry it.
+// A link at a folder above the agent definition (`cinatra -> definitions`) makes
+// the package an agent (the product follows it) and is itself a finding.
 // LIMITS: the content of a file is not read, so a program in a file of a
 // content kind passes, and so does a program named like a test.
 // ---------------------------------------------------------------------------
@@ -1321,7 +1340,7 @@ export const PROGRAM_FILE_RULES = Object.freeze({
 });
 
 /** The folders of an agent the host reads from the repository's commit, published or not. */
-export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src"]);
+export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 
 /**
  * RULE: a package of kind `agent` (or one that holds an agent definition, see

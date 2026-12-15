@@ -82,6 +82,7 @@ import {
   uiImportFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
+  AGENT_DEFINITION_PATHS,
   sharingPanelsImportFindings,
   SHARING_PANELS_SPECIFIERS,
   ScannerError,
@@ -2506,8 +2507,9 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
 }
 
 /**
- * The head entries the base could not have recorded: their rule is named
- * nowhere in the base's copy of the rules (`baseRulesText`), as `{ pkg, key }`.
+ * The head entries the base could not have recorded: their rule id, as an exact
+ * string literal (`"<id>"`), is nowhere in the base's copy of the rules
+ * (`baseRulesText`), as `{ pkg, key }`.
  * Nothing is admitted when the lock files differ or the base's rules cannot be
  * read (`baseRulesText` is not a string).
  */
@@ -2518,7 +2520,9 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
     for (const key of Object.keys(head[pkg]).sort()) {
       const rule = key.split("::")[0];
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(rule)) out.push({ pkg, key });
+      // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
+      // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
+      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(`"${rule}"`)) out.push({ pkg, key });
     }
   }
   return out;
@@ -2747,7 +2751,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // SHARING_PANELS_SPECIFIERS.
   try {
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
-    findings.push(...uiImportFindings(pkg, regularFiles, readText));
+    // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
+    const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
+    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));

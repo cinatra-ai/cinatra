@@ -104,16 +104,28 @@ describe("an agent ships no program file", () => {
     for (const kind of ["connector", "skill", "artifact"]) expect(programFiles({ kind, tree }), kind).toEqual([]);
   }, TIMEOUT);
 
-  it("the legal files the product reads at the package root are no findings; the same names deeper are", () => {
+  it("the legal files the product reads, at the root and beside the definition, are no findings; elsewhere they are", () => {
     const tree = {
       COPYING: "SPDX-License-Identifier: Apache-2.0\n",
       ".spdx": "SPDX-License-Identifier: Apache-2.0\n",
       "LICENSE.md": "Apache-2.0\n",
       "NOTICE.md": "Notice\n",
-      "cinatra/COPYING": "not a license file the product reads\n",
+      "cinatra/COPYING": "SPDX-License-Identifier: Apache-2.0\n",
+      "cinatra/.spdx": "SPDX-License-Identifier: Apache-2.0\n",
+      "cinatra/tools/COPYING": "not a license file the product reads\n",
       "src/.spdx": "not a license file the product reads\n",
     };
-    expect(programFiles({ files: ["cinatra", "src", "COPYING", ".spdx", "LICENSE.md", "NOTICE.md"], tree })).toEqual(["cinatra/COPYING", "src/.spdx"]);
+    expect(programFiles({ files: ["cinatra", "src", "COPYING", ".spdx", "LICENSE.md", "NOTICE.md"], tree })).toEqual(["cinatra/tools/COPYING", "src/.spdx"]);
+  }, TIMEOUT);
+
+  it("a file under skills/ is read whatever npm publishes: the product's publish walk and materializer carry it", () => {
+    const tree = { "skills/tool/SKILL.md": "# Tool\n", "skills/tool/run.py": "print(1)\n" };
+    expect(programFiles({ files: ["cinatra"], tree })).toEqual(["skills/tool/run.py"]);
+  }, TIMEOUT);
+
+  it("a link at the definition's folder makes a package of another kind an agent, and the link is a finding", () => {
+    const tree = { "definitions/oas.json": "{}\n", "definitions/run.mjs": "export {};\n" };
+    expect(programFiles({ kind: "skill", files: ["cinatra", "definitions"], tree, links: { cinatra: "definitions" } })).toEqual(["cinatra", "definitions/run.mjs"]);
   }, TIMEOUT);
 
   it("every file the agent materializer carries at the package root is content there", async () => {

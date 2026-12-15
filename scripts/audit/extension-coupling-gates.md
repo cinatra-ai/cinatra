@@ -383,13 +383,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      recorded items are gone.
    - The program file rule (`roles.program-file-in-agent`, cinatra#3828,
      `programFileInAgentFindings`): an agent ships no program file, declared or
-     not. It reads the names of the files an agent publishes (npm's own list)
-     and of every file under `cinatra/` or `src/`, published or not. A shipped
+     not. It reads the names of every file under `cinatra/`, `src/` or
+     `skills/`, published or not (the product's publish walk and its
+     materializer carry them), and of every other file npm publishes. A shipped
      file is a finding unless it is of a content kind (the closed list
-     `CONTENT`, which `scripts/audit/agent-extension-code-gate.mjs` imports), a
-     TypeScript declaration file or a test file by its base name; a link is a
-     finding. A repository's own tooling outside these two folders that is not
-     published is no finding. Limit: the content of a file is not read.
+     `CONTENT`, which `scripts/audit/agent-extension-code-gate.mjs` imports; the
+     license files `COPYING` and `.spdx` count at the root and beside
+     `cinatra/oas.json`, where the product reads them), a TypeScript
+     declaration file or a test file by its base name; a link is a finding, and
+     a link at the definition's folder makes the package an agent. A
+     repository's own tooling outside these three folders that npm does not
+     publish is no finding. Limit: the content of a file is not read, so a
+     program named like content or like a test passes.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
