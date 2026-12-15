@@ -15,8 +15,9 @@
  *                       successor gate on the base).
  *   CAPTURE ONLY      — the repair run's only write is a host capture (emitter
  *                       `object_cms_snapshot_capture`). The completer never
- *                       claims it, so the repair stays OPEN and counts
- *                       `unresolved`. The capture is seeded as a revision the
+ *                       claims it; the finished run left no other work, so
+ *                       the repair is escalated (cinatra#5961). The capture is
+ *                       seeded as a revision the
  *                       base's type WOULD accept, so without the emitter
  *                       exclusion it would be re-filed onto the base: the case
  *                       reads that no revision was filed.
@@ -241,7 +242,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a captured CMS base", () => {
-  it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the repair stays open, unresolved", async () => {
+  it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the finished run left no work, so the repair is escalated", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
     // A revision the snapshot type accepts, written by the repair run, but by
     // the retired capture writer's emitter.
@@ -249,8 +250,12 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
-    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 1, escalated: 0, failed: 0 });
-    expect(await repairRow(ctx.repairId)).toEqual({ status: "dispatched", successor_gate_id: null });
+    // cinatra#5961: a finished repair run with nothing claimable can never answer,
+    // so its repair is escalated rather than left open for ever.
+    // red-first-expect: expected 'dispatched' to be 'escalated'
+    expect((await repairRow(ctx.repairId))?.status).toBe("escalated");
+    expect(await repairRow(ctx.repairId)).toEqual({ status: "escalated", successor_gate_id: null });
+    expect(summary).toEqual({ scanned: 1, completed: 0, pending: 0, unresolved: 0, escalated: 1, failed: 0 });
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(0);
   });
 
@@ -301,5 +306,27 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
     expect(row.successor_gate_id).not.toBeNull();
     expect(row.successor_artifact_id).toBe(ctx.baseArtifactId);
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(1);
+  });
+
+  // cinatra#5961, review 1: a write that lands after the repair was escalated is
+  // not orphaned: no open repair claims it, so the orchestration gives it the
+  // ordinary review any produced work gets, and its outward effect stays held.
+  // red-first-pin: a write that lands after an escalation gets an ordinary review
+  it("a write that lands after an escalation gets an ordinary review", async () => {
+    const ctx = await driveToFinishedCmsBaseRepair();
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."lifecycle_repair" SET status='escalated' WHERE id=$1`, [ctx.repairId]);
+    const late = await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: "createSemanticArtifact" });
+
+    await orch.sweepReviewOrchestration({ limit: 50 });
+
+    const gates = await pool(
+      `SELECT status FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+        WHERE run_id=$1 AND pinned_targets @> $2::jsonb`,
+      [ctx.repairRunId, JSON.stringify([{ artifactId: late.artifactId }])],
+    );
+    expect(gates.rows).toEqual([{ status: "pending" }]);
+    const { isArtifactEffectHeld } = await import("../lifecycle-effect-hold-store");
+    expect((await isArtifactEffectHeld({ artifactId: late.artifactId, representationRevisionId: late.revisionId })).held).toBe(true);
+    expect((await repairRow(ctx.repairId))?.status).toBe("escalated");
   });
 });

@@ -2007,3 +2007,83 @@ async function emitLaterPause(p: Pipeline): Promise<string> {
   await gateStore.emitDeclaredReviewGateFamily({ runId: p.runId, orgId: ORG, reviewTaskId: laterStep, targets: [laterPin] });
   return laterStep;
 }
+
+// ---------------------------------------------------------------------------
+// cinatra#5961 — a repair run that ends without new work.
+// ---------------------------------------------------------------------------
+
+/** The repair of `repairId` was delivered: its deterministic repair run exists in
+ * `status` and the repair is `dispatched`, as the dispatch drain leaves it. (The
+ * real drain needs a human principal on the paused run, which this suite does not
+ * seed; ESCALATED LATER above reads what it does without one.) */
+async function dispatchedWithRunIn(repairId: string, status: string): Promise<string> {
+  const runId = `lifecycle-repair-run:${repairId}`;
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, input_params, status)
+     VALUES ($1,$2,$3,'{}',$4)`,
+    [runId, `tmpl-${randomUUID()}`, ORG, status],
+  );
+  await setRepair(repairId, "status='dispatched'");
+  return runId;
+}
+
+describe.skipIf(!HAS_DB)("cinatra#5961 — a repair run that ends with nothing is escalated and the parked run goes on", () => {
+  const told = vi.fn(async () => undefined);
+
+  beforeEach(async () => {
+    told.mockClear();
+    // The completer's graph is loaded first: a module on it wires the host's own
+    // notifier when it loads, and the double must be the one in the slot.
+    await import("../lifecycle-repair-producer-completion-store");
+    const { setRunWaitNotifier } = await import("../run-wait-notifier");
+    setRunWaitNotifier({
+      onEnterHumanWait: async () => undefined,
+      onLeaveHumanWait: async () => undefined,
+      onRepairEndedWithoutWork: told,
+    });
+  });
+
+  afterEach(async () => {
+    const { setRunWaitNotifier } = await import("../run-wait-notifier");
+    setRunWaitNotifier(null);
+  });
+
+  it("FAILED: the post is continued while the picture's repair runs; the repair run fails with no new work; the repair is escalated, a carrier of the post's decision lets the run go on, and its initiator is told", async () => {
+    const p = await pausedPipeline();
+    const pressed = await pressRegenerate(p.runId, p.leg2, p.picture);
+    const text = await approve(p.runId, p.step);
+    await sweep();
+    await expectParked(p);
+    await dispatchedWithRunIn(pressed.repairId, "failed");
+
+    const { completeDispatchedProducerRepairs } = await import("../lifecycle-repair-producer-completion-store");
+    await completeDispatchedProducerRepairs({ limit: 50 });
+
+    // red-first-expect: expected 'dispatched' to be 'escalated'
+    expect((await repairOf(pressed.repairId)).status).toBe("escalated");
+    expect((await repairOf(pressed.repairId)).successor_gate_id).toBeNull();
+    expect(await pendingGates(p.runId)).toEqual([]);
+    await expectCarrier(pressed.settledGateId, p.leg2, text);
+    expect(told).toHaveBeenCalledWith({ runId: p.runId, repairId: pressed.repairId });
+
+    await sweep();
+    expectResumedWith(p, text);
+  });
+
+  // red-first-pin: a repair run still running is not escalated and the run stays parked
+  it("a repair run still running is not escalated and the run stays parked", async () => {
+    const p = await pausedPipeline();
+    const pressed = await pressRegenerate(p.runId, p.leg2, p.picture);
+    await approve(p.runId, p.step);
+    await sweep();
+    await dispatchedWithRunIn(pressed.repairId, "running");
+
+    const { completeDispatchedProducerRepairs } = await import("../lifecycle-repair-producer-completion-store");
+    await completeDispatchedProducerRepairs({ limit: 50 });
+
+    expect((await repairOf(pressed.repairId)).status).toBe("dispatched");
+    expect(told).not.toHaveBeenCalled();
+    await sweep();
+    await expectParked(p);
+  });
+});

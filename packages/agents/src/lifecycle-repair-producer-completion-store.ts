@@ -48,9 +48,12 @@ import "server-only";
 //
 // NOTHING SILENTLY DROPS, and nothing silently finalizes. A repair run still
 // working is `pending` and re-checked next pass. A run that reached a terminal
-// status having produced nothing this drain can claim leaves the repair OPEN
-// (`dispatched`) and counts `unresolved` — ops sees it through the existing
-// status — rather than closing a review on work that does not exist.
+// status having produced nothing this drain can claim never closes a review on
+// work that does not exist. When that run can write nothing more
+// (`runCanStillWrite`, run-status.ts) its repair is ESCALATED (cinatra#5961),
+// which closes
+// the lineage without a successor, lets a parked run go on with its review's
+// latest decision, and tells the reviewed run's initiator.
 // ---------------------------------------------------------------------------
 
 import { and, asc, desc, eq, ne, notInArray, sql } from "drizzle-orm";
@@ -58,13 +61,15 @@ import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
 import { agentRunStepSnapshots, agentRuns, artifactProducedOutbox, lifecycleRepair } from "./schema";
-import { TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { TERMINAL_RUN_STATUSES, runCanStillWrite, type AgentRunStatus } from "./run-status";
 import { readRepair, submitRepairResponse } from "./lifecycle-repair-store";
 import {
   escalateRegenerateRepairOfUndeclaredRun,
+  escalateRepairOfEndedRun,
   repairRunId,
   readDeliveredRepairRequest,
 } from "./lifecycle-repair-dispatch-store";
+import { dispatchRepairEndedWithoutWork } from "./run-wait-notifier";
 import {
   claimSegmentProduction,
   hasRegenerateIntent,
@@ -215,15 +220,21 @@ export interface ProducerRepairCompletionSummary {
   /** The repair run has not finished yet — re-checked on the next pass. */
   pending: number;
   /**
-   * A terminal run with no claimable production, a delivered request that can no
-   * longer be read, a live re-authorization that no longer verifies, or a
-   * `submitRepairResponse` rejection (stale base, lineage mismatch, a successor
-   * pin already occupied). The repair stays OPEN rather than finalizing wrong.
+   * A missing repair run, a run parked waiting for a person, an ended run that
+   * has recorded nothing claimable yet but may still write (cinatra#5961,
+   * `runCanStillWrite`), a delivered request
+   * that can no longer be read, a live re-authorization that no longer verifies,
+   * or a `submitRepairResponse` rejection (stale base, lineage mismatch, a
+   * successor pin already occupied). The repair stays OPEN rather than
+   * finalizing wrong.
    */
   unresolved: number;
   /**
    * A Regenerate repair whose finished run's inputs are not the declared-input
-   * form (cinatra#4264): escalated, its run's work never applied.
+   * form (cinatra#4264): escalated, its run's work never applied. And a repair
+   * whose ended run can write nothing more (`runCanStillWrite`) and left no
+   * claimable production (cinatra#5961): escalated, the requested change not
+   * made.
    */
   escalated: number;
   failed: number;
@@ -422,6 +433,9 @@ export async function completeDispatchedProducerRepairs(opts?: {
           inputParams: agentRuns.inputParams,
           producedReviewPark: agentRuns.producedReviewPark,
           stepResults: agentRuns.stepResults,
+          // cinatra#5961: what `runCanStillWrite` reads.
+          startedAt: agentRuns.startedAt,
+          error: agentRuns.error,
         })
         .from(agentRuns)
         .where(eq(agentRuns.id, runId))
@@ -527,7 +541,42 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
       if (!production) {
-        summary.unresolved += 1;
+        // cinatra#5961 — THE RUN HAS ENDED AND LEFT NOTHING TO CLAIM. Whether
+        // that is final is one question, `runCanStillWrite` (run-status.ts, with
+        // its truth table): a run whose worker may still write (a stop while a
+        // step ran, a failure the lease-expiry finalizer wrote) is LEFT OPEN
+        // (unresolved), and a write that still lands is taken as the repair's
+        // answer by a later pass, exactly as on any other terminal run. A run
+        // stopped before it ever began writes nothing, so it is escalated. So is
+        // a run parked on the review of its own work (cinatra#5959) that left
+        // nothing claimable (a Regenerate run whose filing step wrote nothing,
+        // a run whose only write is a host capture): its worker has ended, and
+        // an open repair would keep its writes pending and the run parked for
+        // ever. Escalated, the repair no longer claims them; they are reviewed
+        // like any other produced work and the run is released by its hold.
+        if (runCanStillWrite({ ...run, parkedOnItsOwnWork })) {
+          summary.unresolved += 1;
+          continue;
+        }
+        // No successor can ever come for such a run, and leaving the
+        // repair `dispatched` held its lineage open for ever, with a declared
+        // review's run parked behind it and nothing for a person to answer. The
+        // repair is escalated: the requested change was not made, the reviewed
+        // work stays as it was and its outward effect stays held, a parked run
+        // goes on with its review's latest decision, and the reviewed run's
+        // initiator is told. A write the run could still make would find the
+        // repair escalated and be reviewed like any other produced work (the
+        // orchestration gates a write no open repair claims).
+        const escalated = await escalateRepairOfEndedRun(
+          repair.id,
+          `the repair run ended (${run.status}) without new work`,
+        );
+        if (escalated) {
+          summary.escalated += 1;
+          if (escalated.reviewedRunId) {
+            await dispatchRepairEndedWithoutWork({ runId: escalated.reviewedRunId, repairId: repair.id });
+          }
+        }
         continue;
       }
 

@@ -146,6 +146,19 @@ export interface RunWaitNotifier {
     runId: string;
     parkId: string;
   }): boolean | Promise<boolean>;
+  /**
+   * cinatra#5961 — a repair that a request for changes started ENDED WITHOUT NEW
+   * WORK: its repair run failed, was stopped or wrote nothing, so the repair was
+   * escalated and the requested change was not made. Nothing on the review says
+   * so afterwards (the settled card reads "changes requested" either way), so
+   * the initiator of the reviewed run is told. Keyed per repair. OPTIONAL like
+   * the other non-transition seams: a host that wires none never notifies.
+   */
+  onRepairEndedWithoutWork?(input: {
+    /** The run the reviewed gate stands on. */
+    runId: string;
+    repairId: string;
+  }): void | Promise<void>;
 }
 
 // Module singleton behind a global symbol slot (same idiom as
@@ -609,6 +622,27 @@ export async function dispatchAutoGateOpen(input: {
   } catch (err) {
     console.warn(
       "[run-wait-notifier] auto-gate-open side-effect failed:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * cinatra#5961 — drive the wired notifier to tell the reviewed run's initiator
+ * that the repair a request for changes started ended without new work.
+ * Best-effort: a notification failure never fails the escalation that called it.
+ */
+export async function dispatchRepairEndedWithoutWork(input: {
+  runId: string;
+  repairId: string;
+}): Promise<void> {
+  const notifier = notifierHolder().notifier;
+  if (!notifier?.onRepairEndedWithoutWork) return;
+  try {
+    await notifier.onRepairEndedWithoutWork(input);
+  } catch (err) {
+    console.warn(
+      "[run-wait-notifier] repair-ended-without-work side-effect failed:",
       err instanceof Error ? err.message : err,
     );
   }

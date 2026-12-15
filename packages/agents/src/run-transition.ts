@@ -39,7 +39,7 @@ import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-
 import { db } from "./db";
 import { agentRunPublishDecisions, agentRuns } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import { ARCHIVE_LEASE_EXPIRED_ERROR_PREFIX, LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -1293,7 +1293,7 @@ export async function finalizeExpiredLeaseRun(
         await updateAgentRunStatus(
           runId,
           "failed",
-          { error: `organization archive lease expired (attempt ${leasedAttemptId})` },
+          { error: `${ARCHIVE_LEASE_EXPIRED_ERROR_PREFIX} (attempt ${leasedAttemptId})` },
           tx,
         );
       }

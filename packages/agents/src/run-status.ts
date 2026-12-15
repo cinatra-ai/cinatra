@@ -44,6 +44,75 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+/** The error the lease-expiry finalizer writes when it fails a run whose
+ *  organization archive lease expired (run-transition.ts
+ *  `finalizeExpiredLeaseRun`); the attempt id follows it. */
+export const ARCHIVE_LEASE_EXPIRED_ERROR_PREFIX = "organization archive lease expired";
+
+/**
+ * CAN THIS RUN'S WORKER STILL WRITE? (cinatra#5961.) The question a repair
+ * completer must answer before it gives up on a repair run that recorded
+ * nothing: escalating while a write can still land would orphan that write
+ * from the repair. Answered from the row alone; every edge into a terminal
+ * status in `LEGAL_TRANSITIONS` has a row (the coverage test iterates them):
+ *
+ *   completed  running->completed, pending_approval->completed: the worker's
+ *              own terminal edge, after its writes were recorded (a held run's
+ *              release performs that same withheld edge).           -> no
+ *   failed     the worker's own edge (running->failed, queued->failed), or a
+ *              move from a status where no step runs (pending_approval,
+ *              pending_input, armed, pending_trigger, waiting_trigger)  -> no
+ *              EXCEPT running->failed by the lease-expiry finalizer: it fails a
+ *              run whose worker may be stuck mid-step, and an archived org does
+ *              not refuse an artifact write (createSemanticArtifact is not yet
+ *              behind the org-write guard, write-registry.ts). Read by the
+ *              error it writes (ARCHIVE_LEASE_EXPIRED_ERROR_PREFIX).    -> yes
+ *   stopped    a stop marks the row while a running step may finish and record
+ *              its writes. `started_at` is stamped only by the queued->running
+ *              dispatch CAS (run-transition.ts), the edge a worker must win to
+ *              execute anything; the worker skips a run that is not `queued`
+ *              (execution.ts). started_at NULL: the run never began.   -> no
+ *              started_at set: from the row alone a stop while a step ran
+ *              cannot be told from a stop while parked.                -> yes
+ *   pending_approval PARKED ON THE REVIEW OF ITS OWN WORK (the hold for produced
+ *              work, read by the caller with `isParkedOnProducedReview` and
+ *              passed as `parkedOnItsOwnWork`): the hold parks a run only at its
+ *              terminal edge, after its writes, in place of the terminal write
+ *              it withholds; only that write (the release) or a stop moves the
+ *              run again.                                              -> no
+ *   any other status (not terminal): the run is working, parked or not yet
+ *              started, and may still write.                          -> yes
+ *
+ * Terminal is not final: `failed->pending_input` (a reset) and
+ * `stopped->queued` (an orchestrator resume) can start the run again. A caller
+ * that acts on a "no" must re-read under a lock that holds the row (the repair
+ * escalation reads it FOR SHARE in its own transaction); a run started again
+ * after that commit writes work no open repair claims, which the orchestration
+ * reviews like any other produced work.
+ */
+export function runCanStillWrite(run: {
+  status: string;
+  startedAt: Date | string | null;
+  error: string | null;
+  /** cinatra#5961: the run is `pending_approval` parked on the review of its own
+   *  work (`isParkedOnProducedReview`, run-produced-review-hold.ts). The hold's
+   *  module is not imported here: this leaf stays free of its graph. */
+  parkedOnItsOwnWork?: boolean;
+}): boolean {
+  switch (run.status) {
+    case "completed":
+      return false;
+    case "pending_approval":
+      return run.parkedOnItsOwnWork !== true;
+    case "failed":
+      return typeof run.error === "string" && run.error.startsWith(ARCHIVE_LEASE_EXPIRED_ERROR_PREFIX);
+    case "stopped":
+      return run.startedAt !== null;
+    default:
+      return true;
+  }
+}
+
 /**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *

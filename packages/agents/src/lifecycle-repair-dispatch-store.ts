@@ -91,7 +91,7 @@ import { agentBuilderPool, db } from "./db";
 import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from "./schema";
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
 import { carryDeclaredReviewDecision, markRepairDispatched } from "./lifecycle-repair-store";
-import { RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { RunTransitionError, TERMINAL_RUN_STATUSES, runCanStillWrite, type AgentRunStatus } from "./run-status";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
 
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -906,6 +906,71 @@ async function escalateRepair(repairId: string, reason: string): Promise<boolean
     if (rows.length !== 1) return false;
     await carryDeclaredReviewDecision(tx, rows[0].lineageId);
     return true;
+  });
+}
+
+/**
+ * cinatra#5961 — escalate a DISPATCHED repair whose repair run has ENDED with no
+ * work the completer can claim and can write nothing more (`runCanStillWrite`
+ * is false; a Regenerate run included). Such a repair can never get a
+ * successor, so leaving it `dispatched` held its lineage open for ever, and the
+ * run of a declared review parked behind that lineage never went on.
+ *
+ * CAS `dispatched` → `escalated`, recording WHY behind the dispatch sentinel, and
+ * in the same commit `carryDeclaredReviewDecision`, as every other escalation
+ * does: a declared review's run that waits on this lineage gets a resume intent
+ * carrying the review's latest decision. Answers the run the reviewed gate stands
+ * on (the run whose initiator is told; null when no gate row is readable), or
+ * null when the row moved under this call (another pass completed or escalated
+ * it) and nothing was done.
+ */
+export async function escalateRepairOfEndedRun(
+  repairId: string,
+  reason: string,
+): Promise<{ reviewedRunId: string | null } | null> {
+  return db.transaction(async (tx) => {
+    // FAIL CLOSED ON A RUN THAT MOVED (cinatra#5961). The caller read the repair
+    // run as one that can no longer write; a terminal run can still be started
+    // again (`failed->pending_input`, `stopped->queued`). The row is read again
+    // here and held FOR SHARE, so no status change of the run commits between
+    // this read and the escalation's commit; a run that can write again now
+    // escalates nothing. A run started again after this commit writes work no
+    // open repair claims, which the orchestration reviews like any other.
+    // A run parked on the review of its own work (cinatra#5959) is read with the
+    // hold's own reader, as the completer reads it.
+    const [run] = await tx
+      .select({
+        status: agentRuns.status,
+        startedAt: agentRuns.startedAt,
+        error: agentRuns.error,
+        producedReviewPark: agentRuns.producedReviewPark,
+        stepResults: agentRuns.stepResults,
+      })
+      .from(agentRuns)
+      .where(eq(agentRuns.id, repairRunId(repairId)))
+      .for("share");
+    if (!run) return null;
+    const parkedOnItsOwnWork =
+      run.status === "pending_approval" &&
+      (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
+    if (runCanStillWrite({ ...run, parkedOnItsOwnWork })) return null;
+    const rows = await tx
+      .update(lifecycleRepair)
+      .set({
+        status: "escalated",
+        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${reason}`,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(lifecycleRepair.id, repairId), eq(lifecycleRepair.status, "dispatched")))
+      .returning({ lineageId: lifecycleRepair.lineageId, gateId: lifecycleRepair.gateId, orgId: lifecycleRepair.orgId });
+    if (rows.length !== 1) return null;
+    await carryDeclaredReviewDecision(tx, rows[0].lineageId);
+    const [gate] = await tx
+      .select({ runId: artifactReviewGates.runId })
+      .from(artifactReviewGates)
+      .where(and(eq(artifactReviewGates.id, rows[0].gateId), eq(artifactReviewGates.orgId, rows[0].orgId)))
+      .limit(1);
+    return { reviewedRunId: gate?.runId ?? null };
   });
 }
 
