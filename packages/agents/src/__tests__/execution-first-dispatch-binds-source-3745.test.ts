@@ -549,7 +549,7 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
     bindTemplate({ ...makeTemplate(), packageVersion: "2.0.0", approvalPolicy: { steps: rowSteps(false) } });
     mounted(oas(true));
     await run();
-    // red-first-expect: expected undefined to be 'reviewTargets'
+    // red-first-pin: the row shows version 2 with the marker removed, the loader mounted version 1 with it: the marker is bound
     expect(boundMarker()).toBe("reviewTargets");
     expect(sendTask).toHaveBeenCalledTimes(1);
   });

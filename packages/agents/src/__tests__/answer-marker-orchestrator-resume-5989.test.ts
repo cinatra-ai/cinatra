@@ -73,7 +73,7 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
       id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: row.status, a2aContextId: "ctx-1",
       error: "stopped by operator", executionAttemptId: row.executionAttemptId,
     }));
-    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent" });
+    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example-org/made-up-agent" });
   });
 
   // red-first-expect: expected undefined to be true
