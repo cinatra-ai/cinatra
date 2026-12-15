@@ -335,6 +335,8 @@ export function registerFieldRendererBindings(
         // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
         holdsContinueUntilPicked: RENDERER_KIND_TABLE[b.kind]?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
+        // The binding's declared A2UI output translator (cinatra#5444).
+        ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
       });
       continue;
     }
@@ -365,6 +367,8 @@ export function registerFieldRendererBindings(
       // The schema floor commits no pick, so a kind drawn by the floor never holds.
       holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
       midRunHitl: b.midRunHitl === true,
+      // The binding's declared A2UI output translator (cinatra#5444).
+      ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
     });
   }
 }

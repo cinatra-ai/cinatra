@@ -85,12 +85,28 @@ const ASKING = {
   screenRef: "hitl-screen-ref-2930",
   gate: {
     reviewTaskId: "task-2930",
-    xRenderer: "cinatra.schema-field:output",
+    xRenderer: "@cinatra-test/output-agent:review",
     inputSchema: { type: "object", properties: { idea: { type: "string" } } },
     currentValues: {},
     fieldName: undefined,
   },
 };
+
+/**
+ * The mid-run gate's DECLARATION (cinatra#5444): its binding declares an A2UI
+ * mid-run translator, which is what makes it an output step. The id carries no
+ * `:output` suffix on purpose; the suffix no longer decides. Registered after
+ * every registry clear, beside the entry that draws the gate.
+ */
+function declareAskingOutputStep(): void {
+  fieldRendererRegistry.register({
+    id: ASKING.gate.xRenderer,
+    priority: 0,
+    condition: () => false,
+    renderer: () => null,
+    a2uiTranslator: "drafts-output",
+  });
+}
 
 /** A SETUP-LOOP gate on the shipped fallback — the exact pairing the graded
  *  pictures caught: the `idea` field, drawn by the component this slice does not
@@ -120,6 +136,7 @@ const PRIMARY_HOSTS: LifecycleCardHost[] = ["run_card", "page_gate_region"];
  */
 function registerFieldFixture(): void {
   fieldRendererRegistry.clear();
+  declareAskingOutputStep();
   fieldRendererRegistry.register({
     id: "@cinatra-ai/test:boxed-field",
     priority: 90,
@@ -370,6 +387,7 @@ describe("§I — the subordinate scope declares the drawing's own treatment", (
 describe("§I — the shipped fallback renderer, drawn inside the region", () => {
   function registerShippedFallback(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       priority: 1,
@@ -505,6 +523,7 @@ describe("§I — the mid-run gate keeps the shape it already had, on every host
    *  have noticed. */
   function registerMidRunWithItsOwnControl(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:mid-run-with-control",
       priority: 90,
@@ -563,6 +582,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
    *  already handed to it before asking again. */
   function registerKeystrokeRenderer(): void {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:keystroke",
       priority: 90,
@@ -644,6 +664,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
     // Nothing to hand the card an answer through, so nothing is taken away and
     // no control is drawn that could not deliver one.
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     screenStateMock.mockImplementation(async () => SHIPPED_GATE);
     const region = await fieldsRegionOn("chat_thread");
     expect(region.getAttribute("data-send-affordance"), "no takeover").toBeNull();
@@ -678,6 +699,7 @@ describe("§I — the setup takeover only happens where the card can answer", ()
 
   it("an OBJECT-typed setup field travels under its own field name, unchanged", async () => {
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:object-field",
       priority: 90,

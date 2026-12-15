@@ -12,6 +12,7 @@ import {
   __setFieldRendererComponentMapForTests,
 } from "../field-renderer-components";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
+import { fieldRendererRegistry } from "../field-renderer-registry";
 
 const stream = vi.hoisted(() => ({ interruptContext: null as unknown }));
 const gateSend = vi.hoisted(() => ({ approveReviewTask: vi.fn(async (..._args: unknown[]) => ({ ok: true })) }));
@@ -79,7 +80,7 @@ const IDEA_GATE = {
 
 /** A mid-run gate of a kind that declares no hold: the schema-field floor over a text field. */
 const HOLD_FREE_GATE = {
-  xRenderer: "@cinatra-ai/hold-free-agent:output",
+  xRenderer: "@cinatra-ai/hold-free-agent:review",
   schema: { type: "object", properties: { subject: { type: "string", title: "Subject" } } },
   values: { stepNumber: 1 },
   reviewTaskId: "gate-hold-free-3035",
@@ -162,6 +163,15 @@ describe("the run page's idea step opens with nothing picked and its Continue un
   });
 
   it("U0: a mid-run gate of a kind that declares no hold keeps its Continue enabled with nothing typed", async () => {
+    // Mid-run by its binding's declared output translator (cinatra#5444); the
+    // entry declares only that, so the schema-field floor still draws the field.
+    fieldRendererRegistry.register({
+      id: HOLD_FREE_GATE.xRenderer,
+      priority: 0,
+      condition: () => false,
+      renderer: () => null,
+      a2uiTranslator: "drafts-output",
+    });
     stream.interruptContext = { ...HOLD_FREE_GATE };
     render(<OrchestratorStepperPanel {...panelProps()} />);
     await waitFor(() => expect(continueButtons().length).toBeGreaterThan(0));
