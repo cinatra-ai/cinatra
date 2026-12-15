@@ -296,9 +296,11 @@ describe("resolution parity with the retired hand map", () => {
         expect(fieldRendererRegistry.resolve(name, schema, GMAIL_CONTEXT as never)?.id ?? null, name).toBeNull();
       }
     }
-    // The same field that names the picker still gets it, whatever the field is called.
-    const named = { type: "string", "x-renderer": "@cinatra-ai/email-outreach-agent:gmail-sender" };
-    expect(fieldRendererRegistry.resolve("plinth", named, GMAIL_CONTEXT as never)?.id).toBe("@cinatra-ai/email-outreach-agent:gmail-sender");
+    // A field that names a binding of the sender kind gets it, whatever the field is called.
+    const MADE_UP_SENDER = "@example-org/plinth-agent:sender";
+    registerFieldRendererBindings([{ id: MADE_UP_SENDER, kind: "gmail-sender", priority: 100 }]);
+    const named = { type: "string", "x-renderer": MADE_UP_SENDER };
+    expect(fieldRendererRegistry.resolve("plinth", named, GMAIL_CONTEXT as never)?.id).toBe(MADE_UP_SENDER);
   });
 
   it("migrated follow-up-cadence bare alias still resolves (stored-interrupt compat, KEPT — codex Q2)", () => {
