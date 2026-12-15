@@ -34,14 +34,32 @@
 // - The expected tables are WRITTEN out below as well, so a name added to either
 //   table fails even when it is a registered core tool.
 //
-// The two tables may also only be READ elsewhere in runtime.ts (`.has(...)` on the
-// set, `TABLE[key]` on the labels); an `.add`, an assignment, or passing a table to
-// a function is refused, since it would change the table where the declaration
-// reading does not see it.
+// The initializer of each table may be the plain literal, optionally wrapped in
+// parentheses, `as const`, `satisfies ...` or `Object.freeze(...)` (ordinary
+// hardening of a constant). Any other wrapper cannot be read, so it fails.
 //
-// Not read (stated limits): other code in runtime.ts that decides on a tool name
-// without using the two tables (for example a name comparison of its own), and
-// whether a registered handler is actually served at run time.
+// The two tables may also not be WRITTEN to elsewhere in runtime.ts: a direct
+// write is refused, and whether a use writes is decided by the operator, never by
+// the kind of the parent node. Every other use is a read and stays green: a lookup
+// in any position (`!` `+` `-` `~` `typeof` `void`, comparisons, `in`, a call
+// argument, a template span, a conditional, a spread, `?.[key]`, a non-null `!`, a
+// cast, parentheses), a set method that is not a writer, `Object.keys(TABLE)`,
+// `new Set(SET)`, `{ ...TABLE }`, passing, returning or exporting a table.
+// - Direct writes (refused): `.add`, `.delete`, `.clear` on the set; an assignment
+//   operator (`=` and every compound and logical one) with the access on its LEFT
+//   side; `++` and `--`; `delete`; a `for (... in/of ...)` target; an array or
+//   object destructuring target of an assignment. Parentheses, casts and a
+//   non-null `!` around the access do not hide a write.
+// - Only an identifier that REFERS to a table counts: the property name of a member
+//   access, a property key of an object literal or a type, a label, and a name that
+//   a parameter or a local declaration shadows inside a function or block are not
+//   the table and are skipped.
+//
+// Stated limit: a table that is handed to other code, copied or aliased can gain a
+// name there; this test reads the table's own declaration and the direct writes to
+// it. Also not read: other code in runtime.ts that decides on a tool name without
+// using the two tables (for example a name comparison of its own), and whether a
+// registered handler is actually served at run time.
 
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -92,9 +110,6 @@ const AGENTS_HANDLER_FUNCTIONS = [
 ];
 const SKILLS_HANDLER_FUNCTIONS = ["createSkillsPrimitiveHandlers"];
 
-const HIDDEN_START = "const HIDDEN_TOOL_NAMES = new Set([";
-const LABELS_START = "const TOOL_ACTION_LABELS: Record<string, string> = {";
-
 // ---------------------------------------------------------------------------
 // The structural reader. Every refusal is a thrown Error that names what it
 // could not read.
@@ -121,7 +136,7 @@ function unwrap(node: ts.Expression): ts.Expression {
   return node;
 }
 
-function topLevelVariable(sf: ts.SourceFile, name: string): ts.Expression {
+function topLevelDeclaration(sf: ts.SourceFile, name: string): ts.VariableDeclaration {
   const found: ts.VariableDeclaration[] = [];
   for (const statement of sf.statements) {
     if (!ts.isVariableStatement(statement)) continue;
@@ -134,9 +149,31 @@ function topLevelVariable(sf: ts.SourceFile, name: string): ts.Expression {
   if (found.length !== 1) {
     refuse(`${name} is declared ${found.length} times at the top level of the file (expected once)`);
   }
-  const initializer = found[0].initializer;
-  if (!initializer) refuse(`${name} has no initializer`);
-  return unwrap(initializer);
+  if (!found[0].initializer) refuse(`${name} has no initializer`);
+  return found[0];
+}
+
+function topLevelVariable(sf: ts.SourceFile, name: string): ts.Expression {
+  return unwrapInitializer(topLevelDeclaration(sf, name).initializer!);
+}
+
+const WRAPPER_NOTE =
+  "the test reads the plain literal, optionally in parentheses, `as const`, `satisfies ...` or `Object.freeze(...)`; any other wrapper hides the names, so it cannot read them";
+
+/** The table's literal, through parentheses, casts, `satisfies` and `Object.freeze(...)`. */
+function unwrapInitializer(node: ts.Expression): ts.Expression {
+  const inner = unwrap(node);
+  if (
+    ts.isCallExpression(inner) &&
+    ts.isPropertyAccessExpression(inner.expression) &&
+    ts.isIdentifier(inner.expression.expression) &&
+    inner.expression.expression.text === "Object" &&
+    inner.expression.name.text === "freeze" &&
+    inner.arguments.length === 1
+  ) {
+    return unwrapInitializer(inner.arguments[0]);
+  }
+  return inner;
 }
 
 function topLevelFunction(sf: ts.SourceFile, name: string): ts.Block {
@@ -201,11 +238,15 @@ function readHiddenSet(source: string): string[] {
     !ts.isIdentifier(initializer.expression) ||
     initializer.expression.text !== "Set"
   ) {
-    refuse("the initializer of HIDDEN_TOOL_NAMES is not `new Set([...])` with one array literal");
+    refuse(
+      `the initializer of HIDDEN_TOOL_NAMES is not \`new Set([...])\` with one array literal (${WRAPPER_NOTE})`,
+    );
   }
   const args = initializer.arguments;
   if (!args || args.length !== 1) {
-    refuse("the initializer of HIDDEN_TOOL_NAMES is not `new Set([...])` with one array literal");
+    refuse(
+      `the initializer of HIDDEN_TOOL_NAMES is not \`new Set([...])\` with one array literal (${WRAPPER_NOTE})`,
+    );
   }
   const argument = unwrap(args[0]);
   if (!ts.isArrayLiteralExpression(argument)) {
@@ -222,59 +263,222 @@ function readHiddenSet(source: string): string[] {
 function readLabelKeys(source: string): string[] {
   const initializer = topLevelVariable(parse(source), "TOOL_ACTION_LABELS");
   if (!ts.isObjectLiteralExpression(initializer)) {
-    refuse("the initializer of TOOL_ACTION_LABELS is not an object literal");
+    refuse(`the initializer of TOOL_ACTION_LABELS is not an object literal (${WRAPPER_NOTE})`);
   }
   return objectKeys(initializer, "TOOL_ACTION_LABELS");
 }
 
 /**
- * The two tables may only be READ elsewhere in the file: `HIDDEN_TOOL_NAMES.has(...)`
- * and `TOOL_ACTION_LABELS[...]` outside an assignment. Any other use (an `.add`, an
- * assignment to a key, passing the table to a function) is a way to change what the
- * table holds that the declaration reading above would not see, so it is refused.
+ * The way up from an expression through the wrappers that do not change what it
+ * is: parentheses, a cast, `satisfies`, a non-null `!`. Returns the outermost one.
  */
-function assertTablesAreOnlyRead(source: string): void {
-  const isAssignmentTarget = (node: ts.Node): boolean => {
-    const parent = node.parent;
-    if (ts.isBinaryExpression(parent)) {
-      return (
-        parent.left === node &&
-        parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-      );
+function climb(node: ts.Node): ts.Node {
+  const parent = node.parent;
+  if (
+    parent &&
+    (ts.isParenthesizedExpression(parent) ||
+      ts.isAsExpression(parent) ||
+      ts.isTypeAssertionExpression(parent) ||
+      ts.isSatisfiesExpression(parent) ||
+      ts.isNonNullExpression(parent)) &&
+    parent.expression === node
+  ) {
+    return climb(parent);
+  }
+  return node;
+}
+
+/**
+ * Is this access (a table member or element, wrappers included) the thing a
+ * statement writes to? Decided by the operator, never by the kind of the parent
+ * node: `++` and `--` write, `!` `+` `-` `~` `typeof` `void` read; an assignment
+ * operator (`=` and every compound and logical one) writes only when the access
+ * is its LEFT side; `delete` writes; so does a `for (... in/of ...)` target and
+ * an array or object destructuring target of an assignment.
+ */
+function isWriteTarget(access: ts.Node): boolean {
+  let outer = climb(access);
+  for (;;) {
+    const parent = outer.parent;
+    if (ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) {
+      outer = climb(parent);
+    } else if (ts.isSpreadAssignment(parent)) {
+      outer = climb(parent.parent);
+    } else if (ts.isPropertyAssignment(parent) && parent.initializer === outer) {
+      outer = climb(parent.parent);
+    } else {
+      break;
     }
+  }
+  const parent = outer.parent;
+  if (ts.isBinaryExpression(parent)) {
     return (
-      ts.isDeleteExpression(parent) ||
-      ts.isPrefixUnaryExpression(parent) ||
-      ts.isPostfixUnaryExpression(parent)
+      parent.left === outer &&
+      parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
     );
-  };
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isIdentifier(node) &&
-      (node.text === "HIDDEN_TOOL_NAMES" || node.text === "TOOL_ACTION_LABELS")
-    ) {
-      const parent = node.parent;
-      const isDeclaration = ts.isVariableDeclaration(parent) && parent.name === node;
-      const isHas =
-        node.text === "HIDDEN_TOOL_NAMES" &&
-        ts.isPropertyAccessExpression(parent) &&
-        parent.expression === node &&
-        parent.name.text === "has" &&
-        ts.isCallExpression(parent.parent) &&
-        parent.parent.expression === parent;
-      const isRead =
-        node.text === "TOOL_ACTION_LABELS" &&
-        ts.isElementAccessExpression(parent) &&
-        parent.expression === node &&
-        !isAssignmentTarget(parent);
-      if (!isDeclaration && !isHas && !isRead) {
-        refuse(`${node.text} has a use other than its declaration and a read (${parent.getText()})`);
+  }
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+    return (
+      parent.operator === ts.SyntaxKind.PlusPlusToken ||
+      parent.operator === ts.SyntaxKind.MinusMinusToken
+    );
+  }
+  if (ts.isDeleteExpression(parent)) return true;
+  if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) {
+    return parent.initializer === outer;
+  }
+  return false;
+}
+
+const SET_WRITE_MEMBERS = new Set(["add", "delete", "clear"]);
+const TABLE_NAMES = ["HIDDEN_TOOL_NAMES", "TOOL_ACTION_LABELS"];
+
+/** The names a binding (an identifier or a destructuring pattern) declares. */
+function boundNames(name: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) boundNames(element.name, out);
+  }
+}
+
+/**
+ * The names a node declares for its own scope: a function's parameters, the
+ * declarations directly in a block, a loop's declarations, a catch variable. A
+ * table name declared there is another variable for the scope's whole body.
+ */
+function scopeNames(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  ) {
+    for (const parameter of node.parameters) boundNames(parameter.name, names);
+    if (ts.isFunctionExpression(node) && node.name) names.add(node.name.text);
+  } else if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+    for (const statement of node.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          boundNames(declaration.name, names);
+        }
+      } else if (
+        (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+        statement.name
+      ) {
+        names.add(statement.name.text);
       }
     }
-    ts.forEachChild(node, visit);
+  } else if (
+    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    for (const declaration of node.initializer.declarations) boundNames(declaration.name, names);
+  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+    boundNames(node.variableDeclaration.name, names);
+  }
+  return names;
+}
+
+/**
+ * Does this identifier REFER to a variable? Not when it is the property name of a
+ * member access, a property key of an object literal, a type or a class, a key in
+ * a destructuring pattern, a qualified name's right part, or a label.
+ */
+function refersToVariable(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
+  if (ts.isQualifiedName(parent) && parent.right === node) return false;
+  if (
+    (ts.isPropertyAssignment(parent) ||
+      ts.isPropertySignature(parent) ||
+      ts.isPropertyDeclaration(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isMethodSignature(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isEnumMember(parent)) &&
+    parent.name === node
+  ) {
+    return false;
+  }
+  if (ts.isBindingElement(parent) && parent.propertyName === node) return false;
+  if (
+    (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) &&
+    parent.label === node
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * The two tables may not be WRITTEN to elsewhere in the file, so a name cannot
+ * enter them where the declaration reading above does not see it:
+ * - the set: `.add`, `.delete`, `.clear` write; every other member is a read;
+ * - the labels: a `TABLE[key]` or `TABLE.key` that is a write target (see
+ *   isWriteTarget) writes; any other use of it is a read;
+ * - the table assigned to itself (`TABLE = ...`, `[TABLE] = ...`) writes.
+ * Every other use is a read and is allowed, a table handed on, copied or aliased
+ * included (the stated limit in the header). Only an identifier that refers to the
+ * table counts (see refersToVariable and scopeNames).
+ */
+function assertNoDirectWrites(source: string): void {
+  const written = (name: string, where: ts.Node): never =>
+    refuse(`${name} is written to outside its declaration (${where.getText()})`);
+  const checkUse = (node: ts.Identifier): void => {
+    const name = node.text;
+    const declaration = node.parent;
+    if (ts.isVariableDeclaration(declaration) && declaration.name === node) return;
+    const base = climb(node);
+    const holder = base.parent;
+    if (
+      (ts.isPropertyAccessExpression(holder) || ts.isElementAccessExpression(holder)) &&
+      holder.expression === base
+    ) {
+      if (name === "HIDDEN_TOOL_NAMES") {
+        let member: string | undefined;
+        if (ts.isPropertyAccessExpression(holder)) {
+          member = holder.name.text;
+        } else if (
+          ts.isStringLiteral(holder.argumentExpression) ||
+          ts.isNoSubstitutionTemplateLiteral(holder.argumentExpression)
+        ) {
+          member = holder.argumentExpression.text;
+        }
+        if (member !== undefined && SET_WRITE_MEMBERS.has(member)) written(name, holder);
+      }
+      if (isWriteTarget(holder)) written(name, holder);
+      return;
+    }
+    if (isWriteTarget(base)) written(name, base.parent);
   };
-  visit(parse(source));
+  const visit = (node: ts.Node, shadowed: ReadonlySet<string>): void => {
+    let inner = shadowed;
+    if (!ts.isSourceFile(node)) {
+      const own = scopeNames(node);
+      const hit = TABLE_NAMES.filter((name) => own.has(name));
+      if (hit.length > 0) inner = new Set([...shadowed, ...hit]);
+    }
+    if (
+      ts.isIdentifier(node) &&
+      TABLE_NAMES.includes(node.text) &&
+      !inner.has(node.text) &&
+      refersToVariable(node)
+    ) {
+      checkUse(node);
+    }
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  visit(parse(source), new Set());
 }
 
 /** Every key of the object literal a handler factory function returns. */
@@ -282,16 +486,24 @@ function readHandlerKeys(source: string, functionNames: string[]): Set<string> {
   const sf = parse(source);
   const keys = new Set<string>();
   for (const functionName of functionNames) {
-    const body = topLevelFunction(sf, functionName);
-    const returns = body.statements.filter(ts.isReturnStatement);
-    if (returns.length !== 1 || !returns[0].expression) {
-      refuse(`${functionName} does not have exactly one top-level return of a value`);
+    try {
+      const body = topLevelFunction(sf, functionName);
+      const returns = body.statements.filter(ts.isReturnStatement);
+      if (returns.length !== 1 || !returns[0].expression) {
+        refuse(`${functionName} does not have exactly one top-level return of a value`);
+      }
+      const returned = unwrap(returns[0].expression);
+      if (!ts.isObjectLiteralExpression(returned)) {
+        refuse(`${functionName} does not return an object literal`);
+      }
+      for (const key of objectKeys(returned, functionName)) keys.add(key);
+    } catch (error) {
+      throw new Error(
+        `${(error as Error).message}. This test reads the tools a handler map registers from its source: ` +
+          `keep ${functionName} a function at the top level of its file with one \`return { key: handler, ... }\` ` +
+          "of a plain object literal, or extend the reader in this test to the new form.",
+      );
     }
-    const returned = unwrap(returns[0].expression);
-    if (!ts.isObjectLiteralExpression(returned)) {
-      refuse(`${functionName} does not return an object literal`);
-    }
-    for (const key of objectKeys(returned, functionName)) keys.add(key);
   }
   return keys;
 }
@@ -316,7 +528,7 @@ const agentMetadataKeys = new Set([
 
 /** Throws unless both tables hold exactly core's own registered tools. */
 function assertTablesHoldCoreToolsOnly(sources: Sources): void {
-  assertTablesAreOnlyRead(sources.runtime);
+  assertNoDirectWrites(sources.runtime);
   const hidden = readHiddenSet(sources.runtime);
   const labels = readLabelKeys(sources.runtime);
   const agentHandlers = readHandlerKeys(sources.agentsHandlers, AGENTS_HANDLER_FUNCTIONS);
@@ -347,14 +559,89 @@ function assertTablesHoldCoreToolsOnly(sources: Sources): void {
   expect([...labels].sort(), "the label table").toEqual([...EXPECTED_LABELS].sort());
 }
 
-function withInserted(source: string, marker: string, insert: string): string {
-  expect(source.split(marker).length - 1, `${marker} occurs once`).toBe(1);
-  return source.replace(marker, () => `${marker}\n${insert}`);
+// Modified COPIES of a source text for the self-tests below. They are made with the
+// parser, never by matching the exact text of a declaration, so an ordinary edit of
+// a product file (a wrapper, a type annotation, a reformat) cannot break them.
+
+function splice(source: string, start: number, end: number, text: string): string {
+  return source.slice(0, start) + text + source.slice(end);
 }
 
-function withReplaced(source: string, marker: string, replacement: string): string {
-  expect(source.split(marker).length - 1, `${marker} occurs once`).toBe(1);
-  return source.replace(marker, () => replacement);
+function tableLiteral(
+  sf: ts.SourceFile,
+  tableName: string,
+): ts.ObjectLiteralExpression | ts.ArrayLiteralExpression {
+  const initializer = topLevelVariable(sf, tableName);
+  if (ts.isObjectLiteralExpression(initializer)) return initializer;
+  if (ts.isNewExpression(initializer) && initializer.arguments?.length === 1) {
+    const argument = unwrap(initializer.arguments[0]);
+    if (ts.isArrayLiteralExpression(argument)) return argument;
+  }
+  throw new Error(`${tableName} is not a literal table in the source under test`);
+}
+
+/** A copy with `insert` right after the opening bracket of the table's literal. */
+function withInsertedInTable(source: string, tableName: string, insert: string): string {
+  const sf = parse(source);
+  const at = tableLiteral(sf, tableName).getStart(sf) + 1;
+  return splice(source, at, at, `\n${insert}`);
+}
+
+/** A copy whose table declaration has another name. */
+function withRenamedTable(source: string, tableName: string, newName: string): string {
+  const sf = parse(source);
+  const declaration = topLevelDeclaration(sf, tableName);
+  return splice(source, declaration.name.getStart(sf), declaration.name.getEnd(), newName);
+}
+
+/** A copy whose table initializer is wrapped as `<before>initializer<after>`. */
+function withWrappedInitializer(
+  source: string,
+  tableName: string,
+  before: string,
+  after: string,
+): string {
+  const sf = parse(source);
+  const initializer = topLevelDeclaration(sf, tableName).initializer!;
+  return splice(
+    source,
+    initializer.getStart(sf),
+    initializer.getEnd(),
+    `${before}${initializer.getText(sf)}${after}`,
+  );
+}
+
+function handlerLiteral(sf: ts.SourceFile, functionName: string): ts.ObjectLiteralExpression {
+  const body = topLevelFunction(sf, functionName);
+  const returned = body.statements.find(ts.isReturnStatement)?.expression;
+  const literal = returned ? unwrap(returned) : undefined;
+  if (!literal || !ts.isObjectLiteralExpression(literal)) {
+    throw new Error(`${functionName} does not return an object literal in the source under test`);
+  }
+  return literal;
+}
+
+/** A copy of a handler source with `insert` right after the opening brace of the returned map. */
+function withInsertedInHandlerMap(source: string, functionName: string, insert: string): string {
+  const sf = parse(source);
+  const at = handlerLiteral(sf, functionName).getStart(sf) + 1;
+  return splice(source, at, at, `\n${insert}`);
+}
+
+/** A copy of a handler source whose key `key` is written as `keyText`. */
+function withHandlerKeyWritten(
+  source: string,
+  functionName: string,
+  key: string,
+  keyText: string,
+): string {
+  const sf = parse(source);
+  const property = handlerLiteral(sf, functionName).properties.find(
+    (candidate): candidate is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(candidate) && propertyKey(candidate.name, functionName) === key,
+  );
+  expect(property, `${key} is a key of ${functionName}`).toBeDefined();
+  return splice(source, property!.name.getStart(sf), property!.name.getEnd(), keyText);
 }
 
 function runtimeWith(runtime: string): Sources {
@@ -386,7 +673,7 @@ describe("runtime tool-name tables hold core's own tools only", () => {
   describe("the label table refuses", () => {
     const FOREIGN = /acme_widget_publish/;
     const insertIntoLabels = (insert: string) =>
-      runtimeWith(withInserted(runtimeSource, LABELS_START, insert));
+      runtimeWith(withInsertedInTable(runtimeSource, "TOOL_ACTION_LABELS", insert));
 
     it("an unquoted key", () => {
       expect(() =>
@@ -453,21 +740,18 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("a declaration that was renamed or moved", () => {
-      const renamed = withReplaced(
-        runtimeSource,
-        "const TOOL_ACTION_LABELS: Record<string, string> = {",
-        "const TOOL_LABELS: Record<string, string> = {",
-      );
+      const renamed = withRenamedTable(runtimeSource, "TOOL_ACTION_LABELS", "TOOL_LABELS");
       expect(() => assertTablesHoldCoreToolsOnly(runtimeWith(renamed))).toThrow(
         /TOOL_ACTION_LABELS is declared 0 times/,
       );
     });
 
     it("an initializer that is not the plain object literal", () => {
-      const built = withReplaced(
+      const built = withWrappedInitializer(
         runtimeSource,
-        "const TOOL_ACTION_LABELS: Record<string, string> = {",
-        "const TOOL_ACTION_LABELS: Record<string, string> = buildLabels({",
+        "TOOL_ACTION_LABELS",
+        "buildLabels(",
+        ")",
       );
       expect(() => assertTablesHoldCoreToolsOnly(runtimeWith(built))).toThrow(
         /initializer of TOOL_ACTION_LABELS is not an object literal/,
@@ -478,7 +762,7 @@ describe("runtime tool-name tables hold core's own tools only", () => {
   describe("the hidden set refuses", () => {
     const FOREIGN = /acme_widget_publish/;
     const insertIntoHidden = (insert: string) =>
-      runtimeWith(withInserted(runtimeSource, HIDDEN_START, insert));
+      runtimeWith(withInsertedInTable(runtimeSource, "HIDDEN_TOOL_NAMES", insert));
 
     it("a double-quoted name", () => {
       expect(() =>
@@ -511,22 +795,14 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("a declaration that was renamed or moved", () => {
-      const renamed = withReplaced(
-        runtimeSource,
-        "const HIDDEN_TOOL_NAMES = new Set([",
-        "const HIDDEN_NAMES = new Set([",
-      );
+      const renamed = withRenamedTable(runtimeSource, "HIDDEN_TOOL_NAMES", "HIDDEN_NAMES");
       expect(() => assertTablesHoldCoreToolsOnly(runtimeWith(renamed))).toThrow(
         /HIDDEN_TOOL_NAMES is declared 0 times/,
       );
     });
 
     it("an initializer that is not `new Set([...])`", () => {
-      const built = withReplaced(
-        runtimeSource,
-        "const HIDDEN_TOOL_NAMES = new Set([",
-        "const HIDDEN_TOOL_NAMES = makeSet([",
-      );
+      const built = withWrappedInitializer(runtimeSource, "HIDDEN_TOOL_NAMES", "makeSet(", ")");
       expect(() => assertTablesHoldCoreToolsOnly(runtimeWith(built))).toThrow(
         /initializer of HIDDEN_TOOL_NAMES is not `new Set/,
       );
@@ -539,38 +815,217 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
   });
 
-  describe("a change of the tables from outside their declarations is refused", () => {
-    const appended = (statement: string) => runtimeWith(`${runtimeSource}\n${statement}\n`);
+  describe("uses of the tables outside their declarations", () => {
+    // The leading `;` keeps a statement that starts with `[` or `(` a statement of its own.
+    const appended = (statement: string) => runtimeWith(`${runtimeSource}\n;${statement}\n`);
 
-    it("an `.add` on the hidden set", () => {
-      expect(() =>
-        assertTablesHoldCoreToolsOnly(appended('HIDDEN_TOOL_NAMES.add("acme_widget_publish");')),
-      ).toThrow(/has a use other than its declaration and a read/);
+    const READS = [
+      "const r = !TOOL_ACTION_LABELS[toolName];",
+      "const r = +TOOL_ACTION_LABELS[toolName];",
+      "const r = -TOOL_ACTION_LABELS[toolName];",
+      "const r = ~TOOL_ACTION_LABELS[toolName];",
+      "const r = typeof TOOL_ACTION_LABELS[toolName];",
+      "const r = void TOOL_ACTION_LABELS[toolName];",
+      'const r = TOOL_ACTION_LABELS[toolName] === "x";',
+      "const r = toolName in TOOL_ACTION_LABELS;",
+      "const r = f(TOOL_ACTION_LABELS[toolName]);",
+      "const r = `${TOOL_ACTION_LABELS[toolName]}`;",
+      'const r = c ? TOOL_ACTION_LABELS[toolName] : "";',
+      "const r = [...TOOL_ACTION_LABELS[toolName]];",
+      "const r = TOOL_ACTION_LABELS?.[toolName];",
+      "const r = TOOL_ACTION_LABELS[toolName]!;",
+      "const r = (TOOL_ACTION_LABELS[toolName])!;",
+      "const r = TOOL_ACTION_LABELS[toolName] as string;",
+      "const r = (TOOL_ACTION_LABELS as Record<string, string>)[toolName];",
+      "const r = TOOL_ACTION_LABELS[toolName] satisfies string;",
+      "let x = 1; x = TOOL_ACTION_LABELS[toolName];",
+      'let x = 1; x += TOOL_ACTION_LABELS[toolName] ?? "z";',
+      "const r = TOOL_ACTION_LABELS.agent_source_list;",
+      "const r = TOOL_ACTION_LABELS.hasOwnProperty(toolName);",
+      "const r = [TOOL_ACTION_LABELS[toolName]];",
+      "type Keys = keyof typeof TOOL_ACTION_LABELS;",
+      "for (const key in TOOL_ACTION_LABELS) { f(key); }",
+      "const r = HIDDEN_TOOL_NAMES.has(toolName);",
+      "const r = !HIDDEN_TOOL_NAMES.has(toolName);",
+      "const r = HIDDEN_TOOL_NAMES.size;",
+      "HIDDEN_TOOL_NAMES.forEach((name) => f(name));",
+      "const r = [...HIDDEN_TOOL_NAMES];",
+      "for (const name of HIDDEN_TOOL_NAMES) { f(name); }",
+      "const r = [...HIDDEN_TOOL_NAMES.values()];",
+      "const r = (HIDDEN_TOOL_NAMES as Set<string>).has(toolName);",
+    ];
+
+    const WRITES = [
+      'TOOL_ACTION_LABELS[toolName] = "x";',
+      'TOOL_ACTION_LABELS.acme_widget_publish = "x";',
+      'TOOL_ACTION_LABELS[toolName] += "x";',
+      'TOOL_ACTION_LABELS[toolName] ||= "x";',
+      'TOOL_ACTION_LABELS[toolName] &&= "x";',
+      'TOOL_ACTION_LABELS[toolName] ??= "x";',
+      '(TOOL_ACTION_LABELS[toolName]) = "x";',
+      'TOOL_ACTION_LABELS[toolName]! = "x";',
+      '(TOOL_ACTION_LABELS as Record<string, string>)[toolName] = "x";',
+      "TOOL_ACTION_LABELS[toolName]++;",
+      "--TOOL_ACTION_LABELS[toolName];",
+      "delete TOOL_ACTION_LABELS[toolName];",
+      "delete (TOOL_ACTION_LABELS[toolName]);",
+      "for (TOOL_ACTION_LABELS[toolName] of xs) { f(); }",
+      '[TOOL_ACTION_LABELS[toolName]] = ["x"];',
+      '({ a: TOOL_ACTION_LABELS[toolName] } = { a: "x" });',
+      "[...TOOL_ACTION_LABELS[toolName]] = xs;",
+      'HIDDEN_TOOL_NAMES.add("acme_widget_publish");',
+      'HIDDEN_TOOL_NAMES.delete("agent_run_list");',
+      "HIDDEN_TOOL_NAMES.clear();",
+      '(HIDDEN_TOOL_NAMES as Set<string>).add("acme_widget_publish");',
+      "HIDDEN_TOOL_NAMES.size = 0;",
+      'HIDDEN_TOOL_NAMES["add"]("acme_widget_publish");',
+      "TOOL_ACTION_LABELS = {};",
+      "HIDDEN_TOOL_NAMES = new Set();",
+    ];
+
+    // Ordinary reads of the whole table or set: allowed (see the stated limit in the header).
+    const HANDED_ON = [
+      "const r = Object.keys(TOOL_ACTION_LABELS);",
+      "const r = Object.entries(TOOL_ACTION_LABELS);",
+      "const r = Object.values(TOOL_ACTION_LABELS);",
+      "const alias = TOOL_ACTION_LABELS;",
+      "const alias = HIDDEN_TOOL_NAMES;",
+      'const copy = { ...TOOL_ACTION_LABELS, other: "x" };',
+      "const copy = new Set(HIDDEN_TOOL_NAMES);",
+      "f(HIDDEN_TOOL_NAMES);",
+      "f(TOOL_ACTION_LABELS);",
+      "const o = { TOOL_ACTION_LABELS };",
+      "function get() { return HIDDEN_TOOL_NAMES; }",
+      "export { HIDDEN_TOOL_NAMES };",
+      "export { TOOL_ACTION_LABELS };",
+    ];
+
+    // Not a write by this test's reading: a set member that is not a writer is a read.
+    const OTHER_SET_MEMBERS = [
+      "HIDDEN_TOOL_NAMES.acme();",
+      "const r = HIDDEN_TOOL_NAMES[0];",
+      'const r = HIDDEN_TOOL_NAMES["has"](toolName);',
+      "const r = HIDDEN_TOOL_NAMES[member];",
+    ];
+
+    // An identifier that is not the table: skipped, whatever is done with it.
+    const NOT_THE_TABLE = [
+      "foo.HIDDEN_TOOL_NAMES = x;",
+      'foo.TOOL_ACTION_LABELS["a"] = "x";',
+      "const o = { HIDDEN_TOOL_NAMES: 1, TOOL_ACTION_LABELS: 2 };",
+      "type T = { TOOL_ACTION_LABELS: string; HIDDEN_TOOL_NAMES: Set<string> };",
+      "class C { TOOL_ACTION_LABELS = {}; }",
+      "const { HIDDEN_TOOL_NAMES: renamed } = o;",
+      'function f(HIDDEN_TOOL_NAMES: Set<string>) { HIDDEN_TOOL_NAMES.add("x"); }',
+      'const g = (TOOL_ACTION_LABELS: Record<string, string>) => { TOOL_ACTION_LABELS["a"] = "x"; };',
+      'function h() { const TOOL_ACTION_LABELS: Record<string, string> = {}; TOOL_ACTION_LABELS["a"] = "x"; }',
+      'function i({ HIDDEN_TOOL_NAMES }: { HIDDEN_TOOL_NAMES: Set<string> }) { HIDDEN_TOOL_NAMES.add("x"); }',
+      'if (c) { let HIDDEN_TOOL_NAMES = new Set<string>(); HIDDEN_TOOL_NAMES.add("x"); }',
+      'for (const TOOL_ACTION_LABELS of xs) { TOOL_ACTION_LABELS["a"] = "x"; }',
+      'try { f(); } catch (TOOL_ACTION_LABELS) { TOOL_ACTION_LABELS["a"] = "x"; }',
+      "HIDDEN_TOOL_NAMES: for (;;) { break HIDDEN_TOOL_NAMES; }",
+    ];
+
+    // A write in a scope that does NOT shadow the table it writes to.
+    const NOT_SHADOWED = [
+      'function f(other: string) { HIDDEN_TOOL_NAMES.add("x"); }',
+      'function f() { const x = 1; TOOL_ACTION_LABELS["a"] = "x"; }',
+      'function f(TOOL_ACTION_LABELS: string) { HIDDEN_TOOL_NAMES.add("x"); }',
+      'function f() { const HIDDEN_TOOL_NAMES = 1; } HIDDEN_TOOL_NAMES.add("x");',
+    ];
+
+    it.each(READS)("stays green for the read %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).not.toThrow();
     });
 
-    it("an assignment to a key of the label table", () => {
+    it.each(WRITES)("refuses the write %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).toThrow(
+        /is written to outside its declaration/,
+      );
+    });
+
+    it.each(HANDED_ON)("stays green when a table is handed on: %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).not.toThrow();
+    });
+
+    it.each(OTHER_SET_MEMBERS)("stays green for the set member read %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).not.toThrow();
+    });
+
+    it.each(NOT_THE_TABLE)("skips an identifier that is not the table: %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).not.toThrow();
+    });
+
+    it.each(NOT_SHADOWED)("still refuses a write where nothing shadows: %s", (statement) => {
+      expect(() => assertTablesHoldCoreToolsOnly(appended(statement))).toThrow(
+        /is written to outside its declaration/,
+      );
+    });
+
+    it("documents the stated limit: a table aliased and then written through the alias is not caught", () => {
       expect(() =>
         assertTablesHoldCoreToolsOnly(
-          appended('TOOL_ACTION_LABELS["acme_widget_publish"] = "Widget published";'),
+          appended('const alias = TOOL_ACTION_LABELS; alias["acme_widget_publish"] = "x";'),
         ),
-      ).toThrow(/has a use other than its declaration and a read/);
+      ).not.toThrow();
+    });
+  });
+
+  describe("the initializer of a table", () => {
+    const labelsWith = (initializer: string) => `const TOOL_ACTION_LABELS = ${initializer};`;
+    const hiddenWith = (initializer: string) => `const HIDDEN_TOOL_NAMES = ${initializer};`;
+
+    it.each([
+      '{ "a": "x", b: "y" }',
+      '{ "a": "x", b: "y" } as const',
+      '{ "a": "x", b: "y" } satisfies Record<string, string>',
+      'Object.freeze({ "a": "x", b: "y" })',
+      'Object.freeze({ "a": "x", b: "y" } as const)',
+      'Object.freeze({ "a": "x", b: "y" }) as Readonly<Record<string, string>>',
+      '({ "a": "x", b: "y" })',
+    ])("reads the label keys of %s", (initializer) => {
+      expect(readLabelKeys(labelsWith(initializer))).toEqual(["a", "b"]);
     });
 
-    it("the label table passed to a function", () => {
-      expect(() =>
-        assertTablesHoldCoreToolsOnly(
-          appended('Object.assign(TOOL_ACTION_LABELS, { acme_widget_publish: "Widget published" });'),
-        ),
-      ).toThrow(/has a use other than its declaration and a read/);
+    it.each([
+      'new Set(["a", "b"])',
+      'new Set(["a", "b"] as const)',
+      'new Set<string>(["a", "b"])',
+      'Object.freeze(new Set(["a", "b"]))',
+      '(new Set(["a", "b"]) satisfies ReadonlySet<string>)',
+    ])("reads the hidden names of %s", (initializer) => {
+      expect(readHiddenSet(hiddenWith(initializer))).toEqual(["a", "b"]);
     });
+
+    it.each([
+      "buildLabels({ a: 'x' })",
+      "Object.assign({}, { a: 'x' })",
+      "Object.freeze(buildLabels({ a: 'x' }))",
+      "Object.freeze({ a: 'x' }, extra)",
+      "Object.create(null)",
+    ])("refuses %s as a label initializer and says why", (initializer) => {
+      expect(() => readLabelKeys(labelsWith(initializer))).toThrow(
+        /initializer of TOOL_ACTION_LABELS is not an object literal \(the test reads the plain literal/,
+      );
+    });
+
+    it.each(["makeSet(['a'])", "Object.freeze(makeSet(['a']))", "new Map([['a', 1]])"])(
+      "refuses %s as a hidden-set initializer and says why",
+      (initializer) => {
+        expect(() => readHiddenSet(hiddenWith(initializer))).toThrow(
+          /initializer of HIDDEN_TOOL_NAMES is not `new Set\(\[\.\.\.\]\)`.*any other wrapper hides the names/,
+        );
+      },
+    );
   });
 
   describe("the handler maps", () => {
     it("turn the test red when an agents handler is removed or renamed while its metadata stays", () => {
-      const renamed = withReplaced(
+      const renamed = withHandlerKeyWritten(
         agentsHandlersSource,
-        "    agent_run_list: (req) =>",
-        "    agent_run_list_renamed: (req) =>",
+        "createAgentBuilderPrimitiveHandlers",
+        "agent_run_list",
+        "agent_run_list_renamed",
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, agentsHandlers: renamed }),
@@ -579,10 +1034,11 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("turn the test red when a skills handler is renamed", () => {
-      const renamed = withReplaced(
+      const renamed = withHandlerKeyWritten(
         skillsHandlersSource,
-        '    "skills_catalog_list": async',
-        '    "skills_catalog_list_renamed": async',
+        "createSkillsPrimitiveHandlers",
+        "skills_catalog_list",
+        '"skills_catalog_list_renamed"',
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, skillsHandlers: renamed }),
@@ -590,15 +1046,17 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("are still read when a skills handler key is unquoted or single-quoted", () => {
-      const unquoted = withReplaced(
+      const unquoted = withHandlerKeyWritten(
         skillsHandlersSource,
-        '    "skills_catalog_list": async',
-        "    skills_catalog_list: async",
+        "createSkillsPrimitiveHandlers",
+        "skills_catalog_list",
+        "skills_catalog_list",
       );
-      const singleQuoted = withReplaced(
+      const singleQuoted = withHandlerKeyWritten(
         unquoted,
-        '    "skills_installed_get": async',
-        "    'skills_installed_get': async",
+        "createSkillsPrimitiveHandlers",
+        "skills_installed_get",
+        "'skills_installed_get'",
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, skillsHandlers: singleQuoted }),
@@ -606,10 +1064,10 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("refuse a spread in the skills handler map", () => {
-      const spread = withInserted(
+      const spread = withInsertedInHandlerMap(
         skillsHandlersSource,
-        "export function createSkillsPrimitiveHandlers() {\n  return {",
-        "    ...OTHER_HANDLERS,",
+        "createSkillsPrimitiveHandlers",
+        "...OTHER_HANDLERS,",
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, skillsHandlers: spread }),
@@ -617,21 +1075,33 @@ describe("runtime tool-name tables hold core's own tools only", () => {
     });
 
     it("refuse a spread in an agents handler map", () => {
-      const spread = withReplaced(
+      const spread = withInsertedInHandlerMap(
         agentsHandlersSource,
-        "  return {\n    agent_compile: (req) =>",
-        "  return {\n    ...OTHER_HANDLERS,\n    agent_compile: (req) =>",
+        "createAgentBuilderPrimitiveHandlers",
+        "...OTHER_HANDLERS,",
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, agentsHandlers: spread }),
       ).toThrow(/has a spread/);
     });
 
+    it("say what to do when a handler map cannot be read", () => {
+      const spread = withInsertedInHandlerMap(
+        agentsHandlersSource,
+        "createAgentBuilderPrimitiveHandlers",
+        "...OTHER_HANDLERS,",
+      );
+      expect(() =>
+        assertTablesHoldCoreToolsOnly({ ...REAL, agentsHandlers: spread }),
+      ).toThrow(/keep createAgentBuilderPrimitiveHandlers a function at the top level.*extend the reader/);
+    });
+
     it("refuse a computed key in the skills handler map", () => {
-      const computed = withReplaced(
+      const computed = withHandlerKeyWritten(
         skillsHandlersSource,
-        '    "skills_catalog_list": async',
-        "    [SOME_NAME]: async",
+        "createSkillsPrimitiveHandlers",
+        "skills_catalog_list",
+        "[SOME_NAME]",
       );
       expect(() =>
         assertTablesHoldCoreToolsOnly({ ...REAL, skillsHandlers: computed }),
