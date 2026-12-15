@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { avatarAccentProps } from "@/lib/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import {
   Breadcrumb,
@@ -111,13 +112,13 @@ export function PrimitiveWaveConformanceFixtures() {
           initial". Three sizes, and one accent ground. */}
       <div className="flex items-center gap-3" data-wave-seam="avatar">
         <Avatar data-wave-size="default">
-          <AvatarFallback accent="plum">O</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("plum")}>O</AvatarFallback>
         </Avatar>
         <Avatar size="lg" data-wave-size="lg">
-          <AvatarFallback accent="green">E</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("green")}>E</AvatarFallback>
         </Avatar>
         <Avatar size="sm" data-wave-size="sm">
-          <AvatarFallback accent="rust">R</AvatarFallback>
+          <AvatarFallback {...avatarAccentProps("rust")}>R</AvatarFallback>
         </Avatar>
       </div>
 

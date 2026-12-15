@@ -96,6 +96,13 @@
   [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
     mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E");
   }
+  /* Avatar: the initials are in the display font, italic, at weight 800. */
+  [data-theme="retro"] [data-slot="avatar-fallback"] {
+    font-family: var(--font-display);
+    font-style: italic;
+    --tw-font-weight: var(--font-weight-extrabold);
+    font-weight: var(--font-weight-extrabold);
+  }
   /* Switch: the soft shadow of a retro control. */
   [data-theme="retro"] [data-slot="switch"] {
     --tw-shadow: var(--shadow-xs);
@@ -693,6 +700,30 @@
   }
   :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible) {
     --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Avatar: 36px with an 8px corner. The image, the initials and the hairline
+     take the corner of the avatar. A call site that sets a height, a width
+     or a corner keeps its value. */
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="relative flex size-8"]):not([class*=" h-"], [class*=" w-"])).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="rounded-full select-none"])).rounded-full {
+    border-radius: 8px;
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]).after\:rounded-full::after {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-image"]:is([class*="rounded-full object-cover"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-fallback"]:is([class*="rounded-full bg-muted"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-group-count"]).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
   }
 
   /* STATE rules. They come after each REMAP rule. */

@@ -62,12 +62,12 @@ function splitTop(selector) {
 const LAYERS = layers(CSS);
 const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ?? "";
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
-// by one descendant (the icon of a button). A key is the retro scope, then a
+// by one descendant (the icon of a button) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button).
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > span)?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)(::after| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -119,6 +119,10 @@ const COMPONENTS = {
   '[data-slot="input-group"]': { file: "input-group", tags: ["InputGroup"] },
   // A button of an input group takes the classes of the input group file.
   '[data-slot="input-group"] .group\\/button': { file: "input-group", tags: ["InputGroupButton"] },
+  '[data-slot="avatar"]': { file: "avatar", tags: ["Avatar"] },
+  '[data-slot="avatar-image"]': { file: "avatar", tags: ["AvatarImage"] },
+  '[data-slot="avatar-fallback"]': { file: "avatar", tags: ["AvatarFallback"] },
+  '[data-slot="avatar-group-count"]': { file: "avatar", tags: ["AvatarGroupCount"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
   '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
