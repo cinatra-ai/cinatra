@@ -11,12 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { BoundedDropdownMenuContent, BoundedSelectContent } from "@/components/bounded-overlays";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   getListConfigCookieName,
@@ -371,13 +370,13 @@ export function ListControls({
               <SelectTrigger size="sm" className="w-auto">
                 <SelectValue placeholder={filter.label} />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {filter.options.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           ))}
           <Select value={sortValue} onValueChange={(value) => replaceUrl({ sortValue: value })}>
@@ -385,13 +384,13 @@ export function ListControls({
               <SlidersHorizontal className="size-3.5 shrink-0" />
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               {sortOptions.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
               ))}
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
         </div>
 

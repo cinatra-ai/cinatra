@@ -193,9 +193,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -1652,13 +1652,13 @@ function ScheduleOptionRows({
               <SelectTrigger data-field="recurring-interval" aria-label="Repeat every" className="w-20">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {[1, 2, 3, 4, 6, 8, 12].map((n) => (
                   <SelectItem key={n} value={String(n)}>
                     {n}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
             )}
             <Select
@@ -1671,13 +1671,13 @@ function ScheduleOptionRows({
               <SelectTrigger data-field="recurring-frequency" aria-label="Frequency" className="w-32">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="daily">day(s)</SelectItem>
                 <SelectItem value="weekly">week(s)</SelectItem>
                 <SelectItem value="monthly">month(s)</SelectItem>
                 <SelectItem value="quarterly">quarter</SelectItem>
                 <SelectItem value="yearly">year</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
               </>
             )}
@@ -1774,13 +1774,13 @@ function ScheduleOptionRows({
               <SelectTrigger data-field="recurring-hour" aria-label="Hour" className="w-20">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {Array.from({ length: 24 }, (_, i) => (
                   <SelectItem key={i} value={String(i)}>
                     {String(i).padStart(2, "0")}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
             <span className="text-muted-foreground">:</span>
             <Select
@@ -1799,13 +1799,13 @@ function ScheduleOptionRows({
                   confirms" — so the minute the schedule holds has to be one
                   this control can draw. The parse and the cron are untouched;
                   only the option set changes, on the same drawn picker. */}
-              <SelectContent>
+              <BoundedSelectContent>
                 {Array.from({ length: 60 }, (_, m) => (
                   <SelectItem key={m} value={String(m)}>
                     {String(m).padStart(2, "0")}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
               </>
             )}
@@ -2290,11 +2290,11 @@ export function RecurrenceFrequencySelectors({
           ) : (
             <Select disabled={disabled} value={String(selection.yearlyMonth)} onValueChange={(v) => onChange({ yearlyMonth: Number(v) })}>
               <SelectTrigger data-field="recurring-yearly-month" aria-label="Month" className="w-24"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {MONTH_LABELS.map((label, i) => (
                   <SelectItem key={i + 1} value={String(i + 1)}>{label}</SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           )}
         </div>
@@ -2333,11 +2333,11 @@ export function RecurrenceFrequencySelectors({
           ) : (
             <Select disabled={disabled} value={String(selection.dayOfMonth)} onValueChange={(v) => onChange({ dayOfMonth: Number(v) })}>
               <SelectTrigger data-field="recurring-day-of-month" aria-label="Day of month" className="w-20"><SelectValue /></SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {dayOfMonthOptions(selection.dayOfMonth).map((d) => (
                   <SelectItem key={d} value={String(d)}>{d}</SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           ))}
         {selection.monthlyMode === "weekday" &&
@@ -2354,19 +2354,19 @@ export function RecurrenceFrequencySelectors({
             <>
               <Select disabled={disabled} value={String(selection.nthWeek)} onValueChange={(v) => onChange({ nthWeek: Number(v) as 1 | 2 | 3 | 4 })}>
                 <SelectTrigger data-field="recurring-nth-week" aria-label="Week of month" className="w-24"><SelectValue /></SelectTrigger>
-                <SelectContent>
+                <BoundedSelectContent>
                   {([1, 2, 3, 4] as const).map((n) => (
                     <SelectItem key={n} value={String(n)}>{NTH_LABELS[n - 1]}</SelectItem>
                   ))}
-                </SelectContent>
+                </BoundedSelectContent>
               </Select>
               <Select disabled={disabled} value={String(selection.monthlyWeekday)} onValueChange={(v) => onChange({ monthlyWeekday: Number(v) })}>
                 <SelectTrigger data-field="recurring-monthly-weekday" aria-label="Weekday" className="w-28"><SelectValue /></SelectTrigger>
-                <SelectContent>
+                <BoundedSelectContent>
                   {WEEKDAY_LABELS.map((label, i) => (
                     <SelectItem key={i} value={String(i)}>{label}</SelectItem>
                   ))}
-                </SelectContent>
+                </BoundedSelectContent>
               </Select>
             </>
           ))}

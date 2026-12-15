@@ -58,7 +58,8 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -135,10 +136,10 @@ export function ComponentSurfaceConformanceFixtures() {
           <SelectTrigger aria-label="Sort order">
             <SelectValue placeholder="Most recent" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value="recent">Most recent</SelectItem>
             <SelectItem value="name">Name</SelectItem>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
 

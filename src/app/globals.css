@@ -197,14 +197,13 @@
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) select,
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
-/* The input, the textarea and the input group are the stock components
-   (cinatra#5927): the rule above holds them in the retro pack only, and the
-   default pack draws their stock ground and ring. The select follows when
-   its component is the stock file. */
+/* The input, the textarea, the input group and the select are the stock
+   components (cinatra#5927): the rule above holds them in the retro pack
+   only, and the default pack draws their stock ground and ring. */
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
@@ -1150,6 +1149,9 @@ textarea:focus::placeholder {
   z-index: 160;
 }
 [data-slot="dropdown-menu-sub-content"]:not([class*="z-["]) {
+  z-index: 160;
+}
+[data-slot="select-content"]:not([class*="z-["]) {
   z-index: 160;
 }
 [data-slot="sheet-overlay"] {

@@ -4,6 +4,7 @@ import * as React from "react"
 
 import { DropdownMenuContent } from "@/components/ui/dropdown-menu"
 import { PopoverContent } from "@/components/ui/popover"
+import { SelectContent } from "@/components/ui/select"
 import { overlayCollisionPadding } from "@/lib/overlay-collision"
 
 /**
@@ -42,4 +43,22 @@ function BoundedDropdownMenuContent({
   )
 }
 
-export { BoundedDropdownMenuContent, BoundedPopoverContent }
+/**
+ * The select list of the application opens under its trigger (`popper`), as
+ * each list of the application does, and stays out of the app header.
+ */
+function BoundedSelectContent({
+  position = "popper",
+  collisionPadding,
+  ...props
+}: React.ComponentProps<typeof SelectContent>) {
+  return (
+    <SelectContent
+      position={position}
+      collisionPadding={collisionPadding ?? overlayCollisionPadding()}
+      {...props}
+    />
+  )
+}
+
+export { BoundedDropdownMenuContent, BoundedPopoverContent, BoundedSelectContent }

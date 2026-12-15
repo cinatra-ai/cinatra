@@ -27,7 +27,6 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 
 /** Slots that a host rule still selects in every pack, with the component file. */
 const UNSCOPED: Record<string, string> = {
-  "select-trigger": "select",
   "sidebar-header": "sidebar",
   "sidebar-container": "sidebar",
   "command-input-wrapper": "command",
@@ -53,6 +52,7 @@ const LAYERS = [
   '[data-slot="popover-content"]:not([class*="z-["])',
   '[data-slot="dropdown-menu-content"]:not([class*="z-["])',
   '[data-slot="dropdown-menu-sub-content"]:not([class*="z-["])',
+  '[data-slot="select-content"]:not([class*="z-["])',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
 ];

@@ -6,7 +6,8 @@ import { AppDialog } from "@/components/app-dialog";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { DialogFooter } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useNotify } from "@/context/notification-context";
 import { saveGitHubRepoFromSkillsAction } from "./actions";
 
@@ -69,13 +70,13 @@ export function ChangeRepoButton({ repositories, currentRepo }: ChangeRepoModalP
                 <SelectTrigger>
                   <SelectValue placeholder="Choose a repository…" />
                 </SelectTrigger>
-                <SelectContent>
+                <BoundedSelectContent>
                   {repositories.map((repo) => (
                     <SelectItem key={repo.id} value={repo.fullName}>
                       {repo.fullName} ({repo.visibility})
                     </SelectItem>
                   ))}
-                </SelectContent>
+                </BoundedSelectContent>
               </Select>
             </Field>
           ) : (

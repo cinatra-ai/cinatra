@@ -59,7 +59,7 @@ describe("overlayCollisionPadding", () => {
 });
 
 const PANELS: Array<[string, string]> = [
-  ["select", "src/components/ui/select.tsx"],
+  ["select", "src/components/bounded-overlays.tsx"],
   // The popover is the stock shadcn file (cinatra#5902): the host component
   // BoundedPopoverContent holds the bound for it.
   ["popover", "src/components/bounded-overlays.tsx"],

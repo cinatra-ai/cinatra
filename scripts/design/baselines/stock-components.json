@@ -136,7 +136,7 @@
     "select": {
       "source": "bd0017c5bd3f58b54b1e7920b8c4e42cc91855a641f449c8e9e94ca32ff02de6",
       "body": "c428e0c5809a93b93b845cabbf1825a1296b8be4c7f67adc3a8527a7f7275931",
-      "state": "differs"
+      "state": "same"
     },
     "separator": {
       "source": "b5b5460e5337c2d5f361c1512001615b2e5eacb38c7449a4418bb9ddb47c4bba",
