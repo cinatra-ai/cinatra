@@ -69,6 +69,8 @@ const base = (name: string, kind: string, cinatra: Record<string, unknown> = {})
 
 type Case = {
   rule: string;
+  /** The name a test title shows, when the rule's id is not yet there (a title must not read `undefined`, or a test over sources without the rule has another name). */
+  label?: string;
   faulty: () => string;
   clean: () => string;
 };
@@ -109,6 +111,7 @@ const CASES: Case[] = [
   {
     // cinatra#5649: a step screen component in a package of a kind the rule reads (not agent, not artifact yet).
     rule: ROLE_RULES.stepScreenComponent,
+    label: "roles.step-screen-component-declared",
     faulty: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
     clean: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
   },
@@ -125,9 +128,10 @@ describe("install road × kind role rules (cinatra#5304)", () => {
   });
 
   for (const c of CASES) {
-    it(`refuses a made-up extension that breaks ${c.rule}, before any durable step`, async () => {
+    it(`refuses a made-up extension that breaks ${c.label ?? c.rule}, before any durable step`, async () => {
       const dir = c.faulty();
       const r = await install(dir, NAME);
+      // red-first-expect: expected null to be an instance of Error
       expect(r.error).toBeInstanceOf(Error);
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
@@ -135,7 +139,7 @@ describe("install road × kind role rules (cinatra#5304)", () => {
       expect(r.gced).toEqual([dir]);
     });
 
-    it(`installs the same extension without the fault (${c.rule})`, async () => {
+    it(`installs the same extension without the fault (${c.label ?? c.rule})`, async () => {
       const r = await install(c.clean(), NAME);
       expect(r.error).toBeNull();
       expect(r.begun).toBe(1);
