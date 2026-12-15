@@ -4673,9 +4673,9 @@ async function runAgentBuilderExecutionJobInner(
         };
       },
       // The composite forwards all 5 args (including fieldName) to both children.
-      // A2UiAdapter.onInterrupt declares only 4 params — the 5th is silently ignored at
-      // runtime. A2UI ignores the extra fieldName argument; composite
-      // uniformly forwards it. No behavioral change for A2UI.
+      // A2UiAdapter.onInterrupt hands the fieldName to its form step reader
+      // (readSetupFieldGateForm above, cinatra#5850), which reads the setup
+      // question as a form of that one field.
       emitInterrupt: (artifact) => {
         adapter.onInterrupt(
           artifact.schema,

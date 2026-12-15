@@ -183,7 +183,6 @@ const NO_SURFACE: [string, Any, string?, string?][] = [
   ["a list", asked({ type: "array", items: TEXT })],
   ["an object", asked({ type: "object", properties: { a: TEXT } })],
   ["a label above the text bound", asked({ type: "string", title: "t".repeat(2001) })],
-  ["a bookkeeping key as its field", SHORT, SETUP, "approved"],
   ["no field named", SHORT, SETUP, ""],
   ["a step of the run, not a setup question", SHORT, "wayflow-gate-1"],
 ];
@@ -191,6 +190,21 @@ const NO_SURFACE: [string, Any, string?, string?][] = [
 describe("every other question has no surface", () => {
   it.each(NO_SURFACE)("%s", async (_name, schema, reviewTaskId = SETUP, fieldName = NAME) => {
     expect(await surfaceOf(schema, reviewTaskId, fieldName === "" ? undefined : fieldName), "no surface").toBeNull();
+  });
+});
+
+// The schema alone decides, whatever the field is called: a setup answer is
+// `{ [name]: value }` with the name beside it, stored as that one input, so a
+// field named like a key a run step's approval carries has its surface too,
+// and answers as the generic form does.
+describe("a setup question is read by its schema, whatever its field is called", () => {
+  it.each(["approved", "approvedAt", "stepNumber", "approvalNote"])("%s", async (name) => {
+    const built = await surfaceOf(SHORT, SETUP, name);
+    expect(built, "the setup question gets a surface the reader reads").not.toBeNull();
+    const { form, model } = built!;
+    expect(form.fields.length).toBe(1);
+    expect(surfaceSend(form, model, "Ada")).toEqual(wrapPrimitiveSetupPayload(name, "Ada").payload);
+    expect(surfaceSend(form, model, "   ")).toBe("held");
   });
 });
 

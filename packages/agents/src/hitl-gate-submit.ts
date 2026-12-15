@@ -1266,8 +1266,11 @@ export function readSchemaFieldGateForm(gate: {
  * its name as the field. The generic schema form draws such a question as one
  * input under the field's label (`resolveFieldLabel`) and its Continue sends
  * the input's value under its name. A question has a form when:
- *  - it is a setup question, it names its field, and that field is no
- *    bookkeeping key (APPROVAL_BOOKKEEPING_KEYS);
+ *  - it is a setup question and it names its field, whatever the field is
+ *    called: its answer is `{ [name]: value }` with the name beside it, which
+ *    the approval stores as that one input (the single-field road), so no
+ *    name meets the bookkeeping keys a run step's approval carries
+ *    (APPROVAL_BOOKKEEPING_KEYS, `buildSchemaFieldGatePayload`);
  *  - it is declared required (`x-required`): the generic form then holds its
  *    Continue while the text is blank once trimmed, as the form's answer
  *    reading refuses it;
@@ -1286,7 +1289,7 @@ export function readSetupFieldGateForm(gate: {
 }): FormStep | null {
   if (!isSetupGateTaskId(gate.reviewTaskId)) return null;
   const name = gate.fieldName;
-  if (typeof name !== "string" || name === "" || APPROVAL_BOOKKEEPING_KEYS.has(name)) return null;
+  if (typeof name !== "string" || name === "") return null;
   if (!isPlainSchemaObject(gate.schema) || ownValue(gate.schema, "x-required") !== true) return null;
   const field = readGateFormField(name, gate.schema, true, ownValue(gate.schema, "type") === "boolean" ? false : null);
   return field === null ? null : { heading: null, description: null, fields: [field] };
