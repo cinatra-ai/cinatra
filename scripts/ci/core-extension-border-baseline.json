@@ -43,7 +43,8 @@
     "vendor-short-name-decision-in-core-screen",
     "vendor-short-name-decision-in-core-code",
     "vendor-short-name-lookup-in-core",
-    "vendor-short-name-includes-in-core"
+    "vendor-short-name-includes-in-core",
+    "vendor-short-name-call-in-core"
   ],
   "entries": [
     {
