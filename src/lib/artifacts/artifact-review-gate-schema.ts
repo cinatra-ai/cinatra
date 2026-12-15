@@ -848,6 +848,10 @@ export function lifecycleRepairSchemaQueries(schemaName: string): QueryInput[] {
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS regenerate_node_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_artifact_id text` },
     { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS source_representation_revision_id text` },
+    // cinatra#5961 (migration twin core__0140): the notice of a repair escalated
+    // because its run ended with nothing ('owed', 'sent' or 'none'). Nullable,
+    // no backfill. Its own NEW line.
+    { text: `ALTER TABLE "${q}"."lifecycle_repair" ADD COLUMN IF NOT EXISTS ended_notice text` },
     // The provenance reader walks a refiled successor back to its base.
     {
       text: `CREATE INDEX IF NOT EXISTS lifecycle_repair_successor_idx

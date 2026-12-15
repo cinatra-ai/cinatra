@@ -63,6 +63,59 @@ export function taskStateEndsExecutionLeg(state: string | null | undefined): boo
 }
 
 /**
+ * cinatra#5961 — IS THIS RUN'S EXECUTION OVER: no leg still running, and no
+ * later leg expected? Read from three recorded facts, never from who wrote the
+ * status or from any text:
+ *   - `executionLegEndedAt`: the last leg that started ended (the leg's worker
+ *     wrote it after the runtime answered that leg's task in a final state, and
+ *     every edge into `running` clears it);
+ *   - `executionAttemptId` and `executionLeg`: written only by an edge into
+ *     `running`, never cleared; both empty means no leg ever started;
+ *   - `parkedOnItsOwnWork`: the caller's reading with the hold's own reader
+ *     (`isParkedOnProducedReview`).
+ *
+ *   status                      leg ended   no leg ever   answer
+ *   completed, failed, stopped  yes         -             over
+ *   completed, failed, stopped  no          yes           over (never began)
+ *   completed, failed, stopped  no          no            NOT over: a leg may
+ *                                                         still be executing
+ *   pending_approval, parked
+ *     on its own work           yes         -             over: only the release
+ *                                                         moves it, and that only
+ *                                                         performs the withheld
+ *                                                         terminal write
+ *   pending_approval, at a gate
+ *     or a setup screen         any         any           NOT over: a person's
+ *                                                         answer starts a leg
+ *   pending_input               any         any           NOT over: waits for a
+ *                                                         person, then is queued
+ *   queued                      any         any           NOT over: a worker
+ *                                                         starts it
+ *   armed, pending_trigger,
+ *     waiting_trigger           any         any           NOT over: a trigger
+ *                                                         starts it
+ *   running                     any         any           NOT over
+ *
+ * A terminal run can still be started again by a person (a retry's reset, an
+ * orchestrator resume); a leg started after an escalation writes work no open
+ * repair claims, and the orchestration reviews it like any other.
+ */
+export function runExecutionIsOver(run: {
+  status: string;
+  executionLegEndedAt: Date | string | null;
+  executionAttemptId: string | null;
+  executionLeg: number | null;
+  parkedOnItsOwnWork: boolean;
+}): boolean {
+  const legEnded = run.executionLegEndedAt !== null;
+  if (TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+    return legEnded || (run.executionAttemptId === null && (run.executionLeg ?? 0) === 0);
+  }
+  if (run.status === "pending_approval" && run.parkedOnItsOwnWork) return legEnded;
+  return false;
+}
+
+/**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *
  * `armed` and `pending_trigger` are the schedule's own states — the trigger is
