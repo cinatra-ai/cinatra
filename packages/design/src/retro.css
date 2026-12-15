@@ -105,7 +105,9 @@
   }
   /* Alert: the parts start at the top. The title is one line with a tight
      tracking. The text has a line height of 1.55 and is in the column after
-     the icon, and a paragraph after a paragraph has a small space above it. */
+     the icon, and a paragraph after a paragraph has a small space above it.
+     Without an icon the first column has no width, and the title and the
+     text are in the second column. */
   [data-theme="retro"] [data-slot="alert"] {
     align-items: start;
   }
@@ -121,7 +123,11 @@
   [data-theme="retro"] [data-slot="alert-description"] {
     --tw-leading: 1.55;
   }
-  [data-theme="retro"] [data-slot="alert"]:has(> svg) > [data-slot="alert-description"] {
+  [data-theme="retro"] [data-slot="alert"]:not(:has(> svg)) {
+    grid-template-columns: 0 1fr;
+  }
+  [data-theme="retro"] [data-slot="alert"] > [data-slot="alert-title"],
+  [data-theme="retro"] [data-slot="alert"] > [data-slot="alert-description"] {
     grid-column-start: 2;
   }
   [data-theme="retro"] [data-slot="alert-description"] > p + p {

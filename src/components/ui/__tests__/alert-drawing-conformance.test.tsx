@@ -128,6 +128,8 @@ describe('clause: "icon-led"', () => {
     expect(alert.querySelector("svg")).toBeNull();
     // Without an icon the stock alert has one column: no class opens a second one.
     expect(alert.className).not.toMatch(/(^|\s)grid-cols-/);
+    // The retro stylesheet states the first column without a width.
+    expect(retroAdditiveOn('[data-slot="alert"]:not(:has(> svg))')).toBe("grid-template-columns: 0 1fr;");
   });
 
   it("puts the title and the description in the text column, beside the icon", () => {
@@ -141,9 +143,11 @@ describe('clause: "icon-led"', () => {
     // retro stylesheet names the column and gives the icon one row.
     expect(title.className.split(/\s+/)).toContain("group-has-[>svg]/alert:col-start-2");
     expect(description.className).not.toContain("col-start-2");
-    expect(retroAdditiveOn('[data-slot="alert"]:has(> svg) > [data-slot="alert-description"]')).toBe(
-      "grid-column-start: 2;",
+    const column = RETRO_RULES.find((rule) =>
+      rule.selector.includes('[data-slot="alert"] > [data-slot="alert-description"]'),
     );
+    expect(column?.selector).toContain('[data-slot="alert"] > [data-slot="alert-title"]');
+    expect(column?.declarations).toBe("grid-column-start: 2;");
     const icon = RETRO_RULES.find((rule) => rule.selector.endsWith(".\\*\\:\\[svg\\]\\:row-span-2 > svg"));
     expect(icon?.declarations).toBe("grid-row: auto;");
   });
