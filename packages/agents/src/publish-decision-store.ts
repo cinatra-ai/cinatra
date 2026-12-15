@@ -137,7 +137,8 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   }
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
-  const { callsInFlight: _inFlight, releaseBasis: _basis, ...record } = row;
+  // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
   return { ...record, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
     ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
 }
@@ -437,11 +438,17 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
  * each takes the run row FOR KEY SHARE before it reads the count, so it either committed before the fence read (and
  * the fence saw it) or reads the count after this transaction committed. True when the row was taken: still
  * `released`. A write error propagates.
+ * cinatra#5983: the same UPDATE stamps `first_call_at` when it is still empty, so the decision keeps the time its first
+ * publishing call was started; a later claim, and the end of a call (endPublishCall), never change it. It records
+ * that a call was started, not that the action outside completed.
  */
 export async function claimPublishCall(decisionId: string, executor: Pick<typeof db, "update">): Promise<boolean> {
   const taken = await executor
     .update(agentRunPublishDecisions)
-    .set({ callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1` })
+    .set({
+      callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1`,
+      firstCallAt: sql`coalesce(${agentRunPublishDecisions.firstCallAt}, now())`,
+    })
     .where(and(eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")), eq(agentRunPublishDecisions.status, "released")))
     .returning({ id: agentRunPublishDecisions.id });
   return taken.length === 1;

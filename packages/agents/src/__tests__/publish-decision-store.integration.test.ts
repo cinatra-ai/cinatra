@@ -1058,4 +1058,35 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
       await holder.end();
     }
   });
+
+  // red-first-expect: column "first_call_at" does not exist
+  it("cinatra#5983: the first publishing call's time is stamped once, kept by a second claim and by the end, and absent when no call ran", async () => {
+    const firstCallAt = async (id: string) =>
+      (await admin.query(`SELECT first_call_at FROM ${TABLE} WHERE id = $1`, [id])).rows[0].first_call_at as Date | null;
+    const released = async () => {
+      const parked = await store.insertParkedDecision(park({ gateTaskId: `task-${randomUUID()}` }));
+      expect(await store.decide(parked.decision.id, { from: "parked", to: "released", actor: REVIEWER })).toMatchObject({ outcome: "won" });
+      return parked.decision.id;
+    };
+    // A released decision whose call never ran has none.
+    const untouched = await released();
+    expect(await firstCallAt(untouched)).toBeNull();
+    // The first claim stamps it.
+    const id = await released();
+    expect(await store.claimPublishCall(id, dbMod.db)).toBe(true);
+    const first = await firstCallAt(id);
+    expect(first).toBeInstanceOf(Date);
+    // A second claim, in a later transaction, keeps the first time.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await store.claimPublishCall(id, dbMod.db)).toBe(true);
+    expect((await firstCallAt(id))!.getTime()).toBe(first!.getTime());
+    // Both ends leave it.
+    await store.endPublishCall(id);
+    await store.endPublishCall(id);
+    expect((await firstCallAt(id))!.getTime()).toBe(first!.getTime());
+    // A claim the decision refuses (not released) stamps nothing.
+    const parked = await store.insertParkedDecision(park({ gateTaskId: `task-${randomUUID()}` }));
+    expect(await store.claimPublishCall(parked.decision.id, dbMod.db)).toBe(false);
+    expect(await firstCallAt(parked.decision.id)).toBeNull();
+  });
 });
