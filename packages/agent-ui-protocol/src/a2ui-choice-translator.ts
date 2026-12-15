@@ -33,6 +33,8 @@ import { A2UI_DEFAULT_CATALOG_ID } from "./a2ui-translator";
  * tests/e2e/wp-settings-catalog/settings-catalog.spec.ts). */
 const A2UI_PROTOCOL_VERSION = "0.9";
 const VERSION: A2UiMessage["version"] = `v${A2UI_PROTOCOL_VERSION}` as const;
+/** The envelope version every A2UI message of this package carries (the surface adapter's frames too). */
+export { VERSION as A2UI_MESSAGE_VERSION };
 
 /** Data-model path of the selected row ids (a string array). */
 export const CHOICE_SELECTED_PATH = "/selected";
@@ -262,8 +264,17 @@ export type StepSurfacePause = {
   publishGate?: boolean;
 };
 
-/** Core's ruling: may this pause carry a surface of step data (only the agent's own input moment)? */
-export type StepSurfaceRuling = (pause: StepSurfacePause) => boolean;
+/**
+ * The paths on which the surface adapter publishes a surface for a pause
+ * (cinatra#5941). Each is a surface drawn for an agent's step from that step's
+ * data, so each passes core's ruling: a declared choice, a form step, the
+ * grouped collection of the agent's own inputs, a presentation the step
+ * embeds, and a mid-run translator of a step's output.
+ */
+export type StepSurfacePath = "choice" | "form" | "groupedInputs" | "presentation" | "midRunTranslator";
+
+/** Core's ruling: may this pause carry a surface of step data on this path (only the agent's own input moment)? */
+export type StepSurfaceRuling = (pause: StepSurfacePause, path: StepSurfacePath) => boolean;
 
 /** A paused choice step: its declaration and the value of the input it names. */
 export type ChoiceStepPause = {

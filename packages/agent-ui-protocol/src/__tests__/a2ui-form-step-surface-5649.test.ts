@@ -316,7 +316,7 @@ describe("the adapter publishes the form surface", () => {
     const out: A2UiMessage[] = [];
     const Adapter = A2UiAdapter as unknown as new (...args: unknown[]) => InstanceType<typeof A2UiAdapter>;
     // cinatra#5941: built with a ruling that admits this agent input step, and handed its facts.
-    new Adapter(RUN, RUN, async (m: A2UiMessage) => void out.push(m), () => true, undefined, reader).onInterrupt({ type: "object" }, xRenderer, { zorbel: "Ada" }, "wayflow-gate-1", undefined, undefined, { reviewTaskId: "wayflow-gate-1", xRenderer });
+    new Adapter(RUN, RUN, async (m: A2UiMessage) => void out.push(m), undefined, reader, () => true).onInterrupt({ type: "object" }, xRenderer, { zorbel: "Ada" }, "wayflow-gate-1", undefined, undefined, { reviewTaskId: "wayflow-gate-1", xRenderer });
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     return out;

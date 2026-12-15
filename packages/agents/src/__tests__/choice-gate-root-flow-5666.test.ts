@@ -230,7 +230,7 @@ async function publishedSurface(policy: unknown, message: ReturnType<typeof gate
   const args = await pauseAt(policy, message);
   const messages: A2UiMessage[] = [];
   // cinatra#5941: built as the run builds it, with core's ruling.
-  const adapter = new A2UiAdapter("run-p-1", "tmpl-1", async (m) => { messages.push(m); }, pauseMayCarryStepSurface);
+  const adapter = new A2UiAdapter("run-p-1", "tmpl-1", async (m) => { messages.push(m); }, undefined, undefined, pauseMayCarryStepSurface);
   (adapter.onInterrupt as (...a: unknown[]) => void)(...args);
   await new Promise((r) => setTimeout(r, 0));
   expect(messages).toHaveLength(3);

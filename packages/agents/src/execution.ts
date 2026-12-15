@@ -2510,11 +2510,11 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
-        // cinatra#5941: the adapter asks core's ruling before it publishes a
-        // surface of step data, with the facts handed to onInterrupt below.
-        pauseMayCarryStepSurface,
         buildA2UiMidRunTranslatorResolver(),
         readSchemaFieldGateForm,
+        // cinatra#5941: the adapter asks core's ruling before it publishes any
+        // surface, with the facts handed to onInterrupt below.
+        pauseMayCarryStepSurface,
       ),
     );
     // The facts of this pause as the run reads them (cinatra#5941), handed to
@@ -3109,6 +3109,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             agentSummary: historyText ?? "",
           },
           reviewTaskId,
+          undefined,
+          undefined,
+          // cinatra#5941: the facts of this pause: an artifact review (no surface).
+          stepSurfaceFacts(reviewTaskId),
         );
         console.log(
           `[artifact-review-gate] run=${runId} task=${task.id} pinned review targets + routed to ${reviewSurfaceUrl}`,
@@ -4644,9 +4648,10 @@ async function runAgentBuilderExecutionJobInner(
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
+        buildA2UiMidRunTranslatorResolver(),
+        undefined,
         // cinatra#5941: core's ruling (a setup question is the agent's own input).
         pauseMayCarryStepSurface,
-        buildA2UiMidRunTranslatorResolver(),
       ),
     );
     // The gate identity the park will state as its lifecycle card reference
@@ -4697,6 +4702,9 @@ async function runAgentBuilderExecutionJobInner(
           artifact.values,
           artifact.reviewTaskId,
           artifact.fieldName,
+          undefined,
+          // cinatra#5941: a setup question is the agent's own input.
+          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4792,9 +4800,10 @@ async function runAgentBuilderExecutionJobInner(
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
+        buildA2UiMidRunTranslatorResolver(),
+        undefined,
         // cinatra#5941: core's ruling (a setup question is the agent's own input).
         pauseMayCarryStepSurface,
-        buildA2UiMidRunTranslatorResolver(),
       ),
     );
     // The gate identity the park will state as its lifecycle card reference
@@ -4823,6 +4832,10 @@ async function runAgentBuilderExecutionJobInner(
           artifact.xRenderer,
           artifact.values,
           artifact.reviewTaskId,
+          undefined,
+          undefined,
+          // cinatra#5941: the grouped collection of the agent's own inputs.
+          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),

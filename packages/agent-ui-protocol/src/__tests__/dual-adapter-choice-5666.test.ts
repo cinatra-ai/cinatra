@@ -29,7 +29,7 @@ function setup() {
     onInterrupt: (...args: unknown[]) => { agUiCalls.push(args); },
   } as unknown as AgentUIAdapter;
   // cinatra#5941: a ruling that admits these agent input steps (core's is in the agents package).
-  const a2ui = new A2UiAdapter("run-p", "tpl-p", async (m) => { messages.push(m); }, () => true);
+  const a2ui = new A2UiAdapter("run-p", "tpl-p", async (m) => { messages.push(m); }, undefined, undefined, () => true);
   const dual = new DualAdapterDispatch(agUi, a2ui);
   const interrupt = dual.onInterrupt.bind(dual) as (...args: unknown[]) => void;
   return { messages, agUiCalls, interrupt };

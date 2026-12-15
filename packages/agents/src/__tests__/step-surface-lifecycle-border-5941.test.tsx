@@ -49,7 +49,7 @@ afterEach(() => cleanup());
 /** What an adapter built with core's ruling publishes for one pause. */
 async function published(call: (adapter: A2UiAdapter) => void): Promise<number> {
   const messages: unknown[] = [];
-  const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), submit.pauseMayCarryStepSurface);
+  const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), undefined, undefined, submit.pauseMayCarryStepSurface);
   call(adapter);
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
@@ -79,6 +79,15 @@ describe("the surface adapter asks core's ruling itself", () => {
     expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice, { ...agentInput, asksForContext: true }))).toBe(0);
     expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice, { ...agentInput, publishGate: true }))).toBe(0);
     expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice))).toBe(0);
+  });
+
+  it("the grouped collection of the agent's inputs passes the ruling too", async () => {
+    const grouped = "@cinatra-ai/agent-builder:grouped-setup-form";
+    const schema = { type: "object", properties: { topic: { type: "string" } }, required: ["topic"] };
+    const setup = { reviewTaskId: `setup-${RUN}`, xRenderer: grouped };
+    expect(await published((a) => a.onInterrupt(schema, grouped, {}, setup.reviewTaskId, undefined, undefined, { ...setup, reviewsArtifact: true }))).toBe(0);
+    expect(await published((a) => a.onInterrupt(schema, grouped, {}, setup.reviewTaskId))).toBe(0);
+    expect(await published((a) => a.onInterrupt(schema, grouped, {}, setup.reviewTaskId, undefined, undefined, setup))).toBe(3);
   });
 });
 
@@ -119,11 +128,16 @@ describe("the shared mount asks core's ruling itself", () => {
 
 describe("pauseMayCarryStepSurface", () => {
   it("answers yes only for the agent's own input moment, a setup question included", () => {
-    expect(submit.pauseMayCarryStepSurface(agentInput)).toBe(true);
-    expect(submit.pauseMayCarryStepSurface({ ...agentInput, reviewTaskId: `setup-${RUN}` })).toBe(true);
-    expect(submit.pauseMayCarryStepSurface({ ...agentInput, asksForContext: true })).toBe(false);
-    expect(submit.pauseMayCarryStepSurface({ ...agentInput, reviewsArtifact: true })).toBe(false);
-    expect(submit.pauseMayCarryStepSurface({ ...agentInput, publishGate: true })).toBe(false);
+    expect(submit.pauseMayCarryStepSurface(agentInput, "choice")).toBe(true);
+    expect(submit.pauseMayCarryStepSurface({ ...agentInput, reviewTaskId: `setup-${RUN}` }, "groupedInputs")).toBe(true);
+    expect(submit.pauseMayCarryStepSurface({ ...agentInput, asksForContext: true }, "choice")).toBe(false);
+    expect(submit.pauseMayCarryStepSurface({ ...agentInput, reviewsArtifact: true }, "form")).toBe(false);
+    expect(submit.pauseMayCarryStepSurface({ ...agentInput, publishGate: true }, "presentation")).toBe(false);
+  });
+
+  it("rules on every path the adapter publishes on: each is a surface of step data", () => {
+    expect(Object.keys(submit.STEP_SURFACE_PATH_RULING).sort()).toEqual(["choice", "form", "groupedInputs", "midRunTranslator", "presentation"]);
+    expect(Object.values(submit.STEP_SURFACE_PATH_RULING).every((v) => v === true)).toBe(true);
   });
 
   it("rules on every lifecycle card kind and moment, and only the agent input card and moment carry a surface", () => {

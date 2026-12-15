@@ -28,15 +28,39 @@ describe("the surface / lifecycle border on the real tree", () => {
   });
 });
 
-describe("the adapter asks the ruling itself (R2)", () => {
-  it("an optional ruling fails", () => {
-    const tree = edited(ADAPTER_REL, "private readonly mayCarryStepSurface: StepSurfaceRuling,", "private readonly mayCarryStepSurface?: StepSurfaceRuling,");
+describe("every surface the adapter publishes passes the ruling, through one publishing function (R2)", () => {
+  const EMIT_GUARD = "    if (answer !== true && answer !== RUN_FRAME) return;\n";
+
+  it("an early return, an if, a conditional and a helper in the adapter all pass", () => {
+    const text = real.get(ADAPTER_REL);
+    const withHelper = text
+      // An early return before a path.
+      .replace("    if (choice) {\n", "    if (pause === undefined && choice === undefined && xRenderer === \"\") return;\n    if (choice) {\n")
+      // A conditional answer and a helper that computes it.
+      .replace('        this.ask(pause, "choice"),\n', "        this.choiceAnswer(pause),\n")
+      .replace("  onResume(): void {}", "  private choiceAnswer(pause: StepSurfacePause | undefined): boolean {\n    return pause ? this.ask(pause, \"choice\") : false;\n  }\n  onResume(): void {}");
+    expect(withHelper).not.toBe(text);
+    expect(checkTree(withFiles({ [ADAPTER_REL]: withHelper }))).toEqual([]);
+  });
+
+  it("a second call of the publish callback anywhere in the file fails", () => {
+    const tree = edited(ADAPTER_REL, "  onResume(): void {}", "  onResume(): void {\n    void this.publish({ version: A2UI_MESSAGE_VERSION, deleteSurface: { surfaceId: this.runId } }).catch(() => {});\n  }");
     expect(codes(tree)).toEqual(["R2"]);
   });
 
-  it("a choice published without asking the ruling fails", () => {
-    const tree = edited(ADAPTER_REL, "if (choice && stepSurface) {", "if (choice) {");
-    expect(codes(tree)).toEqual(["R2", "R2"]);
+  it("the single publishing function without its test fails", () => {
+    const tree = edited(ADAPTER_REL, EMIT_GUARD, "");
+    expect(codes(tree)).toEqual(["R2"]);
+  });
+
+  it("a surface handed over with a literal yes fails", () => {
+    const tree = edited(ADAPTER_REL, '        this.ask(pause, "choice"),\n', "        true,\n");
+    expect(codes(tree)).toEqual(["R2"]);
+  });
+
+  it("a ruling that may be left out without a default that refuses fails", () => {
+    const tree = edited(ADAPTER_REL, "private readonly mayCarryStepSurface: StepSurfaceRuling = refuseEveryStepSurface,", "private readonly mayCarryStepSurface?: StepSurfaceRuling,");
+    expect(codes(tree)).toEqual(["R2"]);
   });
 });
 
@@ -45,10 +69,11 @@ describe("every adapter is built with core's ruling (R3)", () => {
     const tree = withFiles(
       madeUp([
         'import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";',
-        "export const make = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, () => true);",
+        "export const make = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, undefined, undefined, () => true);",
+        "export const none = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish);",
       ]),
     );
-    expect(codes(tree)).toEqual(["R3"]);
+    expect(codes(tree)).toEqual(["R3", "R3"]);
   });
 
   it("core's ruling under another name, through a namespace or a re-export, passes", () => {
@@ -57,8 +82,8 @@ describe("every adapter is built with core's ruling (R3)", () => {
         'import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";',
         'import { pauseMayCarryStepSurface as rule } from "./hitl-gate-submit";',
         'import * as gates from "./hitl-gate-submit";',
-        "export const a = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, rule);",
-        "export const b = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, gates.pauseMayCarryStepSurface);",
+        "export const a = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, undefined, undefined, rule);",
+        "export const b = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, undefined, undefined, gates.pauseMayCarryStepSurface);",
       ]),
     );
     expect(checkTree(tree)).toEqual([]);
@@ -70,13 +95,13 @@ describe("every adapter is built with core's ruling (R3)", () => {
         'import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";',
         'import { pauseMayCarryStepSurface, readSchemaFieldGateForm } from "./hitl-gate-submit";',
         "const reader = readSchemaFieldGateForm;",
-        "export const make = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, pauseMayCarryStepSurface, undefined, reader);",
+        "export const make = (id: string, publish: (m: unknown) => Promise<void>) => new A2UiAdapter(id, id, publish, undefined, reader, pauseMayCarryStepSurface);",
       ]),
     );
     expect(checkTree(tree)).toEqual([]);
   });
 
-  it("an early return and a forwarding helper pass: the adapter asks", () => {
+  it("a forwarding helper and an early return in a caller pass: the adapter asks", () => {
     const tree = withFiles(
       madeUp([
         'import { pauseMayCarryStepSurface, type PauseSurfaceFacts } from "./hitl-gate-submit";',
@@ -85,7 +110,7 @@ describe("every adapter is built with core's ruling (R3)", () => {
         "  adapter.onInterrupt({}, pause.xRenderer, {}, pause.reviewTaskId, undefined, choice, pause);",
         "}",
         "export function publishIfAllowed(adapter: Adapter, choice: unknown, facts: PauseSurfaceFacts) {",
-        "  if (!pauseMayCarryStepSurface(facts)) return;",
+        '  if (!pauseMayCarryStepSurface(facts, "choice")) return;',
         "  adapter.onInterrupt({}, facts.xRenderer, {}, facts.reviewTaskId, undefined, choice, facts);",
         "}",
       ]),
@@ -96,7 +121,7 @@ describe("every adapter is built with core's ruling (R3)", () => {
 
 describe("the mount asks the ruling itself (R4)", () => {
   it("a mount that draws without asking fails", () => {
-    const tree = edited(CARD_REL, "  if (!pauseMayCarryStepSurface(pause)) return null;\n", "");
+    const tree = edited(CARD_REL, "  if (!pauseMayCarryStepSurface(pause, surface.kind)) return null;\n", "");
     expect(codes(tree)).toEqual(["R4"]);
   });
 

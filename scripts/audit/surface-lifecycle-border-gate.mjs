@@ -27,18 +27,21 @@
 //      refused when a kind or moment has no ruling, a ruling names one the set
 //      does not hold, or the function reads neither ruling.
 //   R2 The adapter, one file (packages/agent-ui-protocol/src/a2ui-adapter.ts),
-//      read with the parser: the class `A2UiAdapter` must have a constructor
-//      parameter typed `StepSurfaceRuling` that is required (no `?`, no
-//      default); and in the class every call of a function imported from the
-//      choice translator module (the translators of step data) and every call
-//      of the injected form reader must lie under a condition that reads the
-//      ruling (a call of that parameter, or a `const` of the method whose value
-//      reads it).
+//      read with the parser, four plain facts that do not depend on how a
+//      guard is written: (a) the constructor takes a parameter typed
+//      `StepSurfaceRuling`, and its default, if any, is a function of the file
+//      that returns false; (b) the publish callback (the constructor parameter
+//      typed as a function of one `A2UiMessage`) is called in exactly one
+//      method of the class, the publishing function; (c) that function's first
+//      statement is the one fixed form `if (<answer> !== true && <answer> !==
+//      RUN_FRAME) return;` on its first parameter; (d) no call hands that
+//      function a literal `true`, and no call inside `onInterrupt` hands it the
+//      run's own frame.
 //   R3 Every `new A2UiAdapter(…)` in production (`.ts`/`.tsx` under `src/` and
-//      `packages/*/src/`, tests left out) must pass, as its ruling, core's
-//      function: an identifier or a namespace member that resolves, through
-//      the file's imports, the modules' re-exports and tsconfig's paths, to the
-//      function declared in hitl-gate-submit.ts.
+//      `packages/*/src/`, tests left out) must pass, as its ruling (the last,
+//      sixth argument), core's function: an identifier or a namespace member
+//      that resolves, through the file's imports, the modules' re-exports and
+//      tsconfig's paths, to the function declared in hitl-gate-submit.ts.
 //   R4 The mount, one file (packages/agents/src/agent-hitl-screen-card.tsx):
 //      `GateSurfaceMount` must take a required prop `pause` and return before
 //      it draws when the ruling, called with that prop, says no.
@@ -62,7 +65,10 @@ export const FUNCTION_NAME = "pauseMayCarryStepSurface";
 export const RULING_TYPE = "StepSurfaceRuling";
 export const CARD_RULING = "STEP_SURFACE_CARD_RULING";
 export const MOMENT_RULING = "STEP_SURFACE_MOMENT_RULING";
-const CHOICE_TRANSLATOR_SPEC = "./a2ui-choice-translator";
+/** The position of the ruling among the adapter's constructor arguments (the last one). */
+export const RULING_ARGUMENT = 5;
+/** The name of the run's own frame in the adapter, the one answer that is not the ruling's. */
+const RUN_FRAME = "RUN_FRAME";
 
 const CODE_FILE_RE = /\.(?:ts|tsx)$/;
 const DECLARATION_RE = /\.d\.ts$/;
@@ -170,7 +176,8 @@ function resolveSpecifier(tree, paths, fromRel, spec) {
     else if (star >= 0 && spec.startsWith(key.slice(0, star)) && spec.endsWith(key.slice(star + 1))) rest = spec.slice(star, spec.length - (key.length - star - 1));
     if (rest === null) continue;
     for (const target of targets) {
-      const found = withExtension(tree, posix.normalize(target.replace("*", rest)).replace(/^\.\//, ""));
+      // A tsconfig target holds at most one `*`; every one is put back, as tsc does.
+      const found = withExtension(tree, posix.normalize(target.split("*").join(rest)).replace(/^\.\//, ""));
       if (found) return found;
     }
   }
@@ -249,16 +256,7 @@ function namesCoreRuling(tree, paths, rel, sf, expr) {
 // The check
 // ---------------------------------------------------------------------------
 
-/** Is `node` under a condition (if, ?:, &&) that `reads` accepts? */
-function guardedBy(node, reads) {
-  let child = node;
-  for (let p = node.parent; p; child = p, p = p.parent) {
-    if (ts.isIfStatement(p) && p.thenStatement === child && reads(p.expression)) return true;
-    if (ts.isConditionalExpression(p) && p.whenTrue === child && reads(p.condition)) return true;
-    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && p.right === child && reads(p.left)) return true;
-  }
-  return false;
-}
+const normalized = (node, sf) => node.getText(sf).replace(/\s+/g, " ").trim();
 
 function checkAdapter(tree, refusals) {
   const text = tree.get(ADAPTER_REL);
@@ -270,65 +268,67 @@ function checkAdapter(tree, refusals) {
   });
   if (cls === null) return refusals.push(`R2 ${ADAPTER_REL} declares no class A2UiAdapter`);
   const ctor = cls.members.find((m) => ts.isConstructorDeclaration(m));
-  const param = ctor?.parameters.find((p) => p.type && ts.isTypeReferenceNode(p.type) && p.type.typeName.getText(sf) === RULING_TYPE);
-  if (!param || !ts.isIdentifier(param.name)) return refusals.push(`R2 ${where(sf, cls)} the adapter's constructor takes no ruling (${RULING_TYPE})`);
-  if (param.questionToken || param.initializer) refusals.push(`R2 ${where(sf, param)} the adapter's ruling is optional`);
-  const rulingName = param.name.text;
-  // The names imported from the choice translator module: the translators of step data.
-  const stepTranslators = new Set();
-  for (const st of sf.statements) {
-    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== CHOICE_TRANSLATOR_SPEC) continue;
-    const nb = st.importClause?.namedBindings;
-    if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) if (!el.isTypeOnly && !st.importClause.isTypeOnly) stepTranslators.add(el.name.text);
+  if (!ctor) return refusals.push(`R2 ${where(sf, cls)} the adapter has no constructor`);
+  const paramOfType = (typeText) =>
+    ctor.parameters.find((p) => p.type && ts.isTypeReferenceNode(p.type) && p.type.typeName.getText(sf) === typeText && ts.isIdentifier(p.name));
+  // (a) The ruling: a constructor parameter typed StepSurfaceRuling whose
+  // default, when it has one, is a function of this file that refuses.
+  const ruling = paramOfType(RULING_TYPE);
+  if (!ruling) return refusals.push(`R2 ${where(sf, cls)} the adapter's constructor takes no ruling (${RULING_TYPE})`);
+  if (ruling.questionToken) refusals.push(`R2 ${where(sf, ruling)} the adapter's ruling may be left out without a default that refuses`);
+  if (ruling.initializer) {
+    const init = unwrap(ruling.initializer);
+    const fn = ts.isIdentifier(init) ? sf.statements.find((st) => ts.isFunctionDeclaration(st) && st.name?.text === init.text) : null;
+    const refuses = fn?.body?.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]) && fn.body.statements[0].expression?.kind === ts.SyntaxKind.FalseKeyword;
+    if (!refuses) refusals.push(`R2 ${where(sf, ruling)} the adapter's ruling defaults to something other than a function of this file that returns false`);
   }
-  const readerParam = ctor.parameters.find((p) => p.type && ts.isTypeReferenceNode(p.type) && p.type.typeName.getText(sf) === "FormStepReader");
-  const readerName = readerParam && ts.isIdentifier(readerParam.name) ? readerParam.name.text : null;
-  const callsRuling = (node) => {
-    let hit = false;
-    visit(node, (m) => {
-      if (!hit && ts.isCallExpression(m)) {
-        const c = unwrap(m.expression);
-        if (ts.isPropertyAccessExpression(c) && c.expression.kind === ts.SyntaxKind.ThisKeyword && c.name.text === rulingName) hit = true;
-      }
-    });
-    return hit;
-  };
-  for (const member of cls.members) {
-    if (!ts.isMethodDeclaration(member) || !member.body) continue;
-    // The method's consts whose value reads the ruling, to a fixpoint.
-    const ruled = new Set();
-    let grew = true;
-    while (grew) {
-      grew = false;
-      visit(member.body, (m) => {
-        if (!ts.isVariableDeclaration(m) || !ts.isIdentifier(m.name) || !m.initializer || ruled.has(m.name.text)) return;
-        let reads = callsRuling(m.initializer);
-        visit(m.initializer, (x) => {
-          if (ts.isIdentifier(x) && ruled.has(x.text)) reads = true;
-        });
-        if (reads) {
-          ruled.add(m.name.text);
-          grew = true;
-        }
-      });
-    }
-    const readsRuling = (cond) => {
-      let hit = callsRuling(cond);
-      visit(cond, (x) => {
-        if (ts.isIdentifier(x) && ruled.has(x.text)) hit = true;
-      });
-      return hit;
-    };
-    visit(member.body, (m) => {
-      if (!ts.isCallExpression(m)) return;
-      const c = unwrap(m.expression);
-      const stepTranslator = ts.isIdentifier(c) && stepTranslators.has(c.text);
-      const formReader = readerName !== null && ts.isPropertyAccessExpression(c) && c.expression.kind === ts.SyntaxKind.ThisKeyword && c.name.text === readerName;
-      if ((stepTranslator || formReader) && !guardedBy(m, readsRuling)) {
-        refusals.push(`R2 ${where(sf, m)} a surface of step data is published without asking the adapter's ruling`);
-      }
-    });
+  // (b) The publish callback: the constructor parameter whose type is a
+  // function of one A2UiMessage. It is called in exactly one method.
+  const publishParam = ctor.parameters.find(
+    (p) => ts.isIdentifier(p.name) && p.type && ts.isFunctionTypeNode(p.type) && p.type.parameters[0]?.type?.getText(sf) === "A2UiMessage",
+  );
+  if (!publishParam) return refusals.push(`R2 ${where(sf, ctor)} the adapter's constructor takes no publish callback`);
+  const publishName = publishParam.name.text;
+  const owners = new Map();
+  visit(cls, (m) => {
+    if (!ts.isCallExpression(m)) return;
+    const c = unwrap(m.expression);
+    if (!(ts.isPropertyAccessExpression(c) && c.expression.kind === ts.SyntaxKind.ThisKeyword && c.name.text === publishName)) return;
+    let owner = m.parent;
+    while (owner && !(ts.isMethodDeclaration(owner) || ts.isConstructorDeclaration(owner) || ts.isGetAccessor(owner) || ts.isSetAccessor(owner) || ts.isPropertyDeclaration(owner))) owner = owner.parent;
+    const name = owner && ts.isMethodDeclaration(owner) && ts.isIdentifier(owner.name) ? owner.name.text : `(${owner ? ts.SyntaxKind[owner.kind] : "class"})`;
+    if (!owners.has(name)) owners.set(name, { owner, at: m });
+  });
+  if (owners.size !== 1) {
+    const where_ = [...owners.values()].map(({ at }) => where(sf, at)).join(", ");
+    return refusals.push(`R2 ${ADAPTER_REL} the publish callback is called in ${owners.size} function(s) (${where_}): it must be called in exactly one publishing function`);
   }
+  const [[emitName, { owner: emit }]] = [...owners.entries()];
+  // (c) That function tests the ruling's answer first, in the one fixed form:
+  //     if (<answer> !== true && <answer> !== RUN_FRAME) return;
+  const answerParam = emit && ts.isMethodDeclaration(emit) ? emit.parameters[0] : null;
+  const answer = answerParam && ts.isIdentifier(answerParam.name) ? answerParam.name.text : null;
+  const first = emit?.body?.statements[0];
+  const fixed =
+    answer !== null &&
+    first !== undefined &&
+    ts.isIfStatement(first) &&
+    !first.elseStatement &&
+    normalized(first.expression, sf) === `${answer} !== true && ${answer} !== ${RUN_FRAME}` &&
+    (ts.isReturnStatement(first.thenStatement) || (ts.isBlock(first.thenStatement) && first.thenStatement.statements.length === 1 && ts.isReturnStatement(first.thenStatement.statements[0])));
+  if (!fixed) refusals.push(`R2 ${emit ? where(sf, emit) : ADAPTER_REL} the publishing function ${emitName} does not first refuse an answer that is not the ruling's yes (if (answer !== true && answer !== ${RUN_FRAME}) return;)`);
+  // (d) No call hands it a yes the ruling did not give: a literal true, or the
+  // run's own frame on a pause (inside onInterrupt).
+  visit(cls, (m) => {
+    if (!ts.isCallExpression(m)) return;
+    const c = unwrap(m.expression);
+    if (!(ts.isPropertyAccessExpression(c) && c.expression.kind === ts.SyntaxKind.ThisKeyword && c.name.text === emitName)) return;
+    const arg = m.arguments[0] ? unwrap(m.arguments[0]) : null;
+    if (arg && arg.kind === ts.SyntaxKind.TrueKeyword) refusals.push(`R2 ${where(sf, m)} a surface is handed to ${emitName} with a literal yes, not the ruling's answer`);
+    let inInterrupt = false;
+    for (let p = m.parent; p; p = p.parent) if (ts.isMethodDeclaration(p) && ts.isIdentifier(p.name) && p.name.text === "onInterrupt") inInterrupt = true;
+    if (inInterrupt && arg && ts.isIdentifier(arg) && arg.text === RUN_FRAME) refusals.push(`R2 ${where(sf, m)} a pause's surface is handed to ${emitName} as the run's own frame`);
+  });
 }
 
 function checkConstructions(tree, refusals) {
@@ -341,7 +341,7 @@ function checkConstructions(tree, refusals) {
       const callee = unwrap(n.expression);
       const named = (ts.isIdentifier(callee) && callee.text === "A2UiAdapter") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "A2UiAdapter");
       if (!named) return;
-      const ruling = n.arguments?.[3];
+      const ruling = n.arguments?.[RULING_ARGUMENT];
       if (!ruling || !namesCoreRuling(tree, paths, rel, sf, ruling)) {
         refusals.push(`R3 ${where(sf, n)} an A2UiAdapter is built without core's ruling (${FUNCTION_NAME} of ${RULING_REL})`);
       }

@@ -196,7 +196,7 @@ describe("run stream subscriber: the dual adapter's real terminal order (cinatra
     };
     const dual = new DualAdapterDispatch(
       new AgUiAdapter(RUN, "t", append("ag-ui")),
-      new A2UiAdapter(RUN, "t", append("a2ui"), () => false),
+      new A2UiAdapter(RUN, "t", append("a2ui")),
     );
     dual.onRunStarted();
     dual.onRunFinished(status, status === "failed" ? "example failure" : undefined);

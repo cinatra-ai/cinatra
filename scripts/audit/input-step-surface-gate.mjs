@@ -197,7 +197,7 @@ export async function yieldsCatalogueSurface(product, resolver, { schema, xRende
     // facts. Every input read here is an agent input (an artifact review and a
     // publishing step are not read), which core's ruling admits, so the ruling
     // here admits it too and the facts are an agent input's.
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), () => true, resolver);
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, undefined, () => true);
     adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined, { reviewTaskId, xRenderer });
     await flush();
     await flush();

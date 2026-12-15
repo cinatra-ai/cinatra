@@ -1690,7 +1690,7 @@ export function GateSurfaceMount({
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
   const presentation = hitlFieldPresentationFor("run_card");
-  if (!pauseMayCarryStepSurface(pause)) return null;
+  if (!pauseMayCarryStepSurface(pause, surface.kind)) return null;
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

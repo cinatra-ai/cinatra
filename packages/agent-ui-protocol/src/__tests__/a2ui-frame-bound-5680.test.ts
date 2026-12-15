@@ -57,7 +57,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 function choiceAdapter() {
   const messages: A2UiMessage[] = [];
   // cinatra#5941: a ruling that admits this agent input step (core's is in the agents package).
-  const adapter = new A2UiAdapter(RUN, "tpl-b", async (m) => { messages.push(m); }, () => true);
+  const adapter = new A2UiAdapter(RUN, "tpl-b", async (m) => { messages.push(m); }, undefined, undefined, () => true);
   return { messages, adapter };
 }
 

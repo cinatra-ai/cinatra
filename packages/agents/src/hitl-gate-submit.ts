@@ -16,7 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField, StepSurfacePause } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { FormStep, FormStepField, StepSurfacePath, StepSurfacePause } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import type { LifecycleCardKind, LifecycleMoment } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
@@ -77,6 +77,24 @@ export const STEP_SURFACE_MOMENT_RULING = {
   audit: false,
 } as const satisfies Record<LifecycleMoment, boolean>;
 
+/**
+ * The paths on which the surface adapter publishes a surface for a pause, and
+ * whether each is a surface of step data that fills the agent input card. Each
+ * is drawn for an agent's step from that step's own data, so each is: a
+ * declared choice and a form step (the agent's input), the grouped collection
+ * of the agent's own inputs (the agent asking for its inputs, as a per-field
+ * setup question does), a presentation the step embeds, and a mid-run
+ * translator of the step's output put in front of the person. None is a card
+ * of core's own; the pause's facts decide the rest.
+ */
+export const STEP_SURFACE_PATH_RULING = {
+  choice: true,
+  form: true,
+  groupedInputs: true,
+  presentation: true,
+  midRunTranslator: true,
+} as const satisfies Record<StepSurfacePath, boolean>;
+
 /** What the run knows about a pause, read by its own predicates. */
 // The facts are the protocol's own type: the surface adapter receives this
 // ruling and asks it with them. The run reads them with its own predicates
@@ -94,8 +112,9 @@ export type PauseSurfaceFacts = StepSurfacePause;
  * and where a screen mounts a surface; core keeps the card's frame and
  * Continue either way.
  */
-export function pauseMayCarryStepSurface(pause: PauseSurfaceFacts): boolean {
+export function pauseMayCarryStepSurface(pause: PauseSurfaceFacts, path: StepSurfacePath): boolean {
   if (!STEP_SURFACE_MOMENT_RULING.hitl || !STEP_SURFACE_CARD_RULING.agent_hitl_screen) return false;
+  if (STEP_SURFACE_PATH_RULING[path] !== true) return false;
   if (pause.publishGate === true) return false;
   if (pause.reviewsArtifact === true) return false;
   if (pause.asksForContext === true) return false;
