@@ -1568,8 +1568,9 @@ export function AgentHitlScreenCard({
 // ---------------------------------------------------------------------------
 // THE GATE'S SURFACE: ONE MOUNT FOR EVERY SCREEN THAT DRAWS A PAUSED STEP
 // (cinatra#5649). A paused step that publishes a choice surface (cinatra#5785)
-// is drawn by the surface renderer (`a2ui-surface-renderer.tsx`), and the
-// surface's own button is the step's send. The choice of the surface, the
+// is drawn by the surface renderer (`a2ui-surface-renderer.tsx`) as the card's
+// body, under the card's own Continue floor (cinatra#5943): the surface draws
+// no send of its own, and the card's Continue sends its answer. The choice of the surface, the
 // answer read from the pressed action and the region it is drawn in are this
 // one copy; each screen hands in only its own send core (the chat run card's
 // is its gate submit core). A step without such a surface is not drawn here
@@ -1726,6 +1727,14 @@ export function GateSurfaceMount({
           // The list step's anchor of the artifact review spec (section I)
           // for the reading drawn: several picks, or a list not read.
           conformanceId={choiceSurfaceListStepAnchor(surface.frames) ?? undefined}
+          // cinatra#5943: the card's own control floor. The surface fills only
+          // the card's body and draws no send of its own; the card's Continue
+          // sends its answer once, and stands unavailable while the answer is
+          // held (an empty list and a failed read included).
+          floor={({ held, press }) => (
+            // Unavailable while the answer is being sent, as the surface was.
+            <HitlContinueControl submitting={false} blocked={false} held={held || submitting} onPress={async () => press()} />
+          )}
         />
       )}
     </div>

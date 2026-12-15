@@ -1,7 +1,8 @@
 // Tests for the surface / lifecycle border check (cinatra#5941). One test runs
 // the check over the real tree (the test of record: this file runs in the root
 // suite); the others change that tree in memory with made-up code.
-// red-first-expect: surface-lifecycle-border-gate
+// red-first-pin: main's tree passes with nothing recorded
+// red-first-expect: to deeply equal [ 'R5', 'R5' ]
 
 import { describe, expect, it } from "vitest";
 
@@ -103,6 +104,33 @@ describe("the mount asks the ruling itself (R4)", () => {
   it("a mount whose facts are optional fails", () => {
     const tree = edited(CARD_REL, "  pause: PauseSurfaceFacts;\n", "  pause?: PauseSurfaceFacts;\n");
     expect(codes(tree)).toEqual(["R4"]);
+  });
+});
+
+describe("every surface is mounted with core's Continue floor (R5, cinatra#5943)", () => {
+  it("a surface mounted without core's Continue floor fails", () => {
+    const tree = edited(
+      CARD_REL,
+      "          floor={({ held, press }) => (\n            // Unavailable while the answer is being sent, as the surface was.\n            <HitlContinueControl submitting={false} blocked={false} held={held || submitting} onPress={async () => press()} />\n          )}\n",
+      "",
+    );
+    expect(codes(tree)).toEqual(["R5"]);
+  });
+
+  it("a made-up mount whose surface keeps its own button, or draws a floor of its own, fails", () => {
+    const tree = withFiles({
+      "packages/agents/src/made-up-surface-mount.tsx": [
+        'import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";',
+        'import { Button } from "@/components/ui/button";',
+        "export function MadeUpOwnButton({ frames }: { frames: unknown }) {",
+        "  return <A2UiSurfaceRenderer frames={frames} disabled={false} onAction={() => {}} />;",
+        "}",
+        "export function MadeUpOtherFloor({ frames }: { frames: unknown }) {",
+        "  return <A2UiSurfaceRenderer frames={frames} disabled={false} onAction={() => {}} floor={({ press }) => <Button onClick={press}>Send</Button>} />;",
+        "}",
+      ].join("\n"),
+    });
+    expect(codes(tree)).toEqual(["R5", "R5"]);
   });
 });
 

@@ -42,6 +42,13 @@
 //   R4 The mount, one file (packages/agents/src/agent-hitl-screen-card.tsx):
 //      `GateSurfaceMount` must take a required prop `pause` and return before
 //      it draws when the ruling, called with that prop, says no.
+//   R5 (cinatra#5943) Every mount of the surface renderer
+//      (`<A2UiSurfaceRenderer>`) in production must be drawn with core's
+//      Continue floor: its `floor` attribute must draw the control the agent
+//      input card draws for every agent step, the component that
+//      `AgentHitlScreenContinue` returns (read from its own return in the
+//      card's module, never named here). Given a floor, the renderer draws no
+//      send control of the surface's own.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -375,6 +382,45 @@ function checkMount(tree, refusals) {
   if (!asks) refusals.push(`R4 ${where(sf, fn)} GateSurfaceMount does not return before drawing when ${FUNCTION_NAME}(pause) says no`);
 }
 
+function checkFloor(tree, refusals) {
+  // The control the agent input card draws for every agent step.
+  let floorTag = null;
+  const cardText = tree.get(CARD_REL);
+  if (cardText !== undefined) {
+    const card = parse(CARD_REL, cardText);
+    visit(card, (n) => {
+      if (floorTag !== null || !ts.isFunctionDeclaration(n) || n.name?.text !== "AgentHitlScreenContinue" || !n.body) return;
+      visit(n.body, (r) => {
+        if (floorTag !== null || !ts.isReturnStatement(r) || !r.expression) return;
+        const e = unwrap(r.expression);
+        if (ts.isJsxSelfClosingElement(e)) floorTag = e.tagName.getText(card);
+        else if (ts.isJsxElement(e)) floorTag = e.openingElement.tagName.getText(card);
+      });
+    });
+  }
+  if (floorTag === null) return refusals.push(`R5 ${CARD_REL} the control of AgentHitlScreenContinue cannot be read: no floor to hold a surface mount to`);
+  const drawsTag = (node) => {
+    let found = false;
+    visit(node, (m) => {
+      if (!found && (ts.isJsxSelfClosingElement(m) || ts.isJsxOpeningElement(m)) && m.tagName.getText() === floorTag) found = true;
+    });
+    return found;
+  };
+  for (const [rel, text] of [...tree.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!isScanFile(rel) || !/\bA2UiSurfaceRenderer\b/.test(text)) continue;
+    const sf = parse(rel, text);
+    visit(sf, (n) => {
+      if (!(ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n))) return;
+      const tag = unwrap(n.tagName);
+      const named = (ts.isIdentifier(tag) && tag.text === "A2UiSurfaceRenderer") || (ts.isPropertyAccessExpression(tag) && tag.name.text === "A2UiSurfaceRenderer");
+      if (!named) return;
+      const attr = n.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === "floor");
+      const expr = attr && ts.isJsxAttribute(attr) && attr.initializer && ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : null;
+      if (!expr || !drawsTag(expr)) refusals.push(`R5 ${where(sf, n)} a surface is mounted without core's Continue floor (a floor that draws ${floorTag})`);
+    });
+  }
+}
+
 /**
  * Check a tree (a map of repo-relative path to text). Returns the refusals, each
  * `R<n> <file>:<line> <reason>`; an empty list is a pass.
@@ -421,6 +467,7 @@ export function checkTree(tree) {
   checkAdapter(tree, refusals);
   checkConstructions(tree, refusals);
   checkMount(tree, refusals);
+  checkFloor(tree, refusals);
   return refusals;
 }
 
@@ -432,7 +479,7 @@ export function main({ repoRoot = REPO_ROOT, out = console } = {}) {
     out.error(`[${GATE}] Fix: build the surface adapter with ${FUNCTION_NAME} (${RULING_REL}) and let it and the mount ask it; rule on every card kind and moment. See scripts/audit/surface-lifecycle-border.md.`);
     return 1;
   }
-  out.log(`[${GATE}] OK — every card kind and moment is ruled on; the adapter and the mount ask ${FUNCTION_NAME}, and every adapter is built with it.`);
+  out.log(`[${GATE}] OK — every card kind and moment is ruled on; the adapter and the mount ask ${FUNCTION_NAME}, every adapter is built with it, and every surface is mounted with core's Continue floor.`);
   return 0;
 }
 

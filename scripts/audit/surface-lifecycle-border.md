@@ -68,6 +68,16 @@ Core only. No extension, no word list and no recorded list: main passes with not
 - **R4, the mount, one file** (`agent-hitl-screen-card.tsx`). `GateSurfaceMount` must take a
   required prop `pause` and, among its top-level statements, return when
   `pauseMayCarryStepSurface(pause)` says no.
+- **R5, the Continue floor** (cinatra#5943, property 5 of cinatra#5941). Every JSX element
+  `<A2UiSurfaceRenderer>` in the production files must carry a `floor` attribute that draws
+  the control the agent input card draws for every agent step: the element that
+  `AgentHitlScreenContinue` returns, read from the card itself. The card supplies the frame
+  and the control floor (`specs/app-lifecycle-cards.html` §V.1). Given a floor, the renderer
+  draws no send control of the surface's own (a failed read's Try again stays in its alert),
+  and the floor sends the surface's answer, held while the answer would be refused. The
+  published surface still carries its send button: it is the step's declaration of its answer
+  (which picks and which fields the action reads), through which the surface reader and the
+  answer readers resolve the answer; no mount draws it.
 
 ## Stated limits
 
@@ -81,6 +91,9 @@ caught:
   wrapper function or a default export is refused (a false refusal, not a pass).
 - R4 reads the one mount by its name; another component that renders the surface renderer
   itself is not read.
+- R5 recognises the floor by the tag of the card's control; a floor that draws that control
+  and ignores what the surface reports (`held`, `press`) passes, and a renderer mounted through
+  `createElement` or under another name is not read.
 - What the ruling answers for each class, and the facts the run and the panel hand it, are
   held by the tests (`packages/agents/src/__tests__/step-surface-lifecycle-border-5941.test.tsx`),
   not by this check.
