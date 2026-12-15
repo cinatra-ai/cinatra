@@ -1167,15 +1167,23 @@ export function isTestFile(rel) {
  * THE CONTENT RULE, closed. A file is content when its extension, exact name
  * or top folder is listed here. Nothing else is content: a file under a
  * `skills/` folder of an agent pack counts like any other file.
+ * `rootNames` are content only at the package root, where the product reads
+ * them (cinatra#3828): the license files that license detection reads
+ * (`COPYING`, `.spdx`; packages/extensions/src/license-detection.ts) and the
+ * agent materializer carries (packages/agents/src/materialize-agent-package.ts,
+ * `_copyRuntimeFiles`). Its other legal files (`LICENSE`, `NOTICE` and their
+ * `.md` forms) are content by `names` and `extensions`.
  */
 export const CONTENT = Object.freeze({
   extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
   names: new Set(["LICENSE", "NOTICE", ".gitignore", ".gitattributes", ".npmignore", ".editorconfig"]),
+  rootNames: new Set(["COPYING", ".spdx"]),
   topDirs: new Set([".github"]),
 });
 /** True when `rel` (forward slashes) is content. */
 export function isContent(rel) {
   const parts = rel.split("/");
+  if (parts.length === 1 && CONTENT.rootNames.has(parts[0])) return true;
   if (parts.length >= 2 && CONTENT.topDirs.has(parts[0])) return true;
   const name = parts[parts.length - 1];
   if (CONTENT.names.has(name)) return true;

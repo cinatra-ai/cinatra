@@ -103,4 +103,23 @@ describe("an agent ships no program file", () => {
     expect(programFiles({ kind: "agent", tree })).toEqual(["src/helper.ts"]);
     for (const kind of ["connector", "skill", "artifact"]) expect(programFiles({ kind, tree }), kind).toEqual([]);
   }, TIMEOUT);
+
+  it("the legal files the product reads at the package root are no findings; the same names deeper are", () => {
+    const tree = {
+      COPYING: "SPDX-License-Identifier: Apache-2.0\n",
+      ".spdx": "SPDX-License-Identifier: Apache-2.0\n",
+      "LICENSE.md": "Apache-2.0\n",
+      "NOTICE.md": "Notice\n",
+      "cinatra/COPYING": "not a license file the product reads\n",
+      "src/.spdx": "not a license file the product reads\n",
+    };
+    expect(programFiles({ files: ["cinatra", "src", "COPYING", ".spdx", "LICENSE.md", "NOTICE.md"], tree })).toEqual(["cinatra/COPYING", "src/.spdx"]);
+  }, TIMEOUT);
+
+  it("every file the agent materializer carries at the package root is content there", async () => {
+    const rules = await import("../lib/conformance-rules.mjs");
+    for (const name of ["package.json", "README.md", "LICENSE", "LICENSE.md", "COPYING", ".spdx", "NOTICE", "NOTICE.md"]) {
+      expect(rules.isContent(name), name).toBe(true);
+    }
+  });
 });
