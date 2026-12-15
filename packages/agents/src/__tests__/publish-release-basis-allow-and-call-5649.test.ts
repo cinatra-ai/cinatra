@@ -126,7 +126,7 @@ beforeEach(() => {
   releasedOn("earlier_reviews");
   decisions.claimPublishCall.mockResolvedValue(true);
   prepareWayflowResume.mockResolvedValue({ client: "c", metadata: {}, messageId: "m-1" });
-  sendWayflowResume.mockResolvedValue({ id: "task-2", contextId: "ctx-1", status: { state: "completed" } });
+  sendWayflowResume.mockResolvedValue({ kind: "handled", task: { id: "task-2", contextId: "ctx-1", status: { state: "completed" } } });
   claims.claimPause.mockResolvedValue({ kind: "claimed", token: "tok-1", generation: 4, expiresAt: new Date("2026-12-01T00:01:00Z") });
   claims.releasePauseClaim.mockResolvedValue("released");
   claims.settlePauseSend.mockResolvedValue("settled");

@@ -327,23 +327,22 @@ async function renewPauseSend(
 
 /** A `sending` lease kept alive while its sender waits for the runtime (keepPauseSendAlive). */
 export type PauseSendKeeper = LeaseKeeper & {
-  /** When the lease ends if nothing renews or clears it again (the sender's clock): the fence's own lease end until
-   *  the first renewal landed, then the last landed renewal plus PAUSE_SEND_KEEPALIVE_SECONDS. */
+  /** When the lease ends if nothing renews or clears it again (the sender's clock): the short lease the fence wrote
+   *  until the first renewal landed, then the last landed renewal, each plus PAUSE_SEND_KEEPALIVE_SECONDS. */
   leaseEndsAt(): number;
 };
 
 /**
- * cinatra#5983 — keep a fenced send's `sending` lease alive while the sender waits for the runtime. Started right
- * after the fence, it renews the lease at once and then every third of PAUSE_SEND_KEEPALIVE_SECONDS, so the lease
- * ends PAUSE_SEND_KEEPALIVE_SECONDS after the sender stopped renewing (its process ended, or it hung) instead of at
- * the end of the fence's whole-send lease. While the sender is alive nothing changes: the lease stays live, and a stop
- * is refused during the send as before (the status seam's rule 4).
+ * cinatra#5983 — keep a fenced send's `sending` lease alive while the sender waits for the runtime. Its fence already
+ * wrote the short lease (PauseFence.sendLease "kept-alive"), so there is no renewal at start: it renews the lease every
+ * third of PAUSE_SEND_KEEPALIVE_SECONDS, and the lease ends PAUSE_SEND_KEEPALIVE_SECONDS after the sender stopped
+ * renewing (its process ended, or it hung). While the sender is alive nothing changes: the lease stays live, and a
+ * stop is refused during the send as before (the status seam's rule 4).
  *
  * The sender calls `fence()` once more after the runtime answered and BEFORE it hands the answer to the handler: a
  * refused renewal means the token no longer holds the row (another writer changed the status), so the answer is not
- * applied, as the resume delivery does with its intent lease. `stop()` before the settle. Used by the resume tool
- * (run-resume-under-claim.ts) and by the shared WayFlow resume of the review actions and the publish card's Allow
- * (review-task-actions.ts sendWayflowResume, publish-decision-actions.ts).
+ * applied, as the resume delivery does with its intent lease. `stop()` on every exit, before the settle. Started only
+ * by `fenceKeepingSendAlive` (run-resume-under-claim.ts), in the same call as the fence that wrote the short lease.
  */
 export function keepPauseSendAlive(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },
@@ -351,24 +350,18 @@ export function keepPauseSendAlive(
   fencedAt: number,
   opts?: Pick<PauseClaimWriteOptions, "db">,
 ): PauseSendKeeper {
-  let endsAt = fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000;
+  let endsAt = fencedAt + PAUSE_SEND_KEEPALIVE_SECONDS * 1000;
   const renewOnce = async (): Promise<boolean> => {
     const at = Date.now();
     const ok = await renewPauseSend(ref, PAUSE_SEND_KEEPALIVE_SECONDS, authority, opts);
     if (ok) endsAt = at + PAUSE_SEND_KEEPALIVE_SECONDS * 1000;
     return ok;
   };
-  const keeper = keepLeaseAlive(
-    renewOnce,
-    PAUSE_SEND_KEEPALIVE_SECONDS * 1000,
-    (err: unknown) => {
-      console.warn(
-        `[run-pause-claim] run=${ref.runId} the send lease could not be renewed (${err instanceof Error ? err.name : "error"}); retried on the next tick`,
-      );
-    },
-    // The first renewal at once: it replaces the fence's whole-send lease with the short one.
-    { renewAtStart: true },
-  );
+  const keeper = keepLeaseAlive(renewOnce, PAUSE_SEND_KEEPALIVE_SECONDS * 1000, (err: unknown) => {
+    console.warn(
+      `[run-pause-claim] run=${ref.runId} the send lease could not be renewed (${err instanceof Error ? err.name : "error"}); retried on the next tick`,
+    );
+  });
   return { ...keeper, leaseEndsAt: () => endsAt };
 }
 

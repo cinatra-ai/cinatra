@@ -155,7 +155,7 @@ beforeEach(() => {
   }));
   sendWayflowResume.mockImplementation(async (args: { onDispatch?: () => void }) => {
     args.onDispatch?.();
-    return { id: "task-2", contextId: "ctx-1", status: { state: "completed" } };
+    return { kind: "handled", task: { id: "task-2", contextId: "ctx-1", status: { state: "completed" } } };
   });
   enforceRunAccess.mockResolvedValue(undefined);
   resolveOrgRoleForUser.mockResolvedValue("member");
@@ -245,7 +245,8 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    // cinatra#5983: the fence writes the short send lease its keeper renews.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, sendLease: "kept-alive" } });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
@@ -575,7 +576,7 @@ describe("Publish (A7)", () => {
       args.onDispatch?.();
       resolveLatestWayflowGateTaskId.mockResolvedValue("task-7");
       runStatus = "pending_approval";
-      return { id: "task-7", contextId: "ctx-1", status: { state: "input-required" } };
+      return { kind: "handled", task: { id: "task-7", contextId: "ctx-1", status: { state: "input-required" } } };
     });
     const answers = await Promise.all([1, 2].map(() => approvePublishDecision({ runId: "run-1", actorContext: ACTOR })));
     expect(answers.filter((a) => a.ok && a.resumed)).toHaveLength(1);

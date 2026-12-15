@@ -85,7 +85,7 @@ vi.mock("../run-wait-notifier", async (orig) => {
 
 import { transitionRunStatus } from "../store";
 import { updateAgentRunStatusConditional } from "../run-transition";
-import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "../run-status";
+import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_KEEPALIVE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "../run-status";
 import { WAYFLOW_A2A_TIMEOUT_MS } from "../wayflow-url";
 import {
   PauseClaimReleaseError,
@@ -245,6 +245,26 @@ describe("rule 3: the fence", () => {
     expect(set).not.toHaveProperty("pauseClaimToken");
     expect(setValue(set, "pauseGeneration")).toBe(`${RUNS}."pause_generation" + 1`);
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
+  });
+
+  // red-first-expect: make_interval(secs => 300)
+  it("cinatra#5983: the fence of a sender that keeps its lease alive writes the short lease itself", async () => {
+    const { tx, rec } = casTx();
+    await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, tx, {
+      pauseFence: { token: "tok-1", generation: 4, sendLease: "kept-alive" },
+    });
+    const set = rec.set[0]!;
+    expect(set).toHaveProperty("pauseClaimPhase", "sending");
+    expect(setValue(set, "pauseClaimExpiresAt")).toBe("now() + make_interval(secs => 300)");
+    expect(PAUSE_SEND_KEEPALIVE_SECONDS).toBe(300);
+    // Any other value of the field is a malformed fence, refused before any write.
+    const bad = casTx();
+    await expect(
+      updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, bad.tx, {
+        pauseFence: { token: "tok-1", generation: 4, sendLease: "forever" as never },
+      }),
+    ).rejects.toThrow(/malformed pauseFence/);
+    expect(bad.rec.set).toHaveLength(0);
   });
 
   it("without a fence the edge is refused before any write", async () => {

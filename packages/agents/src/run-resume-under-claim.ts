@@ -80,6 +80,36 @@ export async function settleSendOrDescribe(
 }
 
 /**
+ * cinatra#5983 — THE FENCE OF A SENDER THAT KEEPS ITS LEASE ALIVE, as one call that cannot be split: the fence
+ * (`pending_approval → running` under this claim) writes the SHORT send lease (PAUSE_SEND_KEEPALIVE_SECONDS), and the
+ * keeper that renews it is started as soon as the fence returned, before the road awaits anything else. The lease is
+ * short from the fence on: a sender whose process ends at any point after it frees the pause within that length.
+ * There is no renewal at start, since the fence wrote the short lease itself.
+ *
+ * Used by the three roads that keep their send lease alive: the MCP resume (below), Continue (review-task-actions.ts)
+ * and the publish card's Allow (publish-decision-actions.ts). The resume delivery fences with the whole-send lease
+ * (it is not threaded). A lost fence throws as `transitionRunStatus` does (`stale_from_status`) and starts no keeper.
+ * The caller stops the keeper on every exit (a `finally` around everything after this call) before it settles.
+ */
+export async function fenceKeepingSendAlive(
+  claim: { readonly runId: string; readonly orgId: string; readonly token: string; readonly generation: number },
+  authority: OrgWriteAuthority,
+  extra?: { readonly resumeGate?: { a2aTaskId: string; executionAttemptId: string | null } },
+): Promise<PauseSendKeeper> {
+  await transitionRunStatus(
+    claim.runId,
+    "pending_approval",
+    "running",
+    {
+      pauseFence: { token: claim.token, generation: claim.generation, sendLease: "kept-alive" },
+      ...(extra?.resumeGate ? { resumeGate: extra.resumeGate } : {}),
+    },
+    authority,
+  );
+  return keepPauseSendAlive({ runId: claim.runId, orgId: claim.orgId, token: claim.token }, authority, Date.now());
+}
+
+/**
  * cinatra#4150 (A5) under the pause claim: the publish hold read again after the
  * claim and before the fence. Under a claim no other road sends at this pause, and
  * a claimer whose lease was taken over loses its fence, so a decision parked after
@@ -154,6 +184,8 @@ export async function resumeWayflowUnderPauseClaim(args: {
   const gate = { a2aTaskId: run.a2aTaskId, executionAttemptId: run.executionAttemptId ?? null };
 
   let resumeMessage: Record<string, unknown> | undefined;
+  // cinatra#5983: the keeper of this send's lease, started by the fence itself (fenceKeepingSendAlive).
+  let sendLease: PauseSendKeeper | undefined;
   try {
     // #1193 resume carrier: the leg's credential goes in the message METADATA,
     // because `resumeText` reaches the gate's InputMessageNode VERBATIM.
@@ -170,13 +202,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
       metadata: resumeMetadata,
     };
     if (args.recheckPublishHold) await recheckPublishHoldUnderClaim(run.id);
-    await transitionRunStatus(
-      run.id,
-      "pending_approval",
-      "running",
-      { pauseFence: { token: claim.token, generation: claim.generation }, resumeGate: gate },
-      authority,
-    );
+    sendLease = await fenceKeepingSendAlive({ ...ref, generation: claim.generation }, authority, { resumeGate: gate });
   } catch (stepError) {
     if (!(stepError instanceof RunTransitionError && stepError.code === "stale_from_status")) {
       if (await givePauseBackOnHoldFault(ref, authority, stepError, "[resumeWayflowUnderPauseClaim] could not give the claim back after a publish-hold refusal")) {
@@ -207,24 +233,26 @@ export async function resumeWayflowUnderPauseClaim(args: {
   }
 
   const fencedAt = Date.now();
-  // The answer is recorded under the fence this claimer won (see the header). A
-  // failed capture stays best-effort, as it was before the claim.
-  await captureHitlPromptForContinue({
-    runId: run.id,
-    agentId: prompt.agentId,
-    stepKey: run.a2aTaskId, // bare task.id, no `wayflow-` prefix
-    message: prompt.message,
-    submittedValues: prompt.submittedValues,
-    schemaSnapshot: null, // MCP path: the schema is not available at resume time.
-    excluded: prompt.message.length === 0,
-  }).catch((e) => {
-    console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
-  });
+  const keeper = sendLease as PauseSendKeeper;
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
-  // cinatra#5983: the send's lease is kept alive while the runtime answers.
-  const sendLease = keepPauseSendAlive(ref, authority, fencedAt);
+  // Every exit after the fence passes the one catch below, so the keeper is
+  // stopped and the lease settled on each of them: the prompt capture, the send,
+  // the lease's own check and the handler.
   try {
+    // The answer is recorded under the fence this claimer won (see the header). A
+    // failed capture stays best-effort, as it was before the claim.
+    await captureHitlPromptForContinue({
+      runId: run.id,
+      agentId: prompt.agentId,
+      stepKey: run.a2aTaskId, // bare task.id, no `wayflow-` prefix
+      message: prompt.message,
+      submittedValues: prompt.submittedValues,
+      schemaSnapshot: null, // MCP path: the schema is not available at resume time.
+      excluded: prompt.message.length === 0,
+    }).catch((e) => {
+      console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
+    });
     const task = (await client.sendTask({
       message: resumeMessage,
       configuration: { acceptedOutputModes: ["text"] },
@@ -232,7 +260,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     // A sender whose lease was taken from it hands nothing to the handler, as the
     // resume delivery does; the handler would not apply it either (its claimed
     // leg no longer binds). The answer to the caller stays as before.
-    if (await sendLease.fence()) {
+    if (await keeper.fence()) {
       // The fence moved the row to `running`, so the handler's edges start there.
       const { handleWayflowTaskState } = await import("./execution");
       await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate });
@@ -243,8 +271,8 @@ export async function resumeWayflowUnderPauseClaim(args: {
   } catch (error) {
     failure = { error };
   }
-  await sendLease.stop();
-  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt, sendLease);
+  await keeper.stop();
+  const settleFailure = await settleSendOrDescribe(ref, authority, fencedAt, keeper);
   if (failure) {
     if (settleFailure === null) throw failure.error;
     throw new Error(`${message(failure.error)}; ${settleFailure}`, { cause: failure.error });

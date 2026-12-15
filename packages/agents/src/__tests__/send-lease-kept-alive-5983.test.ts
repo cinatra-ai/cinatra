@@ -1,18 +1,19 @@
 /**
- * cinatra#5983 — the `sending` lease is kept alive while the sender waits for the runtime.
+ * cinatra#5983 — the `sending` lease is short from the fence on and kept alive while the sender waits for the runtime.
  *
- * The fence gives a send the whole-send lease (PAUSE_SEND_LEASE_SECONDS, a day and five
- * minutes). A sender that keeps it alive renews it to PAUSE_SEND_KEEPALIVE_SECONDS every
- * third of that length, so after the sender's process ended the lease lapses within five
- * minutes instead of a day. Read here on the MCP resume (run-resume-under-claim.ts) and on
- * the shared WayFlow resume of Continue and Publish (review-task-actions.ts):
- *   - a long send keeps the lease alive the whole time;
+ * A road that keeps its send lease alive fences through `fenceKeepingSendAlive`: the fence itself writes the short
+ * lease (PAUSE_SEND_KEEPALIVE_SECONDS) and the keeper that renews it every third of that length starts as the fence
+ * returns, so a sender whose process ends at any point after the fence frees the pause within five minutes. Read here
+ * on the MCP resume (run-resume-under-claim.ts) and on Continue, which sends through the shared WayFlow resume
+ * (review-task-actions.ts) as Publish does:
+ *   - the fence names the short lease, and a long send keeps it alive the whole time;
  *   - a settled send stops the renewals and settles the lease as before;
- *   - a refused renewal: the sender hands the answer to no handler, as the resume
- *     delivery does with its intent lease, and answers the caller as before;
- *   - a thrown send stops the renewals.
- * The renewal's compare-and-set is read through a fake transaction (the claim's own
- * rules are proven against a real database in run-pause-claim.integration.test.ts).
+ *   - a refused renewal: the answer reaches no handler and nothing records it as an answer (Continue's receipt is
+ *     read through the real recording, with a durable gate and a reply that names the next gate), and the person
+ *     is answered as before;
+ *   - a thrown send, and an exit before the send, stop the renewals.
+ * The renewal's compare-and-set is read through a fake transaction (the claim's own rules are proven against a real
+ * database in run-pause-claim.integration.test.ts); the receipt's statement through a fake pool that records it.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/send-lease-kept-alive-5983.test.ts
  */
@@ -52,7 +53,6 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunByTaskId: vi.fn(),
   readAgentTemplateById: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
-  writeHitlPrompt: vi.fn(async () => undefined),
   transitionRunStatus: vi.fn(),
 }));
 vi.mock("../run-pause-claim", async (orig) => ({
@@ -66,21 +66,30 @@ vi.mock("../publish-decision-store", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readLatestDecisionForRun: async () => null,
 }));
-vi.mock("../agent-run-hitl-prompts", () => ({
-  captureHitlPromptForContinue: async () => "captured-prompt",
-  readDurableHitlGateForContinue: async () => null,
-  recordSuccessfulContinue: async () => {},
-  continueBindingDigest: () => "",
-  continueGateDigest: () => "",
-}));
+// The prompt rows and the Continue receipt go through the REAL module (agent-run-hitl-prompts.ts): its insert reaches
+// this fake `db`, and its gate read and receipt statement this fake pool, which answers the durable gate and records
+// every receipt it is asked to write.
+const GATE_ID = "wayflow-gate-lease-5983";
+const pool = vi.hoisted(() => ({ gate: null as Record<string, unknown> | null, receipts: [] as unknown[][] }));
 vi.mock("../db", () => {
   const query: Record<string, unknown> = {};
   query.from = () => query;
   query.where = () => query;
   query.limit = async () => [];
   return {
-    db: { select: () => query },
-    agentBuilderPool: { on: () => {}, listenerCount: () => 1 },
+    db: { select: () => query, insert: () => ({ values: async () => undefined }) },
+    agentBuilderPool: {
+      on: () => {},
+      listenerCount: () => 1,
+      query: async (text: string, values: unknown[]) => {
+        if (text.includes("SET dispatch_receipt")) {
+          pool.receipts.push(values);
+          return { rows: [] };
+        }
+        if (text.includes("FROM") && text.includes("agent_run_hitl_gates") && pool.gate) return { rows: [pool.gate] };
+        return { rows: [] };
+      },
+    },
   };
 });
 vi.mock("../resume-run-from-setup-approval", () => ({
@@ -103,11 +112,14 @@ vi.mock("../wayflow-run-token-carrier", () => ({
   mintResumeRunTokenMetadata: vi.fn(async () => ({ token: "t" })),
 }));
 const sendTask = vi.hoisted(() => vi.fn());
+const answeredGate = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("@cinatra-ai/a2a", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
   resolveRunIdByWayflowTaskId: vi.fn(async () => null),
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
+  rememberLatestWayflowGateTask: vi.fn(async () => undefined),
+  rememberAnsweredGateSubmission: answeredGate,
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../execution", () => ({ handleWayflowTaskState }));
@@ -129,11 +141,18 @@ const RUN = {
 const liveRun = () => ({ ...RUN, status: row.status });
 const NEXT_GATE = { id: "task-next", contextId: RUN.a2aContextId, status: { state: "input-required" } };
 const settlePauseSend = (claimModule as unknown as Record<"settlePauseSend", ReturnType<typeof vi.fn>>).settlePauseSend;
+// A structured answer: Continue records its receipt only for one (and only for a durable gate).
+const STRUCTURED = { userResponse: JSON.stringify({ choice: "yes" }) };
+const fences = () =>
+  storeMock.transitionRunStatus.mock.calls.filter((c) => c[1] === "pending_approval" && c[2] === "running");
 
 function arrange() {
   row.status = "pending_approval";
   lease.holds = true;
   lease.renewals = [];
+  pool.gate = null;
+  pool.receipts = [];
+  answeredGate.mockImplementation(async () => undefined);
   storeMock.readAgentRunByTaskId.mockImplementation(async () => liveRun());
   storeMock.readAgentRunById.mockImplementation(async () => liveRun());
   storeMock.readAgentTemplateById.mockResolvedValue({
@@ -149,6 +168,19 @@ function arrange() {
     row.status = to;
   });
   sendTask.mockImplementation(async () => NEXT_GATE);
+}
+
+/** The gate Continue answers, materialized durably before the answer. */
+function durableGate() {
+  pool.gate = {
+    run_id: RUN.id,
+    review_task_id: GATE_ID,
+    x_renderer: "form",
+    input_schema: { type: "object" },
+    gate_values: {},
+    field_name: null,
+    materialized_at: "2026-12-01T00:00:00.000Z",
+  };
 }
 
 /** A send the runtime answers after `ms` (or fails after `ms` with `error`). */
@@ -172,7 +204,7 @@ const resume = () =>
 // through the whole road first, so the module registry is warm before any reading.
 beforeAll(async () => {
   arrange();
-  await approveReviewTaskInternal("wayflow-gate-lease-5983", RUN.runBy).catch(() => undefined);
+  await approveReviewTaskInternal(GATE_ID, RUN.runBy).catch(() => undefined);
 }, 60_000);
 
 beforeEach(() => {
@@ -185,9 +217,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("cinatra#5983 — the MCP resume keeps its send lease alive", () => {
+describe("cinatra#5983 — the MCP resume: the lease is short from its fence on and kept alive", () => {
   // red-first-expect: a renewal at least every third of the lease
-  it("a send the runtime answers after a day keeps the lease renewed the whole time", async () => {
+  it("the fence writes the short lease, and a send the runtime answers after a day keeps it renewed the whole time", async () => {
     sendAnsweringAfter(DAY_MS);
     const start = Date.now();
     const answer = resume();
@@ -197,6 +229,10 @@ describe("cinatra#5983 — the MCP resume keeps its send lease alive", () => {
     const stamps = [start, ...lease.renewals, start + DAY_MS];
     const longestGap = Math.max(...stamps.slice(1).map((t, i) => t - stamps[i]));
     expect(longestGap <= INTERVAL_MS, "a renewal at least every third of the lease").toBe(true);
+    // The fence itself named the short lease: no renewal at start was needed.
+    expect(fences()).toHaveLength(1);
+    expect((fences()[0]![3] as { pauseFence: unknown }).pauseFence).toMatchObject({ sendLease: "kept-alive" });
+    expect(lease.renewals[0]! - start).toBe(INTERVAL_MS);
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
   });
 
@@ -226,7 +262,7 @@ describe("cinatra#5983 — the MCP resume keeps its send lease alive", () => {
     expect(handleWayflowTaskState.mock.calls.length, "the answer of a lost lease reached the handler").toBe(0);
     expect(out).toMatchObject({ status: "pending_approval", message: "WayFlow task paused at next gate." });
     expect(out.error).toBeUndefined();
-    // The first refused tick stopped the timer; only the fence after the answer read the lease once more.
+    // The first refused tick stopped the timer; only the check after the answer read the lease once more.
     const refused = lease.renewals.filter((t) => t > Date.now() - DAY_MS + 60 * 60 * 1000);
     expect(refused.length).toBeLessThanOrEqual(1);
     expect(settlePauseSend).toHaveBeenCalledTimes(1);
@@ -248,14 +284,15 @@ describe("cinatra#5983 — the MCP resume keeps its send lease alive", () => {
   });
 });
 
-describe("cinatra#5983 — the shared WayFlow resume (Continue, Publish) keeps its send lease alive", () => {
+describe("cinatra#5983 — Continue (the shared WayFlow resume, as Publish): short from the fence, never recorded when lost", () => {
   // red-first-expect: Continue renewed the lease while the send waited
-  it("Continue: the lease is renewed during the send, and the renewals stop at the settle", async () => {
+  it("Continue: the fence writes the short lease, it is renewed during the send, and the renewals stop at the settle", async () => {
     sendAnsweringAfter(60 * 60 * 1000);
-    const done = approveReviewTaskInternal("wayflow-gate-lease-5983", RUN.runBy);
+    const done = approveReviewTaskInternal(GATE_ID, RUN.runBy);
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     await done;
     expect(lease.renewals.length >= 36, "Continue renewed the lease while the send waited").toBe(true);
+    expect((fences()[0]![3] as { pauseFence: unknown }).pauseFence).toMatchObject({ sendLease: "kept-alive" });
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
     expect(settlePauseSend).toHaveBeenCalledTimes(1);
     const renewalsAtSettle = lease.renewals.length;
@@ -263,12 +300,64 @@ describe("cinatra#5983 — the shared WayFlow resume (Continue, Publish) keeps i
     expect(lease.renewals).toHaveLength(renewalsAtSettle);
   });
 
-  // red-first-expect: Continue handed the answer of a lost lease to the handler
-  it("Continue: a refused renewal hands the answer to no handler, and Continue answers as before", async () => {
+  // red-first-pin: Continue (guard): a structured answer to a durable gate whose reply names the next gate records its receipt
+  it("Continue (guard): a structured answer to a durable gate whose reply names the next gate records its receipt", async () => {
+    durableGate();
+    await approveReviewTaskInternal(GATE_ID, RUN.runBy, STRUCTURED);
+    expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
+    expect(pool.receipts).toHaveLength(1);
+  });
+
+  // red-first-expect: a lost lease was recorded as an answer
+  it("Continue: a refused renewal hands the answer to no handler, records no receipt, and Continue answers as before", async () => {
+    durableGate();
+    sendAnsweringAfter(60 * 60 * 1000);
+    const done = approveReviewTaskInternal(GATE_ID, RUN.runBy, STRUCTURED);
+    // The claim is cleared during the send (another writer moved the run).
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
     lease.holds = false;
-    await expect(approveReviewTaskInternal("wayflow-gate-lease-5983", RUN.runBy)).resolves.toBeUndefined();
-    expect(handleWayflowTaskState.mock.calls.length, "Continue handed the answer of a lost lease to the handler").toBe(0);
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    await expect(done).resolves.toBeUndefined();
+    expect(pool.receipts.length, "a lost lease was recorded as an answer").toBe(0);
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
     expect(sendTask).toHaveBeenCalledTimes(1);
     expect(settlePauseSend).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: renewed while the record hung
+  it("Continue: an exit between the fence and the send (the answered-gate record fails) stops the renewals", async () => {
+    answeredGate.mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(new Error("redis is down")), 10 * 60 * 1000)));
+    const done = approveReviewTaskInternal(GATE_ID, RUN.runBy, STRUCTURED);
+    const failed = expect(done).rejects.toThrow("redis is down");
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    await failed;
+    // The lease was kept alive while the record hung, from the fence on.
+    expect(lease.renewals.length > 0, "renewed while the record hung").toBe(true);
+    expect(sendTask).not.toHaveBeenCalled();
+    const renewalsAtExit = lease.renewals.length;
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(lease.renewals.length, "the exit before the send stopped the renewals").toBe(renewalsAtExit);
+  });
+});
+
+describe("cinatra#5983 — only the one call that also starts the keeper writes the short lease", () => {
+  // red-first-expect: the short lease is written only where its keeper starts
+  it("no product module but run-resume-under-claim.ts names the kept-alive fence", async () => {
+    vi.useRealTimers();
+    const { execFileSync } = await import("node:child_process");
+    const { join } = await import("node:path");
+    let found = "";
+    try {
+      found = execFileSync(
+        "git",
+        ["grep", "-l", "-F", 'sendLease: "kept-alive"', "--", "src", "packages",
+          ":(exclude)**/__tests__/**", ":(exclude)**/*.test.*", ":(exclude)**/tests/**"],
+        { cwd: join(__dirname, "..", "..", "..", ".."), encoding: "utf8" },
+      );
+    } catch {
+      // git grep exits 1 when no file matches: none names it.
+    }
+    const out = found.trim().split("\n").filter(Boolean);
+    expect(out, "the short lease is written only where its keeper starts").toEqual(["packages/agents/src/run-resume-under-claim.ts"]);
   });
 });

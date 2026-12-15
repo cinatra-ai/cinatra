@@ -66,7 +66,8 @@ const RESUME_ROAD_ANCHORS: Record<string, { from: string; claim: string; hold: s
     from: 'if (reviewTaskId.startsWith("wayflow-"))',
     claim: "claimPause(",
     hold: "assertNoOpenPublishDecision(",
-    fence: "pauseFence:",
+    // cinatra#5983: the fence that writes the short send lease and starts its keeper
+    fence: "fenceKeepingSendAlive(",
     send: "await sendWayflowResume(",
   },
   // agent_run_resume (mcp/handlers.ts calls it): the pause claim, its fence bound to the gate read (cinatra#3745)
@@ -74,7 +75,7 @@ const RESUME_ROAD_ANCHORS: Record<string, { from: string; claim: string; hold: s
     from: "export async function resumeWayflowUnderPauseClaim(",
     claim: "claimPause(",
     hold: "recheckPublishHoldUnderClaim(",
-    fence: "pauseFence:",
+    fence: "fenceKeepingSendAlive(",
   },
   // cinatra#3745: the delivery's claim of the run is its pause fence, the intent's lease on the same edge
   "packages/agents/src/artifact-review-resume-delivery.ts": {
@@ -144,7 +145,7 @@ describe("the road list equals the product sendTask call sites", () => {
     const claimed = at(src, "claimPause(", start);
     const gate = at(src, "resolveLatestWayflowGateTaskId(run.id)", start);
     const released = at(src, 'to: "released"', start);
-    const fence = at(src, "pauseFence:", released);
+    const fence = at(src, "fenceKeepingSendAlive(", released);
     const send = at(src, "sendWayflowResume(", start);
     expect(claimed).toBeLessThan(gate);
     expect(gate).toBeLessThan(released);

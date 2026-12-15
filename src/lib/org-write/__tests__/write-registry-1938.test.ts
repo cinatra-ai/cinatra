@@ -340,7 +340,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "claimPause", "fencePauseInPlace", "releasePauseClaim", "settlePauseSend",
       // the change request's end mark (cinatra#4245 D1), banned to its one caller
       "markPauseChangesRequestedInTx",
-      // the send lease's keeper (cinatra#5983), banned to the three sending roads
+      // the send lease's keeper (cinatra#5983), banned to the module whose fence starts it
       "keepPauseSendAlive",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);

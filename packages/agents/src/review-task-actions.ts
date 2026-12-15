@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
-import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError, type LeaseKeeper } from "./run-status";
+import { GateNotPendingError, RunTransitionError, type LeaseKeeper } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
@@ -30,8 +30,8 @@ import {
   // setup- branch already runs through `resumeRunFromSetupApproval`.
   transitionRunStatus,
 } from "./store";
-import { claimPause, keepPauseSendAlive, type PauseSendKeeper } from "./run-pause-claim";
-import { failPreSendStep, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
+import { claimPause, type PauseSendKeeper } from "./run-pause-claim";
+import { failPreSendStep, fenceKeepingSendAlive, givePauseBackOnHoldFault, settleSendOrDescribe } from "./run-resume-under-claim";
 import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
@@ -1122,15 +1122,11 @@ export async function approveReviewTaskInternal(
       // (cinatra#4245).
       const prepared = await prepareWayflowResume(run.id, wayflowUrl);
       // THE FENCE: a stop or a lease takeover since the claim loses here, and
-      // nothing is sent.
+      // nothing is sent. cinatra#5983: it writes the short send lease and returns
+      // the keeper that renews it, so the lease is short from here on; the
+      // `finally` of this block stops the keeper on every exit.
       try {
-        await transitionRunStatus(
-          run.id,
-          "pending_approval",
-          "running",
-          { pauseFence: { token: claim.token, generation: claim.generation } },
-          resumeAuthority,
-        );
+        sendLease = await fenceKeepingSendAlive({ ...claimRef, generation: claim.generation }, resumeAuthority);
       } catch (e) {
         if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
         const now = await readAgentRunById(run.id).catch(() => null);
@@ -1142,6 +1138,7 @@ export async function approveReviewTaskInternal(
         );
       }
       fencedAt = Date.now();
+      const keeper = sendLease as PauseSendKeeper;
 
       // cinatra#4245: what records THIS answer runs only under a fence this answer
       // won. A claimer whose lease expired and was taken over stops at the fence
@@ -1186,7 +1183,9 @@ export async function approveReviewTaskInternal(
           // Nothing was sent. The fence already moved the run to `running`, so the
           // gate is put back by the status edge (#3423's release edge): the run waits
           // at this task again, its claim is cleared, and the person can answer again.
+          // The keeper stops first, so the lease end named below is its last.
           settled = true;
+          await keeper.stop();
           try {
             await transitionRunStatus(run.id, "running", "pending_approval", { pauseTaskId: taskId }, resumeAuthority);
           } catch (backError) {
@@ -1219,7 +1218,7 @@ export async function approveReviewTaskInternal(
             throw new Error(
               `${describe(recordError)}; nothing was sent, and the put-back of the gate reported an error (${describe(backError)}): ` +
                 `if it did not commit, the run stays running, and a stop lands once its send lease ends at ` +
-                `${new Date(fencedAt + PAUSE_SEND_LEASE_SECONDS * 1000).toISOString()}; if it committed, the run waits at this task again`,
+                `${new Date(keeper.leaseEndsAt()).toISOString()}; if it committed, the run waits at this task again`,
               { cause: recordError },
             );
           }
@@ -1248,9 +1247,7 @@ export async function approveReviewTaskInternal(
       // context and the canonical state handler from `running` (the fence moved the
       // row there), under this answer's claim token. `onDispatch` marks the answer
       // on the wire.
-      // cinatra#5983: the send's lease is kept alive while the runtime answers.
-      sendLease = keepPauseSendAlive(claimRef, resumeAuthority, fencedAt);
-      const task = await sendWayflowResume({
+      const outcome = await sendWayflowResume({
         run,
         contextId: run.a2aContextId,
         text: resumeText,
@@ -1258,8 +1255,21 @@ export async function approveReviewTaskInternal(
         prepared,
         pauseClaimToken: claim.token,
         onDispatch: () => { dispatchStarted = true; },
-        sendLease,
+        sendLease: keeper,
       });
+      // cinatra#5983: a send that lost its lease was not handled, so it records no
+      // receipt and no confirmed history. The person is answered as on main, where
+      // the handler found the token gone and made no move: Continue returns
+      // normally; the run is wherever the writer that took the lease left it.
+      if (outcome.kind === "lease-lost") {
+        console.warn("[approveReviewTaskInternal] the send's lease was lost; the answer is not recorded", { runId: run.id, taskId });
+        settled = true;
+        await keeper.stop();
+        const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, keeper);
+        if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
+        return;
+      }
+      const task = outcome.task;
 
       const state=task.status?.state;
       if(capturedPromptId && gateSnapshot && submittedValues !== null
@@ -1279,8 +1289,8 @@ export async function approveReviewTaskInternal(
         resultState: task.status?.state,
       });
       settled = true;
-      await sendLease.stop();
-      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, sendLease);
+      await keeper.stop();
+      const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, keeper);
       if (settleFailure !== null) throw new Error(`The answer was sent, but ${settleFailure}`);
       return;
     } catch (e) {
@@ -1296,6 +1306,9 @@ export async function approveReviewTaskInternal(
       const settleFailure = await settleSendOrDescribe(claimRef, resumeAuthority, fencedAt, sendLease);
       if (settleFailure === null) throw e;
       throw new Error(`${e instanceof Error ? e.message : String(e)}; ${settleFailure}`, { cause: e });
+    } finally {
+      // cinatra#5983: every exit after the fence stops the keeper (a second stop changes nothing).
+      await sendLease?.stop();
     }
   }
 
@@ -1363,6 +1376,12 @@ export async function prepareWayflowResume(
  * (cinatra#4245). One blocking send of `text` into the run's held context with the prepared client, credential and
  * message id, then the canonical state handler from `running`, which writes only under that claim token.
  * `onDispatch` runs right before the send: past it the answer is on the wire.
+ *
+ * cinatra#5983: the result says whether the answer was HANDLED. `{ kind: "handled", task }` is an answer the handler
+ * took under this send's lease. `{ kind: "lease-lost" }` carries no task: the lease was taken from this sender while
+ * the runtime answered, the handler did not run, and the caller records nothing of it (no receipt, no confirmed
+ * history) and answers the person as before. Every caller must tell the two apart; the type leaves no task to read
+ * without doing so.
  */
 export async function sendWayflowResume(args: {
   run: NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
@@ -1372,8 +1391,8 @@ export async function sendWayflowResume(args: {
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
   onDispatch?: () => void;
-  /** cinatra#5983: the caller's keeper of this send's lease (keepPauseSendAlive), started right before this call. */
-  sendLease?: LeaseKeeper;
+  /** cinatra#5983: the keeper of this send's lease, from the caller's fence (fenceKeepingSendAlive). */
+  sendLease: LeaseKeeper;
 }) {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
   const { client } = prepared;
@@ -1393,17 +1412,17 @@ export async function sendWayflowResume(args: {
   const task = await awaitContinueTaskOutcome(initialTask, client, contextId, deadline);
   // cinatra#5983: a sender whose lease was taken from it hands nothing to the handler, as the resume delivery does.
   // The handler would make no transition for it either (its token write finds no row); this also keeps the step
-  // snapshots and the segment receipt of that answer out. The caller answers as before.
-  if (args.sendLease && !(await args.sendLease.fence())) {
+  // snapshots and the segment receipt of that answer out. The caller records nothing and answers as before.
+  if (!(await args.sendLease.fence())) {
     console.warn(`[sendWayflowResume] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);
-    return task;
+    return { kind: "lease-lost" as const };
   }
   // The task goes through the canonical handler, never an unconditional move to
   // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
   // `running` because the caller's fence moved the row off `pending_approval`.
   const { handleWayflowTaskState } = await import("./execution");
   await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
-  return task;
+  return { kind: "handled" as const, task };
 }
 
 /** Internal: an accepted async reply is not yet a settled answer. */

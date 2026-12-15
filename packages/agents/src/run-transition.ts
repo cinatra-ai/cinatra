@@ -39,7 +39,13 @@ import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-
 import { db } from "./db";
 import { agentRunPublishDecisions, agentRuns } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import {
+  LEGAL_TRANSITIONS,
+  TERMINAL_RUN_STATUSES,
+  RunTransitionError,
+  PAUSE_SEND_KEEPALIVE_SECONDS,
+  PAUSE_SEND_LEASE_SECONDS,
+} from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -370,7 +376,8 @@ export async function updateAgentRunStatusConditional(
 //   3. the fence: `pending_approval → running` requires `pauseFence` and lands
 //      only under the live `claimed` lease of that token at that generation; it
 //      sets the phase `sending`, raises the generation by 1, keeps the token
-//      and sets the send lease;
+//      and sets the send lease (the whole-send lease, or the short one of a
+//      sender that keeps it alive, PauseFence.sendLease, cinatra#5983);
 //   4. no `→ stopped` edge lands while a live `sending` lease holds the row
 //      (transitionRunStatus then throws `pause_resume_in_flight`);
 //   5. `pauseEndMark` on `→ stopped` lands only while the pause carries the
@@ -403,8 +410,11 @@ function assertPauseSeamFields(
         `updateAgentRunStatusConditional: pauseFence supplied for ${expectedStatus}→${nextStatus} on run ${id}; it is legal only on pending_approval→running`,
       );
     }
-    const { token, generation } = pause.pauseFence;
-    if (typeof token !== "string" || token.length === 0 || !Number.isSafeInteger(generation) || generation < 0) {
+    const { token, generation, sendLease } = pause.pauseFence;
+    if (
+      typeof token !== "string" || token.length === 0 || !Number.isSafeInteger(generation) || generation < 0 ||
+      (sendLease !== undefined && sendLease !== "kept-alive")
+    ) {
       throw new Error(`updateAgentRunStatusConditional: malformed pauseFence on run ${id}`);
     }
   }
@@ -437,10 +447,12 @@ function pauseClaimSet(
   pause: PauseSeamFields | undefined,
 ): PgUpdateSetSource<typeof agentRuns> {
   if (pause?.pauseFence) {
+    // cinatra#5983: a sender that keeps its lease alive gets the short lease from the fence on.
+    const seconds = pause.pauseFence.sendLease === "kept-alive" ? PAUSE_SEND_KEEPALIVE_SECONDS : PAUSE_SEND_LEASE_SECONDS;
     return {
       pauseClaimPhase: "sending",
       pauseGeneration: sql`${agentRuns.pauseGeneration} + 1`,
-      pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(PAUSE_SEND_LEASE_SECONDS))})`,
+      pauseClaimExpiresAt: sql`now() + make_interval(secs => ${sql.raw(String(seconds))})`,
     };
   }
   return {

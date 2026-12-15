@@ -363,9 +363,10 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  answer. Written as a number so this module stays dependency-free; a unit test
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
-/** cinatra#5983: the `sending` lease a sender that keeps it alive holds (keepPauseSendAlive, run-pause-claim.ts): it
- *  renews it every third of this length while it waits for the runtime, so the lease ends this long after the sender
- *  stopped renewing (its process ended, or it hung). A road that does not keep it alive keeps the fence's lease above. */
+/** cinatra#5983: the `sending` lease a sender that keeps it alive holds: its fence writes it (PauseFence.sendLease)
+ *  and its keeper (keepPauseSendAlive, run-pause-claim.ts) renews it every third of this length while it waits for the
+ *  runtime, so the lease ends this long after the sender stopped renewing (its process ended, or it hung). A road that
+ *  does not keep it alive keeps the fence's whole-send lease above. */
 export const PAUSE_SEND_KEEPALIVE_SECONDS = 300;
 
 /** A lease kept alive while its holder waits (keepLeaseAlive). */
@@ -393,7 +394,6 @@ export function keepLeaseAlive(
   renewOnce: () => Promise<boolean>,
   leaseMs: number,
   onRenewalError: (err: unknown) => void,
-  opts?: { readonly renewAtStart?: boolean },
 ): LeaseKeeper {
   let lost = false;
   let stopped = false;
@@ -404,7 +404,7 @@ export function keepLeaseAlive(
     if (!ok) lost = true;
     return ok;
   };
-  const tickOnce = (): void => {
+  const timer = setInterval(() => {
     if (stopped) return;
     const tick: Promise<void> = renew().then(
       (ok) => {
@@ -413,11 +413,8 @@ export function keepLeaseAlive(
       onRenewalError,
     ).finally(() => inFlight.delete(tick));
     inFlight.add(tick);
-  };
-  const timer = setInterval(tickOnce, Math.max(250, Math.floor(leaseMs / 3)));
+  }, Math.max(250, Math.floor(leaseMs / 3)));
   (timer as { unref?: () => void }).unref?.();
-  // A tick at once, tracked like every other tick (so stop() waits for it too).
-  if (opts?.renewAtStart) tickOnce();
   return {
     fence: renew,
     stop: async () => {
@@ -438,8 +435,17 @@ export function keepLeaseAlive(
 }
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
- *  this generation (seam rule 3). */
-export type PauseFence = { readonly token: string; readonly generation: number };
+ *  this generation (seam rule 3). The fence writes the whole-send lease
+ *  (PAUSE_SEND_LEASE_SECONDS), or, with `sendLease` set to "kept-alive", the short one
+ *  (PAUSE_SEND_KEEPALIVE_SECONDS), so the lease is short from the fence on
+ *  (cinatra#5983). Only `fenceKeepingSendAlive` (run-resume-under-claim.ts) sets
+ *  it, in the one call that also starts the keeper that renews it; a road that
+ *  does not keep the lease alive leaves it unset and keeps the long lease. */
+export type PauseFence = {
+  readonly token: string;
+  readonly generation: number;
+  readonly sendLease?: "kept-alive";
+};
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };

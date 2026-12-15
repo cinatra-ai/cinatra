@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, keepPauseSendAlive, releasePauseClaim, settlePauseSend, type PauseSendKeeper } from "./run-pause-claim";
+import { claimPause, releasePauseClaim, settlePauseSend, type PauseSendKeeper } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -771,19 +771,22 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
   });
   try {
     const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
+    const { fenceKeepingSendAlive } = await import("./run-resume-under-claim");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      // cinatra#5983: the fence writes the short send lease and returns the keeper that renews it.
+      sendLease = await fenceKeepingSendAlive({ runId: run.id, orgId: run.orgId, token: claim.token, generation: claim.generation }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    // cinatra#5983: the send's lease is kept alive while the runtime answers.
-    sendLease = keepPauseSendAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority, Date.now());
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, sendLease });
+    const outcome = await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, sendLease });
+    // cinatra#5983: a send whose lease was lost was not handled; Publish records nothing more of it either way, and
+    // answers as on main, where the handler found the token gone and made no move.
+    if (outcome.kind === "lease-lost") console.warn("[publish-decision] the send's lease was lost; the run's answer is not applied");
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     await sendLease?.stop();
