@@ -36,7 +36,7 @@ const flowNode = (id: string, subflowId: string, cinatra: Node): Node => ({
 });
 
 /** Compiles a made-up flow with one review step over `child` (its `subflow` value `subflow`, a reference by default) and returns that step's `firesRendererGate`. */
-async function reviewStepFires(child: Node, stepMarker: Node = {}, subflow: unknown = ref(child.id as string)): Promise<boolean | undefined> {
+async function reviewStepFires(child: Node, stepMarker: Node = {}, subflow: unknown = ref(child.id as string), rootHolds: Node[] = []): Promise<boolean | undefined> {
   const review = {
     ...flowNode("review", child.id as string, {
       packageName: "@example-org/made-up-child",
@@ -51,6 +51,7 @@ async function reviewStepFires(child: Node, stepMarker: Node = {}, subflow: unkn
       review,
       { component_type: "EndNode", id: "end", name: "End", outputs: [] },
       child,
+      ...rootHolds,
     ]),
     metadata: { cinatra: { type: "orchestrator" } },
     control_flow_connections: [edge("start", "review"), edge("review", "end")],
@@ -176,6 +177,17 @@ describe("the compiler tells the host's context step by its marker (cinatra#5996
     for (const step of [bare, inPlace]) {
       const askFlow = flow("ask-flow", [gate("ask_gate", "@example-org/made-up-picker:picker"), step, flow("inner-flow", [gate("quiet_gate", "@example-org/made-up-picker:picker")])]);
       expect(await reviewStepFires(flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), askFlow]))).toBeUndefined();
+    }
+  });
+
+  // The scan follows no reference out of the flow the review step holds: a flow
+  // that names a component it does not hold itself is read as firing.
+  // red-first-expect: a review flow whose node is held by the enclosing scope fires
+  it("a review step's flow whose node is held by the enclosing scope fires, in every form the flow is held", async () => {
+    const real = gate("review_gate", "@example-org/made-up-child:output");
+    const child = { ...flow("child-flow", [real]), $referenced_components: {} };
+    for (const subflow of ["child-flow", child, ref("child-flow")]) {
+      expect(await reviewStepFires(child, {}, subflow, [real]), "a review flow whose node is held by the enclosing scope fires").toBeUndefined();
     }
   });
 

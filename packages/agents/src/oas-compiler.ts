@@ -1572,20 +1572,37 @@ function subflowFiresNonContextRuntimeGate(
     collect(flow);
     if (whole && pauses.length === 1) contextPauses.add(pauses[0]!);
   }
-  const visit = (o: unknown): void => {
+  // The scan reads the flow the review step holds as it is written: it follows
+  // no reference out of it. A reference, in either form, that names no component
+  // of a flow the scan is inside (the held flow, or a flow within it) could name
+  // a real pause the scan never sees, so such a flow is read as firing (fail
+  // closed), as a marked flow is.
+  const visit = (o: unknown, scopes: readonly Record<string, unknown>[]): void => {
     if (fires || o === null || typeof o !== "object") return;
     if (Array.isArray(o)) {
-      for (const v of o) visit(v);
+      for (const v of o) visit(v, scopes);
       return;
     }
     const node = o as Record<string, unknown>;
+    const own = node["$referenced_components"];
+    const here = node["component_type"] === "Flow" ? [own !== null && typeof own === "object" ? (own as Record<string, unknown>) : {}, ...scopes] : scopes;
     if (isPause(node) && !contextPauses.has(node)) {
       fires = true;
       return;
     }
-    for (const held of children(node)) visit(held);
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") continue;
+      for (const held of [node[key]].flat()) {
+        const id = componentRefId(held);
+        if (id !== null && !here.some((s) => Object.prototype.hasOwnProperty.call(s, id))) {
+          fires = true;
+          return;
+        }
+      }
+    }
+    for (const held of children(node)) visit(held, here);
   };
-  visit(subflow);
+  visit(subflow, []);
   return fires;
 }
 
