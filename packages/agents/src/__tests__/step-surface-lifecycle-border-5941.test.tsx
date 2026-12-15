@@ -1,27 +1,31 @@
 // @vitest-environment jsdom
-// A SURFACE OF STEP DATA FILLS ONLY THE AGENT INPUT CARD (cinatra#5941). The run
-// asks one function, `pauseMayCarryStepSurface`, by its own predicates, where it
-// publishes a surface and where a screen mounts one: a context ask, an artifact
-// review and a host-inserted publish gate keep core's card whatever surface
-// their id carries; the agent's own input, a setup question included, may be
-// drawn by one. On main every surface drawn is an agent
-// input, so what is drawn does not change. Made-up steps only.
+// A SURFACE OF STEP DATA FILLS ONLY THE AGENT INPUT CARD (cinatra#5941). Core's
+// ruling, `pauseMayCarryStepSurface`, is asked by construction: the surface
+// adapter is built with it and asks it, with the facts the run hands it, before
+// it publishes a declared choice or a form; the shared mount asks it with the
+// facts core put on the gate before it draws. A context ask, an artifact review
+// and a host-inserted publish gate keep core's card; the agent's own input, a
+// setup question included, may be drawn by a surface. Nothing drawn on main
+// changes. Made-up steps only.
 //
-// red-first-expect: to be undefined
+// red-first-expect: expected 3 to be +0
 // red-first-expect: is not a function
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { translateChoiceGateToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { LIFECYCLE_CARD_KINDS, LIFECYCLE_MOMENTS } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
-import * as submit from "../hitl-gate-submit";
-import * as shared from "../agent-hitl-screen-card";
-import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
-
+vi.mock("server-only", () => ({}));
 vi.mock("../hitl-actions", () => ({ approveReviewTask: vi.fn(async () => ({ ok: true })) }));
 vi.mock("../agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: vi.fn(async () => null) }));
 vi.mock("../server-actions", () => ({ getFieldRendererContextForAgentBuilderAction: vi.fn(async () => null) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }) }));
+
+import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";
+import * as submit from "../hitl-gate-submit";
+import * as shared from "../agent-hitl-screen-card";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
 const RUN = "run-5941-border";
 const id = (reviewTaskId: string) => `${RUN}:hitl:${reviewTaskId}`;
@@ -36,51 +40,84 @@ const choiceFrames = (reviewTaskId: string) =>
     read: "ok",
     submitAction: { name: "submit", label: "Continue" },
   }).map((m) => readA2UiFrame(m, RUN));
-const surfacesFor = (...ids: string[]) => Object.fromEntries(ids.map((r) => [id(r), choiceFrames(r)]));
+const declaration = { rowsFrom: "candidates", selection: "one" as const, minSelected: 1, question: "Which one?", submitLabel: "Use it", emptyText: "None.", errorText: "Unreadable." };
+const choice = { declaration, rows: [{ id: "row-a", title: "One" }] };
+const agentInput = { reviewTaskId: "wayflow-task-9", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID };
 
-describe("the shared mount selects a surface by the kind of pause first", () => {
-  it("an agent input step keeps its choice surface", () => {
-    // red-first-pin: an agent input step keeps its choice surface
-    const surfaces = surfacesFor("wayflow-task-1");
+afterEach(() => cleanup());
+
+/** What an adapter built with core's ruling publishes for one pause. */
+async function published(call: (adapter: A2UiAdapter) => void): Promise<number> {
+  const messages: unknown[] = [];
+  const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), submit.pauseMayCarryStepSurface);
+  call(adapter);
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  return messages.length;
+}
+
+describe("the surface adapter asks core's ruling itself", () => {
+  it("publishes an agent input's choice", async () => {
+    // red-first-pin: publishes an agent input's choice
+    expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice, agentInput))).toBe(3);
+  });
+
+  it("publishes a setup question's choice: the agent's own input", async () => {
+    // red-first-pin: publishes a setup question's choice
+    const setup = { reviewTaskId: `setup-${RUN}`, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID };
+    expect(await published((a) => a.onInterrupt({}, setup.xRenderer, {}, setup.reviewTaskId, undefined, choice, setup))).toBe(3);
+  });
+
+  it("a forwarding helper cannot publish a choice for an artifact review", async () => {
+    // The run's facts of a review pause, handed on by a helper with the choice.
+    const forward = (adapter: A2UiAdapter, c: typeof choice, pause: submit.PauseSurfaceFacts) =>
+      adapter.onInterrupt({}, pause.xRenderer, {}, pause.reviewTaskId, undefined, c, pause);
+    expect(await published((a) => forward(a, choice, { ...agentInput, reviewsArtifact: true }))).toBe(0);
+  });
+
+  it("publishes no choice for a context ask or a publish gate, nor for a pause the run gave no facts for", async () => {
+    expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice, { ...agentInput, asksForContext: true }))).toBe(0);
+    expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice, { ...agentInput, publishGate: true }))).toBe(0);
+    expect(await published((a) => a.onInterrupt({}, agentInput.xRenderer, {}, agentInput.reviewTaskId, undefined, choice))).toBe(0);
+  });
+});
+
+describe("the shared mount asks core's ruling itself", () => {
+  const mount = (reviewTaskId: string, pause: submit.PauseSurfaceFacts) =>
+    render(
+      <shared.GateSurfaceMount
+        surface={{ kind: "choice", frames: choiceFrames(reviewTaskId) }}
+        gate={{ reviewTaskId, xRenderer: pause.xRenderer, fieldName: null }}
+        pause={pause}
+        submitting={false}
+        onSend={vi.fn()}
+      />,
+    );
+  const drawn = () => document.querySelector("[data-a2ui-gate-surface]") !== null;
+
+  it("an agent's data with a field named lifecycleCardRef keeps its picker", () => {
+    // red-first-pin: an agent's data with a field named lifecycleCardRef keeps its picker
+    const surfaces = { [id("wayflow-task-1")]: choiceFrames("wayflow-task-1") };
     const gate = { reviewTaskId: "wayflow-task-1", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, fieldName: null };
+    // The selector reads no value of the step; the mount reads core's facts.
     expect(shared.selectGateSurface({ runId: RUN, gate, surfaces })?.kind).toBe("choice");
+    mount("wayflow-task-1", { ...agentInput, reviewTaskId: "wayflow-task-1" });
+    expect(drawn()).toBe(true);
   });
 
-  it("a setup question is the agent's own input and may be drawn by its surface", () => {
-    // red-first-pin: a setup question is the agent's own input
-    const surfaces = surfacesFor(`setup-${RUN}`);
-    const gate = { reviewTaskId: `setup-${RUN}`, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, fieldName: "topic" };
-    expect(shared.selectGateSurface({ runId: RUN, gate, surfaces })?.kind).toBe("choice");
-  });
-
-  it("an artifact review keeps core's review card", () => {
-    const surfaces = surfacesFor("wayflow-task-2");
-    const gate = {
-      reviewTaskId: "wayflow-task-2",
-      xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
-      fieldName: null,
-      // The review interrupt carries its lifecycle card ref.
-      values: { lifecycleCardRef: "made-up-ref", reviewTaskId: "wayflow-task-2" },
-    };
-    expect(shared.selectGateSurface({ runId: RUN, gate, surfaces })).toBeUndefined();
-  });
-
-  it("a context ask keeps core's context step", () => {
-    const surfaces = surfacesFor("wayflow-task-3");
-    const gate = {
-      reviewTaskId: "wayflow-task-3",
-      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
-      fieldName: null,
-      // The message a context ask carries, read by the run's own predicate.
-      values: { slotMeta: { slotId: "slot-1", resolutionMode: "pick" }, candidates: [], selectedRefs: [] },
-    };
-    expect(shared.selectGateSurface({ runId: RUN, gate, surfaces })).toBeUndefined();
+  it("draws nothing for an artifact review, a context ask or a publish gate", () => {
+    mount("wayflow-task-2", { ...agentInput, reviewTaskId: "wayflow-task-2", reviewsArtifact: true });
+    expect(drawn()).toBe(false);
+    cleanup();
+    mount("wayflow-task-3", { ...agentInput, reviewTaskId: "wayflow-task-3", asksForContext: true });
+    expect(drawn()).toBe(false);
+    cleanup();
+    mount("wayflow-task-4", { ...agentInput, reviewTaskId: "wayflow-task-4", publishGate: true });
+    expect(drawn()).toBe(false);
   });
 });
 
 describe("pauseMayCarryStepSurface", () => {
-  const agentInput = { reviewTaskId: "wayflow-task-9", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID };
-
   it("answers yes only for the agent's own input moment, a setup question included", () => {
     expect(submit.pauseMayCarryStepSurface(agentInput)).toBe(true);
     expect(submit.pauseMayCarryStepSurface({ ...agentInput, reviewTaskId: `setup-${RUN}` })).toBe(true);

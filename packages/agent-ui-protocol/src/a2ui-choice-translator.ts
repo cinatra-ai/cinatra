@@ -244,6 +244,27 @@ export type ChoiceStepDeclaration = {
   errorText: string;
 };
 
+/**
+ * What the run knows about a pause, read by the run's own predicates and never
+ * from the step's data (cinatra#5941): its review task and renderer, and
+ * whether it is a context ask, an artifact review or a host-inserted publish
+ * gate. A surface of step data is published or drawn for it only when core's
+ * ruling (`StepSurfaceRuling`) says yes.
+ */
+export type StepSurfacePause = {
+  reviewTaskId: string;
+  xRenderer: string;
+  /** The run read the gate's message as a context ask. */
+  asksForContext?: boolean;
+  /** The step declares an artifact review. */
+  reviewsArtifact?: boolean;
+  /** The pause is a host-inserted publish gate. */
+  publishGate?: boolean;
+};
+
+/** Core's ruling: may this pause carry a surface of step data (only the agent's own input moment)? */
+export type StepSurfaceRuling = (pause: StepSurfacePause) => boolean;
+
 /** A paused choice step: its declaration and the value of the input it names. */
 export type ChoiceStepPause = {
   declaration: ChoiceStepDeclaration;

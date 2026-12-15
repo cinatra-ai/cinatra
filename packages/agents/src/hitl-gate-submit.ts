@@ -16,7 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { FormStep, FormStepField, StepSurfacePause } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import type { LifecycleCardKind, LifecycleMoment } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
@@ -78,16 +78,11 @@ export const STEP_SURFACE_MOMENT_RULING = {
 } as const satisfies Record<LifecycleMoment, boolean>;
 
 /** What the run knows about a pause, read by its own predicates. */
-export type PauseSurfaceFacts = {
-  reviewTaskId: string;
-  xRenderer: string;
-  /** The gate's message reads as a context ask (`isContextSelectorInterruptPayload`, on the run's message or a screen's gate values). */
-  asksForContext?: boolean;
-  /** The step declares an artifact review (`cinatra.artifactReview.targetsInput`); a screen reads the review's lifecycle card ref on the gate. */
-  reviewsArtifact?: boolean;
-  /** The pause is a host-inserted publish gate (`cinatra_publish_gate__<node>`). */
-  publishGate?: boolean;
-};
+// The facts are the protocol's own type: the surface adapter receives this
+// ruling and asks it with them. The run reads them with its own predicates
+// (the review marker of the step's declaration, the context ask predicate, the
+// publish gate's node); a screen reads them from what core put on the gate.
+export type PauseSurfaceFacts = StepSurfacePause;
 
 /**
  * May this pause carry a surface of step data? Only the agent's own input

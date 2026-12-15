@@ -52,7 +52,7 @@ import {
   type PublishDecisionCardRead,
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
+import { continueAwaitsAPick, declaredBindingKind, fieldRendererRegistry } from "./field-renderer-registry";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
@@ -1556,7 +1556,6 @@ export function AgenticRunPanel({
         reviewTaskId: effectiveHitlContext.reviewTaskId,
         xRenderer: effectiveHitlContext.xRenderer,
         fieldName: effectiveHitlContext.fieldName,
-        values: effectiveHitlContext.currentValues,
       }
     : null;
   const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
@@ -3216,6 +3215,17 @@ export function AgenticRunPanel({
             <GateSurfaceMount
               surface={gateSurface}
               gate={surfaceGate}
+              // cinatra#5941: the pause's facts, read from what core put on
+              // the gate (never from the step's values): this panel's own
+              // review redirect reading, its publish gate reading, and the
+              // kind the gate's renderer binding declares.
+              pause={{
+                reviewTaskId: surfaceGate.reviewTaskId,
+                xRenderer: surfaceGate.xRenderer,
+                reviewsArtifact: markedReviewGate,
+                publishGate: parkedAtPublishGate,
+                asksForContext: declaredBindingKind(surfaceGate.xRenderer) === "context-selector",
+              }}
               submitting={isApproving}
               blocked={gateBlocked}
               readPendingAttachments={() => pendingAttachmentsRef.current}

@@ -2510,16 +2510,17 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
+        // cinatra#5941: the adapter asks core's ruling before it publishes a
+        // surface of step data, with the facts handed to onInterrupt below.
+        pauseMayCarryStepSurface,
         buildA2UiMidRunTranslatorResolver(),
-        // cinatra#5941: a form surface only for a pause that may carry a
-        // surface of step data (the agent's own input moment), read by the
-        // run's own predicates when the pause is emitted.
-        (form) => (pauseMayCarryStepSurface(stepSurfaceFacts(form.reviewTaskId)) ? readSchemaFieldGateForm(form) : null),
+        readSchemaFieldGateForm,
       ),
     );
-    // The facts of this pause as the run reads them (cinatra#5941). Read when a
-    // surface is about to be published, after the run classified the pause; a
-    // publish gate never reaches here (held above), and its prefix is read too.
+    // The facts of this pause as the run reads them (cinatra#5941), handed to
+    // the adapter with the pause: the step's declared review marker, the
+    // context ask predicate on the gate's message, and the publish gate's node
+    // (a publish gate never reaches here: it is held above).
     const stepSurfaceFacts = (reviewTaskId: string): PauseSurfaceFacts => ({
       reviewTaskId,
       xRenderer: wayflowXRenderer,
@@ -3257,18 +3258,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         reviewTaskId: wayflowGateId,
       }),
       emitInterrupt: (artifact) => {
-        if (pauseChoice && pauseMayCarryStepSurface(stepSurfaceFacts(artifact.reviewTaskId))) {
-          // cinatra#5666: a step that declares a choice also gets its surface,
-          // with the rows of the gate's own signed message (pauseChoiceRows).
-          // cinatra#5941: only at the agent's own input moment.
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
-          return;
-        }
+        // cinatra#5666: a step that declares a choice also gets its surface,
+        // with the rows of the gate's own signed message (pauseChoiceRows).
+        // cinatra#5941: the adapter publishes a surface of step data only when
+        // core's ruling admits this pause's facts.
         adapter.onInterrupt(
           artifact.schema,
           artifact.xRenderer,
           artifact.values,
           artifact.reviewTaskId,
+          undefined,
+          pauseChoice ? { declaration: pauseChoice.declaration, rows: pauseChoiceRows } : undefined,
+          stepSurfaceFacts(artifact.reviewTaskId),
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4643,6 +4644,8 @@ async function runAgentBuilderExecutionJobInner(
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
+        // cinatra#5941: core's ruling (a setup question is the agent's own input).
+        pauseMayCarryStepSurface,
         buildA2UiMidRunTranslatorResolver(),
       ),
     );
@@ -4789,6 +4792,8 @@ async function runAgentBuilderExecutionJobInner(
         runId,
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
+        // cinatra#5941: core's ruling (a setup question is the agent's own input).
+        pauseMayCarryStepSurface,
         buildA2UiMidRunTranslatorResolver(),
       ),
     );

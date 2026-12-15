@@ -14,6 +14,8 @@ import {
   translateFormStepToA2Ui,
   type ChoiceStepPause,
   type FormStepReader,
+  type StepSurfacePause,
+  type StepSurfaceRuling,
 } from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
@@ -146,6 +148,15 @@ export class A2UiAdapter implements AgentUIAdapter {
     private readonly threadId: string,
     private readonly publish: (message: A2UiMessage) => Promise<void>,
     /**
+     * Core's ruling on which pause may carry a surface of step data
+     * (cinatra#5941), required: the protocol package receives it and does not
+     * know the lifecycle. Every path below that publishes a surface of step
+     * data (a declared choice, a form step) asks it with the facts the run
+     * hands `onInterrupt`, and publishes nothing for a pause it rules out or
+     * for a pause the run gave no facts for.
+     */
+    private readonly mayCarryStepSurface: StepSurfaceRuling,
+    /**
      * Injected mid-run translator resolution (cinatra#151 Stage 5): maps a
      * gate's full xRenderer ID to a translator KIND via the manifest-declared
      * bindings. Absent (tests/legacy constructions) => no mid-run translator
@@ -158,7 +169,12 @@ export class A2UiAdapter implements AgentUIAdapter {
      * catalogue draws, and which. Absent => no form surface is published.
      */
     private readonly readFormStep?: FormStepReader,
-  ) {}
+  ) {
+    // Required for a caller the type check does not see (a script): no ruling, no adapter.
+    if (typeof mayCarryStepSurface !== "function") {
+      throw new Error("A2UiAdapter needs core's ruling on which pause may carry a surface of step data (cinatra#5941)");
+    }
+  }
 
   onRunStarted(): void {
     void this.publish({
@@ -199,7 +215,11 @@ export class A2UiAdapter implements AgentUIAdapter {
     reviewTaskId: string,
     _fieldName?: string,
     choice?: ChoiceStepPause,
+    /** The run's facts of this pause (cinatra#5941); none: no surface of step data. */
+    pause?: StepSurfacePause,
   ): void {
+    // A surface of step data only for a pause core's ruling admits.
+    const stepSurface = pause !== undefined && this.mayCarryStepSurface(pause);
     // The translator emits `createSurface` on every invocation. If this adapter
     // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
     // paths, retries), downstream A2UI consumers MUST dedupe by surfaceId — see
@@ -213,7 +233,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     // error surfaces (translateChoiceStepToA2Ui); a step without a choice goes
     // on below. A surface with a frame above the byte bound (cinatra#5680) is
     // refused whole, and the step shows its error surface (a failed read).
-    if (choice) {
+    if (choice && stepSurface) {
       void (async () => {
         const surface = translateChoiceStepToA2Ui(surfaceId, choice);
         const messages = surface.some(isA2UiFrameAboveBound)
@@ -302,7 +322,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     // with a frame above the byte bound: the step stays on the generic schema
     // form, as before.
     const formStep =
-      xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId }) ?? null) : null;
+      stepSurface && xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId }) ?? null) : null;
     if (formStep !== null) {
       const form = translateFormStepToA2Ui(surfaceId, formStep);
       if (form === null || form.some(isA2UiFrameAboveBound)) return;

@@ -193,8 +193,12 @@ export async function yieldsCatalogueSurface(product, resolver, { schema, xRende
   for (const [n, rows] of rowsVariants.entries()) {
     const reviewTaskId = `gate-${n}`;
     const published = [];
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    // cinatra#5941: the adapter is built with a ruling and handed the pause's
+    // facts. Every input read here is an agent input (an artifact review and a
+    // publishing step are not read), which core's ruling admits, so the ruling
+    // here admits it too and the facts are an agent input's.
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), () => true, resolver);
+    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined, { reviewTaskId, xRenderer });
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);

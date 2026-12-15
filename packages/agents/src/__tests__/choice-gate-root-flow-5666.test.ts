@@ -81,6 +81,7 @@ import { handleWayflowTaskState } from "../execution";
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
 import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";
 import type { A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
+import { pauseMayCarryStepSurface } from "../hitl-gate-submit";
 import type { AgentRunRecord } from "../store";
 
 const TEST_AUTHORITY = { orgId: "org-1", can: () => true };
@@ -228,7 +229,8 @@ async function pauseAt(policy: unknown, message: ReturnType<typeof gateMessage>)
 async function publishedSurface(policy: unknown, message: ReturnType<typeof gateMessage>) {
   const args = await pauseAt(policy, message);
   const messages: A2UiMessage[] = [];
-  const adapter = new A2UiAdapter("run-p-1", "tmpl-1", async (m) => { messages.push(m); });
+  // cinatra#5941: built as the run builds it, with core's ruling.
+  const adapter = new A2UiAdapter("run-p-1", "tmpl-1", async (m) => { messages.push(m); }, pauseMayCarryStepSurface);
   (adapter.onInterrupt as (...a: unknown[]) => void)(...args);
   await new Promise((r) => setTimeout(r, 0));
   expect(messages).toHaveLength(3);

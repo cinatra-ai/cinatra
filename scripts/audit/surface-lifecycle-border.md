@@ -8,88 +8,82 @@ cinatra#5056).
 The lifecycle is core's. Its cards are a closed set of kinds (`LIFECYCLE_CARD_KINDS`) and its
 moments a closed set (`LIFECYCLE_MOMENTS`), both in
 `packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts`. A surface of step data
-(the choice or form surface an agent's flow declares, published by the A2UI adapter and drawn
-by the shared surface mount) fills only the body of the agent input card
-(`agent_hitl_screen`), at the moment the agent pauses to ask (`hitl`). That moment is a
+(the choice or form surface an agent's flow declares) fills only the body of the agent input
+card (`agent_hitl_screen`), at the moment the agent pauses to ask (`hitl`). That moment is a
 mid-run step and also a setup question (`setup-<runId>`, a required start input the agent
-declares, asked before the flow starts): the run states it as the `hitl` moment itself
-(`onAgentHitl` in `execution.ts`) and core draws it in the agent input card. Core keeps the
-card's frame and Continue either way.
+declares): the run states it as the `hitl` moment itself (`onAgentHitl` in `execution.ts`).
+Core keeps the card's frame and Continue either way.
 
-A pause of another lifecycle class keeps core's card:
+A pause of another lifecycle class keeps core's card: a context ask, an artifact review, a
+host-inserted publish gate, and every other lifecycle kind of the closed set.
 
-- a context ask (the run reads the gate's message with `isContextSelectorInterruptPayload`;
-  a screen reads the gate's values with the same predicate): core's context step;
-- an artifact review (the step declares `cinatra.artifactReview.targetsInput`; a screen reads
-  the lifecycle card ref the run emits with the review): core's review card;
-- a host-inserted publish gate (`cinatra_publish_gate__<node>`): core's publish card.
+Core's ruling answers it: `pauseMayCarryStepSurface` in `packages/agents/src/hitl-gate-submit.ts`,
+with a ruling for every card kind (`STEP_SURFACE_CARD_RULING`) and every moment
+(`STEP_SURFACE_MOMENT_RULING`), both typed over the closed sets.
 
-One function answers it from those predicates: `pauseMayCarryStepSurface` in
-`packages/agents/src/hitl-gate-submit.ts`. It holds a ruling for every card kind
-(`STEP_SURFACE_CARD_RULING`) and every moment (`STEP_SURFACE_MOMENT_RULING`); only the agent
-input card and the `hitl` moment carry a surface. The run asks it where it publishes
-(`execution.ts`: the adapter's form reader and the published choice) and the shared mount asks
-it before it looks at a surface (`selectGateSurface` in
-`packages/agents/src/agent-hitl-screen-card.tsx`).
+## By construction
+
+- **The surface adapter asks.** `A2UiAdapter` (`packages/agent-ui-protocol/src/a2ui-adapter.ts`)
+  takes the ruling as a required constructor parameter (typed `StepSurfaceRuling`; the protocol
+  package receives it and does not import the agents package; a caller the type check does not
+  see and that passes none makes the constructor throw). `onInterrupt` takes the pause's facts
+  (`StepSurfacePause`) from the run. Every path that publishes a surface of step data (a
+  declared choice; a form step, read by the injected form reader) asks the ruling with those
+  facts first and publishes nothing when it says no or when the run gave no facts. The run
+  reads the facts with its own predicates (`execution.ts`): the review marker of the step's
+  declaration, the context ask predicate on the gate's message, the publish gate's node.
+- **The mount asks.** `GateSurfaceMount` (`packages/agents/src/agent-hitl-screen-card.tsx`)
+  takes the pause's facts as a required prop and draws nothing when the ruling says no. The
+  run panel hands it facts core put on the gate, never a key of the step's values: its own
+  review redirect reading (`markedReviewGate`: the review redirect renderer id that the run
+  sets for a review), its publish gate reading (`parkedAtPublishGate`) and the kind the gate's
+  renderer binding declares (a context ask's renderer is the binding core resolves for its
+  context step).
+
+So no call site can publish or draw for a ruled-out pause, whatever its shape: a forwarded
+choice, a named reader and an early return are all fine, and the check does not read them.
 
 ## What the check reads
 
-Core only. It reads no extension, keeps no word list and no recorded list: main passes with
-nothing recorded.
+Core only. No extension, no word list and no recorded list: main passes with nothing recorded.
 
-- **The closed sets.** The string elements of the array literals `LIFECYCLE_CARD_KINDS` and
-  `LIFECYCLE_MOMENTS` in `lifecycle-cards.ts`.
-- **The ruling.** The property names of the object literals `STEP_SURFACE_CARD_RULING` and
-  `STEP_SURFACE_MOMENT_RULING`, and the body of the function `pauseMayCarryStepSurface`, in
-  `hitl-gate-submit.ts`.
-- **Files.** `.ts` and `.tsx` under `src/**` and `packages/*/src/**` in git's view of the
-  checkout. Not read: test files (`*.test.*`, `*.spec.*`), the folders `__tests__`,
-  `__fixtures__`, `__mocks__`, `__stubs__`, `test(s)`, `mock(s)` and `fixture(s)`,
-  declarations (`.d.ts`), `node_modules`, `.next` and `dist`. A file whose text names none of
-  `A2UiAdapter`, `onInterrupt`, `selectGateSurface` and `GateSurfaceMount` is not parsed.
-- **Parse.** The TypeScript parser.
-- **The publishing side.** Each `new A2UiAdapter(…)` and each `….onInterrupt(…)` call.
-- **The mount side.** The function declaration `selectGateSurface` and each JSX element
-  `<GateSurfaceMount …>`.
-
-## What it refuses
-
-- **R1.** A card kind or moment of the closed set without a ruling; a ruling for a kind or
-  moment the set does not hold; a function `pauseMayCarryStepSurface` that is missing or reads
-  neither ruling. (The ruling objects are also typed `satisfies Record<LifecycleCardKind, …>`
-  and `Record<LifecycleMoment, …>`, so the type check refuses a missing ruling too.)
-- **R2.** An adapter given a form reader (its fifth argument) whose expression does not call
-  `pauseMayCarryStepSurface`.
-- **R3.** An `onInterrupt` call that passes a choice (a sixth argument other than `undefined`)
-  outside the then-branch of an `if`, the right side of an `&&` or the true branch of a `?:`
-  whose condition calls the function. A call that hands on a choice it received as a
-  parameter of its own function (the dual adapter's forward) decides nothing and is not read.
-- **R4.** A `selectGateSurface` that can return something other than `undefined` before an
-  `if` that calls the function and returns.
-- **R5.** A `<GateSurfaceMount>` whose `surface` is not a call of `selectGateSurface` or a
-  `const` of the same file initialised by one.
+- **R1, the closed sets and the ruling.** The string elements of `LIFECYCLE_CARD_KINDS` and
+  `LIFECYCLE_MOMENTS`; the property names of the two ruling objects; the body of
+  `pauseMayCarryStepSurface`. Refused: a kind or moment without a ruling, a ruling the set does
+  not hold, a function that reads neither ruling.
+- **R2, the adapter, one file** (`a2ui-adapter.ts`), read with the TypeScript parser. The class
+  `A2UiAdapter` must have a constructor parameter typed `StepSurfaceRuling` that is required
+  (no `?`, no default). In the class, every call of a function imported from the choice
+  translator module (`./a2ui-choice-translator`: the translators of step data) and every call
+  of the injected form reader (the parameter typed `FormStepReader`) must lie under a
+  condition (`if`, `?:`, `&&`) that reads the ruling: a call of that parameter, or a `const` of
+  the method whose value reads it (followed through other such consts).
+- **R3, every construction.** Every `new A2UiAdapter(…)` in the `.ts` and `.tsx` files under
+  `src/` and `packages/*/src/` (tests, fixtures, mocks and declarations left out) must pass, as
+  its ruling (the fourth argument), core's function: an identifier or a namespace member that
+  resolves, through the file's imports, the modules' re-exports (`export { … } from`,
+  `export * from`) and tsconfig's `paths`, to `pauseMayCarryStepSurface` declared in
+  `hitl-gate-submit.ts`. The resolution is the parser's, not the type checker's: a program over
+  the run executor's whole import graph is too large for this check.
+- **R4, the mount, one file** (`agent-hitl-screen-card.tsx`). `GateSurfaceMount` must take a
+  required prop `pause` and, among its top-level statements, return when
+  `pauseMayCarryStepSurface(pause)` says no.
 
 ## Stated limits
 
-The check reads what an ordinary change does; a change made to slip past it on purpose is
-not caught:
+The check reads what an ordinary change does; a change made to slip past it on purpose is not
+caught:
 
-- The function is recognised by its name. A call of it whose result is ignored (an `if` that
-  calls it and does nothing with the answer, or a reader that calls it and reads the form
-  anyway) passes.
-- A form reader passed by a variable that holds a guarded reader is refused (R2 reads the
-  argument's own expression); a reader passed some way other than the constructor's fifth
-  argument (a subclass, a setter) is not read.
-- An `onInterrupt` whose choice is a parameter of its function is read as a forward, also
-  when that function is the one that decides.
-- The mount is read only as JSX of the name `GateSurfaceMount`; `createElement`, a renamed
-  import or a component that renders the surface renderer itself is not read.
-- The function's own answer (which predicates it asks) is held by its tests
-  (`packages/agents/src/__tests__/step-surface-lifecycle-border-5941.test.tsx`), not by this
-  check.
-
-Not in this stage: the host's Continue floor around a mounted surface (the mount draws the
-surface's own button today; stage 2).
+- R2 recognises the step data paths by the module they are imported from and the reader by
+  its type; a translator of step data defined in another module, or a reader handed in another
+  way, is not read. A condition that reads the ruling and ignores its answer passes.
+- R3 resolves names through imports and re-exports; a value passed through a variable, a
+  wrapper function or a default export is refused (a false refusal, not a pass).
+- R4 reads the one mount by its name; another component that renders the surface renderer
+  itself is not read.
+- What the ruling answers for each class, and the facts the run and the panel hand it, are
+  held by the tests (`packages/agents/src/__tests__/step-surface-lifecycle-border-5941.test.tsx`),
+  not by this check.
 
 ## Where it runs
 

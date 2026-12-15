@@ -160,13 +160,13 @@ import {
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
   pauseMayCarryStepSurface,
+  type PauseSurfaceFacts,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
 } from "./hitl-gate-submit";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
-import { isContextSelectorInterruptPayload } from "./orchestrator-gate-predicate";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
@@ -1581,8 +1581,6 @@ export type GateSurfaceGate = {
   reviewTaskId: string;
   xRenderer: string;
   fieldName?: string | null;
-  /** The gate's values, read for a context ask the way the run reads its message (cinatra#5941). */
-  values?: Record<string, unknown> | null;
 };
 
 /** The surface a paused step is drawn as. */
@@ -1602,15 +1600,6 @@ export function selectGateSurface(args: {
 }): GateSurface | undefined {
   const { gate, surfaces } = args;
   if (!gate || !surfaces) return undefined;
-  // cinatra#5941: by the kind of pause first, never by the surface's shape
-  // alone. A pause of another lifecycle class (a context ask, an artifact
-  // review, a publish gate) keeps core's card whatever surface its id carries;
-  // the agent's own input, a setup question included, may be drawn by one.
-  const values = gate.values !== null && typeof gate.values === "object" ? gate.values : null;
-  const asksForContext = values !== null && isContextSelectorInterruptPayload(values);
-  // The run emits an artifact review with its lifecycle card ref (execution.ts).
-  const reviewsArtifact = typeof values?.lifecycleCardRef === "string" && values.lifecycleCardRef.length > 0;
-  if (!pauseMayCarryStepSurface({ reviewTaskId: gate.reviewTaskId, xRenderer: gate.xRenderer, asksForContext, reviewsArtifact })) return undefined;
   const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
   if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
   const frames = surfaces[surfaceId];
@@ -1678,6 +1667,7 @@ function surfaceCreationKey(frames: unknown): string {
 export function GateSurfaceMount({
   surface,
   gate,
+  pause,
   submitting,
   blocked = null,
   readPendingAttachments,
@@ -1685,6 +1675,12 @@ export function GateSurfaceMount({
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
+  /**
+   * The pause's facts as core put them on the gate (cinatra#5941), required:
+   * the mount asks core's ruling itself and draws nothing for a pause of
+   * another lifecycle class, whatever surface it was handed.
+   */
+  pause: PauseSurfaceFacts;
   submitting: boolean;
   blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
@@ -1694,6 +1690,7 @@ export function GateSurfaceMount({
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
   const presentation = hitlFieldPresentationFor("run_card");
+  if (!pauseMayCarryStepSurface(pause)) return null;
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}
