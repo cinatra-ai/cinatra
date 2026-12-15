@@ -152,7 +152,15 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   getOrAddWayflowRendererGateIndex: vi.fn(async () => 0),
 }));
 
-import { runAgentBuilderExecutionJob } from "../execution";
+// cinatra#5961: the record that the first dispatch's execution leg ended (a spy; the rest of the module is the real
+// one).
+const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../run-transition", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  recordExecutionLegEnded: recordLegEnded,
+}));
+
+import { handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
 
@@ -552,5 +560,108 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("cinatra#5961 - the first dispatch records that its leg ended only when its one handler returned on a final answer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bindTemplate(makeTemplate());
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: "{}",
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+    storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
+    // The dispatch CAS starts leg 7.
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+        }
+        return undefined;
+      });
+  });
+
+  const failedAnswer = () => ({
+    id: "task-1", contextId: "ctx-1", kind: "task",
+    status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
+  }) as never;
+
+  // red-first-expect: to be called 1 times
+  it("a final answer records the end of the leg this dispatch started", async () => {
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(recordLegEnded).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+  });
+
+  // red-first-pin: a send that times out records nothing: the runtime may still be executing
+  it("a send that times out records nothing: the runtime may still be executing", async () => {
+    sendTask.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    });
+    await run();
+    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: an answer the runtime is still working on records nothing
+  it("an answer the runtime is still working on records nothing", async () => {
+    sendTask.mockImplementationOnce(async () => ({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "working" } }) as never);
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a thrown error while the final answer is handled records nothing: the write it failed is still owed
+  it("a thrown error while the final answer is handled records nothing: the write it failed is still owed", async () => {
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+          return undefined;
+        }
+        if (args[2] === "failed") throw new Error("the status store is down");
+        return undefined;
+      });
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a final answer whose review hold cannot be recorded records nothing, and its recovery records nothing either
+  it("a final answer whose review hold cannot be recorded records nothing, and its recovery records nothing either", async () => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    // The recovery the hold queued, delivered: it writes the withheld transition and records nothing.
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await runAgentBuilderExecutionJob(
+      { runId: RUN_ID, producedReviewHold: { withheld: { status: "failed", error: "the step failed" } }, producedReviewHoldPark: 1, producedReviewHoldChain: "chain-1" } as never,
+      "job-recovery",
+    ).catch(() => undefined);
+    const transition = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown);
+    expect(transition.mock.calls.some((c) => c[1] === "running" && c[2] === "failed")).toBe(true);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a second delivery of the dispatch job finds the run running and starts no second handler
+  it("a second delivery of the dispatch job finds the run running and starts no second handler", async () => {
+    // A stalled job taken by another worker, or a retry: the run already left `queued` under the first delivery.
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await run();
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: the handler of a resume road (no leg handed in) records nothing, even on a final answer
+  it("the handler of a resume road (no leg handed in) records nothing, even on a final answer", async () => {
+    await handleWayflowTaskState({
+      runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: failedAnswer(),
+      authority: { orgId: "org-1" } as never,
+    }).catch(() => undefined);
+    expect(recordLegEnded).not.toHaveBeenCalled();
   });
 });

@@ -357,6 +357,37 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // pre-dispatch, including the #1058 human wait (fires from queued).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS).
   humanWaitAttemptId: text("human_wait_attempt_id"),
+  // cinatra#5961: THE RECORD THAT A RUN'S FIRST LEG OF EXECUTION HAS ENDED.
+  // A leg is one stretch of execution that starts with an edge into `running`
+  // (a dispatch or a resume claim) and sends one task to the runtime.
+  // `execution_leg` counts those starts: the status CAS raises it by 1 on EVERY
+  // edge into `running` (every road: they all move the run through that one
+  // CAS), in the same statement, and clears `execution_leg_ended_at`.
+  // ONE ROAD ONLY WRITES `execution_leg_ended_at`: the worker's first dispatch
+  // of a WayFlow run (execution.ts, the queued -> running dispatch and its one
+  // handler call), once the runtime has answered that leg's task in a final
+  // state (completed, failed, canceled, rejected, or paused for input) and the
+  // handler RETURNED with nothing of the leg still owed; the write lands only
+  // while `execution_leg` is still that leg's number, so it never marks a later
+  // leg. A handler that throws (an unrecordable review hold, a status write
+  // that failed) writes nothing, and the recovery of an unrecordable hold
+  // writes nothing either.
+  // NO OTHER ROAD WRITES IT: not the external agent dispatch, not any resume
+  // (the review-gate resume delivery and its two replays, the resume tool, the
+  // review actions' resume, the publish card's Allow, the operator's resume of
+  // a stopped orchestrator), not the host content editor carrier, not the
+  // in-chat send to an external agent (whose run never enters `running`). Each
+  // resume still raises the counter and clears the record, so after any resume
+  // the column stays NULL and the run reads as "may still write".
+  // It means: the run's first leg has ended and its task writes nothing more.
+  // It does NOT mean the run is terminal (a paused run's first leg has ended
+  // too), and it does NOT cover a worker that died or a send that failed or
+  // timed out: then no answer was handled and the column stays NULL.
+  // Nothing reads it yet; no behaviour for a person changes.
+  // Migration: migrations/core/core__0142 (operator twin of the
+  // src/lib/drizzle-store.ts bootstrap lines).
+  executionLeg: integer("execution_leg"),
+  executionLegEndedAt: timestamp("execution_leg_ended_at", { withTimezone: true }),
   // streamed_text: accumulated external A2A peer text output persisted
   // on clean RUN_FINISHED by startExternalSseProxyFromStream (see packages/a2a/src/
   // external-sse-proxy.ts). NULL for: (a) internal LangGraph runs (never emit

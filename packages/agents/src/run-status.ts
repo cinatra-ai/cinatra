@@ -44,6 +44,24 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+/** cinatra#5961: the task states in which the runtime has stopped executing a
+ *  leg's task: it ended (completed, failed, canceled, rejected) or it waits for
+ *  an answer (input-required, auth-required). A `submitted` or `working` answer,
+ *  or none, is not one: the runtime may still be executing and writing. */
+const LEG_ENDED_TASK_STATES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "canceled",
+  "rejected",
+  "input-required",
+  "auth-required",
+]);
+
+/** cinatra#5961: did the runtime's answer to a leg's task end that leg? */
+export function taskStateEndsExecutionLeg(state: string | null | undefined): boolean {
+  return typeof state === "string" && LEG_ENDED_TASK_STATES.has(state);
+}
+
 /**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *
