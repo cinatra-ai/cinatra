@@ -6064,6 +6064,46 @@ describe("core/extension border — vendor-short-name-call-in-core", () => {
     ]);
   });
 
+  it("reads the callee, the receiver and the argument through every wrapper and optional chaining; wrapped look-alikes still pass", () => {
+    const text = [
+      'export const a1 = (enabled: Set<string>) => enabled.has!("quill");',
+      'export const a2 = (enabled: Set<string>) => (enabled.has)("quill");',
+      'export const a3 = (list: string[]) => (list.indexOf as (s: string) => number)("quill");',
+      'export const b1 = (enabled: Set<string> | null) => (enabled)!.has("quill");',
+      'export const b2 = (enabled: unknown) => (<Set<string>>enabled).has("quill");',
+      'export const b3 = (x: string) => (new Set(["quill"])).has(x);',
+      'export const b4 = (x: string) => (["quill"] satisfies string[]).indexOf(x);',
+      'export const c1 = (enabled: Set<string>) => enabled.has(("quill"));',
+      'export const c2 = (enabled: Set<string>) => enabled.has("quill" as const);',
+      'export const c3 = (enabled: Set<string>) => enabled.has("quill"!);',
+      'export const d1 = (enabled?: Set<string>) => enabled?.has("quill");',
+      'export const d2 = (enabled: { has?: (s: string) => boolean }) => enabled.has?.("quill");',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs enabled (has argument)`,
+      `${RULE} 2 quill vs enabled (has argument) (occurrence 2)`,
+      `${RULE} 3 quill vs list (indexOf argument)`,
+      `${RULE} 4 quill vs enabled (has argument) (occurrence 3)`,
+      `${RULE} 5 quill vs enabled (has argument) (occurrence 4)`,
+      `${RULE} 6 quill vs x (has)`,
+      `${RULE} 7 quill vs x (indexOf)`,
+      `${RULE} 8 quill vs enabled (has argument) (occurrence 5)`,
+      `${RULE} 9 quill vs enabled (has argument) (occurrence 6)`,
+      `${RULE} 10 quill vs enabled (has argument) (occurrence 7)`,
+      `${RULE} 11 quill vs enabled (has argument) (occurrence 8)`,
+      `${RULE} 12 quill vs enabled (has argument) (occurrence 9)`,
+    ]);
+    const lookAlikes = [
+      'export const a1 = (byId: Map<string, number>) => byId.has!("notes") || (byId.has)("notes");',
+      'export const a2 = (granted: Set<string>) => granted.has!("relay") || (granted.has)(("relay" as const));',
+      'export const b1 = (byId: Map<string, number> | null) => (byId)!.has(("notes"));',
+      'export const b2 = (x: string) => (["local"] as const).indexOf(x as "local") + (new Set(["local"])).size;',
+      'export const b3 = (sourceKind: string) => (sourceKind as string).indexOf("quill"!);',
+      'export const d1 = (byId?: Map<string, number>) => byId?.has("notes") || byId?.has?.("notes");',
+    ].join("\n");
+    expect(read(lookAlikes)).toEqual([]);
+  });
+
   it("leaves a comparison inside a .some predicate to the comparison rules, and a closed set to its rule", () => {
     expect(read('export const a = (list: string[]) => list.some((n) => n === "quill");')).toEqual([]);
     const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);

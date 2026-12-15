@@ -556,13 +556,23 @@ stages before. On the default branch the three forms find one place, the grant t
 own port of that name, which is not a decision on an extension; with the declared port names not
 read, the rule records nothing. It guards new code.
 
-Stated limits of stage 7: a short name that is also a declared host port name is not read as the
-argument of `.has` on a receiver that is not a literal list; a string assembled at run time is not a literal; a tag-named identity value and
-names outside the vendor set stay limits as before.
+The callee, the receiver and the argument are each read after unwrap (parentheses, `as`,
+`satisfies`, `!`, the angle-bracket cast), also through `?.` and `.has?.(...)`: `enabled.has!("x")`
+and `(enabled.has)("x")` run the same lookup.
 
-Next stage: a named list or set (`PROVIDERS.has(x)`, following bindings), a short name as the
-argument of `.startsWith` or of a lookup function, the type position (`T["<name>"]`), object keys
-(a position rule first), and the declared identity property of cinatra#5481.
+Stated limits of stage 7: a short name that is also a declared host port name is not read as the
+argument of `.has` on a receiver that is not a literal list; the computed spelling of the method
+(`enabled["has"]("<name>")`) is not read, as it is deliberately unusual; a method taken off its
+receiver (`set.has.bind(set)`, `Set.prototype.has.call(set, "<name>")`) is not read; a string
+assembled at run time (concatenation, a template with a substitution) is not a literal; a tag-named
+identity value and names outside the vendor set stay limits as before.
+
+Next stage: a named list or set (`PROVIDERS.has(x)`, following bindings), a short name held in a
+named constant and passed (`set.has(QUILL)`), other lookup methods (`.get`, `.find`, `.findIndex`,
+`.lastIndexOf`, `.every`, `.filter`), a short name as the argument of `.startsWith` or of a lookup
+function, the type position (`T["<name>"]`), object keys (a position rule first), the wrapped callee
+(`list.includes!("<name>")`, `(list.includes)("<name>")`) in the `.includes` readings of stages 5
+and 6, and the declared identity property of cinatra#5481.
 
 ### `unbounded-port-member` (cinatra#4872)
 

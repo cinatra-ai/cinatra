@@ -2703,9 +2703,17 @@ function literalListValues(node) {
  *  NOT READ: a named list or set (`PROVIDERS.has(x)`: following bindings is a later stage), a short
  *  name as the argument of other calls (`.startsWith`, a lookup function such as
  *  `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names outside the
- *  derived vendor set. A short name that is also a declared host port name is not read as the argument
- *  of `.has` on a receiver that is not a literal list. A string assembled at run time is not a literal; that takes a disguise, so it is a stated
- *  limit. */
+ *  derived vendor set. The callee, the receiver and the argument are read after unwrap (parentheses,
+ *  `as`, `satisfies`, `!`, `<T>`), also through `?.` and `.has?.(...)`.
+ *
+ *  Stated limits: a short name that is also a declared host port name is not read as the argument of
+ *  `.has` on a receiver that is not a literal list; the computed spelling of the method
+ *  (`enabled["has"]("<name>")`) is not read, as it is deliberately unusual; a method taken off its
+ *  receiver (`const has = set.has.bind(set)`, `Set.prototype.has.call(set, "<name>")`) is not read; a
+ *  string assembled at run time (concatenation, a template with a substitution) is not a literal. All
+ *  but the first take a disguise. Next stages: a short name held in a named constant and passed
+ *  (`set.has(QUILL)`), and other lookup methods (`.get`, `.find`, `.findIndex`, `.lastIndexOf`,
+ *  `.every`, `.filter`), with the bindings and lookup functions above. */
 export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -2723,10 +2731,14 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
     );
   };
   walk(sf, (n) => {
-    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression)) return;
-    const method = n.expression.name.text;
+    if (!ts.isCallExpression(n)) return;
+    // The callee, the receiver and the argument are each read after unwrap (parentheses, `as`,
+    // `satisfies`, `!`, `<T>`): `enabled.has!("x")` and `(enabled.has)("x")` run the same lookup.
+    const callee = unwrap(n.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return;
+    const method = callee.name.text;
     if (method !== "has" && method !== "indexOf" && method !== "some") return;
-    const receiver = n.expression.expression;
+    const receiver = callee.expression;
     const argument = n.arguments[0];
     // The two positions are read independently; a short name found in both of one call is reported
     // once, by the receiver reading.
