@@ -1536,10 +1536,12 @@ function subflowFiresNonContextRuntimeGate(
   /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
   const children = (node: Record<string, unknown>): unknown[] =>
     NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
+  // The ends of an edge: the only holder keys a node of a plain flow's graph carries.
+  const EDGE_END_KEYS: ReadonlySet<string> = new Set(["from_node", "to_node", "source_node", "destination_node"]);
   // A context flow holds one pause, the context pause: the run tells it by its
   // payload and gives it no renderer-gate slot. Its pause is left out only when
-  // the compiler reads the whole flow here: exactly one pause, no flow inside it
-  // (in place, or held by a FlowNode, MapNode or ParallelFlowNode), and every
+  // the compiler reads the whole flow here: exactly one pause, no flow, agent or
+  // tool inside it (in place, or held through any structural holder), and every
   // reference of it, in either form, naming a component of its own
   // `$referenced_components`, none of an enclosing scope. Every other marked
   // flow is read as firing (fail closed), whatever it holds: the walk below does
@@ -1555,7 +1557,10 @@ function subflowFiresNonContextRuntimeGate(
       if (!whole || o === null || typeof o !== "object") return;
       if (Array.isArray(o)) return o.forEach(collect);
       const node = o as Record<string, unknown>;
-      if (node !== flow && (node["component_type"] === "Flow" || "subflow" in node || "subflows" in node)) {
+      // A node of the flow that holds anything through a structural holder (the
+      // one list, NESTING_KEYS; an edge's ends excepted) holds another flow,
+      // agent or tool: the flow is not read whole.
+      if (node !== flow && (node["component_type"] === "Flow" || NESTING_KEYS.some((key) => !EDGE_END_KEYS.has(key) && key in node))) {
         whole = false;
         return;
       }

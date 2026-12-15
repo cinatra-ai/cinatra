@@ -182,7 +182,6 @@ describe("the compiler tells the host's context step by its marker (cinatra#5996
 
   // The scan follows no reference out of the flow the review step holds: a flow
   // that names a component it does not hold itself is read as firing.
-  // red-first-expect: a review flow whose node is held by the enclosing scope fires
   it("a review step's flow whose node is held by the enclosing scope fires, in every form the flow is held", async () => {
     const real = gate("review_gate", "@example-org/made-up-child:output");
     const child = { ...flow("child-flow", [real]), $referenced_components: {} };
@@ -190,6 +189,17 @@ describe("the compiler tells the host's context step by its marker (cinatra#5996
       expect(await reviewStepFires(child, {}, subflow, [real]), "a review flow whose node is held by the enclosing scope fires").toBeUndefined();
     }
   });
+
+  // A flow that any structural holder other than the marker's own `subflow` reaches is used elsewhere too, and is
+  // no context step: its pause takes the slot. Every holder key of the one list is tried.
+  it.each(artifactBinding.NESTING_KEYS.filter((key) => key !== "$referenced_components"))(
+    "a marked flow that a component also reaches through `%s` is no context step",
+    async (key) => {
+      const holder = { component_type: "ExampleHolder", id: "reuse", name: "reuse", [key]: ref("ask-flow") };
+      const child = flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), contextFlow(), holder]);
+      expect(await reviewStepFires(child), "a marked flow reached through another holder too is no context step").toBeUndefined();
+    },
+  );
 
   // A reference is read in both forms the loader accepts: `{ "$component_ref": id }` and the bare id.
   it("a marked step that names its flow by the bare id takes no slot", async () => {

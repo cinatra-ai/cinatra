@@ -949,8 +949,9 @@ export function readContextMarker(value: unknown): ContextMarker | null {
 }
 
 /** The flows that are the host's context steps, as the objects the document
- *  holds: each flow that a marked FlowNode wraps, by a reference in either form
- *  or written in place, and that no other component wraps. Only structural
+ *  holds: each flow that a marked FlowNode wraps through its `subflow`, by a
+ *  reference in either form or written in place, and that no structural holder
+ *  of any other kind or place (any key of NESTING_KEYS) reaches. Only structural
  *  nesting is read (NESTING_KEYS), so a marker inside a step's payload is data
  *  and names no flow. A reference is the entry of the nearest enclosing
  *  `$referenced_components`, so a flow of the same id elsewhere is another
@@ -968,9 +969,16 @@ export function readContextFlows(document: unknown): ReadonlySet<object> {
     const own = value["$referenced_components"];
     const scopes = isPlainObject(own) ? [own, ...outer] : outer;
     const isContextStep = value["component_type"] === "FlowNode" && readContextMarker(value) !== null;
-    for (const held of [value["subflow"], value["subflows"]].flat()) {
-      const flow = resolveHeldComponent(held, scopes);
-      if (flow) (isContextStep ? marked : wrappedOtherwise).add(flow);
+    // Every structural holder (NESTING_KEYS, the one list) is read: the marker's
+    // own `subflow` marks its flow; a flow any other holder reaches (another
+    // step's subflow, a parallel branch, a tool's or an agent's flow, ...) is
+    // used elsewhere too, and is no context step (fail closed).
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") continue;
+      for (const held of [value[key]].flat()) {
+        const flow = resolveHeldComponent(held, scopes);
+        if (flow) (isContextStep && key === "subflow" ? marked : wrappedOtherwise).add(flow);
+      }
     }
     for (const key of NESTING_KEYS) {
       if (key === "$referenced_components") for (const entry of Object.values(isPlainObject(own) ? own : {})) walk(entry, scopes);
