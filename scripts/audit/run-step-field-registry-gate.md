@@ -155,15 +155,16 @@ send control of its own. Two ordinary changes would break that, and each has its
    translators publish, and lists every button it draws: the option marks and, for a failed
    read with a retry, its retry are the only ones.
 
-Nothing is recorded for this rule: a finding always fails, and `--write-baseline` does not
-change that.
+Nothing is recorded for this rule: a finding always fails, and `--write-baseline` fails on it
+too and writes nothing.
 
 ### Scope
 
 - **Files.** The files the rule `items` reads (see "What the check reads").
-- **The mount.** A JSX element of the surface renderer (the export `A2UiSurfaceRenderer`), in
-  the four forms of the rule `mounts`: `file`, `package`, `re-export`, `alias`, with its
-  file-wide rule.
+- **The mount.** A JSX element of the surface renderer: the export `A2UiSurfaceRenderer` of
+  its one module, `packages/agents/src/a2ui-surface-renderer.tsx`, reached in the four forms
+  of the rule `mounts` (`file`, `package`, `re-export`, `alias`) with its file-wide rule. A
+  component of that name from another module is no mount.
 - **The one form.** The rule admits exactly one written form of a mount, the one every mount
   on main is written in:
 

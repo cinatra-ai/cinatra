@@ -1497,6 +1497,26 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
     expect(floorsAt(await gate(), floorScreen(DISABLED, { tag: "Surface", before: "  const Surface = A2UiSurfaceRenderer;" }))[0]).toMatch(NO_FLOOR);
   });
 
+  it("the surface renderer is the export of its one module: a component of that name from another module is no mount", async () => {
+    const m = await gate();
+    expect(m.SURFACE_RENDERER_MODULE).toBe(`${FLOOR_SRC}/a2ui-surface-renderer.tsx`);
+    const other = `${FLOOR_SRC}/pretend-other-renderer.tsx`;
+    const screen = `import { A2UiSurfaceRenderer } from "./pretend-other-renderer";\nexport function Case(p) {\n  return <A2UiSurfaceRenderer frames={p.frames} />;\n}\n`;
+    for (const files of [
+      // The renderer's module is there, the screen mounts another module's component of the same name.
+      { ...FLOOR_FILES, [other]: FLOOR_FILES[`${FLOOR_SRC}/a2ui-surface-renderer.tsx`], [FLOOR_IMPORTER]: screen },
+      // The renderer's module is not there at all.
+      { [other]: FLOOR_FILES[`${FLOOR_SRC}/a2ui-surface-renderer.tsx`], [FLOOR_IMPORTER]: screen },
+    ]) {
+      const scan = m.scanRunStepRegistry(makeRoot(files));
+      expect(scan.floors, "a component of the renderer's name from another module is no mount").toEqual({ mounts: [], findings: [] });
+    }
+    // The same screen, importing from the renderer's module, is a mount and fails.
+    const own = m.scanRunStepRegistry(makeRoot({ ...FLOOR_FILES, [FLOOR_IMPORTER]: screen.replace("./pretend-other-renderer", "./a2ui-surface-renderer") }));
+    expect(own.floors.mounts).toEqual([`${FLOOR_IMPORTER}: Case:A2UiSurfaceRenderer#1`]);
+    expect(own.floors.findings).toHaveLength(1);
+  });
+
   it("names Continue's component and its module once, as the product's mount writes them", async () => {
     const m = await gate();
     expect([m.CONTINUE_COMPONENT, m.CONTINUE_MODULE]).toEqual(["HitlContinueControl", FLOOR_MODULE]);
@@ -1511,8 +1531,13 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
     expect(r.status, `the command fails on a mount without a floor\n${r.out}`).toBe(1);
     expect(r.out).toContain(`[floor] ${FLOOR_MODULE}: Case:A2UiSurfaceRenderer#1: no floor`);
     expect(r.out).toContain(`write ${m.FLOOR_FORM}.`);
-    expect(run(m, root, ["--write-baseline"]).status).toBe(0);
-    expect(run(m, root).status, "a written list does not carry the finding").toBe(1);
+    // The write mode fails on the finding too, and writes nothing.
+    const before = readFileSync(join(root, m.LIST_REL), "utf8");
+    const write = run(m, root, ["--write-baseline"]);
+    expect(write.status, `the write mode fails on a mount not in the one form\n${write.out}`).toBe(1);
+    expect(write.out).toContain(`[floor] ${FLOOR_MODULE}: Case:A2UiSurfaceRenderer#1: no floor`);
+    expect(readFileSync(join(root, m.LIST_REL), "utf8"), "the write mode writes nothing").toBe(before);
+    expect(run(m, root).status, "the list does not carry the finding").toBe(1);
     writeFile(join(root, FLOOR_MODULE), floorScreen(ONE));
     expect(run(m, root).status).toBe(0);
   });

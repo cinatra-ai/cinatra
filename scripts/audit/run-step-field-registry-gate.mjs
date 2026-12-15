@@ -127,13 +127,16 @@
 // THE RULE `floor` (cinatra#5943, check 5 of cinatra#5941). A step's surface
 // fills only the body of core's card: the answer is sent by core's Continue,
 // never by a send control of the surface. So every mount of the surface
-// renderer, read in the forms of the rule `mounts`, is written in ONE form:
+// renderer (the export of its one module, packages/agents/src/a2ui-surface-renderer.tsx;
+// a component of that name elsewhere is no mount), read in the forms of the
+// rule `mounts`, is written in ONE form:
 // `floor={(…) => <HitlContinueControl … />}`, an arrow function written in place
 // whose body is the element of core's Continue component, that component
 // declared in its one module (packages/agents/src/agent-hitl-screen-card.tsx)
 // or imported from it by its name, with `disabled={…}` written on the mount and
 // no spread. The floor is not interpreted: every other form fails, and the
-// message names the one form. Nothing is recorded: a finding always fails.
+// message names the one form. Nothing is recorded: a finding always fails,
+// and `--write-baseline` fails on it too and writes nothing.
 // That the renderer draws no send of its own beside a floor is held by
 // behaviour in the test of record's file. Scope: the documentation.
 //
@@ -880,8 +883,9 @@ function mountItemsOf(rel, sf, ctx) {
 // Every mount of the surface renderer hands it core's Continue as its floor.
 // The mounts are read in the forms of the rule `mounts`; nothing is recorded.
 
-/** The surface renderer's export and its floor property. */
+/** The surface renderer's export, its one module and its floor property: a mount is of that export of that module, declared there or imported from it. */
 export const SURFACE_RENDERER_EXPORT = "A2UiSurfaceRenderer";
+export const SURFACE_RENDERER_MODULE = "packages/agents/src/a2ui-surface-renderer.tsx";
 export const FLOOR_PROPERTY = "floor";
 /** Core's Continue component and its one module: the floor's element is recognised by this name and module only, never by what a component's body draws. */
 export const CONTINUE_COMPONENT = "HitlContinueControl";
@@ -933,12 +937,11 @@ function scanFloors(files, texts, shared) {
     }
     return parsed.get(rel);
   };
+  // The surface renderer is the export of its one module; a component of that name elsewhere is no renderer.
   const renderers = new Map();
-  for (const rel of files) {
-    if (texts.get(rel).includes(SURFACE_RENDERER_EXPORT)) {
-      const { sf, counts } = parse(rel);
-      if (topLevelDeclarations(sf, (n) => counts.get(n) === 1).get(SURFACE_RENDERER_EXPORT)?.exported) renderers.set(rel, new Set([SURFACE_RENDERER_EXPORT]));
-    }
+  if (texts.has(SURFACE_RENDERER_MODULE)) {
+    const { sf, counts } = parse(SURFACE_RENDERER_MODULE);
+    if (topLevelDeclarations(sf, (n) => counts.get(n) === 1).get(SURFACE_RENDERER_EXPORT)?.exported) renderers.set(SURFACE_RENDERER_MODULE, new Set([SURFACE_RENDERER_EXPORT]));
   }
   const control = new Map([[CONTINUE_MODULE, new Set([CONTINUE_COMPONENT])]]);
   /** The local name of core's Continue in a file: declared once at the top level of its one module, or imported plainly by its name from that module. */
@@ -1393,6 +1396,13 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     if (fresh.length) {
       out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks (a file's count may not grow, and a file the list does not hold may not join it):`);
       for (const f of fresh) out.error(`  + ${f}`);
+      return 1;
+    }
+    // No list records a floor finding: the write mode fails on one as the check does, and writes nothing.
+    if (scan.floors.findings.length) {
+      out.error(`[${GATE}] REFUSING --write-baseline — mounts of the surface renderer not in the one form of the rule floor (cinatra#5943; no list records these):`);
+      for (const f of scan.floors.findings) out.error(`  ${FLOOR_TAG}${f}`);
+      out.error(`[${GATE}] Fix: write ${FLOOR_FORM}.`);
       return 1;
     }
     // A moved file keeps the issue its old path names.
