@@ -157,6 +157,37 @@ describe("cinatra#5989 — an answer is marked as an answer on the wire", () => 
     expect(typeof metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
+  /** A runtime that refused the answer: it has no conversation for the context. */
+  const refusedTask = () => ({
+    id: "task-next", contextId: RUN.a2aContextId, kind: "task", status: { state: "failed" },
+    history: [
+      { role: "user", parts: [{ kind: "text", text: "go on" }] },
+      { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] },
+    ],
+  });
+
+  // red-first-pin: a refusal reaches the handler on the resume tool, which fails the run with the plain reason
+  it("a refusal reaches the handler on the resume tool, which fails the run with the plain reason", async () => {
+    sendTask.mockImplementationOnce(async () => refusedTask());
+    await resumeWayflowUnderPauseClaim({
+      run: { ...RUN, status: "pending_approval" } as never,
+      client: { sendTask } as never,
+      resumeText: "go on",
+      prompt: { agentId: "@cinatra-ai/blog-idea-generator", message: "go on", submittedValues: null },
+      authority: { orgId: RUN.orgId } as never,
+      readRun: async () => liveRun(),
+    });
+    // The handler's own failed branch turns the code into the reason (execution-first-dispatch-binds-source-3745.test.ts).
+    expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining(refusedTask()) }));
+  });
+
+  // red-first-pin: a refusal reaches the handler on Continue, which fails the run with the plain reason
+  it("a refusal reaches the handler on Continue, which fails the run with the plain reason", async () => {
+    sendTask.mockImplementationOnce(async () => refusedTask());
+    await approveReviewTaskInternal("wayflow-gate-answer-5989", RUN.runBy);
+    expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining(refusedTask()) }));
+  });
+
   // red-first-expect: expected undefined to be true
   it("Continue on a waiting run (and so the publish card's Allow, which sends through the same resume) marks its message", async () => {
     await approveReviewTaskInternal("wayflow-gate-answer-5989", RUN.runBy);

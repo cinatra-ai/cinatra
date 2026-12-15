@@ -84,4 +84,23 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(request.message.metadata?.[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
     expect(typeof request.message.metadata?.[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
+
+  // red-first-expect: to deeply equal
+  it("a runtime that refused the answer (no conversation) ends the run failed with the plain reason, and announces no start", async () => {
+    sendTask.mockResolvedValueOnce({
+      id: "task-2", kind: "task", status: { state: "failed" },
+      history: [
+        { role: "user", parts: [{ kind: "text", text: "[Resumed by operator after stop]" }] },
+        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] },
+      ],
+    } as never);
+    const reason = "The agent was restarted while this run was waiting. Start the run again.";
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: reason });
+    const moves = storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 4));
+    expect(moves.at(-1)).toEqual(["running", "failed", expect.objectContaining({ error: reason, runningAttempt: expect.any(String) })]);
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    const events = vi.mocked(publishAgUiEvent).mock.calls.map((c) => (c[1] as { type?: string }).type);
+    expect(events).not.toContain("RUN_STARTED");
+    expect(events).toContain("RUN_ERROR");
+  });
 });

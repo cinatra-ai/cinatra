@@ -592,7 +592,12 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 // host-side caller injects the live `email-send` providers so sender-alias
 // enums resolve registration-driven.
 import { resolveEmailSendProviders } from "@/lib/email-send-providers";
-import { mintRunToken, CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY, verifyGateNodeClaim } from "@/lib/agent-run-token";
+import {
+  mintRunToken,
+  CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
+  refusedAnswerReason,
+  verifyGateNodeClaim,
+} from "@/lib/agent-run-token";
 import { holdRunAtPublishGate } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
@@ -678,33 +683,6 @@ export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
-// ---------------------------------------------------------------------------
-// cinatra#5989: an answer the runtime refused because it has no conversation
-// for the run's context (it restarted, or the agent was installed again, while
-// the run waited). The runtime (docker/wayflow/agent_loader.py) stores the task
-// failed with one agent message whose data part carries the refusal code under
-// this sentinel key; the strings are duplicated on both sides, as the end-node
-// sentinel's are.
-// ---------------------------------------------------------------------------
-export const CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__";
-export const CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown";
-/** The run's failure reason for that refusal: what the run page's failed card shows. */
-export const CONVERSATION_UNKNOWN_REASON = "The agent was restarted while this run was waiting. Start the run again.";
-
-/** The failure reason a refused answer carries, read only from the AGENT's messages of the task (the answer the host
- *  sent is the user's message and is never read here), or null when the task carries no refusal this host knows. */
-export function refusedAnswerReason(history: ReadonlyArray<HistoryMessage> | undefined): string | null {
-  for (const message of history ?? []) {
-    if (message?.role !== "agent" || !Array.isArray(message.parts)) continue;
-    for (const part of message.parts as ReadonlyArray<{ kind?: string; data?: unknown }>) {
-      if (part?.kind !== "data" || !part.data || typeof part.data !== "object") continue;
-      if ((part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL] === CONVERSATION_UNKNOWN_REFUSAL) {
-        return CONVERSATION_UNKNOWN_REASON;
-      }
-    }
-  }
-  return null;
-}
 
 // ---------------------------------------------------------------------------
 // THE DEFAULT ROAD's runner slot (cinatra#3029, epic #3023 W5).

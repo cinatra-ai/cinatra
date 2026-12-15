@@ -1304,6 +1304,18 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       expect(sent.message.metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
     });
 
+    // red-first-pin: cinatra#5989: a refusal of the delivered answer reaches the handler, which fails the run with the plain reason
+    it("cinatra#5989: a refusal of the delivered answer reaches the handler, which fails the run with the plain reason", async () => {
+      const refused = {
+        id: "task-x", kind: "task", status: { state: "failed" },
+        history: [{ role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] }],
+      };
+      sendTaskSpy.mockImplementationOnce(async () => refused);
+      await deliverArtifactReviewResumeIntent(intent());
+      // The handler's own failed branch turns the code into the reason (execution-first-dispatch-binds-source-3745.test.ts).
+      expect(handleWayflowTaskStateSpy).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining(refused) }));
+    });
+
     it("T7 the renewal timer renews every third of the lease and is cleared on every exit", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       try {
