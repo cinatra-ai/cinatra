@@ -230,6 +230,45 @@ function metadataCinatra(
     : null;
 }
 
+export type ContextMarkerFamily = "author-placed" | "loader-injected";
+export type ContextMarker = { slotId: string; family: ContextMarkerFamily };
+
+const CONTEXT_MARKER_FAMILIES: ReadonlyArray<readonly [string, ContextMarkerFamily]> = [
+  [CONTEXT_RESOLUTION_PURPOSE_PREFIX, "author-placed"],
+  [LOADER_INJECTED_PURPOSE_PREFIX, "loader-injected"],
+];
+
+/** Every context-resolution marker a document carries, at any depth: a node
+ *  whose `metadata.cinatra.purpose` is `<prefix><slotId>` for either marker
+ *  family, with a non-empty slotId, in walk order. A slot named here keeps the
+ *  legacy structural path authoritative (resolveContextNodeProvenance), and
+ *  the loader injects no second subflow for it (the legacy rule of
+ *  docker/wayflow/context_subflow_injection.py). The CI check
+ *  scripts/audit/copied-context-step-gate.mjs (cinatra#5941) counts the
+ *  pinned flows that carry one with this same reading. */
+export function readContextMarkers(doc: unknown): ContextMarker[] {
+  const out: ContextMarker[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    const rec = node as Record<string, unknown>;
+    const purpose = metadataCinatra(rec)?.["purpose"];
+    if (typeof purpose === "string") {
+      for (const [prefix, family] of CONTEXT_MARKER_FAMILIES) {
+        if (!purpose.startsWith(prefix)) continue;
+        const slotId = purpose.slice(prefix.length);
+        if (slotId) out.push({ slotId, family });
+      }
+    }
+    for (const value of Object.values(rec)) walk(value);
+  };
+  walk(doc);
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // cinatra#1194 — deterministic injection grammar + contextSlots declaration
 // re-anchor (the loader-owned subflow path).
@@ -514,7 +553,7 @@ export function resolveContextNodeProvenance(
     Array<{ defId: string | null; kind: ContextNodeKind }>
   >();
   // Every slot named by ANY marker family (blocks the declaration anchor).
-  const markerSlots = new Set<string>();
+  const markerSlots = new Set(readContextMarkers(oas).map((m) => m.slotId));
   // Every id / $referenced_components key in the installed bytes (the
   // injector's collision surface — see injectedComponentIds).
   const allIds = new Set<string>();
@@ -531,14 +570,8 @@ export function resolveContextNodeProvenance(
     // Owner marker → the context-resolution subflow def it references.
     const purpose = cin?.["purpose"];
     if (typeof purpose === "string") {
-      for (const prefix of [
-        CONTEXT_RESOLUTION_PURPOSE_PREFIX,
-        LOADER_INJECTED_PURPOSE_PREFIX,
-      ]) {
-        if (!purpose.startsWith(prefix)) continue;
-        const slot = purpose.slice(prefix.length);
-        if (slot) markerSlots.add(slot);
-        if (prefix !== CONTEXT_RESOLUTION_PURPOSE_PREFIX) continue;
+      if (purpose.startsWith(CONTEXT_RESOLUTION_PURPOSE_PREFIX)) {
+        const slot = purpose.slice(CONTEXT_RESOLUTION_PURPOSE_PREFIX.length);
         const subflow = rec["subflow"];
         const ref =
           typeof subflow === "object" && subflow !== null
