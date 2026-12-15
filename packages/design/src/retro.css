@@ -181,6 +181,15 @@
     color: var(--background);
   }
 
+  /* Tooltip: the soft shadow under the dark ground. In dark mode it is the
+     strong shadow of the dark palette. */
+  [data-theme="retro"] [data-slot="tooltip-content"] {
+    box-shadow: 0 4px 8px -2px color-mix(in srgb, var(--foreground) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="tooltip-content"]:is(.dark *, [data-mode="dark"] *) {
+    box-shadow: var(--cinatra-shadow-strong);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -880,6 +889,14 @@
      keeps it. */
   :where([data-theme="retro"] [data-slot="badge"]:not([class*="rounded-chip"])).rounded-2xl {
     border-radius: var(--radius-4xl);
+  }
+
+  /* Tooltip: the 6px corner and the retro padding. */
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).rounded-xl {
+    border-radius: 6px;
+  }
+  :where([data-theme="retro"] [data-slot="tooltip-content"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
   }
 
   /* STATE rules. They come after each REMAP rule. */

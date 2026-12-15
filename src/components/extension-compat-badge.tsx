@@ -83,7 +83,7 @@ export function ExtensionCompatBadge({
     // Self-contained provider so the badge renders correctly wherever it is
     // composed (the marketplace cards are handed to a client list, the detail
     // header renders server-side) without depending on an ancestor provider.
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
       <Tooltip>
         <TooltipTrigger asChild>
           <StatusBadge

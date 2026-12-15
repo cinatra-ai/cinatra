@@ -52,7 +52,7 @@ export function Providers({
     // any more: the token blocks and the structural rules read the attributes.
     <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
     <FieldRendererInit />
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
     <SearchProvider>
     <AuthUIProvider
       authClient={authClient}
