@@ -1058,32 +1058,91 @@ const errorLines = (r) => r.stdout.split("\n").filter((l) => l.startsWith("::err
 // The command prints the name of the program that started it.
 const PARENT = 'echo "parent=$(ps -o comm= -p $PPID)"';
 
+// What the 1 s limit and 1 s kill-after make of a run's time. The time is
+// dominated by the two timers (1 s, then 1 s more for a build that ignores
+// SIGTERM); the rest (bash, the script, the reads, each under 3 s but a few
+// milliseconds when the machine answers) is far below the 2 s of slack, also
+// on a loaded runner. A kill-after of 5 s takes 6 s or more (upper bound 4 s)
+// and a limit of 3 s or more takes 3 s or more (upper bound 3 s).
+const LIMIT_MS = 1000;
+const GRACE_MS = 1000;
+const TOLERANCE_MS = 100;
+const SLACK_MS = 2000;
+/** Runs the script and returns the result with the run's elapsed milliseconds. */
+function timed(m, args, env) {
+  const started = performance.now();
+  const r = capScript(m, args, env);
+  return { r, elapsed: performance.now() - started };
+}
+
+/**
+ * A `timeout` that writes down every call (one argument per line, a marker
+ * line after each call) and then runs the real `timeout` with the same
+ * arguments. Pass `bin` as CINATRA_MEMCAP_TIMEOUT: `calls()` is then what the
+ * script really passes, one array of arguments per call.
+ */
+function recordingTimeout(m) {
+  const log = path.join(m.dir, "timeout-calls");
+  const bin = path.join(m.dir, "recording-timeout");
+  fs.writeFileSync(bin, `#!/usr/bin/env bash\n{ printf '%s\\n' "$@"; echo '--end-of-call--'; } >>"${log}"\nexec timeout "$@"\n`, { mode: 0o755 });
+  const calls = () =>
+    fs.existsSync(log)
+      ? fs
+          .readFileSync(log, "utf8")
+          .split("--end-of-call--\n")
+          .slice(0, -1)
+          .map((c) => c.split("\n").slice(0, -1))
+      : [];
+  return { bin, calls };
+}
+
 describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), against a stand-in cgroup tree", () => {
   afterEach(() => {
     for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("stops a build that runs past the limit, with its child: one error naming the issue, the reads, exit 124", () => {
+  it("stops a build that runs past the limit, with its child: one error naming the issue, the reads, exit 124, after the limit and not after more", () => {
     const m = machine();
     const child = path.join(m.dir, "child.pid");
-    const started = Date.now();
-    const r = capScript(m, ["run", "bash", "-c", `sleep 30 & echo $! >"${child}"; sleep 30`], LIMIT);
+    // the build writes its readings into its own cgroup, as the kernel would
+    const build = [
+      `sleep 30 & echo $! >"${child}"`,
+      `printf 'low 0\\nhigh 0\\nmax 0\\noom_kill 0\\n' >"$CINATRA_BUILD_CGROUP/memory.events"`,
+      `echo 7654321 >"$CINATRA_BUILD_CGROUP/memory.peak"`,
+      "sleep 30",
+    ].join("; ");
+    const { r, elapsed } = timed(m, ["run", "bash", "-c", build], LIMIT);
     expect(r.status, r.stdout + r.stderr).toBe(124);
-    expect(Date.now() - started).toBeLessThan(15_000);
+    // not before the limit (a limit applied with a smaller number) and well
+    // before 3 s (a limit that is not applied, or applied with a number of 3 or more)
+    expect(elapsed).toBeGreaterThanOrEqual(LIMIT_MS - TOLERANCE_MS);
+    expect(elapsed).toBeLessThan(LIMIT_MS + SLACK_MS);
     const errors = errorLines(r);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBe("::error title=build time limit::the build ran longer than 1 s and was stopped; it is not run again (cinatra#6011)");
     expect(r.stdout).toContain("build time limit diagnostics (cinatra#6011):");
     expect(r.stdout).toContain("MemTotal:");
+    // the build cgroup's own readings are part of the report
+    expect(r.stdout).toContain("oom_kill 0");
+    expect(r.stdout).toContain("7654321");
     expect(running(Number(fs.readFileSync(child, "utf8")))).toBe(false);
   }, 30_000);
 
-  it("kills a build that ignores SIGTERM after the kill-after, and reports it the same way", () => {
+  it("kills a build that ignores SIGTERM only after the kill-after, with its child, and reports it the same way", () => {
     const m = machine();
-    const r = capScript(m, ["run", "bash", "-c", "trap '' TERM; sleep 30"], LIMIT);
+    const child = path.join(m.dir, "child.pid");
+    const { r, elapsed } = timed(m, ["run", "bash", "-c", `trap '' TERM; sleep 30 & echo $! >"${child}"; sleep 30`], LIMIT);
     expect(r.status, r.stdout + r.stderr).toBe(124);
-    expect(errorLines(r)).toHaveLength(1);
-    expect(errorLines(r)[0]).toContain("::error title=build time limit::");
+    // not at the limit (the build ignored the stop signal), but at limit +
+    // kill-after: below that the kill-after is shorter than 1 s; above the
+    // upper bound it is longer than 1 s (a kill-after of 5 s takes 6 s or more)
+    expect(elapsed).toBeGreaterThanOrEqual(LIMIT_MS + GRACE_MS - TOLERANCE_MS);
+    expect(elapsed).toBeLessThan(LIMIT_MS + GRACE_MS + SLACK_MS);
+    expect(errorLines(r)).toEqual([
+      "::error title=build time limit::the build ran longer than 1 s and was stopped; it is not run again (cinatra#6011)",
+    ]);
+    expect(r.stdout).toContain("build time limit diagnostics (cinatra#6011):");
+    expect(running(Number(fs.readFileSync(child, "utf8")))).toBe(false);
   }, 30_000);
 
   it("returns the own exit code of a build that fails fast, with no time-limit text", () => {
@@ -1107,6 +1166,9 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
     for (const env of [
       { ...TIME_LIMIT_JOB, GITHUB_JOB: "e2e-rbac" },
       { ...TIME_LIMIT_JOB, GITHUB_WORKFLOW_REF: "cinatra-ai/cinatra/.github/workflows/e2e-app-suites.yml@refs/heads/main" },
+      // names that only end or start like the one job's
+      { ...TIME_LIMIT_JOB, GITHUB_WORKFLOW_REF: "cinatra-ai/cinatra/.github/workflows/not-build-image.yml@refs/heads/main" },
+      { ...TIME_LIMIT_JOB, GITHUB_JOB: "presence-degraded-build-2" },
       {},
       { ...TIME_LIMIT_JOB, CINATRA_BUILD_STALL_SECONDS: "0" },
     ]) {
@@ -1125,6 +1187,13 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
       expect(errorLines(r)[0]).toContain("is not a whole number of seconds; the build does not run (cinatra#6011)");
       expect(fs.existsSync(path.join(m.dir, MARKER)), bad).toBe(false);
     }
+    // the kill-after is read the same way
+    const k = machine();
+    const refused = capScript(k, ["run", ...markerBuild(k)], { ...TIME_LIMIT_JOB, CINATRA_MEMCAP_KILL_AFTER_SECONDS: "10s" });
+    expect(refused.status, refused.stdout).toBe(REFUSED_RC);
+    expect(errorLines(refused)).toHaveLength(1);
+    expect(errorLines(refused)[0]).toContain("kill-after 10s s is not a whole number of seconds; the build does not run (cinatra#6011)");
+    expect(fs.existsSync(path.join(k.dir, MARKER))).toBe(false);
   }, 30_000);
 
   it("keeps the limit for the one job where the memory cap does not apply, and only there", () => {
@@ -1150,15 +1219,76 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
     }
   }, 30_000);
 
-  it("runs the build without the limit, with one notice, when there is no timeout program", () => {
-    const m = machine();
-    const r = capScript(m, ["run", "bash", "-c", "sleep 2; exit 5"], { ...LIMIT, CINATRA_MEMCAP_TIMEOUT: "no-such-timeout-program" });
-    expect(r.status, r.stdout + r.stderr).toBe(5);
-    const notices = r.stdout.split("\n").filter((l) => l.startsWith("::notice title=build time limit::"));
-    expect(notices).toEqual([
-      "::notice title=build time limit::no `no-such-timeout-program` program, so the build runs without its time limit (cinatra#6011)",
-    ]);
-    expect(errorLines(r)).toEqual([]);
+  it("runs the build without the limit, with one notice, when there is no timeout program, on every path", () => {
+    for (const path_ of [{}, { RUNNER_ENVIRONMENT: "self-hosted" }, { CINATRA_BUILD_MEMORY_CAP: "0" }]) {
+      const m = machine();
+      const r = capScript(m, ["run", "bash", "-c", "sleep 2; exit 5"], { ...LIMIT, ...path_, CINATRA_MEMCAP_TIMEOUT: "no-such-timeout-program" });
+      expect(r.status, JSON.stringify(path_) + r.stdout + r.stderr).toBe(5);
+      const notices = r.stdout.split("\n").filter((l) => l.startsWith("::notice title=build time limit::"));
+      expect(notices).toEqual([
+        "::notice title=build time limit::no `no-such-timeout-program` program, so the build runs without its time limit (cinatra#6011)",
+      ]);
+      expect(errorLines(r)).toEqual([]);
+    }
+  }, 30_000);
+
+  it("passes `timeout` exactly --kill-after=10 and 840, then the build, on every path of the job, and the overrides replace those two numbers", () => {
+    const BUILD = ["bash", "-c", "exit 0"];
+    const paths = [
+      ["capped on a hosted runner", {}, "::notice title=build memory cap::the build runs capped at "],
+      ["self-hosted", { RUNNER_ENVIRONMENT: "self-hosted" }, "build memory cap: not applied:"],
+      ["memory cap off", { CINATRA_BUILD_MEMORY_CAP: "0" }, "build memory cap: not applied:"],
+    ];
+    const overrides = [
+      ["the declared defaults", {}, ["--kill-after=10", "840"]],
+      ["the overrides", { CINATRA_BUILD_STALL_SECONDS: "7", CINATRA_MEMCAP_KILL_AFTER_SECONDS: "3" }, ["--kill-after=3", "7"]],
+    ];
+    for (const [name, extra, seen] of paths) {
+      for (const [which, env, numbers] of overrides) {
+        const m = machine();
+        const stub = recordingTimeout(m);
+        const r = capScript(m, ["run", ...BUILD], { ...TIME_LIMIT_JOB, CINATRA_MEMCAP_TIMEOUT: stub.bin, ...extra, ...env });
+        expect(r.status, `${name}, ${which}: ${r.stdout}${r.stderr}`).toBe(0);
+        expect(r.stdout, `${name} is the path under test`).toContain(seen);
+        // one call, no other: the build ended in time, so no read ran
+        expect(stub.calls(), `${name}, ${which}`).toEqual([[...numbers, ...BUILD]]);
+      }
+    }
+    // the limit that is off, and the other callers, never call timeout
+    for (const env of [{ ...TIME_LIMIT_JOB, CINATRA_BUILD_STALL_SECONDS: "0" }, { ...TIME_LIMIT_JOB, GITHUB_JOB: "e2e-rbac" }, {}]) {
+      const m = machine();
+      const stub = recordingTimeout(m);
+      const r = capScript(m, ["run", ...BUILD], { ...env, CINATRA_MEMCAP_TIMEOUT: stub.bin });
+      expect(r.status, JSON.stringify(env) + r.stderr).toBe(0);
+      expect(stub.calls(), JSON.stringify(env)).toEqual([]);
+    }
+  }, 30_000);
+
+  it("reads what a stopped build left with `timeout -s KILL 3` calls only: at most 6, the cgroup's two only when the build ran in one", () => {
+    for (const [name, extra, cgroup] of [
+      ["capped", {}, true],
+      ["self-hosted", { RUNNER_ENVIRONMENT: "self-hosted" }, false],
+      ["memory cap off", { CINATRA_BUILD_MEMORY_CAP: "0" }, false],
+    ]) {
+      const m = machine();
+      const stub = recordingTimeout(m);
+      const build = ["bash", "-c", "sleep 30"];
+      const r = capScript(m, ["run", ...build], { ...LIMIT, CINATRA_MEMCAP_TIMEOUT: stub.bin, ...extra });
+      expect(r.status, `${name}: ${r.stdout}${r.stderr}`).toBe(124);
+      const [first, ...reads] = stub.calls();
+      expect(first, name).toEqual(["--kill-after=1", "1", ...build]);
+      for (const call of reads) expect(call.slice(0, 3), `${name} ${call}`).toEqual(["-s", "KILL", "3"]);
+      expect(reads.length, name).toBeLessThanOrEqual(6);
+      // the pressure reading needs /proc/pressure/memory on the machine
+      const programs = reads.filter((c) => c[4] !== "/proc/pressure/memory").map((c) => c.slice(3).join(" "));
+      const cg = buildCgroups(m)[0];
+      expect(programs, name).toEqual([
+        "free -m",
+        `grep -E ^(MemTotal|MemAvailable|SwapTotal|SwapFree|Dirty|Writeback): ${m.meminfo}`,
+        "swapon --show",
+        ...(cgroup ? [`cat ${path.join(m.cg, cg)}/memory.events`, `cat ${path.join(m.cg, cg)}/memory.peak`] : []),
+      ]);
+    }
   }, 30_000);
 
   it("states the true window: the error line comes before the job limit whenever the steps before the build take at most that long", () => {
@@ -1190,6 +1320,9 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
     const comment = block.filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#\s?/, "")).join(" ");
     const setupMinutes = Number(comment.match(/measured worst setup phase on the self-hosted classes \((\d+)\)/)?.[1]);
     expect(setupMinutes).toBeGreaterThan(0);
+    // the numbers the script passes to `timeout` are these same constants (the
+    // test above records the calls); with the 6 reads that makes 868
+    expect([limit, killAfter, read, reads]).toEqual([840, 10, 3, 6]);
     // the true statement: the step ends within `step` seconds, so the error
     // line comes before the job limit whenever setup takes at most `window`
     const window = jobSeconds - step;
