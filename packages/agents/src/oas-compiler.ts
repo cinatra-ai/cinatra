@@ -64,6 +64,7 @@ import {
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
+  readContextMarkers,
   readFlowControlTopology,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
@@ -1503,11 +1504,13 @@ function subflowSurfaceGateInputKeys(
 
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
-// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate
-// whose renderer is the context-selector is EXCLUDED here — those are handled
-// transparently at runtime by the #824 renderer-gate index (payload-shape
-// detection) and never consume a renderer-gate slot, so they must not count as
-// a "real reviewer pause" that would keep a FlowNode's review gateSteps alive.
+// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate in
+// a flow that a context marker wraps (`contextFlowIds`, cinatra#5996: the one
+// reading, `readContextMarkers`) is the host's context step and is EXCLUDED
+// here. It is handled transparently at runtime by the #824 renderer-gate index
+// (payload-shape detection) and never consumes a renderer-gate slot, so it must
+// not count as a "real reviewer pause" that would keep a FlowNode's review
+// gateSteps alive. What a gate is called never makes it a context step.
 //
 // Used to distinguish a genuine review gateStep (email-outreach: subflow has
 // recipients-review_gate / drafts-approval_gate) from a metadata-only phantom
@@ -1518,6 +1521,7 @@ function subflowSurfaceGateInputKeys(
 function subflowFiresNonContextRuntimeGate(
   subflowRef: string | undefined,
   localRefs: Record<string, unknown>,
+  contextFlowIds: ReadonlySet<string>,
 ): boolean {
   if (!subflowRef) return true;
   const subflow = localRefs[subflowRef];
@@ -1530,15 +1534,12 @@ function subflowFiresNonContextRuntimeGate(
       return;
     }
     const node = o as Record<string, unknown>;
+    if (typeof node["id"] === "string" && contextFlowIds.has(node["id"])) return;
     if (node["component_type"] === "InputMessageNode") {
       const cin =
         ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
         {};
-      const requiresApproval = cin["requiresApproval"] === true;
-      const renderer = typeof cin["renderer"] === "string" ? (cin["renderer"] as string) : "";
-      const nodeId = typeof node["id"] === "string" ? (node["id"] as string) : "";
-      const isContextGate = renderer.endsWith(":context-selector") || nodeId.startsWith("ctx-");
-      if (requiresApproval && !isContextGate) {
+      if (cin["requiresApproval"] === true) {
         fires = true;
         return;
       }
@@ -2121,6 +2122,8 @@ export async function compileOasAgentJson(opts: {
 
   // 4. Load registries (the global registry was loaded for the publishing route check above)
   const localRefs = (parsed.$referenced_components as Record<string, unknown>) ?? {};
+  // The flows that hold the host's context steps (cinatra#5996).
+  const contextFlowIds = new Set(readContextMarkers(parsed).flatMap((m) => m.flowId ?? []));
 
   // 5. Topology: derive step order via BFS from StartNode following control_flow_connections
   //    (do NOT rely on parsed.nodes array index).
@@ -2528,7 +2531,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs)) {
+        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs, contextFlowIds)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;

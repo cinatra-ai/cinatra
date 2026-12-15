@@ -876,6 +876,72 @@ export function forEachNestedObject(
   collect(document, "$", "$");
 }
 
+// ---------------------------------------------------------------------------
+// The context marker (cinatra#5996): THE ONE READING of "this step is the
+// host's context step". The step that wraps a context sub-flow carries
+// `metadata.cinatra.purpose` = `<prefix><slotId>`, and its
+// `subflow.$component_ref` names the flow that holds the context step. The
+// compiler and the server's context verifier (src/lib/artifacts/
+// context-attestation.ts, context-route-support.ts) ask here. It sits in this
+// module because all of them can load it without a new module on a route. The
+// loader writes the same two prefixes in its own language
+// (docker/wayflow/context_subflow_injection.py); a test compares them.
+// ---------------------------------------------------------------------------
+
+export type ContextMarkerFamily = "author-placed" | "loader-injected";
+export type ContextMarker = {
+  slotId: string;
+  family: ContextMarkerFamily;
+  /** The id of the flow the marker wraps (`subflow.$component_ref`), or null. */
+  flowId: string | null;
+  /** The marker node itself (the same object as in the document). */
+  node: Record<string, unknown>;
+};
+
+/** Each marker family and the prefix its markers carry. The loader stamps the
+ *  step it injects with the second one at mount, after install (cinatra#1194),
+ *  so installed bytes do not carry it today. */
+export const CONTEXT_MARKER_PREFIXES: Readonly<Record<ContextMarkerFamily, string>> = {
+  "author-placed": "author-placed-context-resolution-for-",
+  "loader-injected": "loader-injected-context-resolution-for-",
+};
+
+/** The marker this one object carries, or null. A marker names its slot: a
+ *  bare prefix is none. */
+export function readContextMarker(value: unknown): ContextMarker | null {
+  if (!isPlainObject(value)) return null;
+  const metadata = value["metadata"];
+  const cinatra = isPlainObject(metadata) ? metadata["cinatra"] : undefined;
+  const purpose = isPlainObject(cinatra) ? cinatra["purpose"] : undefined;
+  if (typeof purpose !== "string") return null;
+  for (const family of ["author-placed", "loader-injected"] as const) {
+    const prefix = CONTEXT_MARKER_PREFIXES[family];
+    if (!purpose.startsWith(prefix) || purpose.length === prefix.length) continue;
+    const subflow = value["subflow"];
+    const ref = isPlainObject(subflow) ? subflow["$component_ref"] : undefined;
+    return {
+      slotId: purpose.slice(prefix.length),
+      family,
+      flowId: typeof ref === "string" ? ref : null,
+      node: value,
+    };
+  }
+  return null;
+}
+
+/** Every context marker a document carries, at any depth, in walk order. */
+export function readContextMarkers(document: unknown): ContextMarker[] {
+  const out: ContextMarker[] = [];
+  const walk = (value: unknown): void => {
+    if (value === null || typeof value !== "object") return;
+    const marker = readContextMarker(value);
+    if (marker) out.push(marker);
+    for (const child of Object.values(value)) walk(child);
+  };
+  walk(document);
+  return out;
+}
+
 /** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
 export function findOtherPassthroughUrlForms(document: unknown): string[] {
   const ids = new Set<string>();

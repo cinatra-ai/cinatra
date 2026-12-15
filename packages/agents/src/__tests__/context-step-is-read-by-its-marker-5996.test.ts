@@ -1,0 +1,133 @@
+// "IS THIS STEP THE HOST'S CONTEXT STEP?" HAS ONE READING (cinatra#5996).
+//
+// A context step is told by the marker of the step that wraps its flow, never
+// by what a gate is called. The compiler asks it to tell a review step whose
+// sub-flow only pauses for context (no renderer-gate slot) from one that really
+// pauses for a person. The packages and flows here are made up.
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import * as artifactBinding from "../artifact-binding";
+import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
+
+type Node = Record<string, unknown>;
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+const ref = (id: string) => ({ $component_ref: id });
+const edge = (from: string, to: string) => ({ component_type: "ControlFlowEdge", name: `${from}_${to}`, from_node: ref(from), to_node: ref(to) });
+const marker = (slotId: string) => ({ purpose: `author-placed-context-resolution-for-${slotId}` });
+
+const gate = (id: string, renderer: string): Node => ({
+  component_type: "InputMessageNode", id, name: id,
+  metadata: { cinatra: { requiresApproval: true, renderer } },
+  outputs: [{ title: `${id}_out`, type: "string" }],
+});
+const flow = (id: string, components: Node[]): Node => ({
+  agentspec_version: "26.1.0", component_type: "Flow", id, name: id, metadata: { cinatra: { type: "leaf" } }, inputs: [], outputs: [],
+  start_node: ref(components[0]!.id as string),
+  nodes: components.filter((c) => c.component_type !== "Flow").map((c) => ref(c.id as string)),
+  control_flow_connections: [],
+  $referenced_components: Object.fromEntries(components.map((c) => [c.id as string, c])),
+});
+const flowNode = (id: string, subflowId: string, cinatra: Node): Node => ({
+  component_type: "FlowNode", id, name: id, subflow: ref(subflowId), metadata: { cinatra },
+});
+
+/** Compiles a made-up flow with one review step over `child` and returns that step's `firesRendererGate`. */
+async function reviewStepFires(child: Node, stepMarker: Node = {}): Promise<boolean | undefined> {
+  const review = flowNode("review", child.id as string, {
+    packageName: "@example-org/made-up-child",
+    gateSteps: [{ name: "Review", description: "Review", renderer: "@example-org/made-up-child:output", hitlOwnedBy: "self", gateCount: 1 }],
+    ...stepMarker,
+  });
+  const doc = {
+    ...flow("made-up-flow", [
+      { component_type: "StartNode", id: "start", name: "Start", inputs: [] },
+      review,
+      { component_type: "EndNode", id: "end", name: "End", outputs: [] },
+      child,
+    ]),
+    metadata: { cinatra: { type: "orchestrator" } },
+    control_flow_connections: [edge("start", "review"), edge("review", "end")],
+  };
+  __resetRegistryCacheForTests();
+  const dir = mkdtempSync(path.join(tmpdir(), "context-marker-5996-"));
+  try {
+    const oasSourcePath = path.join(dir, "oas.json");
+    writeFileSync(oasSourcePath, JSON.stringify(doc));
+    const res = await compileOasAgentJson({ packageName: "@example-org/made-up-agent", oasSourcePath, registryPath: path.join(dir, "components.json") });
+    if (!res.ok) throw new Error(res.error);
+    const step = res.value.approvalPolicy.steps.find((s) => s.name === "Review");
+    expect(step).toBeDefined();
+    return step!.firesRendererGate;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const contextFlow = () => flow("ask-flow", [gate("ask_gate", "@example-org/made-up-picker:picker")]);
+
+describe("the compiler tells the host's context step by its marker (cinatra#5996)", () => {
+  it("a review step whose sub-flow only holds a marked context step takes no slot, whatever the gate is called", async () => {
+    const child = flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), contextFlow()]);
+    expect(await reviewStepFires(child)).toBe(false);
+  });
+
+  it("a review step that is itself the marked context step takes no slot", async () => {
+    expect(await reviewStepFires(contextFlow(), marker("madeUpSlot"))).toBe(false);
+  });
+
+  it("a gate that is only named like a context gate is an ordinary pause and takes its slot", async () => {
+    const child = flow("child-flow", [gate("ctx-madeUpSlot-context_select_gate", "@example-org/made-up-agent:context-selector")]);
+    expect(await reviewStepFires(child)).toBeUndefined();
+  });
+
+  // red-first-pin: a sub-flow that holds a marked context step and a review gate of its own takes its slot
+  it("a sub-flow that holds a marked context step and a review gate of its own takes its slot", async () => {
+    const child = flow("child-flow", [
+      flowNode("ask_context", "ask-flow", marker("madeUpSlot")),
+      contextFlow(),
+      gate("review_gate", "@example-org/made-up-child:output"),
+    ]);
+    expect(await reviewStepFires(child)).toBeUndefined();
+  });
+});
+
+describe("the marker's prefixes are written once (cinatra#5996)", () => {
+  /** Product sources only: no tests, no declarations, no generated or vendored code. */
+  function sources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!/^(__.*__|node_modules|tests?|dist|generated|\..*)$/.test(entry.name)) sources(full, out);
+      } else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.(test|spec|d)\.[cm]?[jt]sx?$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  }
+
+  it("one TypeScript module of core writes them", () => {
+    const roots = ["src", ...readdirSync(path.join(REPO_ROOT, "packages")).map((p) => `packages/${p}/src`)];
+    const writers = roots
+      .flatMap((root) => {
+        try {
+          return sources(path.join(REPO_ROOT, root));
+        } catch {
+          return []; // a package without a src folder
+        }
+      })
+      // A string that starts with a prefix; `<slotId>` after it is prose in a comment.
+      .filter((file) => /["'`](?:author-placed|loader-injected)-context-resolution-for-(?!<)/.test(readFileSync(file, "utf8")))
+      .map((file) => path.relative(REPO_ROOT, file));
+    expect(writers).toEqual(["packages/agents/src/artifact-binding.ts"]);
+  });
+
+  it("the loader's own copy, in another language, holds the same two prefixes", () => {
+    const loader = readFileSync(path.join(REPO_ROOT, "docker/wayflow/context_subflow_injection.py"), "utf8");
+    const read = (name: string) => new RegExp(`^${name} = "([^"]+)"$`, "m").exec(loader)?.[1];
+    expect({ "author-placed": read("AUTHOR_PLACED_PURPOSE_PREFIX"), "loader-injected": read("LOADER_INJECTED_PURPOSE_PREFIX") }).toEqual(
+      artifactBinding.CONTEXT_MARKER_PREFIXES,
+    );
+  });
+});

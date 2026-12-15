@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
 
 // ---------------------------------------------------------------------------
 // #907 — per-node context-callback attestation (pure logic).
@@ -18,8 +19,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 // The signing key is DEDICATED (distinct from the bridge token) so a caller
 // holding only the run's bridge auth cannot forge it.
 //
-// This module is intentionally dependency-light (node:crypto only) so it is
-// unit-testable in isolation. The IO caller (context-route-io.ts) supplies the
+// This module is intentionally dependency-light (node:crypto and the flow
+// grammar of @cinatra-ai/agents/artifact-binding) so it is unit-testable in
+// isolation. The IO caller (context-route-io.ts) supplies the
 // key, the trusted contextId, the request headers, and the run's installed OAS.
 //
 // SECURITY BOUNDARY — the node id STRING is NOT trusted for its shape. The
@@ -211,13 +213,12 @@ export function verifyContextAttestationSignatureV2(input: {
 // ambiguous slots all fail closed.
 // ---------------------------------------------------------------------------
 
-const CONTEXT_RESOLUTION_PURPOSE_PREFIX = "author-placed-context-resolution-for-";
-// cinatra#1194 — the loader stamps its injected owner FlowNode with this
-// prefix. It never appears in INSTALLED bytes today (injection happens at
-// mount, after install), but any marker family present for a slot makes the
-// legacy structural path authoritative for that slot — mirror of the
-// loader's own skip rule.
-const LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-";
+// The marker is read by core's one reader (cinatra#5996), re-exported here for
+// scripts/audit/copied-context-step-gate.mjs (cinatra#5941). A slot named by a
+// marker of EITHER family keeps the legacy structural path authoritative
+// (resolveContextNodeProvenance), and the loader injects no second subflow for
+// it: the legacy rule of docker/wayflow/context_subflow_injection.py.
+export { readContextMarkers };
 
 function metadataCinatra(
   node: Record<string, unknown>,
@@ -228,50 +229,6 @@ function metadataCinatra(
   return typeof cin === "object" && cin !== null
     ? (cin as Record<string, unknown>)
     : null;
-}
-
-export type ContextMarkerFamily = "author-placed" | "loader-injected";
-export type ContextMarker = {
-  slotId: string;
-  family: ContextMarkerFamily;
-  /** The marker node itself (the same object as in the document). */
-  node: Record<string, unknown>;
-};
-
-const CONTEXT_MARKER_FAMILIES: ReadonlyArray<readonly [string, ContextMarkerFamily]> = [
-  [CONTEXT_RESOLUTION_PURPOSE_PREFIX, "author-placed"],
-  [LOADER_INJECTED_PURPOSE_PREFIX, "loader-injected"],
-];
-
-/** Every context-resolution marker a document carries, at any depth: a node
- *  whose `metadata.cinatra.purpose` is `<prefix><slotId>` for either marker
- *  family, with a non-empty slotId, in walk order. A slot named here keeps the
- *  legacy structural path authoritative (resolveContextNodeProvenance), and
- *  the loader injects no second subflow for it (the legacy rule of
- *  docker/wayflow/context_subflow_injection.py). The CI check
- *  scripts/audit/copied-context-step-gate.mjs (cinatra#5941) finds the
- *  context steps pinned flows carry of their own with this same reading. */
-export function readContextMarkers(doc: unknown): ContextMarker[] {
-  const out: ContextMarker[] = [];
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    if (typeof node !== "object" || node === null) return;
-    const rec = node as Record<string, unknown>;
-    const purpose = metadataCinatra(rec)?.["purpose"];
-    if (typeof purpose === "string") {
-      for (const [prefix, family] of CONTEXT_MARKER_FAMILIES) {
-        if (!purpose.startsWith(prefix)) continue;
-        const slotId = purpose.slice(prefix.length);
-        if (slotId) out.push({ slotId, family, node: rec });
-      }
-    }
-    for (const value of Object.values(rec)) walk(value);
-  };
-  walk(doc);
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -570,24 +527,13 @@ export function resolveContextNodeProvenance(
     }
     if (typeof node !== "object" || node === null) return;
     const rec = node as Record<string, unknown>;
-    const cin = metadataCinatra(rec);
 
     // Owner marker → the context-resolution subflow def it references.
-    const purpose = cin?.["purpose"];
-    if (typeof purpose === "string") {
-      if (purpose.startsWith(CONTEXT_RESOLUTION_PURPOSE_PREFIX)) {
-        const slot = purpose.slice(CONTEXT_RESOLUTION_PURPOSE_PREFIX.length);
-        const subflow = rec["subflow"];
-        const ref =
-          typeof subflow === "object" && subflow !== null
-            ? (subflow as Record<string, unknown>)["$component_ref"]
-            : null;
-        if (slot && typeof ref === "string") {
-          const set = slotByContextDef.get(ref) ?? new Set<string>();
-          set.add(slot);
-          slotByContextDef.set(ref, set);
-        }
-      }
+    const marker = readContextMarker(rec);
+    if (marker?.family === "author-placed" && marker.flowId !== null) {
+      const set = slotByContextDef.get(marker.flowId) ?? new Set<string>();
+      set.add(marker.slotId);
+      slotByContextDef.set(marker.flowId, set);
     }
 
     // Context-resolution ApiNode → record its id + enclosing def + kind.
