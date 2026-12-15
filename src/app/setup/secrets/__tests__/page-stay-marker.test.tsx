@@ -29,7 +29,7 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/auth-session", () => ({
-  requireAuthSession: vi.fn().mockResolvedValue({ user: { id: "operator" } }),
+  requireAdminSession: vi.fn().mockResolvedValue({ user: { id: "operator" } }),
 }));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),

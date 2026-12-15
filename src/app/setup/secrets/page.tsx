@@ -23,7 +23,7 @@ import { FieldGroup, Field, FieldLabel } from "@/components/ui/field";
 export const metadata: Metadata = { title: "Setup: Secrets" };
 import { getNangoSettings, getNangoSettingsEnvManaged, getNangoStatus } from "@/lib/nango-system";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
-import { requireAuthSession } from "@/lib/auth-session";
+import { requireAdminSession } from "@/lib/auth-session";
 
 type SetupSecretsPageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -33,8 +33,8 @@ type SetupSecretsPageProps = {
 // (codes-only). The former inline ?error/?saved <Alert>s duplicated that wizard
 // toast and are retired here.
 export default async function SetupSecretsPage({ searchParams }: SetupSecretsPageProps) {
-  // The same check as the key, name and model steps, before any setting is read.
-  await requireAuthSession();
+  // Before any setting is read. The save asks for the same; the first account is an administrator.
+  await requireAdminSession();
   const resolvedSearchParams = await (searchParams ??
     Promise.resolve({} as Record<string, string | string[] | undefined>));
   // THE DELIBERATE-NAVIGATION MARKER (design spec `specs/app-setup.html` §IV,
