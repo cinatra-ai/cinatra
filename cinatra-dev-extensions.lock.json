@@ -45,7 +45,7 @@
     {
       "packageName": "@cinatra-ai/blog-idea-generator-agent",
       "repo": "cinatra-ai/blog-idea-generator-agent",
-      "resolvedSha": "377ff00e5d5f50b33df38a52ba257a7aa6d5518b"
+      "resolvedSha": "e759be5ad0cc7e5ec6e8e2678d6d5653d51abcee"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-matcher-skill",

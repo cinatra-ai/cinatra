@@ -2,7 +2,6 @@
   "note": "cinatra#5850: each input an agent asks a person for that is no surface of catalogue components, as `<package>: <flow file> <step id or start input name>`. The list may only shrink: a new item fails, a gone item is removed here. See scripts/audit/input-step-surface-gate.mjs.",
   "steps": [
     "@cinatra-ai/blog-draft-writer-agent: cinatra/oas.json context_draftContext/ctx-draftContext-context_select_gate",
-    "@cinatra-ai/blog-idea-generator-agent: cinatra/oas.json context_ideaContext/ctx-ideaContext-context_select_gate",
     "@cinatra-ai/blog-image-generator-agent: cinatra/oas.json context_imagePromptContext/ctx-imagePromptContext-context_select_gate",
     "@cinatra-ai/blog-image-prompt-agent: cinatra/oas.json context_imagePromptContext/ctx-imagePromptContext-context_select_gate",
     "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json idea_selection_gate",

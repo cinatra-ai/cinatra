@@ -102,7 +102,7 @@ describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and 
     expect(data.skill_source_path).toBeUndefined();
   });
 
-  it("StartNode required=['brief'] AND hidden covers 10 other inputs incl. cinatra_run_id, context-slot wiring, contextSlotBindings, and projectId; EndNode declares 2 outputs; 10 DFE + 2 CFE", () => {
+  it("StartNode required=['brief'] AND hidden covers 6 other inputs incl. cinatra_run_id (the context step's own inputs are added by core's loader, not carried here); EndNode declares 2 outputs; 9 DFE + 2 CFE", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;
     expect(start).toBeDefined();
@@ -117,9 +117,6 @@ describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and 
       "existingIdeasContext",
       "referenceContent",
       "cinatra_run_id",
-      "ideaContextParentPackageName",
-      "ideaContextSlotId",
-      "projectId",
     ]);
     const startInputs = start!.inputs as Array<Record<string, unknown>>;
     const inputTitles = new Set(startInputs.map((i) => i.title as string));
@@ -145,9 +142,12 @@ describe("blog-idea-generator-agent OAS validates against L1, LLM-metadata, and 
 
     // Edge counts. Two fewer than before cinatra#3034: the batch title and the
     // batch document each had an edge into the end node, and both are retired.
+    // The agent declares its context slot and carries no context step of its own:
+    // core's loader injects the step at mount (docker/wayflow/context_subflow_injection.py),
+    // so the edges and the start inputs of the old copy are gone from this file.
     const dfc = oas.data_flow_connections as unknown[];
-    expect(dfc.length).toBe(14);
+    expect(dfc.length).toBe(9);
     const cfc = oas.control_flow_connections as unknown[];
-    expect(cfc.length).toBe(3);
+    expect(cfc.length).toBe(2);
   });
 });
