@@ -2510,8 +2510,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       await stopUnplacedPause(ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT);
       return;
     }
+    const agUiAdapter = new AgUiAdapter(runId, run.templateId, (event) => publishAgUiEvent(runId, event));
     const adapter = new DualAdapterDispatch(
-      new AgUiAdapter(runId, run.templateId, (event) => publishAgUiEvent(runId, event)),
+      agUiAdapter,
       new A2UiAdapter(
         runId,
         run.templateId,
@@ -2519,6 +2520,16 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         buildA2UiMidRunTranslatorResolver(),
         readSchemaFieldGateForm,
       ),
+    );
+    // A LIFECYCLE PAUSE PUBLISHES NO STEP SURFACE (cinatra#5941). A surface of
+    // step data fills only the body of the agent input card. A pause that is one
+    // of core's own lifecycle screens (the review hand-off, a context ask) is
+    // emitted through this dispatch: the same interrupt, with a surface half that
+    // publishes nothing, whatever renderer, translator binding or values the
+    // pause carries. A publish decision never reaches an adapter (held above).
+    const lifecyclePauseAdapter = new DualAdapterDispatch(
+      agUiAdapter,
+      new A2UiAdapter(runId, run.templateId, async () => {}),
     );
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
@@ -3089,8 +3100,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // the decision travels through the one decision core, then reaches this
         // paused run via the resume-delivery worker. What changed in S2 is only
         // WHERE the human may take it: the card renders in place instead of
-        // sending them away.
-        adapter.onInterrupt(
+        // sending them away. Core's review card, so no step surface (cinatra#5941).
+        lifecyclePauseAdapter.onInterrupt(
           { type: "object" },
           ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           {
@@ -3250,6 +3261,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         reviewTaskId: wayflowGateId,
       }),
       emitInterrupt: (artifact) => {
+        // A context ask is core's context step (cinatra#5941): no step surface,
+        // and asked first, so a choice is never published for a context ask.
+        if (gateAsksForContext) {
+          lifecyclePauseAdapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId);
+          return;
+        }
         if (pauseChoice) {
           // cinatra#5666: a step that declares a choice also gets its surface,
           // with the rows of the gate's own signed message (pauseChoiceRows).
