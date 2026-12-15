@@ -886,11 +886,48 @@ export const CONTINUE_ANCHOR = "submit-hitl-screen";
 const attributeOf = (element, name) => element.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText() === name);
 const attributeValue = (attr) => (attr?.initializer && ts.isJsxExpression(attr.initializer) ? unwrap(attr.initializer.expression) : attr?.initializer);
 
-/** The function a top-level component runs to draw itself: the function, or a class's `render`. */
+/**
+ * The function a top-level component runs to draw itself: the function, or a
+ * class's `render` (an instance method, or an instance property whose value is
+ * an arrow function or a function expression).
+ */
 function drawingFunction(node) {
   if (ts.isVariableDeclaration(node)) return node.initializer;
   if (ts.isFunctionLike(node)) return node;
-  return node.members?.find((m) => ts.isMethodDeclaration(m) && m.name.getText() === "render") ?? null;
+  const render = node.members?.find((m) => (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && ts.isIdentifier(m.name) && m.name.text === "render" && !hasModifier(m, ts.SyntaxKind.StaticKeyword));
+  if (!render || ts.isMethodDeclaration(render)) return render ?? null;
+  const value = render.initializer && unwrap(render.initializer);
+  return value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) ? value : null;
+}
+
+/**
+ * The names an assignment of the file writes: the target of `=` and of every
+ * compound assignment, of `++` and `--`, of a destructuring assignment and of a
+ * `for (… in/of …)` without a declaration. A floor or a component bound to
+ * such a name is not read: its value when it is drawn may not be its
+ * declaration.
+ */
+function assignedNames(sf) {
+  const names = new Set();
+  const target = (node) => {
+    const n = unwrap(node) ?? node;
+    if (ts.isIdentifier(n)) names.add(n.text);
+    else if (ts.isArrayLiteralExpression(n)) n.elements.forEach(target);
+    else if (ts.isSpreadElement(n) || ts.isSpreadAssignment(n)) target(n.expression);
+    else if (ts.isShorthandPropertyAssignment(n)) names.add(n.name.text);
+    else if (ts.isPropertyAssignment(n)) target(n.initializer);
+    else if (ts.isObjectLiteralExpression(n)) n.properties.forEach(target);
+    else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) target(n.left);
+  };
+  const visit = (n) => {
+    const op = ts.isBinaryExpression(n) ? n.operatorToken.kind : null;
+    if (op !== null && op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) target(n.left);
+    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) target(n.initializer);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return names;
 }
 
 /**
@@ -899,7 +936,8 @@ function drawingFunction(node) {
  * always draws it.
  */
 function continueComponents(sf, counts) {
-  const decls = [...topLevelDeclarations(sf, (name) => counts.get(name) === 1)];
+  const assigned = assignedNames(sf);
+  const decls = [...topLevelDeclarations(sf, (name) => counts.get(name) === 1 && !assigned.has(name))];
   const drawing = new Set();
   for (let grew = true; grew; ) {
     grew = false;
@@ -946,16 +984,25 @@ function alwaysDraws(expr, what) {
   return (ts.isJsxElement(e) || ts.isJsxFragment(e)) && e.children.some((c) => alwaysDraws(c, what));
 }
 
-/** Does control never run past the statement? A `return` or `throw`, a block that holds such a statement, both arms of an `if`, a `switch` with a `default`, a `try`. */
+/**
+ * Does control never run past the statement? A `return` or `throw`, a block
+ * that holds such a statement, both arms of an `if`, a `switch` with a
+ * `default` and no `break` out of it whose last clause leaves (each clause
+ * runs on into the next, so every path reaches the last clause unless it
+ * left before), a `try`.
+ */
 function leaves(st) {
   if (ts.isReturnStatement(st) || ts.isThrowStatement(st)) return true;
   if (ts.isBlock(st)) return st.statements.some(leaves);
   if (ts.isIfStatement(st)) return Boolean(st.elseStatement) && leaves(st.thenStatement) && leaves(st.elseStatement);
   if (ts.isSwitchStatement(st)) {
     const { clauses } = st.caseBlock;
-    // A `break` of this switch runs on past it; a clause without a statement falls into the next one.
-    const breaks = (n) => ts.isBreakStatement(n) || (!ts.isFunctionLike(n) && !ts.isSwitchStatement(n) && !ts.isIterationStatement(n, false) && Boolean(ts.forEachChild(n, breaks)));
-    return !clauses.some((c) => c.statements.some(breaks)) && clauses.some(ts.isDefaultClause) && clauses.every((c, i) => (c.statements.length ? c.statements.some(leaves) : i < clauses.length - 1));
+    // A `break` of this switch runs on past it, and so does a labelled `break` from inside a nested loop or switch.
+    const breaks = (n, nested) =>
+      (ts.isBreakStatement(n) && (!nested || Boolean(n.label))) ||
+      (!ts.isFunctionLike(n) && Boolean(ts.forEachChild(n, (c) => breaks(c, nested || ts.isSwitchStatement(n) || ts.isIterationStatement(n, false)))));
+    const last = clauses[clauses.length - 1];
+    return !clauses.some((c) => c.statements.some((s) => breaks(s, false))) && clauses.some(ts.isDefaultClause) && Boolean(last?.statements.some(leaves));
   }
   if (ts.isTryStatement(st)) return Boolean(st.finallyBlock && leaves(st.finallyBlock)) || (leaves(st.tryBlock) && (!st.catchClause || leaves(st.catchClause.block)));
   return false;
@@ -1002,9 +1049,17 @@ function functionOf(expr, sf, counts) {
 
 /** Why a mount of the surface renderer breaks the rule `floor`, or null. `continues`: the local names that draw core's Continue. */
 function floorProblem(element, sf, counts, continues) {
+  // A spread may carry or override `floor` and `disabled`: the floor of such a mount cannot be read.
+  if (element.attributes.properties.some(ts.isJsxSpreadAttribute)) {
+    return `a spread on the mount: its ${FLOOR_PROPERTY} cannot be read (write ${FLOOR_PROPERTY} and disabled directly on the mount, with no spread)`;
+  }
   const attr = attributeOf(element, FLOOR_PROPERTY);
   if (!attr) return `no ${FLOOR_PROPERTY}: the surface would draw its own send control`;
-  const fn = functionOf(attributeValue(attr), sf, counts);
+  const value = attributeValue(attr);
+  if (value && ts.isIdentifier(value) && assignedNames(sf).has(value.text)) {
+    return `its ${FLOOR_PROPERTY} ${value.text} is assigned again in the file: a binding assigned after its declaration is no ${FLOOR_PROPERTY} (declare it const)`;
+  }
+  const fn = functionOf(value, sf, counts);
   if (!fn) return `its ${FLOOR_PROPERTY} is no function this check can read (write it in place, or name one this file declares once)`;
   // A surface that is always disabled is a read-only replay: nothing is sent, so it needs no Continue.
   const disabled = attributeOf(element, "disabled");

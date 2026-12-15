@@ -1469,7 +1469,7 @@ describe("the rule floor: a mount of the surface renderer hands it core's Contin
   const bad = {
     "no floor": ["", NO_FLOOR],
     "no floor on a disabled surface": ["disabled", NO_FLOOR],
-    "a floor only a spread could carry": ["{...p}", NO_FLOOR],
+    "a floor only a spread could carry": ["{...p}", /^a spread on the mount: /],
     "an undefined floor": ["floor={undefined}", UNREAD],
     "a floor handed on from a prop": ["floor={p.floor}", UNREAD],
     "a floor that draws nothing": ["floor={() => null}", NO_CONTINUE],
@@ -1511,6 +1511,70 @@ describe("the rule floor: a mount of the surface renderer hands it core's Contin
       expect(found[0]).toMatch(why);
     });
   }
+
+  // A spread on the mount may override `floor` or `disabled`, and a binding
+  // assigned again may name another function when it is drawn: both fail.
+  // Each clause of a switch runs on into the next, and a class may write its
+  // render as a property: both are read.
+  const SPREAD = /^a spread on the mount: its floor cannot be read \(write floor and disabled directly on the mount, with no spread\)$/;
+  const REASSIGNED = /^its floor renderFloor is assigned again in the file: /;
+  const FLOOR_FN = `({ held, press }) => ${CONTINUE}`;
+  it("a spread on the mount fails, before or after the floor, a disabled replay too", async () => {
+    const m = await gate();
+    for (const attributes of [`floor={${FLOOR_FN}} {...p}`, `{...p} floor={${FLOOR_FN}}`, "disabled floor={() => null} {...p.more}", `floor={${FLOOR_FN}} {...{ floor: () => null }}`]) {
+      const found = floorsAt(m, floorScreen(attributes));
+      expect(found.length === 1 && SPREAD.test(found[0]), `a spread on the mount fails: ${attributes} -> ${JSON.stringify(found)}`).toBe(true);
+    }
+  });
+  it("a floor assigned again fails, whatever the assignment", async () => {
+    const m = await gate();
+    for (const [declare, assign] of [
+      [`let renderFloor = ${FLOOR_FN};`, "if (p.off) renderFloor = () => null;"],
+      [`let renderFloor = ${FLOOR_FN};`, "renderFloor ||= () => null;"],
+      [`let renderFloor = ${FLOOR_FN};`, "[renderFloor] = p.pair;"],
+      [`let renderFloor = ${FLOOR_FN};`, "({ renderFloor } = p);"],
+      [`let renderFloor = ${FLOOR_FN};`, "for (renderFloor of p.many);"],
+      [`function renderFloor({ held, press }) {\n    return ${CONTINUE};\n  }`, "if (p.off) renderFloor = () => null;"],
+    ]) {
+      const found = floorsAt(m, floorScreen("floor={renderFloor}", { before: `  ${declare}\n  ${assign}` }));
+      expect(found.length === 1 && REASSIGNED.test(found[0]), `a floor assigned again fails: ${assign} -> ${JSON.stringify(found)}`).toBe(true);
+    }
+  });
+  it("a control assigned again is no Continue", async () => {
+    const own = `function OwnContinue() {\n  return <button data-action="submit-hitl-screen">Continue</button>;\n}\n`;
+    const found = floorsAt(await gate(), floorScreen("floor={() => <OwnContinue />}", { imports: `${FLOOR_IMPORTS}${own}if (globalThis.off) OwnContinue = () => null;\n` }));
+    expect(found.length === 1 && NO_CONTINUE.test(found[0]), `a control assigned again is no Continue: ${JSON.stringify(found)}`).toBe(true);
+  });
+  it("a switch is read clause by clause into the next: a clause that runs on into the default passes, a labelled break out of the switch fails", async () => {
+    const m = await gate();
+    for (const body of [
+      `switch (p.size) { case 1: p.note(); default: return ${CONTINUE}; }`,
+      `switch (p.size) { case 1: p.note(); case 2: { p.more(); } default: p.last(); return ${CONTINUE}; }`,
+      `switch (p.size) { default: p.note(); case 1: return ${CONTINUE}; }`,
+      `switch (p.size) { case 1: for (const one of p.many) { if (one) break; } p.note(); default: return ${CONTINUE}; }`,
+    ]) {
+      expect(floorsAt(m, floorScreen(`floor={({ held, press }) => { ${body} }}`)), `a clause that runs on into the default passes: ${body}`).toEqual([]);
+    }
+    for (const body of [
+      `switch (p.size) { case 1: return ${CONTINUE}; default: p.note(); }`,
+      `out: switch (p.size) { case 1: for (const one of p.many) { if (one) break out; } return ${CONTINUE}; default: return ${CONTINUE}; }`,
+      `switch (p.size) { default: return ${CONTINUE}; case 1: p.note(); }`,
+    ]) {
+      const found = floorsAt(m, floorScreen(`floor={({ held, press }) => { ${body} }}`));
+      expect(found.length === 1 && NO_CONTINUE.test(found[0]), `a labelled break out of the switch fails, as a last clause that runs off: ${body} -> ${JSON.stringify(found)}`).toBe(true);
+    }
+  });
+  it("a class's render written as a property is read; a static render is no render", async () => {
+    const m = await gate();
+    const cls = (member) => ({ imports: `import { Component } from "react";\n${FLOOR_IMPORTS}class OwnContinue extends Component {\n  ${member}\n}\n` });
+    for (const member of ['render = () => <button data-action="submit-hitl-screen">Continue</button>;', 'render = function () {\n    return <button data-action="submit-hitl-screen">Continue</button>;\n  };']) {
+      expect(floorsAt(m, floorScreen("floor={() => <OwnContinue />}", cls(member))), `a render written as a property passes: ${member}`).toEqual([]);
+    }
+    for (const member of ['static render() {\n    return <button data-action="submit-hitl-screen">Continue</button>;\n  }', "render = null;"]) {
+      const found = floorsAt(m, floorScreen("floor={() => <OwnContinue />}", cls(member)));
+      expect(found.length === 1 && NO_CONTINUE.test(found[0]), `a static render is no render, nor a render that is no function: ${member} -> ${JSON.stringify(found)}`).toBe(true);
+    }
+  });
 
   it("fails: a mount through a same-file alias without a floor", async () => {
     expect(floorsAt(await gate(), floorScreen("", { tag: "Surface", before: "  const Surface = A2UiSurfaceRenderer;" }))[0]).toMatch(NO_FLOOR);

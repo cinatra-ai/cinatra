@@ -163,29 +163,56 @@ change that.
   the four forms of the rule `mounts`: `file`, `package`, `re-export`, `alias`, with its
   file-wide rule.
 - **The floor.** The mount carries the attribute `floor`, and its value is a function the
-  check can read: written in place, the first argument of a call written in place
-  (`useCallback(…)`), or a name the file declares exactly once as one of these or as a
-  function declaration. Any other value fails: an absent attribute, a `floor` that only a
-  spread could carry, `undefined`, a `floor` handed on from a prop.
+  check can read: written in place (an arrow function or a function expression), the first
+  argument of a call written in place (`useCallback(…)`), or a name the file declares exactly
+  once as one of these or as a function declaration, and never assigns again.
 - **What it draws.** Every path of that function draws core's Continue: every return does, and
-  no path runs off the function's end. Read: the JSX element itself, one nested in JSX
-  children, both branches of a `?:`, and a const the file declares once. A return of `null`, a
-  `held && …`, a `held ? null : …`, and an `if` with a return but nothing after it fail: the
-  design draws Continue unavailable, not absent. A path that throws draws nothing and is not
-  judged.
+  no path runs off the function's end. Expressions read: the JSX element itself, one nested in
+  JSX children or a fragment, both branches of a `?:`, parentheses, `as`, `satisfies` and `!`,
+  and a const the file declares once whose value is no bare name. Statements read: `return`,
+  `throw`, a block, an `if` with both arms, a `try` (its `finally` leaves, or its block and its
+  `catch` both leave), and a `switch` with a `default` and no `break` out of it, whose clauses
+  run on into the next one, so that it leaves when its last clause leaves. A path that throws
+  draws nothing and is not judged.
 - **Core's Continue.** A component that itself draws, on every path (the same reading), a JSX
-  element with the literal attribute `data-action="submit-hitl-screen"`, the anchor the anchor
-  contract (`chat-hitl-anchor-contract.json`) holds for that control, directly or through a
-  same-file component; a class is read by its `render`. A component that only builds the
-  control, hands it to a callback, or draws it under a condition is none. It is declared at the top level of the mounting file, or imported in the forms
-  `file`, `package` and `re-export`. It is derived, never listed.
+  element with the literal attribute `data-action="submit-hitl-screen"` (a string, or a string
+  in braces), the anchor the anchor contract (`chat-hitl-anchor-contract.json`) holds for that
+  control, directly or through a same-file component. The component is a function declaration,
+  a class, or a const whose value is an arrow function or a function expression, declared once
+  at the top level of the mounting file and never assigned again, or imported in the forms
+  `file`, `package` and `re-export`. A class is read by its instance `render`: a method, or a
+  property whose value is an arrow function or a function expression. It is derived, never
+  listed.
 - **A read-only replay.** A mount with a literal `disabled` (or `disabled={true}`) sends
   nothing. It needs a `floor`, so that the surface's own button is not drawn, and the floor
   may draw nothing.
 - **The renderer's behaviour.** One pick, several picks, an empty list, a failed read without
   and with a retry, a form (short text, long text, yes/no), and a surface with two sends.
 
-### Not read by the rule `floor` (next stage)
+### Refused by the rule `floor` on purpose
+
+Each fails the mount, and the message says what to write instead.
+
+- **A spread on the mount**, before or after the floor: it may carry or override `floor` and
+  `disabled`, so the floor cannot be read. Write `floor` and `disabled` directly.
+- **A floor binding assigned again** anywhere in the file (`=`, a compound assignment, `++`,
+  `--`, a destructuring assignment, `for (… of/in …)` without a declaration): its value
+  when it is drawn may not be its declaration. Declare it const. A component assigned again is no
+  Continue for the same reason.
+- **A floor that is no readable function:** no attribute, `undefined`, a floor handed on from a
+  prop, a name bound to another name, a call that does not take the function in place.
+- **A floor that may draw no Continue:** a return of `null`, a `held && …`, a `held ? null : …`,
+  an `if` with a return but nothing after it, an `else` that returns nothing, a `catch` that
+  returns nothing, a path that only a loop leaves, an `async` or generator function. The design
+  draws Continue unavailable, not absent.
+- **A `switch` that may not leave:** without a `default`, with a `break` out of it (a labelled
+  `break` from a nested loop included), or with a last clause that runs off.
+- **A component that draws Continue only sometimes:** under a condition, behind `&&`, on one
+  path, built and not drawn, built in a callback, handed on as a prop; a `static render`.
+
+### Stated limits of the rule `floor`
+
+Not read yet (next stage); each would need a change of its own:
 
 - The other forms of a mount, as listed for the rule `mounts`: `createElement`, a renamed,
   default or namespace import, a lazy import, a wrapper expression.
@@ -195,6 +222,12 @@ change that.
 - A send control a screen draws beside the mount, outside the surface.
 - A control whose anchor is not a literal attribute (a spread, an expression).
 - A component that does not draw the children it is given: a Continue among them counts.
+- A control wrapped in a call (`memo(…)`, `forwardRef(…)`) is not read as core's Continue, and
+  a floor that draws only it fails. No such control is on main.
+- A `break` that cannot run (after a `return` in the same clause) and a labelled `break` to a
+  label inside the clause count as a `break` out of the switch, and the floor fails.
+
+Not read because TypeScript already refuses it: the same attribute written twice on a mount.
 
 **Why no required type.** Making `floor` a required property would refuse an absent one at
 compile time, but not a floor that draws nothing or another button. It would also ask to
