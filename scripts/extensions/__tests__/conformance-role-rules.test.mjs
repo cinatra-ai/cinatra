@@ -3,7 +3,7 @@
 // workflow). Each rule reads ONE package: its manifest and its files.
 // Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,7 +142,6 @@ describe("rule: only a connector ships setup page files", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s with a page file it does not publish fails: every file of the tree is read", (kind) => {
     const hits = roleFindings(pkgOf(kind, {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
@@ -152,7 +151,6 @@ describe("rule: only a connector ships setup page files", () => {
   });
   it("a negated glob that leaves the page out of the published files still fails", () => {
     const hits = roleFindings(pkgOf("agent", {}, { files: ["src", "!src/*-page.tsx"] }), { "src/setup-page.tsx": page });
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
@@ -176,7 +174,6 @@ describe("rule: only a connector has setup page exports", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s that exports ./skills-settings-page fails", (kind) => {
     const hits = roleFindings(pkgOf(kind, {}, { exports: { ".": "./src/index.ts", "./skills-settings-page": "./src/index.ts" } }));
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
     expect(hits[0].detail).toContain('exports["./skills-settings-page"]');
@@ -193,7 +190,6 @@ describe("rule: only a connector has setup page exports", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s that sets each page subpath to null blocks it: no finding", (kind) => {
     const exportsField = { ".": "./src/index.ts", "./setup-page": null, "./settings-page": null, "./skills-settings-page": null };
-    // red-first-expect: expected [ [ …(2) ], [ …(2) ] ] to deeply equal []
     expect(roleFindings(pkgOf(kind, {}, { exports: exportsField })).map((f) => [f.rule, f.file])).toEqual([]);
   });
   it("exports as a string declares no subpath key and passes for a non-connector", () => {
@@ -449,6 +445,10 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
       expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
       for (const s of others) expect(s.includes(`"${name}"`), name).toBe(false);
     }
+  });
+  it("this rule is the one check of the UI imports: core keeps no copy of it, its list or its test (cinatra#3828)", () => {
+    const copy = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-ui-imports-gate.baseline.json", "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs"];
+    expect(copy.filter((p) => existsSync(join(REPO_ROOT, p))), "a copy of the UI imports check in core").toEqual([]);
   });
 });
 
