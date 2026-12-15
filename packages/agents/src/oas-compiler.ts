@@ -255,6 +255,32 @@ function readChoiceDeclaration(
 }
 
 /**
+ * cinatra#5964: the id of the first `TriggerWaitNode` anywhere in the flow
+ * document (nested subflows and referenced components included), or undefined.
+ * No run moves into a wait for a trigger or records one, and nothing releases
+ * it, so such a step would park the run as a question nobody can answer.
+ */
+function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
+  let found: { id: unknown } | undefined;
+  const visit = (value: unknown): void => {
+    if (found) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const o = value as Record<string, unknown>;
+    if (o["component_type"] === "TriggerWaitNode") {
+      found = { id: o["id"] };
+      return;
+    }
+    for (const item of Object.values(o)) visit(item);
+  };
+  visit(doc);
+  return found;
+}
+
+/**
  * cinatra#5666: one plain walk over every value of the flow document, request
  * payloads included: each InputMessageNode object that declares a choice, and
  * how often each string is the value of an `id` key and of a `$component_ref`
@@ -2178,6 +2204,16 @@ export async function compileOasAgentJson(opts: {
       comp?.component_type === "FlowNode"
     );
   });
+  // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
+  // waits for it and nothing releases it), so a flow that holds one is refused.
+  const triggerWait = findTriggerWaitNode(parsed);
+  if (triggerWait) {
+    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
+    return {
+      ok: false,
+      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
