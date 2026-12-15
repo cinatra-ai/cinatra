@@ -60,6 +60,7 @@ import {
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
   findOtherPassthroughUrlForms,
+  forEachNestedObject,
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
@@ -252,6 +253,26 @@ function readChoiceDeclaration(
     return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
   }
   return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
+ * components, or undefined. No run moves into a wait for a trigger or records
+ * one, and nothing releases it, so such a step would park the run as a question
+ * nobody can answer.
+ *
+ * The components are the ones `forEachNestedObject` (artifact-binding) walks:
+ * the root flow's nodes, nested flows and subflows, and `$referenced_components`
+ * at every level, through the component-bearing keys only. A node's payload
+ * (an ApiNode's `data`, metadata, templates) is never entered, so an object that
+ * only looks like a component there is not a step and is not refused.
+ */
+function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
+  let found: { id: unknown } | undefined;
+  forEachNestedObject(doc, (value) => {
+    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
+  });
+  return found;
 }
 
 /**
@@ -2178,6 +2199,16 @@ export async function compileOasAgentJson(opts: {
       comp?.component_type === "FlowNode"
     );
   });
+  // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
+  // waits for it and nothing releases it), so a flow that holds one is refused.
+  const triggerWait = findTriggerWaitNode(parsed);
+  if (triggerWait) {
+    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
+    return {
+      ok: false,
+      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
