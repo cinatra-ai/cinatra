@@ -3,6 +3,6 @@
   "missing": {
     "no-caller": 17,
     "not-enforcing": 2,
-    "pin-too-old": 4
+    "pin-too-old": 3
   }
 }
