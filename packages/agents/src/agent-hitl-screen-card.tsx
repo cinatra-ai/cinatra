@@ -143,6 +143,8 @@ import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
+  a2uiEnteredValueAt,
+  a2uiFramesDrawAs,
   choiceSurfaceListStepAnchor,
   isA2UiChoiceSurface,
   type A2UiSurfaceAction,
@@ -169,7 +171,7 @@ import {
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
 import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
-import { readFormStepAnswer, translateFormStepToA2Ui, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { formValuePath, readFormStepAnswer, translateFormStepToA2Ui, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -1599,14 +1601,18 @@ export type GateSurfaceGate = {
 /** The surface a paused step is drawn as: a choice, or a plain input step's form with the step it was built from. */
 export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
 
-/** Whether the frames are, message for message, the form surface built from the step under the surface id. */
+/**
+ * Whether the frames draw the form surface built from the step under the
+ * surface id, as the surface reader reads both (`a2uiFramesDrawAs`): frames the
+ * reader refuses (too deep, too large, a key it does not know) are no form
+ * surface, and are not otherwise looked at.
+ */
 function isFormSurfaceOf(frames: unknown, surfaceId: string, step: FormStep): boolean {
   const built = translateFormStepToA2Ui(surfaceId, step);
-  if (built === null || !Array.isArray(frames) || frames.length !== built.length) return false;
-  return built.every((message, i) => {
-    const frame: unknown = frames[i];
-    return frame !== null && typeof frame === "object" && JSON.stringify((frame as { message?: unknown }).message) === JSON.stringify(message);
-  });
+  if (built === null) return false;
+  // The built messages as the run stream keeps frames: each with its one kind and its surface.
+  const builtFrames = built.map((message) => ({ kind: Object.keys(message).find((key) => key !== "version"), surfaceId, message }));
+  return a2uiFramesDrawAs(frames, builtFrames);
 }
 
 /**
@@ -1735,6 +1741,29 @@ function keepEnteredInBox(carrier: AgentHitlScreenCarrier, runId: string, surfac
   carrier.current = { ...base, surface: { key: surfaceKey, entered } };
 }
 
+/** The key what was entered into a gate's surface is kept under: the gate and the creation of its surface. */
+const gateSurfaceKey = (gate: GateSurfaceGate, frames: unknown): string => JSON.stringify([hitlGateIdentityKey(gate), surfaceCreationKey(frames)]);
+
+/**
+ * What a person entered into a step's form surface, by field name, as its
+ * host's box keeps it (only the fields they entered something into). A host
+ * that hands the step back to its generic form carries these into it.
+ */
+export function formSurfaceEnteredValues(
+  carry: { carrier: AgentHitlScreenCarrier; runId: string },
+  gate: GateSurfaceGate,
+  surface: Extract<GateSurface, { kind: "form" }>,
+): Record<string, string | boolean> {
+  const entered = enteredInBox(carry.carrier, carry.runId, gateSurfaceKey(gate, surface.frames));
+  if (entered === undefined) return {};
+  const out: Record<string, string | boolean> = {};
+  surface.step.fields.forEach((field, i) => {
+    const value = a2uiEnteredValueAt(entered, formValuePath(i));
+    if (value !== undefined) out[field.name] = value;
+  });
+  return out;
+}
+
 /**
  * The step's surface, drawn in the run card's field region: the blocked state
  * when the step is gone, the line for a view that cannot be drawn after a
@@ -1770,7 +1799,7 @@ export function GateSurfaceMount({
   carry?: { carrier: AgentHitlScreenCarrier; runId: string };
 }) {
   const gateKey = hitlGateIdentityKey(gate);
-  const surfaceKey = JSON.stringify([gateKey, surfaceCreationKey(surface.frames)]);
+  const surfaceKey = gateSurfaceKey(gate, surface.frames);
   const entered = carry === undefined ? undefined : enteredInBox(carry.carrier, carry.runId, surfaceKey);
   const keepEntered = useCallback(
     (next: A2UiSurfaceEntered) => {

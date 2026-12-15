@@ -100,6 +100,28 @@ export type A2UiSurfaceEntered = {
   given: ReadonlyMap<string, { value: string | boolean; writes: number }>;
 };
 
+/**
+ * Whether the frames draw exactly the surface of the frames a host built
+ * (cinatra#5649). Both are read by the surface reader, which refuses anything
+ * outside its bounds without throwing, and only the models it accepted (bounded
+ * in depth, size and text) are compared; nothing of the unread frames is
+ * walked, spread or stringified.
+ */
+export function a2uiFramesDrawAs(frames: unknown, built: unknown): boolean {
+  const got = readA2UiSurface(frames);
+  if (!got.ok) return false;
+  const want = readA2UiSurface(built);
+  return want.ok && JSON.stringify(got.model) === JSON.stringify(want.model);
+}
+
+/** The value a person entered for the input at the value path, as `entered` keeps it, or undefined. */
+export function a2uiEnteredValueAt(entered: A2UiSurfaceEntered, valuePath: string): string | boolean | undefined {
+  for (const [key, kept] of entered.given) {
+    if ((JSON.parse(key) as unknown[])[3] === valuePath) return kept.value;
+  }
+  return undefined;
+}
+
 /** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
 const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "ChoicePicker", "Button"]);
 

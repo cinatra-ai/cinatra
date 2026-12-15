@@ -79,7 +79,10 @@ describe("selectGateSurface: the form surface of a plain input step", () => {
     const picked = shared.selectGateSurface({ runId: RUN, gate, surfaces });
     expect(picked?.kind, "the run card draws a plain input step from its form surface").toBe("form");
     // A setup question, another renderer, a schema the form does not take, or frames that are not that form's: no surface.
-    expect(shared.selectGateSurface({ runId: RUN, gate: { ...gate, reviewTaskId: `setup-${RUN}` }, surfaces: { [`${RUN}:hitl:setup-${RUN}`]: surfaces[SID] } })).toBeUndefined();
+    // The setup question's frames are the same form under its own surface id, so only the setup rule keeps it out.
+    const setupSid = `${RUN}:hitl:setup-${RUN}`;
+    const setupFrames = translateFormStepToA2Ui(setupSid, readSchemaFieldGateForm({ schema: gate.inputSchema, values: {}, reviewTaskId: TASK })!)!.map((m) => readA2UiFrame(m, RUN));
+    expect(shared.selectGateSurface({ runId: RUN, gate: { ...gate, reviewTaskId: `setup-${RUN}` }, surfaces: { [setupSid]: setupFrames } })).toBeUndefined();
     expect(shared.selectGateSurface({ runId: RUN, gate: { ...gate, xRenderer: "made-up:field" }, surfaces })).toBeUndefined();
     expect(shared.selectGateSurface({ runId: RUN, gate: gateOf(text({ enum: ["a"] })), surfaces })).toBeUndefined();
     expect(shared.selectGateSurface({ runId: RUN, gate: gateOf(SHORT, { note: "other" }), surfaces })).toBeUndefined();

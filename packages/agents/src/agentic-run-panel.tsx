@@ -39,6 +39,7 @@ import {
   GateSurfaceMount,
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
+  formSurfaceEnteredValues,
   selectGateSurface,
   type AgentHitlScreenCarry,
   type GateSurfaceSend,
@@ -1573,12 +1574,21 @@ export function AgenticRunPanel({
   }, [activeGateKey]);
   const surfaceBox = useRef<AgentHitlScreenCarry | null>(null);
   const surfaceCarry = useMemo(() => ({ carrier: surfaceBox, runId }), [runId]);
-  const gateSurface = selectGateSurface({
+  const surfaceCandidate = selectGateSurface({
     runId,
     gate: surfaceGate,
     surfaces: a2uiSurfaces,
     enteredIntoItsScreen: activeGateKey !== null && enteredScreenGate === activeGateKey,
   });
+  // EVERY OTHER ROAD A VALUE TAKES INTO A PLAIN INPUT STEP GOES THROUGH THIS
+  // PANEL'S BUFFER (the run window's fill and the generic form's own suggestion,
+  // `handleApply`; it is the gate's own, emptied for each gate). A step whose
+  // buffer holds a value keeps, or goes back to, its generic form, which shows
+  // that value over what was entered (`surfaceHandover`), as it always did.
+  const gateSurface = surfaceCandidate?.kind === "form" && Object.keys(bufferedHitlValue).length > 0 ? undefined : surfaceCandidate;
+  // What a person entered into the step's form surface, carried into its
+  // generic form when a fill hands the step back to it (for that gate only).
+  const [surfaceHandover, setSurfaceHandover] = useState<{ key: string; values: Record<string, unknown> } | null>(null);
   const sendGateSurfaceAnswer = useCallback(
     async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
@@ -2257,6 +2267,12 @@ export function AgenticRunPanel({
       // moved past would show values that were never sent. "The card is the
       // visible truth": a turn that pressed makes the screen re-read instead.
       if (effect.fill && !effect.acted) {
+        // cinatra#5649: a step drawn from its form surface goes back to its
+        // generic form (its buffer now holds the fill), carrying what was
+        // entered into the surface, under the fill as that form merges it.
+        if (gateSurface?.kind === "form" && surfaceGate !== null && activeGateKey !== null) {
+          setSurfaceHandover({ key: activeGateKey, values: formSurfaceEnteredValues(surfaceCarry, surfaceGate, gateSurface) });
+        }
         handleApply(effect.fill.values);       // updates parent buffer
         setAiSuggestions(effect.fill.values);  // renderers sync local state
       }
@@ -3416,7 +3432,11 @@ export function AgenticRunPanel({
                         setupDraft.key === setupGateKey
                           ? setupDraft.value
                           : setupFieldRendererValue(
-                              { ...effectiveHitlContext.currentValues, ...bufferedHitlValue },
+                              {
+                                ...effectiveHitlContext.currentValues,
+                                ...(surfaceHandover?.key === rendererGateKey ? surfaceHandover.values : {}),
+                                ...bufferedHitlValue,
+                              },
                               effectiveHitlContext.fieldName,
                               hitlRendererEntry.fieldSchema,
                             )
