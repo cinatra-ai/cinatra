@@ -141,7 +141,7 @@
     "separator": {
       "source": "b5b5460e5337c2d5f361c1512001615b2e5eacb38c7449a4418bb9ddb47c4bba",
       "body": "adc946c262216b13904a4f21314985e47cce062d13732be1db87fbb73b4cda4d",
-      "state": "differs"
+      "state": "same"
     },
     "sheet": {
       "source": "8933b312f93f14cfe8578d86f8b9d8dd4dac4af6cdda52e6651c399c5c4bfbdd",
