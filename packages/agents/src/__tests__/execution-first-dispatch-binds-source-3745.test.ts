@@ -649,12 +649,21 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
   }) as never;
 
-  // red-first-expect: to be called 1 times
+  // red-first-pin: a final answer records the end of the leg this dispatch started
   it("a final answer records the end of the leg this dispatch started", async () => {
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+  });
+
+  it("a final answer whose segment receipt is not stored records no end: its work cannot be claimed yet", async () => {
+    const { persistSegmentReceipt } = await import("../regenerate-segment");
+    vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("dropped" as never);
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(persistSegmentReceipt).toHaveBeenCalled();
+    expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
   // red-first-pin: a send that times out records nothing: the runtime may still be executing
@@ -745,7 +754,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     return { pickup };
   }
 
-  // red-first-expect: is not a function
+  // red-first-pin: a completed answer records the end of its handling while the skill autosave it started is still pending
   it("a completed answer records the end of its handling while the skill autosave it started is still pending", async () => {
     // The record's defined meaning (agentRuns.executionLegEndedAt in ./schema.ts): the handling of the leg's answer
     // ended. The autosave is started, not awaited, and may still save a personal skill after the record.
@@ -761,7 +770,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(autosaveSettled).toBe(false);
   });
 
-  // red-first-expect: is not a function
+  // red-first-pin: every writer of produced work in the handler has run before the record
   it("every writer of produced work in the handler has run before the record", async () => {
     const { pickup } = await handleCompleted();
     const { persistStepSnapshots } = await import("../step-snapshots");
