@@ -573,7 +573,7 @@ import {
 } from "./field-renderer-bindings.server";
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
-import { readSchemaFieldGateForm } from "./hitl-gate-submit";
+import { pauseMayCarryStepSurface, readSchemaFieldGateForm, type PauseSurfaceFacts } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -593,7 +593,7 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 // enums resolve registration-driven.
 import { resolveEmailSendProviders } from "@/lib/email-send-providers";
 import { mintRunToken, CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY, verifyGateNodeClaim } from "@/lib/agent-run-token";
-import { holdRunAtPublishGate } from "./publish-decision-actions";
+import { holdRunAtPublishGate, PUBLISH_GATE_NODE_PREFIX } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -2512,8 +2512,22 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
         readSchemaFieldGateForm,
+        // cinatra#5941: the adapter asks core's ruling before it publishes any
+        // surface, with the facts handed to onInterrupt below.
+        pauseMayCarryStepSurface,
       ),
     );
+    // The facts of this pause as the run reads them (cinatra#5941), handed to
+    // the adapter with the pause: the step's declared review marker, the
+    // context ask predicate on the gate's message, and the publish gate's node
+    // (a publish gate never reaches here: it is held above).
+    const stepSurfaceFacts = (reviewTaskId: string): PauseSurfaceFacts => ({
+      reviewTaskId,
+      xRenderer: wayflowXRenderer,
+      asksForContext: gateAsksForContext,
+      reviewsArtifact: typeof wayflowArtifactReviewTargetsInput === "string" && wayflowArtifactReviewTargetsInput.length > 0,
+      publishGate: signedPauseNode !== null && signedPauseNode.startsWith(PUBLISH_GATE_NODE_PREFIX),
+    });
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
     // HITL renderers resolve campaignId via context.runId (passed
@@ -3095,6 +3109,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             agentSummary: historyText ?? "",
           },
           reviewTaskId,
+          undefined,
+          undefined,
+          // cinatra#5941: the facts of this pause: an artifact review (no surface).
+          stepSurfaceFacts(reviewTaskId),
         );
         console.log(
           `[artifact-review-gate] run=${runId} task=${task.id} pinned review targets + routed to ${reviewSurfaceUrl}`,
@@ -3244,17 +3262,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         reviewTaskId: wayflowGateId,
       }),
       emitInterrupt: (artifact) => {
-        if (pauseChoice) {
-          // cinatra#5666: a step that declares a choice also gets its surface,
-          // with the rows of the gate's own signed message (pauseChoiceRows).
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
-          return;
-        }
+        // cinatra#5666: a step that declares a choice also gets its surface,
+        // with the rows of the gate's own signed message (pauseChoiceRows).
+        // cinatra#5941: the adapter publishes a surface of step data only when
+        // core's ruling admits this pause's facts.
         adapter.onInterrupt(
           artifact.schema,
           artifact.xRenderer,
           artifact.values,
           artifact.reviewTaskId,
+          undefined,
+          pauseChoice ? { declaration: pauseChoice.declaration, rows: pauseChoiceRows } : undefined,
+          stepSurfaceFacts(artifact.reviewTaskId),
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4630,6 +4649,9 @@ async function runAgentBuilderExecutionJobInner(
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
+        undefined,
+        // cinatra#5941: core's ruling (a setup question is the agent's own input).
+        pauseMayCarryStepSurface,
       ),
     );
     // The gate identity the park will state as its lifecycle card reference
@@ -4680,6 +4702,9 @@ async function runAgentBuilderExecutionJobInner(
           artifact.values,
           artifact.reviewTaskId,
           artifact.fieldName,
+          undefined,
+          // cinatra#5941: a setup question is the agent's own input.
+          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4776,6 +4801,9 @@ async function runAgentBuilderExecutionJobInner(
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
+        undefined,
+        // cinatra#5941: core's ruling (a setup question is the agent's own input).
+        pauseMayCarryStepSurface,
       ),
     );
     // The gate identity the park will state as its lifecycle card reference
@@ -4804,6 +4832,10 @@ async function runAgentBuilderExecutionJobInner(
           artifact.xRenderer,
           artifact.values,
           artifact.reviewTaskId,
+          undefined,
+          undefined,
+          // cinatra#5941: the grouped collection of the agent's own inputs.
+          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),

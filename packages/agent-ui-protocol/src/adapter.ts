@@ -3,7 +3,7 @@
 // No server-only constraint — safe to import on client for typing purposes.
 // ---------------------------------------------------------------------------
 
-import type { ChoiceStepPause } from "./a2ui-choice-translator";
+import type { ChoiceStepPause, StepSurfacePause } from "./a2ui-choice-translator";
 
 export type AgentUIAdapter = {
   onRunStarted(): void;
@@ -29,6 +29,11 @@ export type AgentUIAdapter = {
      * publishes the choice surface for it.
      */
     choice?: ChoiceStepPause,
+    /**
+     * The run's facts of this pause (cinatra#5941). The A2UI adapter asks
+     * core's ruling with them before it publishes a surface of step data.
+     */
+    pause?: StepSurfacePause,
   ): void;
   /** Signals that a HITL step was resumed so the client clears interruptContext. */
   onResume(): void;

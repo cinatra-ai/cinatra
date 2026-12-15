@@ -25,6 +25,7 @@ import type { A2UiMessage } from "../a2ui-messages";
 import { subscribeToAgUiEvents, subscribeToAgUiEventsWithId } from "../ag-ui-subscriber";
 import { AgUiAdapter } from "../ag-ui-adapter";
 import { A2UiAdapter } from "../a2ui-adapter";
+import type { StepSurfaceRuling } from "../a2ui-choice-translator";
 import { DualAdapterDispatch } from "../dual-adapter";
 
 const RUN = "run-example-org-1";
@@ -196,7 +197,8 @@ describe("run stream subscriber: the dual adapter's real terminal order (cinatra
     };
     const dual = new DualAdapterDispatch(
       new AgUiAdapter(RUN, "t", append("ag-ui")),
-      new A2UiAdapter(RUN, "t", append("a2ui")),
+      // cinatra#5941: the adapter is built with a ruling; this run publishes only its own frames.
+      new A2UiAdapter(RUN, "t", append("a2ui"), undefined, undefined, Object.assign(() => false, { runFrame: true }) as unknown as StepSurfaceRuling),
     );
     dual.onRunStarted();
     dual.onRunFinished(status, status === "failed" ? "example failure" : undefined);

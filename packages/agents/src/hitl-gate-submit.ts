@@ -16,8 +16,16 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type {
+  FormStep,
+  FormStepField,
+  StepSurfaceAnswer,
+  StepSurfacePath,
+  StepSurfacePause,
+  StepSurfaceRuling,
+} from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import type { LifecycleCardKind, LifecycleMoment } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
@@ -43,6 +51,97 @@ import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelop
  */
 export function isSetupGateTaskId(reviewTaskId: string): boolean {
   return isSetupInterruptTaskId(reviewTaskId);
+}
+
+// ---------------------------------------------------------------------------
+// Which pause may carry a surface of step data (cinatra#5941)
+// ---------------------------------------------------------------------------
+//
+// The lifecycle is core's: a closed set of card kinds and moments
+// (packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts). A
+// surface of step data (the choice or form surface an agent's flow declares)
+// fills only the body of one card, the agent input card, at the moment the
+// agent pauses to ask. Every kind, moment and publishing path is ruled on
+// here; one added without a ruling does not compile, and the border tests
+// (step-surface-border-by-construction-5941.test.tsx) iterate the tables.
+// What holds and how: scripts/audit/surface-lifecycle-border.md.
+
+/** The lifecycle card kinds whose body a surface of step data may fill. */
+export const STEP_SURFACE_CARD_RULING = {
+  artifact_review_gate: false,
+  verification_summary: false,
+  recommendation_hold: false,
+  trigger_schedule_proposal: false,
+  agent_hitl_screen: true,
+  publish_decision: false,
+} as const satisfies Record<LifecycleCardKind, boolean>;
+
+/** The lifecycle moments at which a surface of step data may be published. */
+export const STEP_SURFACE_MOMENT_RULING = {
+  recommendation: false,
+  schedule: false,
+  hitl: true,
+  review: false,
+  audit: false,
+} as const satisfies Record<LifecycleMoment, boolean>;
+
+/**
+ * The paths on which the surface adapter publishes a surface for a pause, and
+ * whether each is a surface of step data that fills the agent input card. Each
+ * is drawn for an agent's step from that step's own data, so each is: a
+ * declared choice and a form step (the agent's input), the grouped collection
+ * of the agent's own inputs (the agent asking for its inputs, as a per-field
+ * setup question does), a presentation the step embeds, and a mid-run
+ * translator of the step's output put in front of the person. None is a card
+ * of core's own; the pause's facts decide the rest.
+ */
+export const STEP_SURFACE_PATH_RULING = {
+  choice: true,
+  form: true,
+  groupedInputs: true,
+  presentation: true,
+  midRunTranslator: true,
+} as const satisfies Record<StepSurfacePath, boolean>;
+
+/** What the run knows about a pause, read by its own predicates. */
+// The facts are the protocol's own type: the surface adapter receives this
+// ruling and asks it with them. The run reads them with its own predicates
+// (the review marker of the step's declaration, the context ask predicate, the
+// publish gate's node); a screen reads them from what core put on the gate.
+export type PauseSurfaceFacts = StepSurfacePause;
+
+/**
+ * May this pause carry a surface of step data? Only the agent's own input
+ * moment may (the agent input card): a mid-run step, and a setup question (a
+ * required start input the agent declares; the run states it as the `hitl`
+ * moment itself). A context ask (core's context step), an artifact review
+ * (core's review card) and a host-inserted publish gate (core's publish card)
+ * never do, whatever surface exists for them. Asked where the run publishes
+ * and where a screen mounts a surface; core keeps the card's frame and
+ * Continue either way.
+ *
+ * The answer is a `StepSurfaceAnswer` (cinatra#5941): this module is the one
+ * place that makes one, here and in `runFrame` (the run's own frames, behind
+ * which no pause stands). The surface adapter and the mount accept nothing
+ * else, so a path that computes its own answer does not compile.
+ */
+export const pauseMayCarryStepSurface: StepSurfaceRuling = Object.assign(
+  (pause: PauseSurfaceFacts, path: StepSurfacePath): StepSurfaceAnswer => answerOf(rulesStepSurface(pause, path)),
+  { runFrame: answerOf(true) },
+);
+
+/** The one cast to core's answer. */
+function answerOf(yes: boolean): StepSurfaceAnswer {
+  return yes as StepSurfaceAnswer;
+}
+
+function rulesStepSurface(pause: PauseSurfaceFacts, path: StepSurfacePath): boolean {
+  if (!STEP_SURFACE_MOMENT_RULING.hitl || !STEP_SURFACE_CARD_RULING.agent_hitl_screen) return false;
+  if (STEP_SURFACE_PATH_RULING[path] !== true) return false;
+  if (pause.publishGate === true) return false;
+  if (pause.reviewsArtifact === true) return false;
+  if (pause.asksForContext === true) return false;
+  return true;
 }
 
 /**

@@ -40,14 +40,21 @@
 //     line number is never part of the record, so moving unrelated lines does
 //     not change it.
 //
-// HOW IT TELLS AN AGENT'S INPUT FROM CORE'S LIFECYCLE CARDS. The registry draws
-// only fields an agent declares: a gate's field, a start input, a sub-field of
-// the setup form. Core's own lifecycle cards (the artifact review card, the
-// publish and confirmation cards, any other pause core raises itself) are core
-// components that do not resolve through the registry. So the item is the
+// HOW IT TELLS AN AGENT'S INPUT FROM CORE'S LIFECYCLE CARDS. The item is the
 // resolution itself; the check names no agent, no kind and no card, and never
 // asks a file to mount the surface renderer. A file that mounts a lifecycle
-// card and resolves nothing has no item. Another registry (the result
+// card and resolves nothing has no item. THE BORDER (cinatra#5941): a lifecycle
+// pause is not an item to be redrawn as a surface; a surface of step data fills
+// only the agent input card (scripts/audit/surface-lifecycle-border.md).
+// The artifact review card and the publish card are core components that do not
+// resolve through the registry. One lifecycle screen DOES resolve through it
+// today: the context ask (core's context selector, drawn by its registered
+// binding; its legacy hand-copied sub-flows leave by re-release on the injected
+// sub-flow, not by a surface). Its resolutions are counted here as they are and
+// leave the list when core draws that step itself, not by a surface of step
+// data. A setup question (a required start input, the setup form and its
+// sub-fields) is the agent asking, at the `hitl` moment, in the agent input
+// card: its resolutions are agent inputs and leave by a surface there. Another registry (the result
 // renderers of artifact views, the UI override registry) is not this export
 // and is not read.
 //

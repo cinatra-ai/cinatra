@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { AgentUIAdapter } from "./adapter";
-import type { ChoiceStepPause } from "./a2ui-choice-translator";
+import type { ChoiceStepPause, StepSurfacePause } from "./a2ui-choice-translator";
 
 // ---------------------------------------------------------------------------
 // DualAdapterDispatch — Composite AgentUIAdapter that fans out every call to
@@ -74,9 +74,10 @@ export class DualAdapterDispatch implements AgentUIAdapter {
     reviewTaskId: string,
     fieldName?: string,
     choice?: ChoiceStepPause,
+    pause?: StepSurfacePause,
   ): void {
     this.agUi.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName);
-    this.a2ui.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice);
+    this.a2ui.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice, pause);
   }
 
   onResume(): void {

@@ -159,6 +159,8 @@ import {
   isGroupedSetupRenderer,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
+  pauseMayCarryStepSurface,
+  type PauseSurfaceFacts,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
@@ -1665,6 +1667,7 @@ function surfaceCreationKey(frames: unknown): string {
 export function GateSurfaceMount({
   surface,
   gate,
+  pause,
   submitting,
   blocked = null,
   readPendingAttachments,
@@ -1672,6 +1675,12 @@ export function GateSurfaceMount({
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
+  /**
+   * The pause's facts as core put them on the gate (cinatra#5941), required:
+   * the mount asks core's ruling itself and draws nothing for a pause of
+   * another lifecycle class, whatever surface it was handed.
+   */
+  pause: PauseSurfaceFacts;
   submitting: boolean;
   blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
@@ -1681,6 +1690,7 @@ export function GateSurfaceMount({
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
   const presentation = hitlFieldPresentationFor("run_card");
+  if (!pauseMayCarryStepSurface(pause, surface.kind)) return null;
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

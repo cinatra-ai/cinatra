@@ -3,8 +3,34 @@ import {
   A2UiAdapter,
   __disconnectSharedA2UiPublisher,
   A2UI_MID_RUN_TRANSLATOR_KINDS,
+  type MidRunTranslatorResolver,
 } from "../a2ui-adapter";
 import type { A2UiMessage } from "../a2ui-messages";
+import type { ChoiceStepPause, StepSurfacePause, StepSurfaceRuling } from "../a2ui-choice-translator";
+
+// cinatra#5941: each case here is an agent's own step, so the adapter is built
+// with a ruling that admits it and each pause is handed the facts of an agent
+// input. Core's ruling lives in the agents package, which depends on this one,
+// so a test of this package cannot import it: this one is made with a cast.
+// Core's own ruling, on every path, is tested in the agents package
+// (step-surface-border-by-construction-5941.test.ts).
+const admitsAgentInput = Object.assign(() => true, { runFrame: true }) as unknown as StepSurfaceRuling;
+class RuledAdapter extends A2UiAdapter {
+  constructor(runId: string, threadId: string, publish: (m: A2UiMessage) => Promise<void>, resolver?: MidRunTranslatorResolver) {
+    super(runId, threadId, publish, resolver, undefined, admitsAgentInput);
+  }
+  override onInterrupt(
+    schema: Record<string, unknown>,
+    xRenderer: string,
+    values: Record<string, unknown>,
+    reviewTaskId: string,
+    fieldName?: string,
+    choice?: ChoiceStepPause,
+    pause?: StepSurfacePause,
+  ): void {
+    super.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice, pause ?? { reviewTaskId, xRenderer });
+  }
+}
 
 
 // Test resolver mirroring the manifest-declared bindings the host builds at
@@ -27,7 +53,7 @@ afterAll(async () => { await __disconnectSharedA2UiPublisher(); });
 describe("A2UiAdapter", () => {
   function makeAdapter(messages: A2UiMessage[]) {
     const publish = async (m: A2UiMessage) => { messages.push(m); };
-    return new A2UiAdapter("run-123", "thread-456", publish);
+    return new RuledAdapter("run-123", "thread-456", publish);
   }
 
   it("onRunStarted emits createSurface with surfaceId === runId and catalogId === 'cinatra-default'", async () => {
@@ -55,7 +81,7 @@ describe("A2UiAdapter", () => {
 
   it("onInterrupt is a no-op when xRenderer is not the grouped renderer id", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
     adapter.onInterrupt({}, "@cinatra/test:other-renderer", {}, "rt-1");
     await new Promise((r) => setTimeout(r, 0));
     expect(messages).toHaveLength(0);
@@ -63,7 +89,7 @@ describe("A2UiAdapter", () => {
 
   it("onInterrupt emits createSurface + updateComponents + updateDataModel when xRenderer === grouped-setup-form", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
     const schema = {
       type: "object",
       properties: { website: { type: "string", title: "Website" } },
@@ -80,7 +106,7 @@ describe("A2UiAdapter", () => {
 
   it("HITL surfaceId is ${runId}:hitl:${reviewTaskId} (distinct from the root run surface)", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-42", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-42", "tpl-1", async (m) => { messages.push(m); });
     adapter.onInterrupt(
       { type: "object", properties: {}, required: [] },
       "@cinatra-ai/agent-builder:grouped-setup-form",
@@ -154,7 +180,7 @@ describe("A2UiAdapter", () => {
 
   it("dispatches to recipients translator when xRenderer === '@cinatra-ai/email-recipient-selection-agent:output'", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
       "@cinatra-ai/email-recipient-selection-agent:output",
@@ -170,7 +196,7 @@ describe("A2UiAdapter", () => {
 
   it("dispatches to drafts translator when xRenderer === '@cinatra-ai/email-drafting-agent:output'", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
       "@cinatra-ai/email-drafting-agent:output",
@@ -185,7 +211,7 @@ describe("A2UiAdapter", () => {
 
   it("dispatches to send translator when xRenderer === '@cinatra-ai/email-delivery-agent:output'", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
       "@cinatra-ai/email-delivery-agent:output",
@@ -200,7 +226,7 @@ describe("A2UiAdapter", () => {
 
   it("regression: grouped-setup-form still dispatches correctly (no regression from dispatch-table refactor)", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
     const schema = {
       type: "object",
       properties: { website: { type: "string", title: "Website" } },
@@ -221,7 +247,7 @@ describe("A2UiAdapter", () => {
 
   it("onInterrupt with values.presentation (card_list) emits createSurface + updateComponents + updateDataModel IN ORDER", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
     const hint = {
       type: "card_list",
       title: "Review drafts",
@@ -255,7 +281,7 @@ describe("A2UiAdapter", () => {
 
   it("values.presentation wins over MID_RUN_TRANSLATORS when xRenderer also matches", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
     const hint = { type: "card_list", title: "t", items: [{ title: "x" }] };
     adapter.onInterrupt(
       { type: "object", properties: {}, required: [] },
@@ -279,7 +305,7 @@ describe("A2UiAdapter", () => {
 
   it("absent values.presentation falls through to MID_RUN_TRANSLATORS (regression guard)", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
+    const adapter = new RuledAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
       "@cinatra-ai/email-recipient-selection-agent:output",
@@ -295,7 +321,7 @@ describe("A2UiAdapter", () => {
   it("malformed values.presentation (null/string/array/object-without-type) falls through to MID_RUN_TRANSLATORS", async () => {
     // null case
     const messagesNull: A2UiMessage[] = [];
-    const a1 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesNull.push(m); }, testMidRunResolver);
+    const a1 = new RuledAdapter("run-1", "tpl-1", async (m) => { messagesNull.push(m); }, testMidRunResolver);
     a1.onInterrupt(
       { type: "object", properties: {}, required: [] },
       "@cinatra-ai/email-recipient-selection-agent:output",
@@ -309,7 +335,7 @@ describe("A2UiAdapter", () => {
 
     // string case
     const messagesStr: A2UiMessage[] = [];
-    const a2 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesStr.push(m); }, testMidRunResolver);
+    const a2 = new RuledAdapter("run-1", "tpl-1", async (m) => { messagesStr.push(m); }, testMidRunResolver);
     a2.onInterrupt(
       { type: "object", properties: {}, required: [] },
       "@cinatra-ai/email-recipient-selection-agent:output",
@@ -324,7 +350,7 @@ describe("A2UiAdapter", () => {
     // array case — `typeof [] === "object"` is true, so a naive check would
     // accept it. The tightened guard must reject arrays explicitly.
     const messagesArr: A2UiMessage[] = [];
-    const a3 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesArr.push(m); }, testMidRunResolver);
+    const a3 = new RuledAdapter("run-1", "tpl-1", async (m) => { messagesArr.push(m); }, testMidRunResolver);
     a3.onInterrupt(
       { type: "object", properties: {}, required: [] },
       "@cinatra-ai/email-recipient-selection-agent:output",
@@ -340,7 +366,7 @@ describe("A2UiAdapter", () => {
     // discriminator field MUST be rejected by the guard (translator would
     // return null messages if it got in, but we prefer to never dispatch).
     const messagesNoType: A2UiMessage[] = [];
-    const a4 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesNoType.push(m); }, testMidRunResolver);
+    const a4 = new RuledAdapter("run-1", "tpl-1", async (m) => { messagesNoType.push(m); }, testMidRunResolver);
     a4.onInterrupt(
       { type: "object", properties: {}, required: [] },
       "@cinatra-ai/email-recipient-selection-agent:output",
