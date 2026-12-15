@@ -49,7 +49,9 @@ import "server-only";
 // NOTHING SILENTLY DROPS, and nothing silently finalizes. A repair run still
 // working is `pending` and re-checked next pass. A run that reached a terminal
 // status having produced nothing this drain can claim never closes a review on
-// work that does not exist: its repair is ESCALATED (cinatra#5961), which closes
+// work that does not exist. When its own worker ended it (`completed`,
+// `failed`; never `stopped`, whose step may still record) its repair is
+// ESCALATED (cinatra#5961), which closes
 // the lineage without a successor, lets a parked run go on with its review's
 // latest decision, and tells the reviewed run's initiator.
 // ---------------------------------------------------------------------------
@@ -114,6 +116,14 @@ const WEDGED_RUN_STATUSES: ReadonlySet<string> = new Set<AgentRunStatus>([
   "pending_approval",
   "pending_input",
 ]);
+
+/**
+ * cinatra#5961 — the terminal statuses only the run's own worker writes, at its
+ * terminal edge and after its writes were recorded. A run in one of them writes
+ * nothing more. `stopped` is not one: a stop marks the row while the worker may
+ * still be finishing its current step.
+ */
+const RUN_STATUSES_ENDED_BY_THEIR_WORKER: ReadonlySet<string> = new Set<AgentRunStatus>(["completed", "failed"]);
 
 /** A minimal read-only projection of `objects` — liveness and the envelope the
  * artifact's own revision pointer lives in. Nothing here writes `objects`. */
@@ -218,7 +228,8 @@ export interface ProducerRepairCompletionSummary {
   /** The repair run has not finished yet — re-checked on the next pass. */
   pending: number;
   /**
-   * A missing repair run, a run parked waiting for a person, a delivered request
+   * A missing repair run, a run parked waiting for a person, a stopped run that
+   * has recorded nothing claimable yet (cinatra#5961), a delivered request
    * that can no longer be read, a live re-authorization that no longer verifies,
    * or a `submitRepairResponse` rejection (stale base, lineage mismatch, a
    * successor pin already occupied). The repair stays OPEN rather than
@@ -228,8 +239,8 @@ export interface ProducerRepairCompletionSummary {
   /**
    * A Regenerate repair whose finished run's inputs are not the declared-input
    * form (cinatra#4264): escalated, its run's work never applied. And a repair
-   * whose run ended with no claimable production (cinatra#5961): escalated, the
-   * requested change not made.
+   * whose run its own worker ended (`completed`, `failed`) with no claimable
+   * production (cinatra#5961): escalated, the requested change not made.
    */
   escalated: number;
   failed: number;
@@ -512,16 +523,30 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
       if (!production) {
-        // cinatra#5961 — THE RUN HAS ENDED AND LEFT NOTHING TO CLAIM. Its status
-        // is terminal (read above: a run still working or parked never reaches
-        // here), and a terminal run writes nothing more: every write it made was
-        // recorded before its terminal status. So no successor can ever come, and
-        // leaving the repair `dispatched` held its lineage open for ever, with a
-        // declared review's run parked behind it and nothing for a person to
-        // answer. The repair is escalated: the requested change was not made, the
-        // reviewed work stays as it was and its outward effect stays held, a
-        // parked run goes on with its review's latest decision, and the reviewed
-        // run's initiator is told.
+        // cinatra#5961 — THE RUN HAS ENDED AND LEFT NOTHING TO CLAIM, but only
+        // the run's own worker can say that its execution is over. `completed`
+        // and `failed` are written by that worker at its terminal edge, after its
+        // writes were recorded (the hold for produced work runs there too), so a
+        // run in either status writes nothing more. `stopped` is not: a stop only
+        // marks the row, the worker finishes its current step and records what
+        // that step wrote, and its run credentials stay valid for those calls
+        // (agent_run_stop; agent_run_tokens). Nothing records when that worker
+        // has really ended, so a stopped run with nothing claimable yet is LEFT
+        // OPEN (unresolved): a write that still lands is taken as the repair's
+        // answer by a later pass, exactly as on any other terminal run.
+        if (!RUN_STATUSES_ENDED_BY_THEIR_WORKER.has(run.status)) {
+          summary.unresolved += 1;
+          continue;
+        }
+        // No successor can ever come for a run in those statuses, and leaving the
+        // repair `dispatched` held its lineage open for ever, with a declared
+        // review's run parked behind it and nothing for a person to answer. The
+        // repair is escalated: the requested change was not made, the reviewed
+        // work stays as it was and its outward effect stays held, a parked run
+        // goes on with its review's latest decision, and the reviewed run's
+        // initiator is told. A write the run could still make would find the
+        // repair escalated and be reviewed like any other produced work (the
+        // orchestration gates a write no open repair claims).
         const escalated = await escalateRepairOfEndedRun(
           repair.id,
           `the repair run ended (${run.status}) without new work`,

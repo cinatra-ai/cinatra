@@ -307,4 +307,26 @@ describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a capt
     expect(row.successor_artifact_id).toBe(ctx.baseArtifactId);
     expect(await revisionsOn(ctx.baseArtifactId)).toBe(1);
   });
+
+  // cinatra#5961, review 1: a write that lands after the repair was escalated is
+  // not orphaned: no open repair claims it, so the orchestration gives it the
+  // ordinary review any produced work gets, and its outward effect stays held.
+  // red-first-pin: a write that lands after an escalation gets an ordinary review
+  it("a write that lands after an escalation gets an ordinary review", async () => {
+    const ctx = await driveToFinishedCmsBaseRepair();
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."lifecycle_repair" SET status='escalated' WHERE id=$1`, [ctx.repairId]);
+    const late = await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: "createSemanticArtifact" });
+
+    await orch.sweepReviewOrchestration({ limit: 50 });
+
+    const gates = await pool(
+      `SELECT status FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+        WHERE run_id=$1 AND pinned_targets @> $2::jsonb`,
+      [ctx.repairRunId, JSON.stringify([{ artifactId: late.artifactId }])],
+    );
+    expect(gates.rows).toEqual([{ status: "pending" }]);
+    const { isArtifactEffectHeld } = await import("../lifecycle-effect-hold-store");
+    expect((await isArtifactEffectHeld({ artifactId: late.artifactId, representationRevisionId: late.revisionId })).held).toBe(true);
+    expect((await repairRow(ctx.repairId))?.status).toBe("escalated");
+  });
 });
