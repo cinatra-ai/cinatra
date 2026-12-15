@@ -31,7 +31,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/auth-session", () => ({
-  requireAdminSession: vi.fn().mockResolvedValue({ user: { id: "operator" } }),
+  requireAuthSession: vi.fn().mockResolvedValue({ user: { id: "operator", role: "admin" } }),
+  isPlatformAdmin: () => true,
 }));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),

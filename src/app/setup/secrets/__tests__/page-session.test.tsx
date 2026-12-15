@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 
-const requireAdminSession = vi.fn();
+const requireAuthSession = vi.fn();
 const getNangoStatus = vi.fn();
 const getNangoSettings = vi.fn();
 const getNangoSettingsEnvManaged = vi.fn();
@@ -17,7 +17,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/auth-session", () => ({
-  requireAdminSession: () => requireAdminSession(),
+  requireAuthSession: () => requireAuthSession(),
+  isPlatformAdmin: (session: { user: { role?: string } }) => session.user.role === "admin",
 }));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),
@@ -36,24 +37,38 @@ const stay = { searchParams: Promise.resolve({ stay: "1" }) };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  requireAdminSession.mockResolvedValue({ user: { id: "operator" } });
+  requireAuthSession.mockResolvedValue({ user: { id: "operator", role: "admin" } });
   getNangoStatus.mockReturnValue({ status: "connected", detail: "" });
   getNangoSettingsEnvManaged.mockReturnValue({ secretKey: false, serverUrl: false });
   getNangoSettings.mockReturnValue({ secretKey: "value-on-file", serverUrl: "https://example.test" });
 });
 
 describe("SetupSecretsPage — administrator and key field", () => {
-  it("turns a caller who is no administrator away and reads nothing", async () => {
-    requireAdminSession.mockRejectedValue(new Error("NEXT_REDIRECT:/not-authorized"));
+  const nothingRead = () => {
+    expect(getNangoStatus).not.toHaveBeenCalled();
+    expect(getNangoSettings).not.toHaveBeenCalled();
+    expect(getNangoSettingsEnvManaged).not.toHaveBeenCalled();
+  };
+
+  it("sends a caller without a session to sign in and reads nothing", async () => {
+    requireAuthSession.mockRejectedValue(new Error("NEXT_REDIRECT:/sign-in"));
     const { default: SetupSecretsPage } = await import("../page");
     const outcome = await SetupSecretsPage(stay).then(
       () => "rendered",
       (error: Error) => error.message,
     );
-    expect(outcome).toBe("NEXT_REDIRECT:/not-authorized");
-    expect(getNangoStatus).not.toHaveBeenCalled();
-    expect(getNangoSettings).not.toHaveBeenCalled();
-    expect(getNangoSettingsEnvManaged).not.toHaveBeenCalled();
+    expect(outcome).toBe("NEXT_REDIRECT:/sign-in");
+    nothingRead();
+  });
+
+  it("tells a member who is no administrator so in place: no redirect, no form, nothing read", async () => {
+    requireAuthSession.mockResolvedValue({ user: { id: "member", role: "user" } });
+    const { default: SetupSecretsPage } = await import("../page");
+    const html = renderToStaticMarkup((await SetupSecretsPage(stay)) as ReactElement);
+    expect(html).toContain("An administrator completes this step");
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("https://example.test");
+    nothingRead();
   });
 
   it("renders the key field blank when a key is on file, and says that blank keeps it", async () => {
