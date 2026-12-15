@@ -35,13 +35,16 @@ const flowNode = (id: string, subflowId: string, cinatra: Node): Node => ({
   component_type: "FlowNode", id, name: id, subflow: ref(subflowId), metadata: { cinatra },
 });
 
-/** Compiles a made-up flow with one review step over `child` and returns that step's `firesRendererGate`. */
-async function reviewStepFires(child: Node, stepMarker: Node = {}): Promise<boolean | undefined> {
-  const review = flowNode("review", child.id as string, {
-    packageName: "@example-org/made-up-child",
-    gateSteps: [{ name: "Review", description: "Review", renderer: "@example-org/made-up-child:output", hitlOwnedBy: "self", gateCount: 1 }],
-    ...stepMarker,
-  });
+/** Compiles a made-up flow with one review step over `child` (its `subflow` value `subflow`, a reference by default) and returns that step's `firesRendererGate`. */
+async function reviewStepFires(child: Node, stepMarker: Node = {}, subflow: unknown = ref(child.id as string)): Promise<boolean | undefined> {
+  const review = {
+    ...flowNode("review", child.id as string, {
+      packageName: "@example-org/made-up-child",
+      gateSteps: [{ name: "Review", description: "Review", renderer: "@example-org/made-up-child:output", hitlOwnedBy: "self", gateCount: 1 }],
+      ...stepMarker,
+    }),
+    subflow,
+  };
   const doc = {
     ...flow("made-up-flow", [
       { component_type: "StartNode", id: "start", name: "Start", inputs: [] },
@@ -130,6 +133,44 @@ describe("the compiler tells the host's context step by its marker (cinatra#5996
       gate("review_gate", "@example-org/made-up-child:output"),
     ]);
     expect(await reviewStepFires(child)).toBeUndefined();
+  });
+
+  // The run leaves out only the context pause itself: every other pause of the
+  // flow a marker wraps is real.
+  // red-first-pin: a review gate in the marked flow beside its context pause takes its slot
+  it("a review gate in the marked flow beside its context pause takes its slot", async () => {
+    const askFlow = flow("ask-flow", [gate("ask_gate", "@example-org/made-up-picker:picker"), reviewGate()]);
+    expect(await reviewStepFires(flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), askFlow]))).toBeUndefined();
+    expect(await reviewStepFires(askFlow, marker("madeUpSlot"))).toBeUndefined();
+  });
+
+  // red-first-pin: a review gate in a flow that the marked flow holds takes its slot
+  it("a review gate in a flow that the marked flow holds takes its slot", async () => {
+    const inner = flow("inner-flow", [reviewGate()]);
+    const askFlow = flow("ask-flow", [gate("ask_gate", "@example-org/made-up-picker:picker"), flowNode("more", "inner-flow", {}), inner]);
+    expect(await reviewStepFires(flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), askFlow]))).toBeUndefined();
+  });
+
+  // A reference is read in both forms the loader accepts: `{ "$component_ref": id }` and the bare id.
+  it("a marked step that names its flow by the bare id takes no slot", async () => {
+    const step = { ...flowNode("ask_context", "ask-flow", marker("madeUpSlot")), subflow: "ask-flow" };
+    expect(await reviewStepFires(flow("child-flow", [step, contextFlow()]))).toBe(false);
+  });
+
+  it("a review step that names its sub-flow by the bare id is read through it", async () => {
+    const child = flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), contextFlow()]);
+    expect(await reviewStepFires(child, {}, "child-flow")).toBe(false);
+  });
+
+  // red-first-pin: a step whose flow no reference resolves is read as a real pause
+  it("a step whose flow no reference resolves is read as a real pause", async () => {
+    for (const subflow of ["no-such-flow", { $component_ref: 7 }, 7]) {
+      // The marker marks nothing: the pause of the flow it meant counts.
+      const step = { ...flowNode("ask_context", "ask-flow", marker("madeUpSlot")), subflow };
+      expect(await reviewStepFires(flow("child-flow", [step, contextFlow()])), JSON.stringify(subflow)).toBeUndefined();
+      // A review step whose own flow is not found keeps its slot.
+      expect(await reviewStepFires(contextFlow(), marker("madeUpSlot"), subflow), JSON.stringify(subflow)).toBeUndefined();
+    }
   });
 });
 

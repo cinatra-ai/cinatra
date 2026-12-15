@@ -67,6 +67,7 @@ import {
   NESTING_KEYS,
   readContextFlows,
   readFlowControlTopology,
+  resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -1505,30 +1506,55 @@ function subflowSurfaceGateInputKeys(
 
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
-// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate in
-// a flow that a context marker wraps (`contextFlows`, cinatra#5996: the one
-// reading, `readContextFlows`) is the host's context step and is EXCLUDED
-// here. Only structural nesting is read (NESTING_KEYS): what a step's payload
-// holds is data, neither a marker nor a pause. A context step is handled transparently at runtime by the #824 renderer-gate index
-// (payload-shape detection) and never consumes a renderer-gate slot, so it must
-// not count as a "real reviewer pause" that would keep a FlowNode's review
-// gateSteps alive. What a gate is called never makes it a context step.
+// InputMessageNode with `metadata.cinatra.requiresApproval === true`. The one
+// pause of a flow that a context marker wraps (`contextFlows`, cinatra#5996: the
+// one reading, `readContextFlows`) is the host's context pause and is EXCLUDED
+// here; every other pause of that flow counts. Only structural nesting is read
+// (NESTING_KEYS): what a step's payload holds is data, neither a marker nor a
+// pause. A context pause is handled transparently at runtime by the #824
+// renderer-gate index (payload-shape detection) and never consumes a
+// renderer-gate slot, so it must not count as a "real reviewer pause" that
+// would keep a FlowNode's review gateSteps alive. What a gate is called never
+// makes it a context pause.
 //
 // Used to distinguish a genuine review gateStep (email-outreach: subflow has
 // recipients-review_gate / drafts-approval_gate) from a metadata-only phantom
 // (blog-pipeline: subflows only emit ctx-* context-selector gates, so the
-// authored review gateSteps never actually pause). Scans the INLINED subflow
-// only; when the ref is absent or not inlined we return true (safe default:
+// authored review gateSteps never actually pause). `subflow` is the flow the
+// FlowNode holds (resolveHeldComponent: in place, or by a reference in either
+// form the loader accepts); when it holds none we return true (safe default:
 // treat as firing so a real gate is never dropped).
 function subflowFiresNonContextRuntimeGate(
-  subflowRef: string | undefined,
-  localRefs: Record<string, unknown>,
+  subflow: Record<string, unknown> | null,
   contextFlows: ReadonlySet<object>,
 ): boolean {
-  if (!subflowRef) return true;
-  const subflow = localRefs[subflowRef];
-  if (!subflow || typeof subflow !== "object") return true;
+  if (!subflow) return true;
+  const isPause = (node: Record<string, unknown>): boolean =>
+    node["component_type"] === "InputMessageNode" &&
+    ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true;
+  /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
+  const children = (node: Record<string, unknown>): unknown[] =>
+    NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
+  // A context flow holds one pause of its own, the context pause: the run tells
+  // it by its payload and gives it no renderer-gate slot. It is left out; every
+  // other pause of the flow, and every pause of a flow it holds, is real. Its own
+  // pauses are those reached without entering another flow. A context flow that
+  // holds more than one is read as firing: one of them is no context pause.
+  const contextPauses = new Set<object>();
   let fires = false;
+  for (const flow of contextFlows) {
+    const own: object[] = [];
+    const collect = (o: unknown): void => {
+      if (o === null || typeof o !== "object") return;
+      if (Array.isArray(o)) return o.forEach(collect);
+      const node = o as Record<string, unknown>;
+      if (node !== flow && node["component_type"] === "Flow") return;
+      if (isPause(node)) own.push(node);
+      children(node).forEach(collect);
+    };
+    collect(flow);
+    if (own.length === 1) contextPauses.add(own[0]!);
+  }
   const visit = (o: unknown): void => {
     if (fires || o === null || typeof o !== "object") return;
     if (Array.isArray(o)) {
@@ -1536,21 +1562,11 @@ function subflowFiresNonContextRuntimeGate(
       return;
     }
     const node = o as Record<string, unknown>;
-    if (contextFlows.has(node)) return;
-    if (node["component_type"] === "InputMessageNode") {
-      const cin =
-        ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
-        {};
-      if (cin["requiresApproval"] === true) {
-        fires = true;
-        return;
-      }
+    if (isPause(node) && !contextPauses.has(node)) {
+      fires = true;
+      return;
     }
-    for (const key of NESTING_KEYS) {
-      const held = node[key];
-      if (key === "$referenced_components" && held !== null && typeof held === "object") visit(Object.values(held));
-      else visit(held);
-    }
+    for (const held of children(node)) visit(held);
   };
   visit(subflow);
   return fires;
@@ -2537,7 +2553,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs, contextFlows)) {
+        if (!subflowFiresNonContextRuntimeGate(resolveHeldComponent(node.subflow, [localRefs]), contextFlows)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;

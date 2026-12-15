@@ -879,8 +879,9 @@ export function forEachNestedObject(
 // ---------------------------------------------------------------------------
 // The context marker (cinatra#5996): THE ONE READING of "this step is the
 // host's context step". The step that wraps a context sub-flow carries
-// `metadata.cinatra.purpose` = `<prefix><slotId>`, and its
-// `subflow.$component_ref` names the flow that holds the context step. The
+// `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
+// the flow of the context step: in place, or by a reference in either form the
+// loader accepts (`{ "$component_ref": id }` or the bare id). The
 // compiler (readContextFlows) and the server's context verifier (src/lib/
 // artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
 // and readContextMarkers) ask here. It sits in this
@@ -893,7 +894,7 @@ export type ContextMarkerFamily = "author-placed" | "loader-injected";
 export type ContextMarker = {
   slotId: string;
   family: ContextMarkerFamily;
-  /** The id of the flow the marker wraps (`subflow.$component_ref`), or null. */
+  /** The id of the flow the marker wraps (its `subflow` reference, in either form), or null. */
   flowId: string | null;
   /** The marker node itself (the same object as in the document). */
   node: Record<string, unknown>;
@@ -907,6 +908,25 @@ export const CONTEXT_MARKER_PREFIXES: Readonly<Record<ContextMarkerFamily, strin
   "loader-injected": "loader-injected-context-resolution-for-",
 };
 
+/** The id a component reference names, in either form the loader accepts
+ *  (context_subflow_injection.py `_component_ref`): `{ "$component_ref": id }`
+ *  or the bare id. Else null: a flow written in place, or no reference. */
+export function componentRefId(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  const ref = isPlainObject(value) ? value["$component_ref"] : undefined;
+  return typeof ref === "string" ? ref : null;
+}
+
+/** The component a `subflow` value holds: the flow written in place, or the
+ *  entry a reference in either form names in the first of `scopes` that holds
+ *  it. Null when it holds none: a reference that no scope resolves, an object
+ *  whose `$component_ref` is no string, or a value that is no object. */
+export function resolveHeldComponent(value: unknown, scopes: readonly Record<string, unknown>[]): Record<string, unknown> | null {
+  const id = componentRefId(value);
+  const held = id !== null ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, id))?.[id] : isPlainObject(value) && !("$component_ref" in value) ? value : undefined;
+  return isPlainObject(held) ? held : null;
+}
+
 /** The marker this one object carries, or null. A marker names its slot: a
  *  bare prefix is none. */
 export function readContextMarker(value: unknown): ContextMarker | null {
@@ -918,12 +938,10 @@ export function readContextMarker(value: unknown): ContextMarker | null {
   for (const family of ["author-placed", "loader-injected"] as const) {
     const prefix = CONTEXT_MARKER_PREFIXES[family];
     if (!purpose.startsWith(prefix) || purpose.length === prefix.length) continue;
-    const subflow = value["subflow"];
-    const ref = isPlainObject(subflow) ? subflow["$component_ref"] : undefined;
     return {
       slotId: purpose.slice(prefix.length),
       family,
-      flowId: typeof ref === "string" ? ref : null,
+      flowId: componentRefId(value["subflow"]),
       node: value,
     };
   }
@@ -931,12 +949,13 @@ export function readContextMarker(value: unknown): ContextMarker | null {
 }
 
 /** The flows that are the host's context steps, as the objects the document
- *  holds: each flow that a marked FlowNode wraps, by reference or written in
- *  place, and that no other component wraps. Only structural nesting is read
- *  (NESTING_KEYS), so a marker inside a step's payload is data and names no
- *  flow. A reference is the entry of the nearest enclosing
+ *  holds: each flow that a marked FlowNode wraps, by a reference in either form
+ *  or written in place, and that no other component wraps. Only structural
+ *  nesting is read (NESTING_KEYS), so a marker inside a step's payload is data
+ *  and names no flow. A reference is the entry of the nearest enclosing
  *  `$referenced_components`, so a flow of the same id elsewhere is another
- *  flow. The compiler leaves these flows out when it looks for a real pause. */
+ *  flow; a reference that no enclosing scope resolves marks nothing. The compiler leaves out the context pause of
+ *  these flows when it looks for a real pause. */
 export function readContextFlows(document: unknown): ReadonlySet<object> {
   const marked = new Set<object>();
   const wrappedOtherwise = new Set<object>();
@@ -950,9 +969,8 @@ export function readContextFlows(document: unknown): ReadonlySet<object> {
     const scopes = isPlainObject(own) ? [own, ...outer] : outer;
     const isContextStep = value["component_type"] === "FlowNode" && readContextMarker(value) !== null;
     for (const held of [value["subflow"], value["subflows"]].flat()) {
-      const ref = isPlainObject(held) ? held["$component_ref"] : undefined;
-      const flow = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref))?.[ref] : held;
-      if (isPlainObject(flow)) (isContextStep ? marked : wrappedOtherwise).add(flow);
+      const flow = resolveHeldComponent(held, scopes);
+      if (flow) (isContextStep ? marked : wrappedOtherwise).add(flow);
     }
     for (const key of NESTING_KEYS) {
       if (key === "$referenced_components") for (const entry of Object.values(isPlainObject(own) ? own : {})) walk(entry, scopes);
