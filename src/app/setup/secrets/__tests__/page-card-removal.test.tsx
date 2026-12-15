@@ -24,6 +24,9 @@ vi.mock("next/navigation", () => ({
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
 }));
+vi.mock("@/lib/auth-session", () => ({
+  requireAuthSession: vi.fn().mockResolvedValue({ user: { id: "operator" } }),
+}));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),
 }));
