@@ -49,7 +49,7 @@ const REGISTRY =
   `export type FieldRendererCondition = (fieldName: string, schema: Record<string, unknown>, context: { connectedApps: string[] }) => boolean;\n` +
   `export const fieldRendererRegistry = { register(_e: unknown) {} };\n`;
 
-const EMPTY = { conditions: [], kinds: [], propertyKeyed: [] };
+const EMPTY = { conditions: [], kinds: [], propertyKeyed: [], kindLiterals: [] };
 
 function baseFiles({ recorded = EMPTY, code = {}, catalogue = [] } = {}) {
   return { [CATALOGUE]: catalogueModule(catalogue), [DRAWINGS]: drawingsModule(catalogue), [REG]: REGISTRY, [RECORDED]: recorded, ...code };
@@ -222,7 +222,6 @@ describe("(b) a key of a drawing table", () => {
   });
 
   it("RED: a name in the catalogue's custom part that the renderer's map does not draw fails, and a table key of that name stays an item", async () => {
-    // red-first-expect: a declared name the renderer does not draw fails
     const g = await load();
     const code = { "packages/agents/src/kinds.ts": kindTable(["madeUpKind"]) };
     const files = { ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["madeUpKind"]) };
@@ -233,7 +232,6 @@ describe("(b) a key of a drawing table", () => {
   });
 
   it("RED: a recorded kind given a custom name without a drawing and taken off the list fails; with a drawing and its kind entry removed it passes", async () => {
-    // red-first-expect: a kind relabelled custom without a drawing fails
     const kinds = [{ file: "packages/agents/src/kinds.ts", table: "KIND_TABLE", key: "madeUpPick", issue: ISSUE }];
     const listed = await check({ code: { "packages/agents/src/kinds.ts": kindTable(["madeUpPick"]) }, recorded: { ...EMPTY, kinds } });
     expect(listed.ok, failText(listed)).toBe(true);
@@ -254,7 +252,6 @@ describe("(b) a key of a drawing table", () => {
   });
 
   it("fails closed when the renderer module is absent, declares no map of drawings, or the map has a member without a fixed name", async () => {
-    // red-first-expect: the renderer's drawings cannot be read
     const g = await load();
     const run = (drawings) => g.runCheck({ repoRoot: tree({ ...baseFiles(), [DRAWINGS]: drawings }), env: envWithoutBase() });
     expect(failText(run(null)), "the renderer's drawings cannot be read").toContain(`the renderer's drawings cannot be read: ${DRAWINGS} is absent`);
@@ -373,6 +370,118 @@ describe("(c) an enricher keyed by a property name", () => {
   });
 });
 
+describe("(d) a kind literal", () => {
+  const KINDS = "packages/agents/src/kinds.ts";
+  /** A kind table; `aliases` maps a kind to the bare aliases written in its entry. */
+  const kindTable = (keys, aliases = {}) =>
+    `import type { ComponentType } from "react";\nimport type { FieldRendererProps } from "./field-renderer-registry";\n` +
+    `const R = (() => null) as unknown as ComponentType<FieldRendererProps>;\n` +
+    `const KIND_TABLE: Readonly<Record<string, { renderer: ComponentType<FieldRendererProps>; bareAliases?: readonly string[] }>> = {\n` +
+    keys.map((k) => `  ${JSON.stringify(k)}: { renderer: R${aliases[k] ? `, bareAliases: ${JSON.stringify(aliases[k])}` : ""} },\n`).join("") +
+    `};\nexport const kinds = () => Object.keys(KIND_TABLE);\n`;
+  const tableKinds = (keys) => keys.map((key) => ({ file: KINDS, table: "KIND_TABLE", key, issue: ISSUE }));
+  const lit = (file, where, literal, count = 1) => ({ file, where, literal, count, issue: ISSUE });
+
+  it("RED: a kind's text written outside the drawing tables fails as a new item, in each written form", async () => {
+    const code = {
+      [KINDS]: kindTable(["made-up-review", "made-up-pick"]),
+      "packages/agents/src/mcp/made-up-handler.ts":
+        `const MADE_UP_KIND = "made-up-review";\n` +
+        `export function pick(b: { kind: string }) {\n  if (b.kind === "made-up-pick") return 1;\n  switch (b.kind) {\n    case \`made-up-pick\`:\n      return 2;\n  }\n  return b.kind === MADE_UP_KIND ? 3 : 0;\n}\n` +
+        `export const MADE_UP_KINDS: ReadonlySet<string> = new Set(["made-up-review"]);\n`,
+    };
+    const g = await load();
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals, "a kind literal outside the tables is an item").toEqual([
+      { file: "packages/agents/src/mcp/made-up-handler.ts", where: "MADE_UP_KIND", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/mcp/made-up-handler.ts", where: "MADE_UP_KINDS", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/mcp/made-up-handler.ts", where: "pick", literal: "made-up-pick", count: 2 },
+    ]);
+    const r = await check({ code, recorded: { ...EMPTY, kinds: tableKinds(["made-up-pick", "made-up-review"]) } });
+    expect(r.ok, "a kind literal outside the tables is an item").toBe(false);
+    expect(failText(r)).toContain("kindLiterals packages/agents/src/mcp/made-up-handler.ts :: pick :: made-up-pick (count 2)");
+  });
+
+  it("RED: a string in a value of a drawing table (a kind's bare alias) is an item, whatever its text; a new alias of a listed kind fails", async () => {
+    const g = await load();
+    const code = { [KINDS]: kindTable(["made-up-review"], { "made-up-review": ["made-up-review"] }) };
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals, "a string in a value of a drawing table is an item").toEqual([
+      { file: KINDS, where: "KIND_TABLE.made-up-review", literal: "made-up-review", count: 1 },
+    ]);
+    const recorded = { ...EMPTY, kinds: tableKinds(["made-up-review"]), kindLiterals: [lit(KINDS, "KIND_TABLE.made-up-review", "made-up-review")] };
+    const listed = await check({ code, recorded });
+    expect(listed.ok, failText(listed)).toBe(true);
+    const wider = { [KINDS]: kindTable(["made-up-review"], { "made-up-review": ["made-up-review", "madeup-old-name"] }) };
+    const r = await check({ code: wider, recorded });
+    expect(r.ok, "a new bare alias of a listed kind fails").toBe(false);
+    expect(failText(r)).toContain("kindLiterals packages/agents/src/kinds.ts :: KIND_TABLE.made-up-review :: madeup-old-name");
+  });
+
+  it("RED: a listed literal that stands there more often fails as widened; one that is gone must be removed; one less must be lowered", async () => {
+    const handler = "packages/agents/src/made-up-handler.ts";
+    const code = (n) => ({ [KINDS]: kindTable(["made-up-review"]), [handler]: `export function f(k: string) {\n  return ${Array(n).fill('k === "made-up-review"').join(" || ")};\n}\n` });
+    const recorded = { ...EMPTY, kinds: tableKinds(["made-up-review"]), kindLiterals: [lit(handler, "f", "made-up-review", 2)] };
+    expect((await check({ code: code(2), recorded })).ok).toBe(true);
+    const wider = await check({ code: code(3), recorded });
+    expect(wider.ok).toBe(false);
+    expect(failText(wider)).toContain("a listed rule reads more than its entry");
+    expect(failText(wider)).toContain("count 2 -> 3");
+    const less = await check({ code: code(1), recorded });
+    expect(less.ok).toBe(false);
+    expect(failText(less)).toContain("a listed rule reads less than its entry");
+    const gone = await check({ code: { [KINDS]: kindTable(["made-up-review"]) }, recorded });
+    expect(gone.ok).toBe(false);
+    expect(failText(gone)).toContain(`kindLiterals ${handler} :: f :: made-up-review`);
+  });
+
+  it.each([
+    ["a static import", `import { x } from "made-up-review";\nexport const y = x;\n`],
+    ["an export from", `export { x } from "made-up-review";\n`],
+    ["an import-equals declaration", `import x = require("made-up-review");\nexport const y = x;\n`],
+    ["a dynamic import", `export const load = () => import("made-up-review");\n`],
+    ["an import type", `export type T = import("made-up-review").T;\n`],
+    ["a call of require", `const x = require("made-up-review");\nexport const y = x;\n`],
+    ["a call of require.resolve", `export const p = require.resolve("made-up-review");\n`],
+    ["a declare module name", `declare module "made-up-review" {\n  export const x: number;\n}\n`],
+  ])("a module specifier equal to a kind's text is NOT an item: %s", async (_form, text) => {
+    // red-first-expect: a module specifier is not a kind literal
+    const g = await load();
+    const code = { [KINDS]: kindTable(["made-up-review"]), "packages/agents/src/specifier.ts": text };
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals, "a module specifier is not a kind literal").toEqual([]);
+  });
+
+  it("a string equal to a kind's text is an item where it is not a module specifier: new URL, an object key, a className, a data attribute, a translation key", async () => {
+    const g = await load();
+    const code = {
+      [KINDS]: kindTable(["made-up-review"]),
+      "packages/agents/src/url.ts": `export const u = new URL("made-up-review", import.meta.url);\n`,
+      "packages/agents/src/labels.ts": `export const LABELS = { "made-up-review": "Review" };\n`,
+      "packages/agents/src/view.tsx": `export function V() {\n  return <div className="made-up-review" data-kind="made-up-review" />;\n}\n`,
+      "packages/agents/src/text.ts": `declare function t(key: string): string;\nexport const s = t("made-up-review");\n`,
+    };
+    expect(g.scan(tree(baseFiles({ code }))).kindLiterals).toEqual([
+      { file: "packages/agents/src/labels.ts", where: "LABELS", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/text.ts", where: "s", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/url.ts", where: "u", literal: "made-up-review", count: 1 },
+      { file: "packages/agents/src/view.tsx", where: "V", literal: "made-up-review", count: 2 },
+    ]);
+  });
+
+  it("the table's own keys, a catalogue component's name, an import path, a comment and other strings are NOT items", async () => {
+    const code = {
+      [KINDS]: kindTable(["made-up-review", "MadeUpCustom"]),
+      "packages/agents/src/fine.ts":
+        `import { x } from "made-up-review";\nexport { x as w } from "made-up-review";\n` +
+        `// the kind "made-up-review" is named in this comment only\n` +
+        `export const y = x === 1 ? "made-up-review-card" : "MadeUpCustom";\nexport const z = \`made-up-review \${x}\`;\n`,
+    };
+    const files = { ...baseFiles({ code }), [CATALOGUE]: catalogueModule([], ["MadeUpCustom"]), [DRAWINGS]: drawingsModule(["MadeUpCustom"]) };
+    const g = await load();
+    const r = g.runCheck({ repoRoot: tree({ ...files, [RECORDED]: { ...EMPTY, kinds: tableKinds(["made-up-review"]) } }), env: envWithoutBase() });
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.kindLiterals).toBe(0);
+  });
+});
+
 describe("the recorded list", () => {
   it("RED: an entry without its issue, or recorded twice, is refused", async () => {
     const k = { file: "a.ts", table: "T", key: "k", issue: ISSUE };
@@ -380,6 +489,9 @@ describe("the recorded list", () => {
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("is recorded twice");
     expect(failText(r)).toContain('an issue "cinatra#<n>"');
+    const lit = await check({ recorded: { ...EMPTY, kindLiterals: [{ file: "a.ts", where: "f", literal: "k", count: 0, issue: ISSUE }] } });
+    expect(lit.ok).toBe(false);
+    expect(failText(lit)).toContain("needs file, where, literal, count (at least 1)");
   });
 
   it("recordedGrowth names a new entry and a widened one; a shrink is no growth", async () => {
@@ -404,6 +516,52 @@ describe("the recorded list", () => {
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("kinds packages/agents/src/kinds.ts :: T :: made-up (new)");
   });
+
+  it("recordedGrowth: a section the base list does not hold is introduced by the change; once it is on the base, even empty, an entry added to it is growth", async () => {
+    const { recordedGrowth } = await load();
+    const l = { file: "h.ts", where: "f", literal: "made-up", count: 1, issue: ISSUE };
+    const withoutSection = { conditions: [], kinds: [], propertyKeyed: [] };
+    expect(recordedGrowth(withoutSection, { ...EMPTY, kindLiterals: [l] })).toEqual([]);
+    expect(recordedGrowth(EMPTY, { ...EMPTY, kindLiterals: [l] })).toEqual(["kindLiterals h.ts :: f :: made-up (new)"]);
+    expect(recordedGrowth({ ...EMPTY, kindLiterals: [l] }, { ...EMPTY, kindLiterals: [{ ...l, count: 2 }] })).toEqual([
+      "kindLiterals h.ts :: f :: made-up (widened: count 1 -> 2)",
+    ]);
+    expect(recordedGrowth(null, { ...EMPTY, kindLiterals: [l] })).toEqual(["kindLiterals h.ts :: f :: made-up (new)"]);
+  });
+
+  it("RED: against the base branch, the change that introduces a section may record what stands; a later change may not add to it", async () => {
+    const kindsFile = "packages/agents/src/kinds.ts";
+    // The made-up catalogue module's id is "made-up", so the kind here has another text.
+    const table = `import type { FieldRendererProps } from "./field-renderer-registry";\nexport const T: Record<string, (p: FieldRendererProps) => null> = { "made-up-kind": () => null };\n`;
+    const handler = (n) => `export function f(k: string) {\n  return ${Array(n).fill('k === "made-up-kind"').join(" || ")};\n}\n`;
+    const kinds = [{ file: kindsFile, table: "T", key: "made-up-kind", issue: ISSUE }];
+    const entry = (count) => ({ file: "packages/agents/src/h.ts", where: "f", literal: "made-up-kind", count, issue: ISSUE });
+    const withoutSection = { conditions: [], kinds: [], propertyKeyed: [] };
+    const g = await load();
+    const run = (base, head) => {
+      const f = makeFloorRepo({ base, head });
+      fixtures.push(f);
+      return g.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+    };
+    const before = { ...baseFiles({ code: { [kindsFile]: table, "packages/agents/src/h.ts": handler(1) } }), [GATE]: "// the check\n" };
+    // The change that introduces the section records the literal that stands on the base.
+    const introduced = run(
+      { ...before, [RECORDED]: { ...withoutSection, kinds } },
+      { [RECORDED]: { ...EMPTY, kinds, kindLiterals: [entry(1)] } },
+    );
+    expect(introduced.ok, introduced.lines.join("\n")).toBe(true);
+    // A later change, on a base that holds the section, may not add an entry or widen one.
+    const onBase = { ...before, [RECORDED]: { ...EMPTY, kinds } };
+    const added = run(onBase, { [RECORDED]: { ...EMPTY, kinds, kindLiterals: [entry(1)] } });
+    expect(added.ok, "a later change may not add to the section").toBe(false);
+    expect(added.lines.join("\n")).toContain("kindLiterals packages/agents/src/h.ts :: f :: made-up-kind (new)");
+    const widened = run(
+      { ...before, [RECORDED]: { ...EMPTY, kinds, kindLiterals: [entry(1)] } },
+      { "packages/agents/src/h.ts": handler(2), [RECORDED]: { ...EMPTY, kinds, kindLiterals: [entry(2)] } },
+    );
+    expect(widened.ok).toBe(false);
+    expect(widened.lines.join("\n")).toContain("(widened: count 1 -> 2)");
+  });
 });
 
 describe("the real tree", () => {
@@ -416,7 +574,7 @@ describe("the real tree", () => {
       expect(r.counts.catalogue).toBeGreaterThan(0);
       expect(r.counts.conditionsRead).toBeGreaterThan(0);
       expect(r.counts.tablesRead).toBeGreaterThan(0);
-      expect(r.counts.recorded).toBe(r.counts.conditions + r.counts.kinds + r.counts.propertyKeyed);
+      expect(r.counts.recorded).toBe(r.counts.conditions + r.counts.kinds + r.counts.propertyKeyed + r.counts.kindLiterals);
     },
     120_000,
   );
