@@ -1652,11 +1652,53 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
   it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
     await setPause({
       xRenderer: CONTROL_LESS_RENDERER_ID,
-      schema: { type: "string" },
+      // A pause the current host wrote: the key is there, null (no hint).
+      schema: { type: "string", "x-gate-drawing-hint": null },
       reviewTaskId: "wayflow-task-5951",
     });
     await renderPanel();
     await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
     expect(document.body.textContent).not.toContain("Not a card");
+  });
+});
+
+// cinatra#5951: A STEP PAUSE FROM BEFORE THE DRAWING HINT KEY. The previous
+// version wrote a step's hint into the pause's values; its schema has no
+// drawing hint key. Such a pause, still pending at the upgrade, is drawn as that
+// version drew it: by its hint, with its Continue, whether or not its renderer
+// is registered. Made-up names only.
+describe("AgenticRunPanel — a step pause written before the drawing hint key (cinatra#5951)", () => {
+  const OLD_HINT = { type: "card_list", title: "Plinth drafts", items: [{ title: "Plinth draft one" }] };
+  async function setOldPause(xRenderer: string) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    const schema = { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] };
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(xRenderer, "", schema, "wayflow-task-old-5951"),
+      interruptContext: {
+        schema,
+        xRenderer,
+        values: { presentation: OLD_HINT },
+        reviewTaskId: "wayflow-task-old-5951",
+      },
+    });
+  }
+  const hintItem = () =>
+    [...document.querySelectorAll("body *")].find((el) => el.textContent === "Plinth draft one") ?? null;
+
+  it("with a registered renderer, a pause from before the key still draws its hint and has its Continue", async () => {
+    await setOldPause(CONTROL_LESS_RENDERER_ID);
+    await renderPanel();
+    await waitFor(() => expect(hintItem()).not.toBeNull());
+    // The hint is drawn in place of the renderer's own screen, as before.
+    expect(document.body.textContent).not.toContain("Call To Action");
+    expect(productContinue()).not.toBeNull();
+  });
+
+  it("with an unregistered renderer, a pause from before the key draws its hint as before, with its Continue", async () => {
+    await setOldPause("@example-org/plinth-agent:unregistered");
+    await renderPanel();
+    await waitFor(() => expect(hintItem()).not.toBeNull());
+    expect(document.body.textContent).not.toContain("no renderer configured");
+    expect(productContinue()).not.toBeNull();
   });
 });

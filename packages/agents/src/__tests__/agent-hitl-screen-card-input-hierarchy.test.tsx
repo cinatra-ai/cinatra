@@ -729,6 +729,8 @@ describe("§I — the setup takeover only happens where the card can answer", ()
         ...SHIPPED_GATE.gate,
         reviewTaskId: "wayflow-task-5951",
         fieldName: undefined,
+        // A pause the current host wrote: the key is there, null (no hint).
+        inputSchema: { ...SHIPPED_GATE.gate.inputSchema, [GATE_DRAWING_HINT]: null },
         currentValues: { presentation: { type: "text", text: "A run input" } },
       },
     }));

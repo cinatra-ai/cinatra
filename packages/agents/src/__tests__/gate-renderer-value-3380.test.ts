@@ -142,10 +142,30 @@ describe("gateAwaitsRendererValue (cinatra#3380)", () => {
     expect(carries(step(null))).toBe(false);
     expect(carries({ inputSchema: { type: "object" }, reviewTaskId: "wayflow-t-1" })).toBe(false);
     expect(carries({ inputSchema: null, reviewTaskId: "wayflow-t-1" })).toBe(false);
-    // Values are data: a key in them named like the hint is no hint.
-    expect(carries({ inputSchema: { type: "object" }, currentValues: { presentation: { type: "card_list" } }, reviewTaskId: "wayflow-t-1" })).toBe(false);
+    // Values are data: on a pause the current host wrote (the key present, null
+    // when the step has no hint), a key in them named like the hint is no hint.
+    expect(carries({ ...step(null), currentValues: { presentation: { type: "card_list" } } })).toBe(false);
     // A question about one of the outer agent's inputs has no hint, whatever its schema holds.
     expect(carries({ ...step({ type: "card_list", items: [] }), reviewTaskId: "setup-run-1" })).toBe(false);
+  });
+
+  // cinatra#5951: a step pause written before the key (no key in its schema)
+  // is read as the previous version read it, from its values; nothing else is.
+  // red-first-expect: expected false to be true
+  it("reads a step pause written before the key the previous way, and no other pause", () => {
+    const carries = gateCarriesPresentationHint as unknown as (gate: unknown) => boolean;
+    const old = (reviewTaskId: string, presentation: unknown) => ({
+      inputSchema: { type: "object" },
+      currentValues: { presentation },
+      reviewTaskId,
+    });
+    expect(carries(old("wayflow-t-1", { type: "card_list", items: [] }))).toBe(true);
+    expect(carries(old("wayflow-t-1", { title: "no type" }))).toBe(false);
+    expect(carries(old("wayflow-t-1", [{ type: "card_list" }]))).toBe(false);
+    // A setup question from before the key never draws a hint.
+    expect(carries(old("setup-run-1", { type: "card_list", items: [] }))).toBe(false);
+    // Only a step pause took a hint from its values before the key.
+    expect(carries(old("recommendation:run-start:run-1", { type: "card_list", items: [] }))).toBe(false);
   });
 
   it("does not read the object-level required list", () => {

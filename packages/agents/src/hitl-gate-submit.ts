@@ -17,7 +17,13 @@
  */
 
 import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
-import { readGateDrawingHint, type GateDrawingHint } from "@cinatra-ai/agent-ui-protocol";
+import {
+  GATE_DRAWING_HINT,
+  gateSchemaHasDrawingHintKey,
+  readDrawingHint,
+  readGateDrawingHint,
+  type GateDrawingHint,
+} from "@cinatra-ai/agent-ui-protocol";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
@@ -916,14 +922,35 @@ export function withDeclaredRendererValues(
  * values: those carry the run's inputs and a step's data, keys an agent's author
  * named. A question about one of the outer agent's inputs (a setup question)
  * has none, whatever its schema holds.
+ *
+ * The host writes the key on every step pause, the hint or null. A step pause
+ * without the key was written by the previous version, which put the hint in
+ * the values under `presentation`; it is read the way that version read it.
  */
-export function gateDrawingHint(gate: { inputSchema: unknown; reviewTaskId: string }): GateDrawingHint | null {
+export function gateDrawingHint(gate: {
+  inputSchema: unknown;
+  reviewTaskId: string;
+  currentValues?: unknown;
+}): GateDrawingHint | null {
   if (isSetupGateTaskId(gate.reviewTaskId)) return null;
-  return readGateDrawingHint(gate.inputSchema);
+  if (gateSchemaHasDrawingHintKey(gate.inputSchema)) return readGateDrawingHint(gate.inputSchema);
+  if (typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId.startsWith("wayflow-")) return null;
+  // A STEP PAUSE FROM BEFORE THE KEY: the reading the previous version did, kept
+  // only for pauses that were already pending at the upgrade, so that each still
+  // draws its hint and can be continued. It still reads a run input of that name
+  // as a hint, as that version did; a pause the current host writes never comes
+  // here. Remove this branch once no pending run's latest step pause row lacks
+  // the key.
+  if (!isPlainSchemaObject(gate.currentValues)) return null;
+  return readDrawingHint(ownValue(gate.currentValues, "presentation"));
 }
 
 /** `true` when a gate carries a drawing hint (`gateDrawingHint`). Such a gate is out of the rule above. */
-export function gateCarriesPresentationHint(gate: { inputSchema: unknown; reviewTaskId: string }): boolean {
+export function gateCarriesPresentationHint(gate: {
+  inputSchema: unknown;
+  reviewTaskId: string;
+  currentValues?: unknown;
+}): boolean {
   return gateDrawingHint(gate) !== null;
 }
 
@@ -1226,7 +1253,13 @@ export function readSchemaFieldGateForm(gate: {
   const reading = readSchemaFieldGate(gate.schema);
   if (reading.kind !== "fields") return null;
   const schema = gate.schema as Record<string, unknown>;
-  if (Object.keys(schema).some((key) => !FORM_GATE_SCHEMA_KEYS.has(key))) return null;
+  // The drawing hint key (cinatra#5951) is admitted only when null: the host
+  // writes it on every step pause, and null is its mark of a step without a
+  // hint, so such a step keeps its form. A real hint is not admitted: that step
+  // is drawn by its hint, not by a form, as before the key existed.
+  const formKey = (key: string) =>
+    FORM_GATE_SCHEMA_KEYS.has(key) || (key === GATE_DRAWING_HINT && schema[GATE_DRAWING_HINT] === null);
+  if (Object.keys(schema).some((key) => !formKey(key))) return null;
   const title = ownValue(schema, "title");
   const description = ownValue(schema, "description");
   if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;

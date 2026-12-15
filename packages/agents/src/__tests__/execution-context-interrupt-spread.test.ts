@@ -429,7 +429,6 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
     return JSON.stringify(messages);
   }
 
-  // red-first-expect: not to contain 'Not a card'
   it("a run input named like the hint is no drawing hint of the step", async () => {
     const run = makeRun({ presentation: { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] } });
     const published = await publishedFor(run, taskWithAgentJson({ note: "the step's own message" }));
@@ -444,5 +443,59 @@ describe("execution.ts — a step's drawing hint comes from its own message, nev
       taskWithAgentJson({ presentation: { type: "card_list", title: "Step ideas", items: [{ title: "Idea one" }] } }),
     );
     expect(published).toContain("Idea one");
+  });
+
+  // cinatra#5951: every step pause the host writes carries the key, null when
+  // the step has no hint, so it is never read the way a pause from before the
+  // key is read: a run input named like the hint stays data.
+  // red-first-expect: expected false to be true
+  it("a step pause without a hint carries the key as null and reads no hint from its values", async () => {
+    const run = makeRun({ presentation: { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] } });
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: taskWithAgentJson({ note: "the step's own message" }) });
+    const [schema, , values, reviewTaskId] = onInterruptSpy.mock.calls[0]! as [Record<string, unknown>, string, Record<string, unknown>, string];
+    expect(Object.prototype.hasOwnProperty.call(schema, "x-gate-drawing-hint")).toBe(true);
+    expect(schema["x-gate-drawing-hint"]).toBeNull();
+    const { gateDrawingHint } = await import("../hitl-gate-submit");
+    expect(gateDrawingHint({ inputSchema: schema, reviewTaskId, currentValues: { ...run.inputParams, ...values } })).toBeNull();
+  });
+
+  // cinatra#5951: the null key does not cost a step its form surface. The form
+  // reading admits the key only when null; the real A2UI adapter, given the
+  // host's real form reading, still publishes the step's form.
+  // red-first-expect: expected false to be true
+  it("a step that gets a form surface still publishes it when its schema carries the null key", async () => {
+    const run = makeRun();
+    const task = {
+      id: "task-form-5951",
+      contextId: "ctx-form-5951",
+      status: { state: "input-required", message: { parts: [] } },
+      metadata: {
+        pendingApproval: { type: "object", properties: { plinthNote: { type: "string", title: "Plinth note" } } },
+      },
+      history: [],
+    };
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: task as never });
+    const [schema, xRenderer, values, reviewTaskId] = onInterruptSpy.mock.calls[0]! as [Record<string, unknown>, string, Record<string, unknown>, string];
+    expect(Object.prototype.hasOwnProperty.call(schema, "x-gate-drawing-hint")).toBe(true);
+    const { readSchemaFieldGateForm } = await import("../hitl-gate-submit");
+    const actual = (await vi.importActual("@cinatra-ai/agent-ui-protocol/server")) as {
+      A2UiAdapter: new (
+        runId: string,
+        threadId: string,
+        publish: (m: unknown) => Promise<void>,
+        resolve?: unknown,
+        readForm?: unknown,
+      ) => { onInterrupt: (s: unknown, x: string, v: unknown, r: string) => void };
+    };
+    const messages: unknown[] = [];
+    new actual.A2UiAdapter(run.id, run.id, async (m) => void messages.push(m), undefined, readSchemaFieldGateForm).onInterrupt(
+      schema,
+      xRenderer,
+      values,
+      reviewTaskId,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.stringify(messages)).toContain("Plinth note");
   });
 });

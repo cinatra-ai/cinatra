@@ -565,16 +565,21 @@ import {
 import { GATE_DRAWING_HINT, readDrawingHint, type GateDrawingHint } from "@cinatra-ai/agent-ui-protocol";
 
 /**
- * A pause's schema with the step's drawing hint under GATE_DRAWING_HINT
- * (cinatra#5951), or without the key when the step has none. Only the host
- * writes the key, and only for a step during the run.
+ * A step pause's schema with the step's drawing hint under GATE_DRAWING_HINT
+ * (cinatra#5951): the hint, or null when the step has none. The key is always
+ * written, so a step pause without it is known to be one written before it
+ * existed. Only the host writes the key, and only for a step during the run.
  */
 function withStepDrawingHint(
   schema: Record<string, unknown>,
   hint: GateDrawingHint | null,
 ): Record<string, unknown> {
-  const base = withoutKeys(schema, [GATE_DRAWING_HINT]);
-  return hint === null ? base : { ...base, [GATE_DRAWING_HINT]: hint };
+  return { ...withoutKeys(schema, [GATE_DRAWING_HINT]), [GATE_DRAWING_HINT]: hint };
+}
+
+/** A setup question's schema without GATE_DRAWING_HINT: the outer agent's inputs carry no drawing hint. */
+function withoutDrawingHint(schema: Record<string, unknown>): Record<string, unknown> {
+  return withoutKeys(schema, [GATE_DRAWING_HINT]);
 }
 // The ONE seam that parks a run on a human approval gate. It materializes the
 // gate artifact, READS IT BACK through the same reader the approval surfaces
@@ -3116,8 +3121,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // paused run via the resume-delivery worker. What changed in S2 is only
         // WHERE the human may take it: the card renders in place instead of
         // sending them away. Core's review card, so no step surface (cinatra#5941).
+        // A step pause, so its schema carries the drawing hint key: null, this
+        // card has none (cinatra#5951).
         lifecyclePauseAdapter.onInterrupt(
-          { type: "object" },
+          withStepDrawingHint({ type: "object" }, null),
           ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           {
             reviewSurfaceUrl,
@@ -4717,7 +4724,7 @@ async function runAgentBuilderExecutionJobInner(
           // requiredness at all and draws a required field as "(optional)".
           // cinatra#5951: a question about one of the outer agent's inputs has
           // no drawing hint; a key of that name in the input's schema is dropped.
-          schema: { ...withStepDrawingHint(enrichedFieldSchema, null), "x-required": true },
+          schema: { ...withoutDrawingHint(enrichedFieldSchema), "x-required": true },
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -4848,7 +4855,7 @@ async function runAgentBuilderExecutionJobInner(
         );
         return {
           // cinatra#5951: the outer agent's inputs carry no drawing hint.
-          schema: withStepDrawingHint(enrichedGroupedSchema, null),
+          schema: withoutDrawingHint(enrichedGroupedSchema),
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
