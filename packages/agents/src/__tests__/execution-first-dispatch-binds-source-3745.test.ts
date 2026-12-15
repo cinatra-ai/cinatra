@@ -609,4 +609,79 @@ describe("cinatra#5961 - the first dispatch records that its execution leg ended
     await run();
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
   });
+
+  const failedAnswer = () => ({
+    id: "task-1", contextId: "ctx-1", kind: "task",
+    status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
+  }) as never;
+
+  // red-first-expect: to not be called at all
+  it("a thrown error while the final answer is handled records nothing: the write it failed is still owed", async () => {
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+          return undefined;
+        }
+        if (args[2] === "failed") throw new Error("the status store is down");
+        return undefined;
+      });
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: to not be called at all
+  it("a final answer whose review hold cannot be recorded records nothing, and its recovery carries the leg", async () => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    expect(vi.mocked(enqueueBackgroundJob)).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ runId: RUN_ID, producedReviewHold: expect.anything(), producedReviewHoldLeg: 7 }),
+      expect.anything(),
+    );
+  });
+
+  const recoveryJob = (leg: number | undefined) =>
+    runAgentBuilderExecutionJob(
+      {
+        runId: RUN_ID,
+        producedReviewHold: { withheld: { status: "failed", error: "the step failed" } },
+        producedReviewHoldPark: 1,
+        producedReviewHoldChain: "chain-1",
+        ...(leg !== undefined ? { producedReviewHoldLeg: leg } : {}),
+      } as never,
+      "job-recovery",
+    ).catch(() => undefined);
+
+  // red-first-expect: to be called with arguments
+  it("the recovery that writes the withheld transition then records the end of that leg", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await recoveryJob(7);
+    const transition = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown);
+    const failedWrite = transition.mock.calls.findIndex((c) => c[1] === "running" && c[2] === "failed");
+    expect(failedWrite).toBeGreaterThanOrEqual(0);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(recordLegEnded.mock.invocationCallOrder[0]!).toBeGreaterThan(transition.mock.invocationCallOrder[failedWrite]!);
+  });
+
+  // red-first-pin: a recovery whose hold still cannot be recorded records nothing
+  it("a recovery whose hold still cannot be recorded records nothing", async () => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await recoveryJob(7);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a recovery that carries no leg records nothing
+  it("a recovery that carries no leg records nothing", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await recoveryJob(undefined);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
 });

@@ -1054,6 +1054,10 @@ export class ProducedReviewHoldUnpersistedError extends Error {
    *  same job data, when the producer connection could not queue it. */
   readonly chain: string;
   readonly nextPark: number;
+  /** cinatra#5961: the execution leg whose final answer this withheld write
+   *  belongs to, when that answer ended the leg. The recovery that completes the
+   *  write records the leg's end; without it nothing records it. */
+  readonly leg: number | undefined;
   constructor(args: {
     runId: string;
     recovery: ProducedReviewRecovery;
@@ -1062,6 +1066,7 @@ export class ProducedReviewHoldUnpersistedError extends Error {
     chain?: string;
     nextPark?: number;
     delayMs?: number;
+    leg?: number;
   }) {
     const delayMs = args.delayMs ?? PRODUCED_REVIEW_HOLD_RETRY_DELAY_MS;
     super(
@@ -1079,6 +1084,7 @@ export class ProducedReviewHoldUnpersistedError extends Error {
     this.capped = args.capped ?? false;
     this.chain = args.chain ?? "";
     this.nextPark = args.nextPark ?? 1;
+    this.leg = args.leg;
   }
 }
 
@@ -1112,6 +1118,10 @@ async function producedReviewHoldsRun(args: {
   /** Which recovery chain this raise belongs to. Only a recovery leg carries
    *  one; a first raise mints a new chain. */
   holdChain?: string;
+  /** cinatra#5961: the execution leg whose final answer is being written, when
+   *  that answer ended the leg. Carried to the recovery a failed park queues, so
+   *  the recovery records the leg's end once it completed the withheld write. */
+  leg?: number;
 }): Promise<boolean> {
   const { runId, where } = args;
   let outcome: { held: boolean; reason: string };
@@ -1345,8 +1355,9 @@ async function deliverProducedReviewRecovery(args: {
   recovery: ProducedReviewRecovery;
   park: number;
   chain: string;
+  leg?: number;
 }): Promise<{ delivered: boolean; capped: boolean }> {
-  const { runId, recovery, park, chain } = args;
+  const { runId, recovery, park, chain, leg } = args;
   if (park >= MAX_PRODUCED_REVIEW_HOLD_PARKS) {
     console.error(
       `[produced-review-hold] run=${runId} could not record its hold across ${park} deliveries — ` +
@@ -1365,6 +1376,8 @@ async function deliverProducedReviewRecovery(args: {
         producedReviewHold: recovery,
         producedReviewHoldPark: next,
         producedReviewHoldChain: chain,
+        // cinatra#5961: the leg the recovery records as ended once it finished.
+        ...(leg !== undefined ? { producedReviewHoldLeg: leg } : {}),
       },
       {
         delay: PRODUCED_REVIEW_HOLD_RETRY_DELAY_MS,
@@ -1403,12 +1416,13 @@ async function unpersistedHoldSentinel(
     stepResults: readonly unknown[];
     holdPark?: number;
     holdChain?: string;
+    leg?: number;
   },
 ): Promise<ProducedReviewHoldUnpersistedError> {
   const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults);
   const park = args.holdPark ?? 0;
   const chain = args.holdChain ?? randomUUID();
-  const outcome = await deliverProducedReviewRecovery({ runId, recovery, park, chain });
+  const outcome = await deliverProducedReviewRecovery({ runId, recovery, park, chain, leg: args.leg });
   return new ProducedReviewHoldUnpersistedError({
     runId,
     recovery,
@@ -1416,6 +1430,7 @@ async function unpersistedHoldSentinel(
     capped: outcome.capped,
     chain,
     nextPark: park + 1,
+    leg: args.leg,
   });
 }
 
@@ -1440,6 +1455,9 @@ export async function recoverProducedReviewHold(args: {
   park?: number;
   /** The chain this delivery belongs to, so the next one keeps its identity. */
   chain?: string;
+  /** cinatra#5961: the leg the withheld write belongs to; a re-raise carries it
+   *  on to the next delivery. */
+  leg?: number;
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
   const withheld = recovery.withheld;
@@ -1457,6 +1475,7 @@ export async function recoverProducedReviewHold(args: {
       where: "hold recovery",
       holdPark: args.park,
       holdChain: args.chain,
+      leg: args.leg,
     })
   ) {
     console.log(`[produced-review-hold] run=${runId} recovery recorded the hold`);
@@ -1633,6 +1652,9 @@ export async function finalizeExternalA2ARun(args: {
    * and can never double-announce a run's end.
    */
   streamCompletedCleanly: boolean;
+  /** cinatra#5961: the execution leg the peer's final answer ended, when it did;
+   *  carried to the recovery of a hold that could not be recorded. */
+  leg?: number;
 }): Promise<void> {
   const { runId, run, externalTaskId, structuredOutputs, authority } = args;
 
@@ -1739,6 +1761,7 @@ export async function finalizeExternalA2ARun(args: {
           : { status: "completed" },
       authority,
       where: "external-a2a",
+      leg: args.leg,
     })
   ) {
     return;
@@ -2031,8 +2054,9 @@ export type HandleWayflowTaskStateArgs = {
   /**
    * cinatra#5961: the number of the execution leg this answer belongs to, as the
    * edge into `running` that started the leg returned it (`onLegStarted`). When
-   * present and the answer is final, the handler records that the leg ended
-   * (`recordExecutionLegEnded`). Absent: nothing is recorded.
+   * present, the answer is final and the handler RETURNS, it records that the leg
+   * ended (`recordExecutionLegEnded`); a throw records nothing. Absent: nothing is
+   * recorded.
    */
   leg?: number;
   /**
@@ -2307,29 +2331,36 @@ export function declaredOutputsResponseText(
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
-  try {
-    await handleWayflowTaskStateInner(args);
-  } finally {
-    // cinatra#5961: the leg ended when the runtime answered its task in a final
-    // state; recorded once that answer was handled, on every path out of the
-    // handler (a return, a lost compare-and-set, an error), and only for the leg
-    // this answer belongs to. A send that failed or timed out never reaches this
-    // handler, so its leg stays unrecorded: the runtime may still be executing.
-    // Best-effort: a fault here never replaces the handler's own outcome.
-    if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
-      try {
-        const { recordExecutionLegEnded } = await import("./run-transition");
-        await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
-      } catch (recordErr) {
-        console.warn(`[wayflow] run=${args.runId} leg ${args.leg}: the end of the leg was not recorded (${thrownClassName(recordErr)})`);
-      }
-    }
+  await handleWayflowTaskStateInner(args);
+  // cinatra#5961: the record means "this leg's final answer was handled
+  // completely and nothing of this leg is still owed". So it is written only
+  // when the handler RETURNED: every return of the handler leaves nothing of the
+  // leg owed (a terminal or parked status written, a recorded hold, a
+  // compare-and-set lost to another writer, an answer dropped because its claim
+  // was lost). A THROW records nothing: an unrecordable hold queued a recovery
+  // that still owes the withheld write (that recovery records the leg once it has
+  // written it), and any other error leaves a write the caller's catch or nothing
+  // finishes. A send that failed or timed out never reaches this handler.
+  // Only for the leg this answer belongs to; `recordExecutionLegEnded` never throws.
+  const leg = legEndedByAnswer(args);
+  if (leg !== undefined) {
+    const { recordExecutionLegEnded } = await import("./run-transition");
+    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg }, args.authority);
   }
+}
+
+/** cinatra#5961: the leg this answer ends, or undefined when the caller handed
+ *  no leg or the answer is not final (the runtime may still be executing). */
+function legEndedByAnswer(args: HandleWayflowTaskStateArgs): number | undefined {
+  return args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state) ? args.leg : undefined;
 }
 
 async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate } = args;
   const taskState = task.status?.state;
+  // cinatra#5961: handed to every hold raise below, so a recovery queued for an
+  // unrecordable hold records this leg's end once it wrote what was withheld.
+  const leg = legEndedByAnswer(args);
 
   // cinatra#3745: the run's a2a_task_id is the gate identity a resume claim binds
   // to, so the answer's task id is written BEFORE anything below can park the
@@ -2377,6 +2408,7 @@ async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Pr
         authority,
         resumeLeg: legFence?.resumeLeg,
         where,
+        leg,
       })
     ) {
       return;
@@ -3347,6 +3379,7 @@ async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Pr
             authority,
             resumeLeg: legFence?.resumeLeg,
             where: "human gate",
+            leg,
           })
         ) {
           return;
@@ -3684,6 +3717,7 @@ async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Pr
       authority,
       resumeLeg: legFence?.resumeLeg,
       where: "wayflow completed",
+      leg,
     })
   ) {
     return;
@@ -3978,6 +4012,8 @@ export async function runAgentBuilderExecutionJob(
     producedReviewHold?: ProducedReviewRecovery;
     producedReviewHoldPark?: number;
     producedReviewHoldChain?: string;
+    // cinatra#5961: the execution leg whose withheld write the recovery owes.
+    producedReviewHoldLeg?: number;
   },
   jobId: string,
 ): Promise<void> {
@@ -4090,6 +4126,8 @@ async function runAgentBuilderExecutionJobInner(
     producedReviewHold?: ProducedReviewRecovery;
     producedReviewHoldPark?: number;
     producedReviewHoldChain?: string;
+    // cinatra#5961: the execution leg whose withheld write the recovery owes.
+    producedReviewHoldLeg?: number;
   },
   jobId: string,
 ): Promise<void> {
@@ -4149,10 +4187,22 @@ async function runAgentBuilderExecutionJobInner(
   // because the run this leg is for is precisely NOT queued.
   const holdRecovery = data.producedReviewHold;
   if (holdRecovery) {
+    // cinatra#5961: the leg whose final answer withheld this write. Once the
+    // recovery has finished that write (or found the run already moved), nothing
+    // of the leg is owed any more and its end is recorded, only while it is still
+    // the run's current leg. A re-raise (the hold still unrecordable) or any other
+    // throw records nothing; the next delivery carries the leg on.
+    const holdLeg = typeof data.producedReviewHoldLeg === "number" ? data.producedReviewHoldLeg : undefined;
+    const recordHoldLegEnded = async () => {
+      if (holdLeg === undefined) return;
+      const { recordExecutionLegEnded } = await import("./run-transition");
+      await recordExecutionLegEnded({ runId, orgId: run.orgId, leg: holdLeg }, executionAuthority);
+    };
     if (run.status === "completed" || run.status === "failed" || run.status === "stopped") {
       console.log(
         `[produced-review-hold] run ${runId} already ${run.status} — recovery leg has nothing to do`,
       );
+      await recordHoldLegEnded();
       return;
     }
     await recoverProducedReviewHold({
@@ -4163,7 +4213,9 @@ async function runAgentBuilderExecutionJobInner(
       park:
         typeof data.producedReviewHoldPark === "number" ? data.producedReviewHoldPark : 0,
       chain: data.producedReviewHoldChain,
+      leg: holdLeg,
     });
+    await recordHoldLegEnded();
     return;
   }
   if (run.status !== "queued") {
@@ -5200,6 +5252,10 @@ async function runAgentBuilderExecutionJobInner(
         // and its terminal event is not ours to emit (its DB verdict is
         // unchanged from before #2497).
         streamCompletedCleanly: externalStreamCompletedCleanly,
+        leg:
+          externalStreamCompletedCleanly && taskStateEndsExecutionLeg(externalLastRemoteState)
+            ? externalLeg
+            : undefined,
       });
     } catch (err) {
       // cinatra#3007 — an unrecordable hold is a decision this catch must not
@@ -5242,9 +5298,12 @@ async function runAgentBuilderExecutionJobInner(
     }
     // cinatra#5961: the leg ended only when the peer's stream completed cleanly
     // in a final state; a timeout or a stream error leaves the peer possibly still
-    // executing, so nothing is recorded. Both the finalize and its failure path
-    // come here; a rethrow above (an unrecordable hold, a failed status write)
-    // records nothing, which reads as "not verifiably ended".
+    // executing, so nothing is recorded. Reached only when nothing of this leg is
+    // still owed: the finalize wrote its terminal status or a recorded hold, or
+    // the catch above wrote `failed` (or found the run moved by another writer).
+    // A rethrow above records nothing: an unrecordable hold's recovery owes the
+    // withheld write and records the leg itself when it has written it; a failed
+    // status write leaves the run as it was.
     if (externalLeg !== undefined && externalStreamCompletedCleanly && taskStateEndsExecutionLeg(externalLastRemoteState)) {
       const { recordExecutionLegEnded } = await import("./run-transition");
       await recordExecutionLegEnded({ runId, orgId: run.orgId, leg: externalLeg }, executionAuthority);

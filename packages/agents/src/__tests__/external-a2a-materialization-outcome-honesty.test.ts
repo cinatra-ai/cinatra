@@ -690,6 +690,18 @@ describe("cinatra#5961 — the external dispatch records that its execution leg 
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: "run-ext-1", orgId: ORG, leg: 5 }, expect.anything());
   });
 
+  // red-first-expect: expected { runId: 'run-ext-1', …(3) } to match object
+  it("a hold that cannot be recorded records nothing, and its recovery carries the leg", async () => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    await runAgentBuilderExecutionJob({ runId: "run-ext-1" }, "job-ext-1").catch(() => undefined);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    const queued = (enqueueBackgroundJobSpy.mock.calls as unknown as Array<[unknown, Record<string, unknown>]>)
+      .map((c) => c[1])
+      .find((data) => data?.producedReviewHold !== undefined);
+    expect(queued).toMatchObject({ runId: "run-ext-1", producedReviewHoldLeg: 5 });
+  });
+
   // red-first-pin: a stream that does not end cleanly records nothing: the peer may still be executing
   it("a stream that does not end cleanly records nothing: the peer may still be executing", async () => {
     proxyState.cleanCompletion = false;

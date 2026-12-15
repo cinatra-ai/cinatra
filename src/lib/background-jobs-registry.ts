@@ -1468,6 +1468,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
             producedReviewHold: err.recovery,
             producedReviewHoldPark: err.nextPark,
             producedReviewHoldChain: err.chain,
+            // cinatra#5961: the leg the recovery records as ended once it finished.
+            ...(err.leg !== undefined ? { producedReviewHoldLeg: err.leg } : {}),
           });
           await job.moveToDelayed(Date.now() + err.delayMs, job.token);
           throw new DelayedError();
