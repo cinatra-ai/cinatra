@@ -29,29 +29,32 @@
  * Until the loader can do that, a copy in that position is the only way to get
  * that behaviour, and a NEW agent may use the same form until then.
  *
- * HOW A CONSUMER IS READ, from the document's own edges and component types,
- * along the loader's wiring (`_consumer_edges_for_slot`: a DataFlowEdge from
- * the context FlowNode `context_<slot>` to an executable node of the same
- * definition's `nodes`):
- *   - the copy is the marker node; it sits in the `$referenced_components` of a
- *     Flow definition D (the root flow or a nested one) under a key K;
- *   - its consumers are the destination nodes of every edge in D's
- *     `data_flow_connections` whose `source_node` is K (any output);
+ * HOW A CONSUMER IS READ: the document is read as the loader reads it, each
+ * reading through ONE helper below that mirrors ONE loader helper of
+ * docker/wayflow/context_subflow_injection.py (named in its comment):
+ *   - the copy is the marker node; its definition D is the nearest enclosing
+ *     flow definition (`_markers_with_definitions`), and the copy's key K is
+ *     the key it sits under in D's `$referenced_components` (the loader names a
+ *     component of a definition by that key);
+ *   - its consumers are the destinations of every edge in D's
+ *     `data_flow_connections` whose `source_node` names K (any output), both
+ *     ends read by `_component_ref` (an object `{ $component_ref }` or a plain
+ *     string);
  *   - a consumer is an EMBEDDED CHILD AGENT when it is a FlowNode of D's
- *     `$referenced_components` whose `subflow` is a Flow (a `$component_ref`
- *     into D's or the root's `$referenced_components`, or inline), and whose
- *     `metadata.cinatra.packageName` names a package other than the one that
- *     owns D. The owner of D is read as the loader reads it
- *     (`_resolve_owner_package`): D's own `metadata.cinatra.packageName`, else
- *     the `packageName` of the FlowNodes that embed D; for the root flow, else
- *     the pinned package's own name.
+ *     `$referenced_components` that D's `nodes` lists, whose `subflow` is a
+ *     reference (`_hand_down_to_child` finds the node running an agent by that
+ *     reference) that names exactly one Flow in the document
+ *     (`_referenced_flow_definitions`), and whose Flow is owned by another
+ *     package than D (`_resolve_owner_package`, read on both definitions; an
+ *     owner that is missing or ambiguous decides nothing).
  * A copy is ALLOWED when it has at least one consumer and every consumer is an
  * embedded child agent. Everything else is refused: a copy that feeds a step of
  * its own flow (also when it feeds a child too), a copy with no consumer edge,
  * a copy that feeds a FlowNode embedding a sub-flow of the same agent (that
  * sub-flow is the agent's own flow, whose context the loader serves from the
- * start), a FlowNode whose subflow is not a Flow, and a marker that sits in no
- * definition's `$referenced_components`. Each copy is judged on its own.
+ * start), a FlowNode whose subflow is inline or names no single Flow, an edge
+ * end that is no reference, and a marker that sits in no definition's
+ * `$referenced_components`. Each copy is judged on its own.
  *
  * FLOW FILES. `cinatra/*.json` at the pack root, at the lock's pinned commit,
  * through the discovery of the agent code gate (`pinnedPacks`, `packCheckout`,
@@ -83,10 +86,124 @@ const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 const TAG = `[${GATE}]`;
 
+// A JSON object (a Python `dict` after `json.loads`).
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const refOf = (v) => (isPlainObject(v) && typeof v.$component_ref === "string" ? v.$component_ref : null);
-const cinatraOf = (v) => (isPlainObject(v) && isPlainObject(v.metadata) && isPlainObject(v.metadata.cinatra) ? v.metadata.cinatra : {});
-const packageNameOf = (v) => (typeof cinatraOf(v).packageName === "string" && cinatraOf(v).packageName ? cinatraOf(v).packageName : null);
+
+// Each helper below mirrors one helper of the loader,
+// docker/wayflow/context_subflow_injection.py, rule for rule.
+
+/** Mirrors `_component_ref`: `{ $component_ref: <string> }` or a plain string; anything else is no reference. */
+export function componentRef(value) {
+  if (isPlainObject(value)) return typeof value.$component_ref === "string" ? value.$component_ref : null;
+  return typeof value === "string" ? value : null;
+}
+
+/** Mirrors `_metadata_cinatra`: `metadata.cinatra` when both are objects, else null. */
+function metadataCinatra(node) {
+  return isPlainObject(node.metadata) && isPlainObject(node.metadata.cinatra) ? node.metadata.cinatra : null;
+}
+
+/** Mirrors `_is_flow_definition`: a string `id` and an object `$referenced_components`, a string-or-object `start_node`, or an array `nodes`. */
+function isFlowDefinition(node) {
+  return (
+    typeof node.id === "string" &&
+    (isPlainObject(node.$referenced_components) || typeof node.start_node === "string" || isPlainObject(node.start_node) || Array.isArray(node.nodes))
+  );
+}
+
+/** Mirrors the walk of `_markers_with_definitions`: each object node mapped to its nearest enclosing definition (the root document for its own nodes; a nested definition owns itself). */
+function enclosingDefinitions(doc) {
+  const out = new Map();
+  const walk = (node, owner) => {
+    if (Array.isArray(node)) return node.forEach((item) => walk(item, owner));
+    if (!isPlainObject(node)) return;
+    const here = node !== doc && isFlowDefinition(node) ? node : owner;
+    out.set(node, here);
+    for (const value of Object.values(node)) walk(value, here);
+  };
+  walk(doc, doc);
+  return out;
+}
+
+/** Mirrors `_referenced_flow_definitions`: every Flow keyed `key` in any `$referenced_components` of the document. */
+function referencedFlowDefinitions(doc, key) {
+  const hits = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isPlainObject(node)) return;
+    const refs = node.$referenced_components;
+    if (isPlainObject(refs) && Object.prototype.hasOwnProperty.call(refs, key)) {
+      const target = refs[key];
+      if (isPlainObject(target) && target.component_type === "Flow") hits.push(target);
+    }
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(doc);
+  return hits;
+}
+
+/**
+ * Mirrors `_resolve_owner_package`: the definition's own `metadata.cinatra.packageName`
+ * and the `packageName` of every node whose `subflow` is an OBJECT with `$component_ref`
+ * equal to the definition's id (the loader reads `subflow.get("$component_ref")` there,
+ * not `_component_ref`). Exactly one package is the owner; none or several give null
+ * (where the loader fails the mount).
+ */
+function ownerPackage(doc, definition) {
+  const candidates = new Set();
+  const own = metadataCinatra(definition)?.packageName;
+  if (typeof own === "string" && own) candidates.add(own);
+  const id = definition.id;
+  if (typeof id === "string") {
+    const walk = (node) => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!isPlainObject(node)) return;
+      const ref = isPlainObject(node.subflow) ? node.subflow.$component_ref : null;
+      if (typeof ref === "string" && ref === id) {
+        const pkg = metadataCinatra(node)?.packageName;
+        if (typeof pkg === "string" && pkg) candidates.add(pkg);
+      }
+      for (const value of Object.values(node)) walk(value);
+    };
+    walk(doc);
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
+}
+
+/** Mirrors the `node_ids` of `_consumer_edges_for_slot` and `_hand_down_to_child`: the references the definition's `nodes` array lists. */
+function listedNodeIds(definition) {
+  const nodes = Array.isArray(definition.nodes) ? definition.nodes : [];
+  return new Set(nodes.map(componentRef).filter((r) => r !== null));
+}
+
+/**
+ * The kind of one consumer `id` of definition `definition`:
+ *   - "child agent": a FlowNode of the definition's `$referenced_components`
+ *     that its `nodes` lists, whose `subflow` is a reference (`_component_ref`,
+ *     as `_hand_down_to_child` finds the node running an agent) naming exactly
+ *     one Flow (`_referenced_flow_definitions`, as `_plan_token_fill` resolves
+ *     a subflow), owned by another package than the definition (both owners
+ *     read by `ownerPackage`);
+ *   - "own sub-flow": the same, but the Flow's owner is the definition's own,
+ *     or either owner cannot be read;
+ *   - "not a referenced flow": a FlowNode whose subflow is inline, or a
+ *     reference that names no Flow or several;
+ *   - "not a step of the flow": no component of that key, or one `nodes` does
+ *     not list;
+ *   - "own step": any other component.
+ */
+function consumerKind(doc, definition, id) {
+  const refs = definition.$referenced_components;
+  const comp = isPlainObject(refs) && Object.prototype.hasOwnProperty.call(refs, id) ? refs[id] : undefined;
+  if (!isPlainObject(comp) || !listedNodeIds(definition).has(id)) return "not a step of the flow";
+  if (comp.component_type !== "FlowNode") return "own step";
+  const ref = componentRef(comp.subflow);
+  const targets = ref === null ? [] : referencedFlowDefinitions(doc, ref);
+  if (targets.length !== 1) return "not a referenced flow";
+  const outer = ownerPackage(doc, definition);
+  const inner = ownerPackage(doc, targets[0]);
+  return outer && inner && outer !== inner ? "child agent" : "own sub-flow";
+}
 
 export const WHAT_TO_DO =
   "Declare the context slot in metadata.cinatra.contextSlots of the flow and remove the copied context step " +
@@ -102,85 +219,33 @@ export async function loadProduct() {
   return { readContextMarkers: attestation.readContextMarkers };
 }
 
-/** Every Flow definition of a parsed flow file that holds components (the root first), each once. */
-function flowDefinitions(doc) {
-  const out = [];
-  const seen = new Set();
-  const walk = (v) => {
-    if (Array.isArray(v)) return v.forEach(walk);
-    if (!isPlainObject(v) || seen.has(v)) return;
-    seen.add(v);
-    if (v.component_type === "Flow" && isPlainObject(v.$referenced_components)) out.push(v);
-    for (const c of Object.values(v)) walk(c);
-  };
-  walk(doc);
-  return out;
-}
-
-/** The package that owns a definition, as the loader reads it (`_resolve_owner_package`); null when none is named. */
-function ownerOf(definition, doc, packName) {
-  const own = packageNameOf(definition);
-  if (own) return own;
-  const id = definition.id;
-  const embedding = new Set();
-  if (typeof id === "string") {
-    const walk = (v) => {
-      if (Array.isArray(v)) return v.forEach(walk);
-      if (!isPlainObject(v)) return;
-      if (refOf(v.subflow) === id && packageNameOf(v)) embedding.add(packageNameOf(v));
-      for (const c of Object.values(v)) walk(c);
-    };
-    walk(doc);
-  }
-  if (embedding.size === 1) return [...embedding][0];
-  if (embedding.size > 1) return null;
-  return definition === doc ? packName : null;
-}
-
-/** True when a FlowNode's `subflow` is a Flow: a reference into the definition's or the root's components, or inline. */
-function embedsFlow(node, definition, doc) {
-  const sub = node.subflow;
-  const ref = refOf(sub);
-  if (ref !== null) {
-    const target = definition.$referenced_components[ref] ?? (isPlainObject(doc.$referenced_components) ? doc.$referenced_components[ref] : undefined);
-    return isPlainObject(target) && target.component_type === "Flow";
-  }
-  return isPlainObject(sub) && sub.component_type === "Flow";
-}
-
 /**
- * Judge every copy in one parsed flow file. Returns one entry per marker:
- * `{ slotId, family, step, allowed, consumers }`, where `step` is the key of the
- * marker node in its definition (or null) and each consumer is
- * `{ id, kind }` with kind "child agent", "own step", "own sub-flow" or "not a flow".
+ * Judge every copy in one parsed flow file. Returns one entry per marker of
+ * core's `readContextMarkers`: `{ slotId, family, step, allowed, consumers }`,
+ * where `step` is the marker's key in its definition's `$referenced_components`
+ * (or null) and each consumer is `{ id, kind }` (see `consumerKind`; an edge
+ * whose destination is no reference reads `<no reference>` and "not a step of
+ * the flow").
  */
-export function judgeFlow(product, doc, packName) {
-  const definitions = flowDefinitions(doc);
+export function judgeFlow(product, doc) {
+  const enclosing = enclosingDefinitions(doc);
   const out = [];
   for (const marker of product.readContextMarkers(doc)) {
-    let definition = null;
-    let step = null;
-    for (const d of definitions) {
-      const hit = Object.entries(d.$referenced_components).find(([, comp]) => comp === marker.node);
-      if (hit) {
-        definition = d;
-        step = hit[0];
-        break;
-      }
-    }
+    const definition = enclosing.get(marker.node) ?? null;
+    const refs = definition && isPlainObject(definition.$referenced_components) ? definition.$referenced_components : {};
+    const step = Object.keys(refs).find((key) => refs[key] === marker.node) ?? null;
     const consumers = [];
-    if (definition) {
+    if (step !== null) {
+      // The edges as the loader reads them (`_consumer_edges_for_slot`, `_hand_down_to_child`):
+      // an array of objects, each end by `_component_ref`.
       const edges = Array.isArray(definition.data_flow_connections) ? definition.data_flow_connections : [];
-      const ids = [...new Set(edges.filter((e) => isPlainObject(e) && refOf(e.source_node) === step).map((e) => refOf(e.destination_node) ?? "<unreadable>"))].sort();
-      const owner = ownerOf(definition, doc, packName);
-      for (const id of ids) {
-        const comp = definition.$referenced_components[id];
-        let kind = "own step";
-        if (isPlainObject(comp) && comp.component_type === "FlowNode") {
-          if (!embedsFlow(comp, definition, doc)) kind = "not a flow";
-          else kind = packageNameOf(comp) && owner && packageNameOf(comp) !== owner ? "child agent" : "own sub-flow";
-        }
-        consumers.push({ id, kind });
+      const ids = new Set();
+      for (const edge of edges) {
+        if (!isPlainObject(edge) || componentRef(edge.source_node) !== step) continue;
+        ids.add(componentRef(edge.destination_node));
+      }
+      for (const id of [...ids].sort((a, b) => String(a).localeCompare(String(b)))) {
+        consumers.push(id === null ? { id: "<no reference>", kind: "not a step of the flow" } : { id, kind: consumerKind(doc, definition, id) });
       }
     }
     const allowed = consumers.length > 0 && consumers.every((c) => c.kind === "child agent");
@@ -224,7 +289,7 @@ export function scan(root, product) {
       const parsed = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
       if (!isPlainObject(parsed) || parsed.component_type !== "Flow") continue;
       counts.flowsRead += 1;
-      for (const c of judgeFlow(product, parsed, name)) (c.allowed ? allowed : refused).push(describe(`${name}: ${e.rel}`, c));
+      for (const c of judgeFlow(product, parsed)) (c.allowed ? allowed : refused).push(describe(`${name}: ${e.rel}`, c));
     }
   }
   return { refused, allowed, notRead: notRead.sort(), counts };

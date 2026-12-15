@@ -164,7 +164,7 @@ describe("a copy is refused", () => {
   it("a copy that feeds a package-named FlowNode whose subflow is no Flow is refused", async () => {
     // red-first-expect: copied-context-step-gate
     const r = await check({ "outer-agent": outer({ refs: { drafts: flowNode("drafts", "missing_subflow", CHILD) }, edges: [bindings("brief", "drafts")] }) });
-    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (not a flow)"]);
+    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (not a referenced flow)"]);
   }, 120_000);
 
   it("each copy is judged on its own: a second copied slot that feeds an own step is refused next to an allowed one", async () => {
@@ -200,6 +200,95 @@ describe("what passes", () => {
     const r = await check({ "outer-agent": outer({ family: "loader-injected", refs: child(), edges: [bindings("brief", "drafts")] }) });
     expect(r.ok, text(r)).toBe(true);
     expect(r.allowed).toHaveLength(1);
+  }, 120_000);
+});
+
+// The loader's `_component_ref` takes a reference in two forms: `{ $component_ref: "<id>" }` and the plain
+// string "<id>". Each test below writes one place in the string form and leaves the others as they are.
+const asString = (edge, end) => ({ ...edge, [end]: edge[end].$component_ref });
+const ALLOWED_LINE = "  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (child agent)";
+
+describe("references are read in every form the loader takes", () => {
+  it("a string-form edge from the copy to a child agent is allowed (the source end as a string)", async () => {
+    // red-first-expect: copied-context-step-gate
+    const r = await check({ "outer-agent": outer({ refs: child(), edges: [asString(bindings("brief", "drafts"), "source_node")] }) });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.allowed).toEqual([ALLOWED_LINE]);
+  }, 120_000);
+
+  it("a string-form edge from the copy to a child agent is allowed (the destination end as a string)", async () => {
+    // red-first-expect: copied-context-step-gate
+    const r = await check({ "outer-agent": outer({ refs: child(), edges: [asString(bindings("brief", "drafts"), "destination_node")] }) });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.allowed).toEqual([ALLOWED_LINE]);
+  }, 120_000);
+
+  it("an object-form edge to a child agent next to a string-form edge to an own step is refused", async () => {
+    // red-first-expect: copied-context-step-gate
+    const both = (end) => outer({ refs: { ...child(), write: ownStep("write") }, edges: [bindings("brief", "drafts"), asString(bindings("brief", "write"), end)] });
+    for (const end of ["source_node", "destination_node"]) {
+      const r = await check({ "outer-agent": both(end) });
+      expect(r.ok, `${end}: ${text(r)}`).toBe(false);
+      expect(r.refused).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (child agent), write (own step)"]);
+    }
+  }, 120_000);
+
+  it("an edge end that is no reference in either form is refused", async () => {
+    // red-first-expect: copied-context-step-gate
+    const edge = { ...bindings("brief", "drafts"), destination_node: { id: "drafts" } };
+    const r = await check({ "outer-agent": outer({ refs: child(), edges: [edge] }) });
+    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds <no reference> (not a step of the flow)"]);
+  }, 120_000);
+
+  it("a child listed in `nodes` by a plain string is a step of the flow; one `nodes` does not list is not", async () => {
+    // red-first-expect: copied-context-step-gate
+    const listed = outer({ refs: child(), edges: [bindings("brief", "drafts")] });
+    listed.nodes = listed.nodes.map((n) => n.$component_ref);
+    const asStrings = await check({ "outer-agent": listed });
+    expect(asStrings.allowed, text(asStrings)).toEqual([ALLOWED_LINE]);
+    const unlisted = outer({ refs: child(), edges: [bindings("brief", "drafts")] });
+    unlisted.nodes = unlisted.nodes.filter((n) => n.$component_ref !== "drafts");
+    const r = await check({ "outer-agent": unlisted });
+    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (not a step of the flow)"]);
+  }, 120_000);
+
+  it("a string-form subflow reference names the child's Flow: allowed when the Flow names its own package", async () => {
+    // red-first-expect: copied-context-step-gate
+    const refs = child();
+    refs.drafts.subflow = "drafting_subflow";
+    refs.drafting_subflow.metadata.cinatra.packageName = CHILD;
+    const r = await check({ "outer-agent": outer({ refs, edges: [bindings("brief", "drafts")] }) });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.allowed).toEqual([ALLOWED_LINE]);
+  }, 120_000);
+
+  it("a string-form subflow reference with the package named only on the FlowNode is refused: the loader's owner reading takes that package only from an object-form reference", async () => {
+    // red-first-expect: copied-context-step-gate
+    const refs = child();
+    refs.drafts.subflow = "drafting_subflow";
+    const r = await check({ "outer-agent": outer({ refs, edges: [bindings("brief", "drafts")] }) });
+    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (own sub-flow)"]);
+  }, 120_000);
+
+  it("an inline subflow, and a reference that names two Flows, are refused", async () => {
+    // red-first-expect: copied-context-step-gate
+    const inline = child();
+    inline.drafts.subflow = { ...inline.drafting_subflow, metadata: { cinatra: { packageName: CHILD } } };
+    delete inline.drafting_subflow;
+    const a = await check({ "outer-agent": outer({ refs: inline, edges: [bindings("brief", "drafts")] }) });
+    expect(a.refused, text(a)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (not a referenced flow)"]);
+    const twice = outer({ refs: child(), edges: [bindings("brief", "drafts")] });
+    twice.$referenced_components["context-brief-subflow"].$referenced_components.drafting_subflow = flow("drafting_subflow", { packageName: CHILD });
+    const b = await check({ "outer-agent": twice });
+    expect(b.refused, text(b)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (not a referenced flow)"]);
+  }, 120_000);
+
+  it("an outer flow whose owner package cannot be read (none named) decides no child: refused", async () => {
+    // red-first-expect: copied-context-step-gate
+    const oas = outer({ refs: child(), edges: [bindings("brief", "drafts")] });
+    delete oas.metadata.cinatra.packageName;
+    const r = await check({ "outer-agent": oas });
+    expect(r.refused, text(r)).toEqual(["  @example-org/outer-agent: cinatra/oas.json: slot brief (author-placed marker on context_brief) feeds drafts (own sub-flow)"]);
   }, 120_000);
 });
 

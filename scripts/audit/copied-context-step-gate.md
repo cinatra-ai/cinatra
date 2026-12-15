@@ -65,35 +65,54 @@ Each copy is judged on its own. A copy is **allowed** when it has at least one
 consumer and every consumer is an embedded child agent. Every other copy is
 **refused**.
 
-The consumers are read from the document's own edges and component types, in
-the way the loader wires them (`_consumer_edges_for_slot`: a DataFlowEdge from
-the context FlowNode to an executable node of the same definition's `nodes`):
+The consumers are read from the document's own edges and component types. The
+check reads the document as the loader reads it. Each reading goes through one
+helper of the check that mirrors one helper of the loader
+(`docker/wayflow/context_subflow_injection.py`), named in the helper's
+comment:
 
-- The copy is the marker node. It sits in the `$referenced_components` of a
-  Flow definition D (the root flow or a nested one) under a key K.
-- Its consumers are the destination nodes of every edge in D's
-  `data_flow_connections` whose `source_node` is K, whatever its output.
-- A consumer is an **embedded child agent** when it is a FlowNode in D's
-  `$referenced_components`, its `subflow` is a Flow (a `$component_ref` into
-  D's or the root's `$referenced_components`, or inline), and its
-  `metadata.cinatra.packageName` names another package than the owner of D.
-  The owner of D is read as the loader reads it (`_resolve_owner_package`):
-  D's own `metadata.cinatra.packageName`, else the `packageName` of the
-  FlowNodes that embed D. For the root flow, the pinned package's own name is
-  used when the flow names none.
+| Reading | Loader | Check |
+|---|---|---|
+| A reference | `_component_ref`: `{ "$component_ref": "<id>" }` or the plain string `"<id>"` | `componentRef` |
+| `metadata.cinatra` | `_metadata_cinatra` | `metadataCinatra` |
+| A flow definition | `_is_flow_definition`: a string `id` and an object `$referenced_components`, a string or object `start_node`, or an array `nodes` | `isFlowDefinition` |
+| The definition that holds a marker | `_markers_with_definitions`: the nearest enclosing flow definition, the root for its own nodes | `enclosingDefinitions` |
+| The steps of a definition | the `node_ids` of `_consumer_edges_for_slot` and `_hand_down_to_child`: the references its `nodes` array lists | `listedNodeIds` |
+| The edges | `data_flow_connections` as an array of objects, each end by `_component_ref` (`_consumer_edges_for_slot`, `_hand_down_to_child`) | the loop in `judgeFlow` |
+| The node running an embedded agent | `_hand_down_to_child`: a component of the definition, listed in its `nodes`, whose `subflow` is a reference to that agent's flow | `consumerKind` |
+| A sub-flow reference | `_plan_token_fill` with `_referenced_flow_definitions`: every Flow keyed by the reference in any `$referenced_components` of the document; exactly one is used | `referencedFlowDefinitions` |
+| The owner package of a definition | `_resolve_owner_package`: the definition's own `packageName` and the `packageName` of every node whose `subflow` is an object with `$component_ref` equal to the definition's id; exactly one, else a mount error | `ownerPackage` |
+| A marker | `_definition_local_marker_slots`, the injection skip rule: any node with either purpose prefix and a non-empty slot | core's `readContextMarkers` |
+
+Then:
+
+- The copy is the marker node. Its definition D is the nearest enclosing flow
+  definition, and its key K is the key it sits under in D's
+  `$referenced_components`.
+- Its consumers are the destinations of every edge in D's
+  `data_flow_connections` whose `source_node` names K, whatever its output.
+- A consumer is an **embedded child agent** when it is a FlowNode of D that D's
+  `nodes` lists, its `subflow` is a reference that names exactly one Flow, and
+  that Flow's owner package is another package than D's owner (both read by the
+  owner rule above).
 
 So these are refused:
 
 - a copy that feeds a step of the agent's own flow, also when it feeds a child
-  agent as well;
+  agent as well (in any reference form on either end of either edge);
 - a copy with no consumer edge;
-- a copy that feeds a FlowNode that embeds a sub-flow of the same agent (no
-  `packageName`, or the agent's own). That sub-flow is part of the agent's own
-  flow. The loader serves its context from the start (a FlowNode with a
+- a copy that feeds a FlowNode that embeds a sub-flow of the same agent (the
+  Flow's owner is D's owner). That sub-flow is part of the agent's own flow.
+  The loader serves its context from the start (a FlowNode with a
   `contextSlotBindings` input is a consumer to the loader like any other
   executable node), and the owner's decision gives each agent one context
   screen, not one per sub-flow;
-- a copy that feeds a package-named FlowNode whose subflow is not a Flow;
+- a copy whose consumer's owner, or D's owner, cannot be read (none named, or
+  two different ones), where the loader would fail the mount;
+- a copy that feeds a FlowNode whose subflow is inline, or a reference that
+  names no Flow or several;
+- an edge end that is no reference, and a consumer that D's `nodes` does not
+  list;
 - a marker that sits in no flow definition's `$referenced_components`.
 
 The message for a refused copy tells the author what to do: declare the context
@@ -116,6 +135,27 @@ place the step there, this exception is removed and such copies are refused
 like any other.
 
 The check prints each allowed copy on its run, with this limit.
+
+## Where the check reads differently from the loader, on purpose
+
+- **The owner from a string-form subflow reference.** The loader's owner rule
+  reads a referencing node's `packageName` only when its `subflow` is an
+  object (`subflow.get("$component_ref")`, not `_component_ref`). The check
+  does the same. So a child embedded by a string-form reference counts as a
+  child agent only when the child's Flow names its own `packageName`.
+- **An inline child flow is refused.** The loader finds the node running an
+  embedded agent only by a reference to that agent's flow
+  (`_hand_down_to_child`). An inline subflow is no such node, so the check
+  does not count it as a child agent.
+- **Only a FlowNode is a child agent.** The loader's `_hand_down_to_child`
+  takes any component with a `subflow` reference. The rule allows a copy in
+  front of an embedded agent that a FlowNode runs; a MapNode or another node
+  with a subflow is refused (stricter than the loader).
+- **A marker on any node.** The loader's injection skip rule
+  (`_definition_local_marker_slots`) takes a marker on any node; its token fill
+  (`_marker_slot`) takes FlowNodes only. The check follows the skip rule,
+  because that rule decides that the stored bytes run instead of core's
+  template.
 
 ## Not read, and other stated limits
 
