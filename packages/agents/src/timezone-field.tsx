@@ -24,9 +24,9 @@
  */
 
 import { Combobox } from "@/components/ui/combobox";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -69,11 +69,11 @@ export function TimezoneField({
           <SelectTrigger id={id} className={className}>
             <SelectValue placeholder={TIMEZONE_PLACEHOLDER} />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {field.options.map((tz) => (
               <SelectItem key={tz} value={tz}>{tz}</SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       )}
       {field.degraded && (

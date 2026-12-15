@@ -3,9 +3,9 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
@@ -80,7 +80,7 @@ export function ExtensionsTabSelect({
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <BoundedSelectContent>
         <SelectGroup>
           {INSTALLED_TABS.map((t) => (
             <SelectItem key={t.value} value={t.value}>
@@ -88,7 +88,7 @@ export function ExtensionsTabSelect({
             </SelectItem>
           ))}
         </SelectGroup>
-      </SelectContent>
+      </BoundedSelectContent>
     </Select>
   );
 }

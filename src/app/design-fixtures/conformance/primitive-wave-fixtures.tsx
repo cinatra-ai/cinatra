@@ -66,12 +66,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 const STATUS_VARIANTS = ["destructive", "warning", "success", "info"] as const;
 
@@ -249,11 +245,11 @@ export function PrimitiveWaveOverlayFixtures() {
         >
           Most-used today
         </DropdownMenuTrigger>
-        <DropdownMenuContent>
+        <BoundedDropdownMenuContent>
           <DropdownMenuItem>Run details</DropdownMenuItem>
           <DropdownMenuItem>Tool calls</DropdownMenuItem>
           <DropdownMenuItem>Artifacts</DropdownMenuItem>
-        </DropdownMenuContent>
+        </BoundedDropdownMenuContent>
       </DropdownMenu>
     </div>
   );

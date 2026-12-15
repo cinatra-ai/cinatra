@@ -32,9 +32,9 @@ import {
   InputOTPSlot,
 } from "@/components/ui/input-otp";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -254,10 +254,10 @@ export function PrimitiveWaveLeg2ConformanceFixtures() {
           <SelectTrigger aria-label="Most-used" className="w-60">
             <SelectValue placeholder="Most-used today" />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value="today">Most-used today</SelectItem>
             <SelectItem value="week">Most-used this week</SelectItem>
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
     </div>

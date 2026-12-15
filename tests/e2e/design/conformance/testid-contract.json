@@ -930,7 +930,7 @@
         },
         {
           "file": "src/components/ui/select.tsx",
-          "literals": ["data-slot='select-trigger'", "data-slot='select-content'"]
+          "literals": ["data-slot=\"select-trigger\"", "data-slot=\"select-content\""]
         }
       ]
     },

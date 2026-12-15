@@ -13,9 +13,9 @@ import { DatePicker } from "@/components/ui/calendar";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -797,11 +797,11 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
                         onValueChange={(v) => setScheduledAt(scheduledDay, `${v}:${scheduledMinute}`)}
                       >
                         <SelectTrigger aria-label="Hour" className="w-20"><SelectValue /></SelectTrigger>
-                        <SelectContent>
+                        <BoundedSelectContent>
                           {RUN_AT_HOURS.map((h) => (
                             <SelectItem key={h} value={h}>{h}</SelectItem>
                           ))}
-                        </SelectContent>
+                        </BoundedSelectContent>
                       </Select>
                       <span className="text-muted-foreground">:</span>
                       <Select
@@ -809,11 +809,11 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
                         onValueChange={(v) => setScheduledAt(scheduledDay, `${scheduledHour}:${v}`)}
                       >
                         <SelectTrigger aria-label="Minute" className="w-20"><SelectValue /></SelectTrigger>
-                        <SelectContent>
+                        <BoundedSelectContent>
                           {RUN_AT_MINUTES.map((m) => (
                             <SelectItem key={m} value={m}>{m}</SelectItem>
                           ))}
-                        </SelectContent>
+                        </BoundedSelectContent>
                       </Select>
                     </div>
                     <Input type="hidden" {...register("scheduledAt" as never)} />
@@ -867,22 +867,22 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
                     {(recurring.frequency === "daily" || recurring.frequency === "weekly" || recurring.frequency === "monthly") && (
                       <Select value={String(recurring.interval)} onValueChange={(v) => updateRecurring({ interval: Number(v) })}>
                         <SelectTrigger aria-label="Repeat every" className="w-20"><SelectValue /></SelectTrigger>
-                        <SelectContent>
+                        <BoundedSelectContent>
                           {[1, 2, 3, 4, 6, 8, 12].map((n) => (
                             <SelectItem key={n} value={String(n)}>{n}</SelectItem>
                           ))}
-                        </SelectContent>
+                        </BoundedSelectContent>
                       </Select>
                     )}
                     <Select value={recurring.frequency} onValueChange={(v) => updateRecurring({ frequency: v as RecurringFrequency })}>
                       <SelectTrigger aria-label="Repeat unit" className="w-32"><SelectValue /></SelectTrigger>
-                      <SelectContent>
+                      <BoundedSelectContent>
                         <SelectItem value="daily">day(s)</SelectItem>
                         <SelectItem value="weekly">week(s)</SelectItem>
                         <SelectItem value="monthly">month(s)</SelectItem>
                         <SelectItem value="quarterly">quarter</SelectItem>
                         <SelectItem value="yearly">year</SelectItem>
-                      </SelectContent>
+                      </BoundedSelectContent>
                     </Select>
                   </div>
                   {recurring.frequency === "weekly" && (
@@ -943,11 +943,11 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
                     <Label className="shrink-0 font-normal">At</Label>
                     <Select value={String(recurring.hour)} onValueChange={(v) => updateRecurring({ hour: Number(v) })}>
                       <SelectTrigger aria-label="At hour" className="w-20"><SelectValue /></SelectTrigger>
-                      <SelectContent>
+                      <BoundedSelectContent>
                         {Array.from({ length: 24 }, (_, i) => (
                           <SelectItem key={i} value={String(i)}>{String(i).padStart(2, "0")}</SelectItem>
                         ))}
-                      </SelectContent>
+                      </BoundedSelectContent>
                     </Select>
                     <span className="text-muted-foreground">:</span>
                     <Select value={String(recurring.minute)} onValueChange={(v) => updateRecurring({ minute: Number(v) })}>
@@ -957,11 +957,11 @@ export function TriggerScreenClient(props: TriggerScreenClientProps) {
                           no option for 12 and drew a blank minute. Only the
                           option set changes; the cron this row builds is the
                           same builder it always was. */}
-                      <SelectContent>
+                      <BoundedSelectContent>
                         {Array.from({ length: 60 }, (_, m) => (
                           <SelectItem key={m} value={String(m)}>{String(m).padStart(2, "0")}</SelectItem>
                         ))}
-                      </SelectContent>
+                      </BoundedSelectContent>
                     </Select>
                   </div>
                   <div className="flex flex-col gap-1">

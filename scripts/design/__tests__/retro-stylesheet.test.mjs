@@ -66,8 +66,8 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button).
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div))?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button))?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| :is\(svg:not\(\[class\*="text-"\]\), svg:not\(\[class\*="text-"\]\) \*\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -164,6 +164,27 @@ const COMPONENTS = {
   '[data-slot="popover-header"]': { file: "popover", tags: ["PopoverHeader"] },
   '[data-slot="popover-title"]': { file: "popover", tags: ["PopoverTitle"] },
   '[data-slot="scroll-area-scrollbar"]': { file: "scroll-area", tags: ["ScrollBar"] },
+  '[data-slot="sheet-overlay"]': { file: "sheet", tags: ["SheetOverlay"] },
+  '[data-slot="sheet-content"]': { file: "sheet", tags: ["SheetContent"] },
+  '[data-slot="sheet-content"] > button': { file: "sheet", tags: ["SheetContent"] },
+  '[data-slot="sheet-header"]': { file: "sheet", tags: ["SheetHeader"] },
+  '[data-slot="sheet-footer"]': { file: "sheet", tags: ["SheetFooter"] },
+  '[data-slot="dropdown-menu-content"]': { file: "dropdown-menu", tags: ["DropdownMenuContent","BoundedDropdownMenuContent"] },
+  '[data-slot="dropdown-menu-sub-content"]': { file: "dropdown-menu", tags: ["DropdownMenuSubContent"] },
+  '[data-slot="dropdown-menu-item"]': { file: "dropdown-menu", tags: ["DropdownMenuItem"] },
+  '[data-slot="dropdown-menu-checkbox-item"]': { file: "dropdown-menu", tags: ["DropdownMenuCheckboxItem"] },
+  '[data-slot="dropdown-menu-radio-item"]': { file: "dropdown-menu", tags: ["DropdownMenuRadioItem"] },
+  '[data-slot="dropdown-menu-sub-trigger"]': { file: "dropdown-menu", tags: ["DropdownMenuSubTrigger"] },
+  '[data-slot="dropdown-menu-label"]': { file: "dropdown-menu", tags: ["DropdownMenuLabel"] },
+  '[data-slot="dropdown-menu-separator"]': { file: "dropdown-menu", tags: ["DropdownMenuSeparator"] },
+  '[data-slot="select-trigger"]': { file: "select", tags: ["SelectTrigger"] },
+  '[data-slot="select-content"]': { file: "select", tags: ["SelectContent","BoundedSelectContent"] },
+  '[data-slot="select-label"]': { file: "select", tags: ["SelectLabel"] },
+  '[data-slot="select-item"]': { file: "select", tags: ["SelectItem"] },
+  '[data-slot="select-group"]': { file: "select", tags: ["SelectGroup"] },
+  '[data-slot="select-content"] > div': { file: "select", tags: ["SelectContent"] },
+  '[data-slot="select-item"] > span': { file: "select", tags: ["SelectItem"] },
+  '[data-slot="select-trigger"] > svg': { file: "select", tags: ["SelectTrigger"] },
   '[data-slot="accordion"]': { file: "accordion", tags: ["Accordion"] },
   '[data-slot="accordion-item"]': { file: "accordion", tags: ["AccordionItem"] },
   '[data-slot="accordion-trigger"]': { file: "accordion", tags: ["AccordionTrigger"] },

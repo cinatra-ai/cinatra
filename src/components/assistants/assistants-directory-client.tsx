@@ -33,12 +33,8 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
 import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
@@ -226,7 +222,7 @@ export function AssistantsDirectoryClient({
                 </DropdownMenuTrigger>
                 {/* Sized so neither acquisition label wraps — the menu's
                     intrinsic width breaks both labels across lines. */}
-                <DropdownMenuContent align="start" className="w-64">
+                <BoundedDropdownMenuContent align="start" className="w-64">
                   {canReachMarketplace ? (
                     // The marketplace has no assistant tab: assistants live
                     // under Agents (`agent_kind='assistant'`) and the browse
@@ -250,7 +246,7 @@ export function AssistantsDirectoryClient({
                       </Link>
                     </DropdownMenuItem>
                   ) : null}
-                </DropdownMenuContent>
+                </BoundedDropdownMenuContent>
               </DropdownMenu>
             </ToolbarGroup>
           </>
@@ -270,7 +266,7 @@ export function AssistantsDirectoryClient({
                 <SlidersHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <BoundedDropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSort("asc")}>
                 <ArrowUpAZ />
                 <span className="flex-1">Ascending</span>
@@ -281,7 +277,7 @@ export function AssistantsDirectoryClient({
                 <span className="flex-1">Descending</span>
                 {sort === "desc" && <Check />}
               </DropdownMenuItem>
-            </DropdownMenuContent>
+            </BoundedDropdownMenuContent>
           </DropdownMenu>
         </ToolbarGroup>
       </Toolbar>

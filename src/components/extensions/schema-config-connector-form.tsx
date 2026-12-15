@@ -66,9 +66,9 @@ import { StatusBadge, type StatusBadgeVariant } from "@/components/status-badge"
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert, type StatusAlertTone } from "@/components/status-alert";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -1113,13 +1113,13 @@ function SelectRow({
         <SelectTrigger id={field.key} aria-label={field.label}>
           <SelectValue placeholder={field.label} />
         </SelectTrigger>
-        <SelectContent>
+        <BoundedSelectContent>
           {visibleOptions.map((opt) => (
             <SelectItem key={opt.value} value={opt.value}>
               {opt.label}
             </SelectItem>
           ))}
-        </SelectContent>
+        </BoundedSelectContent>
       </Select>
       {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}
     </Field>
@@ -1615,13 +1615,13 @@ function DynamicSelectRow({
           <SelectTrigger id={field.key} aria-label={field.label}>
             <SelectValue placeholder={field.placeholder ?? field.label} />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             {options.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       )}
       {field.description ? <FieldDescription>{field.description}</FieldDescription> : null}

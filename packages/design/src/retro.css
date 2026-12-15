@@ -226,6 +226,57 @@
     animation: exit 0.15s ease;
   }
 
+  /* Sheet: the gap and the hairline of the panel, and the etched divider
+     under its header. */
+  [data-theme="retro"] [data-slot="sheet-content"] {
+    gap: calc(var(--spacing) * 4);
+    border-color: var(--line);
+  }
+  [data-theme="retro"] [data-slot="sheet-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
+
+  /* Dropdown menu: the hairline border of the panel and the medium weight
+     of a label. */
+  [data-theme="retro"] [data-slot="dropdown-menu-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="dropdown-menu-label"] {
+    font-weight: var(--font-weight-medium);
+  }
+
+  /* Select: the soft shadow and the regular weight of a retro field, the
+     faint chevron, and the border of the list. */
+  [data-theme="retro"] [data-slot="select-trigger"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+    font-weight: 400;
+  }
+  [data-theme="retro"] [data-slot="select-trigger"] > svg {
+    opacity: 0.5;
+  }
+  [data-theme="retro"] [data-slot="select-content"] {
+    border: 1px solid var(--border);
+  }
+  /* The list has its padding once, around all groups, and a muted check. */
+  [data-theme="retro"] [data-slot="select-content"] > div:is([data-position]) {
+    padding: calc(var(--spacing) * 1);
+  }
+  [data-theme="retro"] [data-slot="select-item"] > span:is([class*="absolute right-2"]) {
+    color: var(--muted-foreground);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -261,6 +312,12 @@
   /* Skeleton: a 4px corner. */
   :where([data-theme="retro"] [data-slot="skeleton"]).rounded-2xl {
     border-radius: 4px;
+  }
+
+  /* Select: the 7px corner of the trigger. The rule comes before the rules
+     for a custom corner of a call site, which win. */
+  :where([data-theme="retro"] [data-slot="select-trigger"]).rounded-2xl {
+    border-radius: 7px;
   }
 
   /* Input, textarea: a 7px corner, a visible border, the raised ground. */
@@ -301,16 +358,16 @@
      corner of the button, as before.) The key names the class as an
      attribute value: some tests read each `.rounded` selector as a rule of
      its own. */
-  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-control"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-control"])).rounded-2xl {
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-control"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-control"])).rounded-2xl {
     border-radius: var(--radius-control);
   }
-  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-panel"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-panel"])).rounded-2xl {
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-panel"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-panel"])).rounded-2xl {
     border-radius: var(--radius-panel);
   }
-  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-card"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-card"])).rounded-2xl {
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-card"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-card"])).rounded-2xl {
     border-radius: var(--radius-card);
   }
-  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-chip"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-chip"])).rounded-2xl {
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="select-trigger"]:is([class~="rounded-chip"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-chip"])).rounded-2xl {
     border-radius: var(--radius-chip);
   }
   :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
@@ -979,6 +1036,138 @@
     height: calc(var(--spacing) * 8);
   }
 
+  /* Select: the trigger is a retro field (7px corner, visible border, raised
+     ground, compact padding); the list is a retro panel with compact items. */
+  /* A call site that states its own border or padding keeps it. */
+  :where([data-theme="retro"] [data-slot="select-trigger"]:is([class*="border border-transparent"])).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]:is([class*="px-3 py-2"])).px-3 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="select-trigger"]).py-2 {
+    padding-block: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).rounded-2xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).ring-1 {
+    --tw-ring-shadow: 0 0 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="select-content"]).min-w-36 {
+    min-width: 8rem;
+  }
+  :where([data-theme="retro"] [data-slot="select-item"] > span:is([class*="absolute right-2 flex size-4"])).size-4 {
+    width: calc(var(--spacing) * 3.5);
+    height: calc(var(--spacing) * 3.5);
+  }
+  /* An icon of a focused item stays muted. The stock item gives each
+     descendant the accent text colour on focus, also the shapes inside an
+     icon, which draw with their own text colour. */
+  :where([data-theme="retro"] [data-slot="select-item"]).not-data-\[variant\=destructive\]\:focus\:\*\*\:text-accent-foreground:not([data-variant="destructive"]):focus :is(svg:not([class*="text-"]), svg:not([class*="text-"]) *) {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="select-group"]).p-1 {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="select-label"]).py-1 {
+    padding-block: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="select-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="select-item"]).min-h-7 {
+    min-height: auto;
+  }
+
+  /* Dropdown menu: the retro panel (corner, ring, shadow), the compact
+     item, the label and the full separator line. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"], [data-theme="retro"] [data-slot="dropdown-menu-sub-content"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  /* A call site that states its own gap keeps it. */
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"]), [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]:is([class*="items-center gap-2 rounded-xl"]):not([class$=" gap-2"])).gap-2 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).py-1\.5 {
+    padding-block: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-item"], [data-theme="retro"] [data-slot="dropdown-menu-sub-trigger"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"], [data-theme="retro"] [data-slot="dropdown-menu-radio-item"]).pl-2 {
+    padding-left: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-label"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="dropdown-menu-separator"]).bg-border\/50 {
+    background-color: var(--border);
+  }
+
+  /* Sheet: the light scrim, the shadow of the panel, the close button in the
+     corner with no ground, and the padding of the header and the footer. */
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: blur(var(--blur-xs));
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).top-4 {
+    top: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).right-4 {
+    right: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).bg-secondary {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).p-6 {
+    padding: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-footer"]).p-6 {
+    padding: calc(var(--spacing) * 4);
+  }
+
   /* Scroll area: the 6px overlay track on both axes, with no padding and no
      border, and the opacity in its transition. */
   :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).p-px {
@@ -1076,6 +1265,14 @@
   :where([data-theme="retro"]) [data-slot="card-title"]:where([data-slot="card"][data-size="sm"] *) {
     font-size: var(--text-sm);
     line-height: var(--tw-leading, var(--leading-snug));
+  }
+
+  /* Select: the ground of the trigger in dark mode, at rest and on hover. */
+  :where([data-theme="retro"]) [data-slot="select-trigger"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) [data-slot="select-trigger"]:hover:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
   }
 
   /* Input, textarea: the ground in dark mode and of a disabled field. */

@@ -28,6 +28,7 @@ describe("a corner class of the design scale that a call site states", () => {
     const own = `:is([class~="rounded-${name}"])`;
     const selector =
       `:where([data-theme="retro"] [data-slot="input"]${own}, [data-theme="retro"] [data-slot="textarea"]${own}, ` +
+      `[data-theme="retro"] [data-slot="select-trigger"]${own}, ` +
       `[data-theme="retro"] ${SMALL_BUTTON}${own}).rounded-2xl`;
     expect(declarationsOf(selector)).toBe(`border-radius: var(--radius-${name});`);
   });
@@ -38,6 +39,7 @@ describe("a corner class of the design scale that a call site states", () => {
     expect(first).toBeGreaterThan(-1);
     for (const earlier of [
       ':where([data-theme="retro"] [data-slot="input"], [data-theme="retro"] [data-slot="textarea"]).rounded-2xl',
+      ':where([data-theme="retro"] [data-slot="select-trigger"]).rounded-2xl',
       ':where([data-theme="retro"] .group\\/button).rounded-2xl',
       ':where([data-theme="retro"] .group\\/button:is([data-size="sm"], [data-size="icon-sm"], .h-7:not([data-size]), .size-7:not([data-size]))).rounded-2xl',
     ]) {

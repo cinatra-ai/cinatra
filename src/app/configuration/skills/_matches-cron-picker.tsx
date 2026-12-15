@@ -8,9 +8,9 @@
 
 import { useState, useTransition } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -310,13 +310,13 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
                 <SelectTrigger className="w-44">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <BoundedSelectContent>
                   <SelectItem value="daily">Daily</SelectItem>
                   <SelectItem value="weekly">Weekly</SelectItem>
                   <SelectItem value="monthly">Monthly</SelectItem>
                   <SelectItem value="quarterly">Quarterly</SelectItem>
                   <SelectItem value="yearly">Yearly</SelectItem>
-                </SelectContent>
+                </BoundedSelectContent>
               </Select>
             </div>
 
@@ -392,13 +392,13 @@ export function MatchesCronPicker({ initial }: { initial: ScheduleSnapshot }) {
                   <SelectTrigger className="w-32">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     {MONTH_LABELS.map((label, idx) => (
                       <SelectItem key={label} value={String(idx + 1)}>
                         {label}
                       </SelectItem>
                     ))}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
                 <Label>Day</Label>
                 <Input

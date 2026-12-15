@@ -76,7 +76,7 @@
     "dropdown-menu": {
       "source": "c38c746c16e948fa60bd92ab9cc3f2be276905b1865e5eeb3d003292d47d707d",
       "body": "cf3ef0446afdc8efdb9b7be564cebb48bb588a966d600b85eb503f44c0474d5b",
-      "state": "differs"
+      "state": "same"
     },
     "empty": {
       "source": "df3711e509e2d0916c6f8f1f94b83a1d8c2718cdf22deab77624a662cc357964",
@@ -136,7 +136,7 @@
     "select": {
       "source": "bd0017c5bd3f58b54b1e7920b8c4e42cc91855a641f449c8e9e94ca32ff02de6",
       "body": "c428e0c5809a93b93b845cabbf1825a1296b8be4c7f67adc3a8527a7f7275931",
-      "state": "differs"
+      "state": "same"
     },
     "separator": {
       "source": "b5b5460e5337c2d5f361c1512001615b2e5eacb38c7449a4418bb9ddb47c4bba",
@@ -146,7 +146,7 @@
     "sheet": {
       "source": "8933b312f93f14cfe8578d86f8b9d8dd4dac4af6cdda52e6651c399c5c4bfbdd",
       "body": "58acbeed5fcd10e5e42f6a77d65c335827df7c96414ca4d86833c89760db1516",
-      "state": "differs"
+      "state": "same"
     },
     "sidebar": {
       "source": "f3f59b6cc1559eb5d633ba98e171b97d8c9b18171dc50432a842cca9e9c756d8",
