@@ -19,7 +19,10 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Label } from "@/components/ui/label";
 
-import { retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
+import { retroRemap, retroRemapOn, retroRemapOnRun } from "./retro-stylesheet-rules";
+
+// The field label rules name the label element: a field title is a `div`.
+const FIELD_LABEL_KEY = '[data-slot="field-label"]:is(label)';
 
 afterEach(cleanup);
 
@@ -74,7 +77,15 @@ describe('clause: "Label · 12px · 600"', () => {
     for (const stockClass of ["text-sm", "font-medium"]) {
       const label = retroRemapOnRun("label", stockClass);
       expect(retroRemapOnRun("form-label", stockClass)).toEqual(label);
-      expect(retroRemap("field-label", stockClass)).toBe(label.declarations);
+      expect(retroRemapOn(FIELD_LABEL_KEY, stockClass)).toBe(label.declarations);
+    }
+  });
+
+  it("leaves a field title alone: it has the slot name of the field label, but it is no label element", () => {
+    // The stock file gives `FieldTitle` the slot name `field-label`. A rule
+    // on the slot name alone made each field title 12px and semibold.
+    for (const stockClass of ["text-sm", "font-medium"]) {
+      expect(() => retroRemap("field-label", stockClass)).toThrow();
     }
   });
 });
