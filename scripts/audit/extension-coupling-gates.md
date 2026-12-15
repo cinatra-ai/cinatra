@@ -878,13 +878,15 @@ with the TypeScript compiler API and refuses a new occurrence of:
    use of the component in another application module that names it by a
    static import (named, aliased, default or through a namespace import),
    also through modules that export it again (`export { X } from`,
-   `export * from`, an import exported again) and through a chain of
-   components across modules. A specifier is resolved as the `@/` alias, a
-   path alias of `tsconfig.json`, a relative path, or a workspace package by
-   its `exports` (else its `main` or a path in it): every target a condition
-   or an array of `exports` can give at run time, at any depth, also by a `*`
-   pattern, and never a type declaration (`types`). The value is judged in the
-   module of the use.
+   `export * from`, an imported name exported again by `export { X }`) and
+   through a chain of components across modules. A specifier is resolved as
+   the `@/` alias, a relative path, or a workspace package: its `exports` by
+   the repository's port of Node's own resolution (`nodePackageExportsTarget`
+   in `scripts/extensions/lib/conformance-rules.mjs`) for an `import` (the
+   conditions `node`, `import`, `module-sync`, `node-addons` and `default`;
+   an array gives its first valid target, a pattern is chosen as Node chooses
+   it), else its `main` or a path in it. The value is judged in the module of
+   the use.
    **Without the SDK's page components** (stage 4), two readings, neither over
    the SDK package itself:
    - a JSX element, not bound to an SDK setup module, that carries one of the
@@ -896,12 +898,16 @@ with the TypeScript compiler API and refuses a new occurrence of:
      function that holds an application element and either takes the schema
      (its first parameter, or the `const` that holds it, is typed with a field
      export of `src/lib/extension-schema-config.ts`, directly or through a
-     type of the module) or calls `parseSchemaConfig` and reads `surface`, in
-     its body or in a constant of the module it uses (the call also in a
-     function of the module it uses). The exports of that module are told
-     through a named, namespace, dynamic (`await import("…")`) or type import,
-     an alias, a member, a destructured name and modules that export them
-     again.
+     type of the module) or reads the `surface` of the value
+     `parseSchemaConfig` returned: `.surface` or `["surface"]` of the call or
+     of a `const` that holds the call, or a name a `const` destructures as
+     `surface` out of the call. The parser and the field types are told
+     through a named, namespace, dynamic (`await import("…")`) or type
+     (`import("…").T`) import of that module, a `const` alias, a member
+     (`.x`, `["x"]`), a name destructured from a namespace or a dynamic
+     import, and modules that export one again (`export { x } from`,
+     `export * from`, `export { x }` or `export const x = y` of an import or
+     of a `const` alias of one).
 
    A page that does neither must name the one connector it is for, which the
    core and extension border gate refuses.
@@ -940,7 +946,12 @@ with the TypeScript compiler API and refuses a new occurrence of:
    pattern, a rest element, a computed key that is not a string literal or a
    template without substitution (`{ [k]: s }`), a class component,
    `export * as ns`, a namespaced tag, and spread attributes at its use are
-   not read. A binding the function writes again is not read in either
+   not read. Of the readings across modules and of the schema: a path alias
+   of `tsconfig.json` (only `@/` is read); an `exports` value with a condition
+   the Node port does not know (a bundler's, such as `react-server` or
+   `browser`) gives no target; a value the parser returned that passes
+   through a function, a hook or a `let`; an export by `export default` or
+   inside an object. A binding the function writes again is not read in either
    direction: a wrapper that sets it to `null` gives no finding, and one that
    sets it to application content is not found (next stage). A function
    declaration the module assigns again (`Shell = Other`) is not followed. Of a call, only a direct call of a function
@@ -967,7 +978,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    at the base) and, for a key found across modules, each of its uses is
    reached by a road whose every file is unchanged too (the wrappers' modules,
    the modules on that road that export one again, and of a package manifest
-   and `tsconfig.json` what says where a specifier leads; a module that exports
+   what says where a specifier leads, its `main` and `exports`; a module that exports
    the same wrapper beside the road does not count), because then only a wider reading of the gate can make it
    appear, while a change that adds a setup crossing changes the file or the
    packages, so its key is not admitted (a raised count, a changed file and a

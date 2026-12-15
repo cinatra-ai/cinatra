@@ -834,6 +834,34 @@ function holdsUnknownCondition(value) {
 }
 
 /**
+ * The target Node's packageExportsResolve (the port above) gives the request `packageSubpath`
+ * (`"."` or `"./name"`) of a package whose `exports` field is `exports`, with the condition set
+ * `conditions`: `{ target, unread }`. `target` is the package-relative path (`"./src/x.tsx"`), or
+ * null when Node exports nothing there or refuses the map. A string, an array or an object without
+ * subpath keys is the `"."` sugar, as Node reads it. `unread`: the value Node selects holds a
+ * condition the rule does not know (a bundler's), so it is not resolved and no target is given.
+ * Shared with the application border check (cinatra#6004).
+ */
+export function nodePackageExportsTarget(exports, packageSubpath, conditions = NODE_IMPORT_CONDITIONS) {
+  const isMap = isPlainObject(exports) && Object.keys(exports).some((key) => key.startsWith("."));
+  const map = isMap ? exports : { ".": exports };
+  const { key, exact } = nodePackageExportsResolve(map, packageSubpath, conditions);
+  if (key === null) return { target: null, unread: false };
+  if (holdsUnknownCondition(map[key])) return { target: null, unread: true };
+  const star = key.indexOf("*");
+  const subpath = exact ? "" : packageSubpath.slice(star, packageSubpath.length - (key.length - star - 1));
+  let resolved;
+  try {
+    resolved = nodeResolvePackageTarget(map[key], subpath, key, !exact, conditions);
+  } catch {
+    return { target: null, unread: false };
+  }
+  if (!resolved) return { target: null, unread: false };
+  const packagePath = new URL(".", NODE_PACKAGE_JSON_URL).pathname;
+  return { target: `./${decodeURIComponent(resolved.pathname.slice(packagePath.length))}`, unread: false };
+}
+
+/**
  * Whether the page `packageSubpath` may be served from the map of subpath keys `exportsMap`:
  * `{ serves, unread, key, exact }`. `key` is the key Node selects (null when none) and `exact` whether it is
  * an exact key and not a pattern. `unread`: the value of that key holds an unknown condition, so it is not

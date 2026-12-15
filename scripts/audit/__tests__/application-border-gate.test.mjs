@@ -1304,14 +1304,18 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["a workspace package's subpath", { ...KIT, "packages/kit/src/shell.tsx": shell, [USE]: use(`import { Shell } from "@example-org/kit/shell";`) }],
     ["a workspace package's root", { ...KIT, "packages/kit/src/shell.tsx": shell, "packages/kit/src/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "@example-org/kit";`) }],
     ["a subpath whose declarations come first", { ...kit({ "./shell": { types: "./src/shell.d.ts", default: "./src/shell.tsx" } }), ...byPackage("@example-org/kit/shell") }],
-    ["a subpath with nested conditions", { ...kit({ "./shell": { "types@>=5": "./src/shell.d.ts", node: { types: "./src/shell.d.ts", import: "./src/shell.tsx" }, default: "./src/absent.js" } }), ...byPackage("@example-org/kit/shell") }],
+    ["a subpath with nested conditions", { ...kit({ "./shell": { types: "./src/shell.d.ts", node: { types: "./src/shell.d.ts", import: "./src/shell.tsx" }, default: "./src/absent.js" } }), ...byPackage("@example-org/kit/shell") }],
     ["a subpath with an array of targets", { ...kit({ "./shell": [{ types: "./src/shell.d.ts" }, { default: ["./src/shell.tsx", "./src/absent.js"] }] }), ...byPackage("@example-org/kit/shell") }],
-    ["a subpath whose second condition holds the wrapper", { ...kit({ "./shell": { "react-server": "./src/server.ts", default: "./src/shell.tsx" } }), "packages/kit/src/server.ts": "export const other = 1;\n", ...byPackage("@example-org/kit/shell") }],
+    ["a subpath whose second condition holds the wrapper", { ...kit({ "./shell": { require: "./src/server.ts", default: "./src/shell.tsx" } }), "packages/kit/src/server.ts": "export const other = 1;\n", ...byPackage("@example-org/kit/shell") }],
+    ["the condition module-sync", { ...kit({ "./shell": { "module-sync": "./src/shell.tsx" } }), ...byPackage("@example-org/kit/shell") }],
+    ["the condition node-addons", { ...kit({ "./shell": { "node-addons": "./src/shell.tsx" } }), ...byPackage("@example-org/kit/shell") }],
+    ["an array whose first target is not valid", { ...kit({ "./shell": ["https://example.invalid/x.js", "./src/shell.tsx"] }), ...byPackage("@example-org/kit/shell") }],
+    ["a path in a package without exports", { ...kit(undefined), "packages/kit/package.json": JSON.stringify({ name: "@example-org/kit" }), ...byPackage("@example-org/kit/src/shell") }],
+    ["of two patterns with the same prefix, the longer key, as Node selects", { ...kit({ "./ui/*": "./src/absent/*.tsx", "./ui/*-server": "./src/*.tsx" }), "packages/kit/src/shell.tsx": shell, ...byPackage("@example-org/kit/ui/shell-server") }],
     ["a subpath pattern, the longest prefix first", { ...kit({ "./*": "./src/absent/*.ts", "./ui/*": { types: "./src/*.d.ts", default: "./src/*.tsx" } }), ...byPackage("@example-org/kit/ui/shell") }],
     ["exports that are one target", { ...kit("./src/shell.tsx"), ...byPackage("@example-org/kit") }],
     ["exports that are conditions of the root", { ...kit({ types: "./src/shell.d.ts", default: "./src/shell.tsx" }), ...byPackage("@example-org/kit") }],
     ["a package without exports, by its main", { ...kit(undefined), "packages/kit/package.json": JSON.stringify({ name: "@example-org/kit", main: "./src/shell.tsx" }), ...byPackage("@example-org/kit") }],
-    ["a path alias of tsconfig.json", { ...kit({ ".": "./src/absent.ts" }), "tsconfig.json": `{ // aliases\n "compilerOptions": { "paths": { "@/*": ["./src/*"], "@example-org/kit/shell": ["./packages/kit/src/shell.tsx"] } } }`, ...byPackage("@example-org/kit/shell") }],
   ])("a forwarded prop is read at its use in another module: %s", (_name, files) => {
     const { setup } = scan(files);
     expect(setup).toEqual({ [key(USE)]: 1 });
@@ -1357,6 +1361,9 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["a package subpath that only declares types", { ...kit({ "./shell": { types: "./src/shell.tsx" } }), ...byPackage("@example-org/kit/shell") }],
     ["a package subpath its exports block", { ...kit({ "./*": "./src/*.tsx", "./shell": null }), ...byPackage("@example-org/kit/shell") }],
     ["a package subpath its exports do not name", { ...kit({ ".": "./src/absent.ts" }), ...byPackage("@example-org/kit/shell") }],
+    ["an array of targets whose first is another module, which Node takes", { ...kit({ "./shell": ["./src/plain.tsx", "./src/shell.tsx"] }), "packages/kit/src/plain.tsx": "export function Shell() { return null; }\n", ...byPackage("@example-org/kit/shell") }],
+    ["stated limit: a condition the Node resolution does not know (a bundler's)", { ...kit({ "./shell": { "react-server": "./src/shell.tsx", default: "./src/shell.tsx" } }), ...byPackage("@example-org/kit/shell") }],
+    ["stated limit: a path alias of tsconfig.json", { ...kit({ ".": "./src/absent.ts" }), "tsconfig.json": `{ "compilerOptions": { "paths": { "@example-org/kit/shell": ["./packages/kit/src/shell.tsx"] } } }`, ...byPackage("@example-org/kit/shell") }],
     ["a component loaded by a dynamic import (next stage)", { [SHELL]: shell, [USE]: `import { lazy } from "react";\nconst Shell = lazy(() => import("@/ui/shell"));\nexport const v = <Shell status={<p />} />;\n` }],
   ])("look-alike across modules: %s gives no finding", (_name, files) => {
     expect(scan(files).setup).toEqual({});
@@ -1412,7 +1419,6 @@ describe("T-A13b the base guard counts only the files of the road a use really t
   const REFUSED = [`setup: ${KEY}`];
   const manifest = (version, target) => JSON.stringify({ name: "@example-org/kit", version, exports: { "./shell": { types: "./src/shell.d.ts", default: target } } });
   const kitFiles = { "packages/kit/package.json": manifest("1.0.0", "./src/shell.tsx"), "packages/kit/src/shell.tsx": shell, [USE]: view("@example-org/kit/shell") };
-  const aliased = (target, strict) => JSON.stringify({ compilerOptions: { strict, paths: { "~shell": [target] } } });
 
   it.each([
     ["a sibling module that exports the wrapper again, beside a direct import", { [SHELL]: shell, "src/ui/index.ts": AGAIN, [USE]: view("@/ui/shell") }, { "src/ui/index.ts": `${AGAIN}export const more = 1;\n` }],
@@ -1421,7 +1427,6 @@ describe("T-A13b the base guard counts only the files of the road a use really t
     ["another use of the same wrapper", { [SHELL]: shell, "src/app/other/view.tsx": `export const v = 1;\n`, [USE]: view("@/ui/shell") }, { "src/app/other/view.tsx": `import { Shell } from "@/ui/shell";\nexport const v = <Shell status={null} />;\n` }],
     ["one of two ways that lead to the same use", { [SHELL]: shell, "src/ui/a.ts": AGAIN, "src/ui/b.ts": AGAIN, "src/ui/index.ts": `export * from "./a";\nexport * from "./b";\n`, [USE]: view("@/ui") }, { "src/ui/b.ts": `${AGAIN}export const more = 1;\n` }],
     ["a package manifest, where its entry points are the same", kitFiles, { "packages/kit/package.json": manifest("1.1.0", "./src/shell.tsx") }],
-    ["tsconfig.json, where its path aliases are the same", { [SHELL]: shell, "tsconfig.json": aliased("./src/ui/shell.tsx", true), [USE]: view("~shell") }, { "tsconfig.json": aliased("./src/ui/shell.tsx", false) }],
   ])("admitted although changed: %s", (_name, files, changes) => {
     expect(refused(files, changes).filter((entry) => entry === REFUSED[0])).toEqual([]);
   });
@@ -1433,7 +1438,6 @@ describe("T-A13b the base guard counts only the files of the road a use really t
     ["the road of one of two uses in a file", { [SHELL]: shell, "src/ui/a.ts": "export {};\n", [USE]: view("@/ui/shell", "@/ui/a") }, { "src/ui/a.ts": AGAIN }],
     ["both ways that lead to the same use", { [SHELL]: shell, "src/ui/a.ts": AGAIN, "src/ui/b.ts": AGAIN, "src/ui/index.ts": `export * from "./a";\nexport * from "./b";\n`, [USE]: view("@/ui") }, { "src/ui/a.ts": `${AGAIN}export const a = 1;\n`, "src/ui/b.ts": `${AGAIN}export const b = 1;\n` }],
     ["the entry point of a package", { ...kitFiles, "packages/kit/package.json": manifest("1.0.0", "./src/absent.js") }, { "packages/kit/package.json": manifest("1.0.0", "./src/shell.tsx") }],
-    ["a path alias", { [SHELL]: shell, "tsconfig.json": aliased("./src/absent.ts", true), [USE]: view("~shell") }, { "tsconfig.json": aliased("./src/ui/shell.tsx", true) }],
   ])("refused where it is on the road: %s", (_name, files, changes) => {
     expect(refused(files, changes)).toEqual(REFUSED);
   });
@@ -1481,8 +1485,6 @@ describe("T-A14 class 4 stage 4 — a setup page the application draws without t
     ["the parser taken out of a namespace import", [`import * as Schema from "@/lib/extension-schema-config";`, `const { parseSchemaConfig: read } = Schema;`, `export function V({ raw }) { return <form>{read(raw).surface.fields.length}</form>; }`]],
     ["the parser taken out of a dynamic import", [`export async function V({ raw }) { const { parseSchemaConfig } = await import("@/lib/extension-schema-config"); return <form>{parseSchemaConfig(raw).surface.fields.length}</form>; }`]],
     ["the parser as a member of a dynamic import", [`export async function V({ raw }) { const schema = await import("@/lib/extension-schema-config"); return <form>{schema.parseSchemaConfig(raw).surface.fields.length}</form>; }`]],
-    ["the parser called in a hook", [`import { useMemo } from "react";`, `import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { const parsed = useMemo(() => parseSchemaConfig(raw), [raw]); return <form>{parsed.surface.fields.length}</form>; }`]],
-    ["a schema parsed by a function of the module", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `function read(raw) { return parseSchemaConfig(raw); }`, `export const V = ({ raw }) => <form>{read(raw).surface.fields.length}</form>;`]],
     ["a schema parsed once for the module", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `const PARSED = parseSchemaConfig({ fields: [] });`, `export const V = () => <form>{PARSED.surface.fields.length}</form>;`]],
     ["the surface taken once for the module", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `const { surface } = parseSchemaConfig({ fields: [] });`, `export const V = () => <form>{surface.fields.length}</form>;`]],
     ["the schema's type by an import type", [`export const V = ({ surface }: { surface: import("@/lib/extension-schema-config").SchemaConfigSurface }) => <form>{surface.fields.length}</form>;`]],
@@ -1493,6 +1495,8 @@ describe("T-A14 class 4 stage 4 — a setup page the application draws without t
   it.each([
     ["the parser", `export { parseSchemaConfig as readSchema } from "./extension-schema-config";`, [`import { readSchema } from "@/lib/settings";`, `export const V = ({ raw }) => <form>{readSchema(raw).surface.fields.length}</form>;`]],
     ["the parser, through a namespace import", `export * from "./extension-schema-config";`, [`import * as Settings from "@/lib/settings";`, `export const V = ({ raw }) => <form>{Settings.parseSchemaConfig(raw).surface.fields.length}</form>;`]],
+    ["the parser held in a constant and exported by name", `import { parseSchemaConfig } from "./extension-schema-config";\nconst readSchema = parseSchemaConfig;\nexport { readSchema };`, [`import { readSchema } from "@/lib/settings";`, `export const V = ({ raw }) => <form>{readSchema(raw).surface.fields.length}</form>;`]],
+    ["the parser held in an exported constant", `import { parseSchemaConfig as parse } from "./extension-schema-config";\nconst first = parse;\nexport const readSchema = first;`, [`import { readSchema } from "@/lib/settings";`, `export const V = ({ raw }) => <form>{readSchema(raw).surface.fields.length}</form>;`]],
     ["the type", `import type { SchemaConfigSurface } from "./extension-schema-config";\nexport type { SchemaConfigSurface as Surface };`, [`import type { Surface } from "@/lib/settings";`, `export const V = ({ surface }: { surface: Surface }) => <form>{surface.fields.length}</form>;`]],
   ])("the schema module exported again by another module: %s", (_name, again, lines) => {
     const files = { [SCHEMA]: schemaText, "src/lib/settings.ts": `${again}\n`, [VIEW]: [...lines, ""].join("\n") };
@@ -1515,6 +1519,12 @@ describe("T-A14 class 4 stage 4 — a setup page the application draws without t
     ["the rebuild message of the schema module", [`import { requiresRebuildState } from "@/lib/extension-schema-config";`, `export const V = ({ name }) => <p>{requiresRebuildState(name).message}</p>;`]],
     ["a function that reads the schema and draws nothing", [`import type { SchemaConfigSurface } from "@/lib/extension-schema-config";`, `function count(surface: SchemaConfigSurface) { return surface.fields.length; }`, `export const V = ({ raw }) => <p>{count(raw)}</p>;`]],
     ["a page that only says whether a schema is valid", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export const V = ({ raw }) => <p>{parseSchemaConfig(raw).ok ? "valid" : "not valid"}</p>;`]],
+    ["a page that checks the parse and draws the surface of something else", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export const V = ({ raw, card }) => <form>{parseSchemaConfig(raw).ok ? card.surface : null}</form>;`]],
+    ["a page that keeps the parse and draws the surface of something else", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw, card }) { const parsed = parseSchemaConfig(raw); return <form>{parsed.ok ? card.surface : null}</form>; }`]],
+    ["a surface destructured from something else beside a parse", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw, card }) { const { surface } = card; return <form>{parseSchemaConfig(raw).ok ? surface : null}</form>; }`]],
+    ["stated limit: a schema parsed by a function of the module", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `function read(raw) { return parseSchemaConfig(raw); }`, `export const V = ({ raw }) => <form>{read(raw).surface.fields.length}</form>;`]],
+    ["stated limit: the parser called inside a hook", [`import { useMemo } from "react";`, `import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { const parsed = useMemo(() => parseSchemaConfig(raw), [raw]); return <form>{parsed.surface.fields.length}</form>; }`]],
+    ["stated limit: a parsed value held in a let", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { let parsed = parseSchemaConfig(raw); return <form>{parsed.surface.fields.length}</form>; }`]],
     ["a page that shows how many fields a schema has, counted elsewhere in the module", [`import * as Schema from "@/lib/extension-schema-config";`, `function count(raw) { return Schema.parseSchemaConfig(raw).surface.fields.length; }`, `export const V = ({ raw }) => <p>{count(raw)}</p>;`]],
     ["a parser of the same name from another module", [`import * as Schema from "./types";`, `import { requiresRebuildState } from "@/lib/extension-schema-config";`, `export const V = ({ raw }) => <form>{Schema.parseSchemaConfig(raw).surface.length}{requiresRebuildState("x").message}</form>;`]],
     ["a local parser of the same name", [`import { requiresRebuildState } from "@/lib/extension-schema-config";`, `const Schema = { parseSchemaConfig: (raw) => ({ surface: raw }) };`, `export const V = ({ raw }) => <form>{Schema.parseSchemaConfig(raw).surface.length}{requiresRebuildState("x").message}</form>;`]],

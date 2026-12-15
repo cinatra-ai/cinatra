@@ -114,15 +114,17 @@
 //     (`memo(Shell)`, `forwardRef(...)`).
 //     ACROSS MODULES (stage 4): the same forwarded prop is read at every JSX
 //     use of the component in another application module that names it by a
-//     STATIC import (named, aliased, default or through a namespace import),
+//     static import (named, aliased, default or through a namespace import),
 //     also through modules that export it again (`export { X } from`,
-//     `export * from`, an import exported again) and through a chain of
-//     components across modules. A specifier is resolved as the `@/` alias, a
-//     path alias of tsconfig.json, a relative path, or a workspace package by
-//     its `exports` (else its `main` or a path in it): every target a condition
-//     or an array of `exports` can give at run time, at any depth, also by a
-//     `*` pattern, and never a type declaration (`types`). The value is judged
-//     in the module of the use.
+//     `export * from`, an imported name exported again by `export { X }`)
+//     and through a chain of components across modules. A specifier is
+//     resolved as the `@/` alias, a relative path, or a workspace package:
+//     its `exports` by the repository's port of Node's own resolution
+//     (`nodePackageExportsTarget`, scripts/extensions/lib/conformance-rules.mjs)
+//     for an `import` (the conditions `node`, `import`, `module-sync`,
+//     `node-addons` and `default`; an array gives its first valid target, a
+//     pattern is chosen as Node chooses it), else its `main` or a path in
+//     it. The value is judged in the module of the use.
 //     WITHOUT THE SDK'S PAGE COMPONENTS (stage 4), two readings, neither over
 //     the SDK package itself: (a) a JSX element, not bound to an SDK setup
 //     module, that carries one of the setup page's surface ids
@@ -132,13 +134,17 @@
 //     function that holds an application element and either takes the schema
 //     (its first parameter, or the `const` that holds it, is typed with a
 //     field export of SETTINGS_SCHEMA_MODULE, directly or through a type of
-//     the module) or calls `parseSchemaConfig` and reads `surface`, in its body
-//     or in a constant of the module it uses (the call also in a function of
-//     the module it uses). The exports of that module are told through a
-//     named, namespace, dynamic (`await import("…")`) or type import, an alias,
-//     a member, a destructured name and modules that export them again. A page
-//     that does neither must name the one connector it is for, which the
-//     core/extension border gate refuses.
+//     the module) or reads the `surface` of the value `parseSchemaConfig`
+//     returned: `.surface` or `["surface"]` of the call or of a `const` that
+//     holds the call, or a name a `const` destructures as `surface` out of
+//     the call. The parser and the field types are told through a named,
+//     namespace, dynamic (`await import("…")`) or type (`import("…").T`)
+//     import of SETTINGS_SCHEMA_MODULE, a `const` alias, a member (`.x`,
+//     `["x"]`), a name destructured from a namespace or a dynamic import, and
+//     modules that export one again (`export { x } from`, `export * from`,
+//     `export { x }` or `export const x = y` of an import or of a `const`
+//     alias of one). A page that does neither must name the one connector it
+//     is for, which the core/extension border gate refuses.
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
 //     Key `<file> :: setup :: <name>`, with its count. For an SDK export: one
@@ -167,7 +173,13 @@
 //     pattern (`{ a: { status } }`), a rest element (`{ ...rest }`), a
 //     computed key that is not a string literal or a template without
 //     substitution (`{ [k]: s }`), a class component, `export * as ns`, a
-//     namespaced tag, and spread attributes at its use are not read. A
+//     namespaced tag, and spread attributes at its use are not read. Of the
+//     readings across modules and of the schema: a path alias of
+//     tsconfig.json (only `@/` is read); an `exports` value with a condition
+//     the Node port does not know (a bundler's, such as `react-server` or
+//     `browser`) gives no target; a value the parser returned that passes
+//     through a function, a hook or a `let`; an export by `export default`
+//     or inside an object. A
 //     binding the function writes again is not read in either direction: a
 //     wrapper that sets it to `null` gives no finding, and one that sets it to
 //     application content is not found (next stage). A function declaration
@@ -212,8 +224,8 @@
 // `packages/<dir>/package.json` path with its name, are the same at the base),
 // and, for a key found across modules, each of its uses is reached by a road
 // whose every file is unchanged too (the wrappers' modules, the modules on that
-// road that export one again, and of a package manifest and tsconfig.json what
-// says where a specifier leads; a module that exports the same wrapper beside
+// road that export one again, and of a package manifest what says where a
+// specifier leads, its `main` and `exports`; a module that exports the same wrapper beside
 // the road does not count), because then only a wider reading of the gate can make it appear, while a
 // change that ADDS a setup crossing changes the file or the packages, so its
 // key is not admitted (a raised count, a changed file and a file absent at the
@@ -241,6 +253,7 @@ import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
 import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
 import { FLOOR_FILE as CORE_LEDGER_REL, readBaseline as readCoreLedger } from "../ci/core-extension-border-gate.mjs";
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
+import { nodePackageExportsTarget } from "../extensions/lib/conformance-rules.mjs";
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -757,19 +770,18 @@ export const PACKAGES_CHANGED_NOTE =
  * (`packagesChanged`). A key found across modules (`roads`, from the scan)
  * also needs, for each of its uses, one road with every file unchanged: a
  * wrapper that newly places its prop into a setup element is a new crossing,
- * although the file of the use did not change. Of a package's manifest and of
- * tsconfig.json only what says where a specifier leads counts (`main` and
- * `exports`; the path aliases). Without a reference nothing is admitted.
+ * although the file of the use did not change. Of a package's manifest only
+ * what says where a specifier leads counts (`main` and `exports`). Without a reference nothing is admitted.
  */
 export function baseAdmission(repoRoot, ref, roads = {}) {
   if (!ref) return { packagesChanged: false, isUnchangedAtBase: () => false };
   if (!workspacePackagesUnchangedAtRef(repoRoot, ref)) return { packagesChanged: true, isUnchangedAtBase: () => false };
   const isUnchanged = (file) => {
     if (fileUnchangedAtRef(repoRoot, ref, file)) return true;
-    if (file !== TSCONFIG_REL && posix.basename(file) !== "package.json") return false;
+    if (posix.basename(file) !== "package.json") return false;
     try {
       const atBase = execFileSync("git", ["show", `${ref}:${file}`], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-      return JSON.stringify(resolutionDataOf(file, atBase)) === JSON.stringify(resolutionDataOf(file, readFileSync(join(repoRoot, file), "utf8")));
+      return JSON.stringify(resolutionDataOf(atBase)) === JSON.stringify(resolutionDataOf(readFileSync(join(repoRoot, file), "utf8")));
     } catch {
       return false; // absent or unreadable on one side
     }
@@ -1225,18 +1237,38 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, { resolve, moduleOf }) {
       if (seen.has(`${file}\0${name}`)) continue;
       seen.add(`${file}\0${name}`);
       const again = moduleOf(file);
+      // The import a local name of that module holds: an import binding, or a `const` that holds such a name.
+      const importOf = (identifier, held = new Set()) => {
+        for (const entry of again.ctx.bindings.get(identifier)) {
+          if (entry.kind === "import") return [entry.specifier, entry.exported];
+          const value = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+          if (value && ts.isIdentifier(value) && !held.has(entry)) {
+            held.add(entry);
+            return importOf(value, held);
+          }
+        }
+        return null;
+      };
       for (const st of again.sf.statements) {
-        if (!ts.isExportDeclaration(st)) continue;
-        const through = st.moduleSpecifier?.text;
         const sources = [];
-        if (!st.exportClause) {
-          if (through && name !== "default") sources.push([through, name]);
-        } else if (ts.isNamedExports(st.exportClause)) {
-          for (const spec of st.exportClause.elements) {
-            if (spec.name.text !== name) continue;
-            const local = spec.propertyName ?? spec.name;
-            if (through) sources.push([through, local.text]);
-            else for (const entry of again.ctx.bindings.get(local)) if (entry.kind === "import") sources.push([entry.specifier, entry.exported]);
+        if (ts.isVariableStatement(st) && exportedAs(st, null).length && st.declarationList.flags & ts.NodeFlags.Const) {
+          for (const decl of st.declarationList.declarations) {
+            const value = decl.initializer ? unwrapExpression(decl.initializer) : null;
+            const source = ts.isIdentifier(decl.name) && decl.name.text === name && value && ts.isIdentifier(value) ? importOf(value) : null;
+            if (source) sources.push(source);
+          }
+        }
+        if (ts.isExportDeclaration(st)) {
+          const through = st.moduleSpecifier?.text;
+          if (!st.exportClause) {
+            if (through && name !== "default") sources.push([through, name]);
+          } else if (ts.isNamedExports(st.exportClause)) {
+            for (const spec of st.exportClause.elements) {
+              if (spec.name.text !== name) continue;
+              const local = spec.propertyName ?? spec.name;
+              const source = through ? [through, local.text] : importOf(local);
+              if (source) sources.push(source);
+            }
           }
         }
         for (const [next, exported] of sources) {
@@ -1279,30 +1311,13 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, { resolve, moduleOf }) {
     visit(typeNode);
     return names;
   };
-  // Does `root` hold a node that passes `test`? With `follow`, also the constants of the module it
-  // names, and with `functions` the functions it names (a JSX tag names a component, which is read itself).
-  const holds = (root, test, { follow = false, functions = false } = {}) => {
-    const seen = new Set();
+  // Does `root` hold a node that passes `test`?
+  const holds = (root, test) => {
     let held = false;
     const visit = (node) => {
       if (held) return;
       held = test(node);
-      if (held) return;
-      const isTag = node.parent && (ts.isJsxOpeningLikeElement(node.parent) || ts.isJsxClosingElement(node.parent)) && node.parent.tagName === node;
-      if (follow && ts.isIdentifier(node) && !isTag) {
-        const source = bindings.destructuredFrom(node)?.initializer;
-        const next = source ? [source] : [];
-        for (const entry of bindings.get(node)) {
-          if (entry.kind === "variable" && (functions || !isFunctionLike(unwrapExpression(entry.initializer)))) next.push(entry.initializer);
-          else if (functions && entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) next.push(entry.node.body);
-        }
-        for (const target of next) {
-          if (seen.has(target)) continue;
-          seen.add(target);
-          visit(target);
-        }
-      }
-      ts.forEachChild(node, visit);
+      if (!held) ts.forEachChild(node, visit);
     };
     visit(root);
     return held;
@@ -1344,13 +1359,27 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, { resolve, moduleOf }) {
         (entry.kind === "variable" && followOnce(seen, entry, () => isParserValue(entry.initializer, seen))),
     );
   };
-  const isParse = (node) => ts.isCallExpression(node) && isParserValue(node.expression);
-  const readsSurface = (node) =>
-    (ts.isPropertyAccessExpression(node) && node.name.text === "surface") ||
-    (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "surface") ||
-    (ts.isBindingElement(node) && (node.propertyName ?? node.name).getText(sf) === "surface") ||
-    (ts.isIdentifier(node) && bindings.destructuredFrom(node)?.name === "surface");
-  const parsesSchema = (fn) => holds(fn.body, isParse, { follow: true, functions: true }) && holds(fn.body, readsSurface, { follow: true });
+  const isParse = (node) => {
+    const expr = unwrapExpression(node);
+    return Boolean(expr) && ts.isCallExpression(expr) && isParserValue(expr.expression);
+  };
+  // Is `node` the value the parser returned: its call, or a `const` that holds the call?
+  const isParsed = (node) => {
+    const expr = unwrapExpression(node);
+    if (!expr) return false;
+    if (isParse(expr)) return true;
+    return ts.isIdentifier(expr) && bindings.get(expr).some((entry) => entry.kind === "variable" && isParse(entry.initializer));
+  };
+  // A read of the `surface` of the value the parser returned: `.surface` or `["surface"]` of it, or a
+  // name a `const` destructures as `surface` out of it.
+  const readsParsedSurface = (node) => {
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "surface") return isParsed(node.expression);
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "surface") return isParsed(node.expression);
+    if (!ts.isIdentifier(node) || (ts.isBindingElement(node.parent) && (node.parent.name === node || node.parent.propertyName === node))) return false;
+    const from = bindings.destructuredFrom(node);
+    return from?.name === "surface" && isParse(from.initializer);
+  };
+  const parsesSchema = (fn) => holds(fn.body, readsParsedSurface);
   const takesSchema = (fn) => {
     const type = firstOwnParameter(fn)?.type ?? (ts.isVariableDeclaration(fn.parent) ? fn.parent.type : null);
     return Boolean(type) && typeNamesSchema(type, new Set());
@@ -1371,92 +1400,48 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, { resolve, moduleOf }) {
 
 const MODULE_SUFFIXES = ["", ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"].flatMap((ext) => [ext, `/index${ext}`])];
 
-/**
- * The targets a package's `exports` gives `subpath` (`.` or `./name`) at run
- * time: every branch of its conditions and arrays, at any depth, but the type
- * declarations (`types`, `types@…`). Which branch is taken depends on who asks
- * (a server or a client module), so each is a possible target. A `*` pattern
- * with the longest prefix is used when no key is exact; `null` gives nothing.
- */
-export function exportTargets(exports, subpath) {
-  const isMap = exports !== null && typeof exports === "object" && !Array.isArray(exports) && Object.keys(exports).some((key) => key.startsWith("."));
-  const map = isMap ? exports : { ".": exports };
-  const leaves = (value) => {
-    if (typeof value === "string") return [value];
-    if (Array.isArray(value)) return value.flatMap(leaves);
-    if (value === null || typeof value !== "object") return [];
-    return Object.entries(value).flatMap(([condition, next]) => (/^types(?:@|$)/.test(condition) ? [] : leaves(next)));
-  };
-  if (Object.hasOwn(map, subpath)) return leaves(map[subpath]);
-  const pattern = matchPattern(Object.keys(map), subpath);
-  return pattern ? leaves(map[pattern.key]).map((target) => target.replaceAll("*", pattern.rest)) : [];
-}
-
-/** The `*` pattern of `keys` that matches `name` with the longest prefix, and what its `*` stands for; or null. */
-function matchPattern(keys, name) {
-  let best = null;
-  for (const key of keys) {
-    const [prefix, suffix, more] = key.split("*");
-    if (suffix === undefined || more !== undefined) continue;
-    if (name.length < prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) continue;
-    if (!best || prefix.length > best.prefix.length) best = { key, prefix, rest: name.slice(prefix.length, name.length - suffix.length) };
-  }
-  return best;
-}
-
-/** The path aliases of a tsconfig.json text (`compilerOptions.paths`, from `baseUrl`), as {alias: [path]}. */
-function pathAliases(text) {
-  const options = ts.parseConfigFileTextToJson(TSCONFIG_REL, text).config?.compilerOptions ?? {};
-  const out = {};
-  for (const [alias, targets] of Object.entries(options.paths ?? {})) {
-    if (Array.isArray(targets)) out[alias] = targets.filter((t) => typeof t === "string").map((t) => posix.join(options.baseUrl ?? ".", t));
-  }
-  return out;
-}
-
-/** What the resolution of a specifier reads of a file that is no module: a package's entry points, the path aliases. */
-function resolutionDataOf(rel, text) {
-  if (rel === TSCONFIG_REL) return pathAliases(text);
+/** What the resolution of a specifier reads of a package manifest: its entry points. */
+function resolutionDataOf(text) {
   const { main = null, exports = null } = JSON.parse(text);
   return { main, exports };
 }
 
-const TSCONFIG_REL = "tsconfig.json";
-
 /**
  * A resolver of application specifiers over the listed files: the `@/` alias,
- * the path aliases of tsconfig.json, a relative path and a workspace package
- * (its `exports`, else its `main` or a path in it), as `(from, specifier) =>
- * [{ file, via }]`. `via` is the file that says where the specifier leads (a
- * package's manifest, tsconfig.json), or null.
+ * a relative path and a workspace package, as `(from, specifier) =>
+ * [{ file, via }]` (one at most). A package's `exports` is resolved by the
+ * repository's port of Node's own resolution (`nodePackageExportsTarget` of
+ * the shared extension rules) for an `import`; a value with a condition that
+ * port does not know gives nothing. Without `exports`, its `main` or a path
+ * in it. `via` is the package's manifest, or null.
  */
 function applicationResolver(repoRoot, files, readText) {
   const manifests = new Map([...workspacePackageManifests(repoRoot)].map(([path, name]) => [name, path]));
-  const aliases = existsSync(join(repoRoot, TSCONFIG_REL)) ? pathAliases(readText(TSCONFIG_REL)) : {};
   const fileAt = (path) => {
     const clean = posix.normalize(path);
     const typed = clean.replace(/\.([mc]?)js(x?)$/, ".$1ts$2");
     return [clean, typed, typed.replace(/\.ts$/, ".tsx")].flatMap((p) => MODULE_SUFFIXES.map((suffix) => p + suffix)).find((p) => files.has(p)) ?? null;
   };
-  const found = (paths, via) => [...new Set(paths.map(fileAt).filter(Boolean))].map((file) => ({ file, via }));
+  const found = (path, via) => {
+    const file = path === null ? null : fileAt(path);
+    return file ? [{ file, via }] : [];
+  };
   const parsed = new Map();
   const resolvePackage = (specifier) => {
     const name = packageNameOf(specifier);
     const path = manifests.get(name);
     if (!path) return [];
-    if (!parsed.has(path)) parsed.set(path, JSON.parse(readText(path)));
+    if (!parsed.has(path)) parsed.set(path, resolutionDataOf(readText(path)));
     const { main, exports } = parsed.get(path);
     const subpath = `.${specifier.slice(name.length)}`;
-    const inPackage = (targets) => found(targets.map((target) => posix.join(posix.dirname(path), target)), path);
-    if (exports !== undefined && exports !== null) return inPackage(exportTargets(exports, subpath));
-    return subpath === "." ? inPackage(typeof main === "string" ? [main] : ["src/index", "index"]).slice(0, 1) : inPackage([subpath]);
+    const inPackage = (target) => found(target === null ? null : posix.join(posix.dirname(path), target), path);
+    if (exports !== null) return inPackage(nodePackageExportsTarget(exports, subpath).target);
+    return inPackage(subpath === "." ? (typeof main === "string" ? main : "index") : subpath);
   };
   return (from, specifier) => {
-    if (specifier.startsWith("@/")) return found([`src/${specifier.slice(2)}`], null);
-    if (specifier.startsWith(".")) return found([posix.join(posix.dirname(from), specifier)], null);
-    const alias = Object.hasOwn(aliases, specifier) ? { key: specifier, rest: "" } : matchPattern(Object.keys(aliases), specifier);
-    const aliased = alias ? found(aliases[alias.key].map((target) => target.replaceAll("*", alias.rest)), TSCONFIG_REL).slice(0, 1) : [];
-    return aliased.length ? aliased : resolvePackage(specifier);
+    if (specifier.startsWith("@/")) return found(`src/${specifier.slice(2)}`, null);
+    if (specifier.startsWith(".")) return found(posix.join(posix.dirname(from), specifier), null);
+    return resolvePackage(specifier);
   };
 }
 
@@ -1599,7 +1584,8 @@ function scanSetup(repoRoot, rels, workspacePackages) {
     for (const rel of importersOf(schemaOpen.pop()).keys()) {
       if (schemaUsers.has(rel)) continue;
       schemaUsers.add(rel);
-      if (/\bexport\s*(?:type\s*)?[*{]/.test(textOf(rel))) schemaOpen.push(rel);
+      // A module that exports anything may export the parser or a type again.
+      if (/\bexport\b/.test(textOf(rel))) schemaOpen.push(rel);
     }
   }
   const setup = {};
