@@ -82,6 +82,24 @@ vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
 }));
+// cinatra#5961: the writers of a completed leg's produced work, as spies that run the real module unless a test says
+// otherwise (the order test below reads when each ran).
+vi.mock("../step-snapshots", async (orig) => {
+  const actual = await orig<typeof import("../step-snapshots")>();
+  return { ...actual, persistStepSnapshots: vi.fn(actual.persistStepSnapshots) };
+});
+vi.mock("../regenerate-segment", async (orig) => {
+  const actual = await orig<typeof import("../regenerate-segment")>();
+  return {
+    ...actual,
+    persistSegmentReceipt: vi.fn(actual.persistSegmentReceipt),
+    classifyRegenerateSegmentRun: vi.fn(actual.classifyRegenerateSegmentRun),
+  };
+});
+vi.mock("../run-final-response-receipt", async (orig) => {
+  const actual = await orig<typeof import("../run-final-response-receipt")>();
+  return { ...actual, recordRunFinalResponseMessage: vi.fn(actual.recordRunFinalResponseMessage) };
+});
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../agent-run-serde", async (orig) => ({
   ...(await orig<typeof import("../agent-run-serde")>()),
@@ -152,7 +170,15 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   getOrAddWayflowRendererGateIndex: vi.fn(async () => 0),
 }));
 
-import { runAgentBuilderExecutionJob } from "../execution";
+// cinatra#5961: the record that the first dispatch's execution leg ended (a spy; the rest of the module is the real
+// one).
+const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../run-transition", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  recordExecutionLegEnded: recordLegEnded,
+}));
+
+import { handleFirstDispatchTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
 
@@ -238,7 +264,7 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
     return (moves[0]![3] as { error?: unknown } | undefined)?.error;
   };
 
-  // red-first-expect: expected 'WayFlow task failed' to be
+  // red-first-pin: cinatra#5989: a task the runtime refused for want of a conversation fails the run with the plain reason
   it("cinatra#5989: a task the runtime refused for want of a conversation fails the run with the plain reason", async () => {
     sendTask.mockImplementationOnce(async () => ({
       id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "failed" },
@@ -595,5 +621,176 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("cinatra#5961 - the first dispatch records that its leg ended only when its one handler returned on a final answer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bindTemplate(makeTemplate());
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+    storeMock.selectWayflowRunStepToolPolicy.mockImplementation(async (input: { contextId: string }) => ({
+      version: 1, contextId: input.contextId, source: "{}",
+      sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+    }));
+    storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
+    // The dispatch CAS starts leg 7.
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+        }
+        return undefined;
+      });
+  });
+
+  const failedAnswer = () => ({
+    id: "task-1", contextId: "ctx-1", kind: "task",
+    status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
+  }) as never;
+
+  // red-first-expect: to be called 1 times
+  it("a final answer records the end of the leg this dispatch started", async () => {
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(recordLegEnded).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+  });
+
+  // red-first-pin: a send that times out records nothing: the runtime may still be executing
+  it("a send that times out records nothing: the runtime may still be executing", async () => {
+    sendTask.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    });
+    await run();
+    expect(sendTask).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: an answer the runtime is still working on records nothing
+  it("an answer the runtime is still working on records nothing", async () => {
+    sendTask.mockImplementationOnce(async () => ({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "working" } }) as never);
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a thrown error while the final answer is handled records nothing: the write it failed is still owed
+  it("a thrown error while the final answer is handled records nothing: the write it failed is still owed", async () => {
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    (storeMock.transitionRunStatus as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<undefined>) => void })
+      .mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === "queued" && args[2] === "running") {
+          (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(7);
+          return undefined;
+        }
+        if (args[2] === "failed") throw new Error("the status store is down");
+        return undefined;
+      });
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a final answer whose review hold cannot be recorded records nothing, and its recovery records nothing either
+  it("a final answer whose review hold cannot be recorded records nothing, and its recovery records nothing either", async () => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+    // The recovery the hold queued, delivered: it writes the withheld transition and records nothing.
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await runAgentBuilderExecutionJob(
+      { runId: RUN_ID, producedReviewHold: { withheld: { status: "failed", error: "the step failed" } }, producedReviewHoldPark: 1, producedReviewHoldChain: "chain-1" } as never,
+      "job-recovery",
+    ).catch(() => undefined);
+    const transition = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown);
+    expect(transition.mock.calls.some((c) => c[1] === "running" && c[2] === "failed")).toBe(true);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a second delivery of the dispatch job finds the run running and starts no second handler
+  it("a second delivery of the dispatch job finds the run running and starts no second handler", async () => {
+    // A stalled job taken by another worker, or a retry: the run already left `queued` under the first delivery.
+    storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "running" }));
+    await run();
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // A completed answer on the first dispatch's handler: the ordinary run's completion path (the produced-work writers:
+  // snapshots, segment receipt, materialization, the default road's pickup; then the transcript receipt and the
+  // terminal move), then the autosave the handler starts without awaiting it.
+  const completedAnswer = () => ({
+    id: "task-1", contextId: "ctx-1", kind: "task",
+    status: { state: "completed", message: { role: "agent", parts: [{ kind: "text", text: "the run's answer" }] } },
+    history: [{ role: "agent", kind: "message", messageId: "m-1", parts: [{ kind: "text", text: "the run's answer" }] }],
+  }) as never;
+  async function handleCompleted(): Promise<{ pickup: ReturnType<typeof vi.fn> }> {
+    const { classifyRegenerateSegmentRun } = await import("../regenerate-segment");
+    vi.mocked(classifyRegenerateSegmentRun).mockResolvedValueOnce("ordinary" as never);
+    const { recordRunFinalResponseMessage } = await import("../run-final-response-receipt");
+    vi.mocked(recordRunFinalResponseMessage).mockResolvedValueOnce(undefined as never);
+    const pickup = vi.fn(async () => []);
+    const slot = globalThis as unknown as { __cinatraDefaultRoadPickupRunner?: unknown };
+    const before = slot.__cinatraDefaultRoadPickupRunner;
+    slot.__cinatraDefaultRoadPickupRunner = { pickup };
+    try {
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: completedAnswer(),
+        authority: { orgId: "org-1" } as never, leg: 7,
+      });
+    } finally {
+      slot.__cinatraDefaultRoadPickupRunner = before;
+    }
+    return { pickup };
+  }
+
+  // red-first-expect: is not a function
+  it("a completed answer records the end of its handling while the skill autosave it started is still pending", async () => {
+    // The record's defined meaning (agentRuns.executionLegEndedAt in ./schema.ts): the handling of the leg's answer
+    // ended. The autosave is started, not awaited, and may still save a personal skill after the record.
+    const { runSkillAutosaveOnRunCompletion } = await import("../skill-autosave");
+    let autosaveSettled = false;
+    vi.mocked(runSkillAutosaveOnRunCompletion).mockImplementationOnce(
+      () => new Promise<void>(() => { /* still running */ }).finally(() => { autosaveSettled = true; }),
+    );
+    await handleCompleted();
+    expect(runSkillAutosaveOnRunCompletion).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+    expect(autosaveSettled).toBe(false);
+  });
+
+  // red-first-expect: is not a function
+  it("every writer of produced work in the handler has run before the record", async () => {
+    const { pickup } = await handleCompleted();
+    const { persistStepSnapshots } = await import("../step-snapshots");
+    const { persistSegmentReceipt } = await import("../regenerate-segment");
+    const { materializeRunArtifacts } = await import("@/lib/artifacts/run-artifact-materializer");
+    const { recordRunFinalResponseMessage } = await import("../run-final-response-receipt");
+    const transition = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown);
+    const completedAt = transition.mock.calls.findIndex((c) => c[1] === "running" && c[2] === "completed");
+    expect(completedAt).toBeGreaterThanOrEqual(0);
+    const recordedAt = recordLegEnded.mock.invocationCallOrder[0]!;
+    const ranBefore: Record<string, number | undefined> = {
+      "step snapshots": vi.mocked(persistStepSnapshots).mock.invocationCallOrder[0],
+      "segment receipt": vi.mocked(persistSegmentReceipt).mock.invocationCallOrder[0],
+      materialization: vi.mocked(materializeRunArtifacts).mock.invocationCallOrder[0],
+      "default-road pickup": pickup.mock.invocationCallOrder[0],
+      "transcript receipt": vi.mocked(recordRunFinalResponseMessage).mock.invocationCallOrder[0],
+      "terminal move": transition.mock.invocationCallOrder[completedAt],
+    };
+    for (const [writer, at] of Object.entries(ranBefore)) {
+      expect(at !== undefined && at < recordedAt, `${writer} ran before the record`).toBe(true);
+    }
+  });
+
+  // red-first-pin: the handler of a resume road (no leg handed in) records nothing, even on a final answer
+  it("the handler of a resume road (no leg handed in) records nothing, even on a final answer", async () => {
+    await handleWayflowTaskState({
+      runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: failedAnswer(),
+      authority: { orgId: "org-1" } as never,
+    }).catch(() => undefined);
+    expect(recordLegEnded).not.toHaveBeenCalled();
   });
 });

@@ -412,6 +412,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
+    // cinatra#5961: the record that a run's first leg of execution has ended (agent_runs.execution_leg_ended_at), an
+    // UPDATE of ONE run row guarded by `guardedRunWrite` with run.execute, org-scoped and bound to the leg number. Its
+    // ONE caller is the worker's first dispatch (execution.ts, after its handler returned on a final answer); no other
+    // road may write it, so the allowlist is that file alone. Not re-exported through store.ts or the agents barrel.
+    module: "packages/agents/src/run-transition.ts",
+    exportName: "recordExecutionLegEnded",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (input.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/execution.ts"],
+  },
+  {
     // The HITL setup-resume CAS (cinatra#1939 wave 2 §7.1): the setup-{runId}
     // approval's inputParams merge + pending_approval->queued flip, run inside
     // the org-write kernel guard. A dispatch edge (pending_approval->queued is
