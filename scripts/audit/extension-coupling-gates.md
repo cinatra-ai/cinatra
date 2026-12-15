@@ -403,6 +403,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      repository's own tooling outside these three folders that npm does not
      publish is no finding. Limit: the content of a file is not read, so a
      program named like content or like a test passes.
+   - Four more role rules (cinatra#3828, `checkMoreRoleRules`), which until now
+     only core's own check `scripts/audit/agent-extension-code-gate.mjs` read
+     over the pinned packs: a flow step calls no `extension_tool`
+     (`roles.extension-tool-step`, any kind; a step it cannot read is a
+     finding); an agent, a skill or a workflow declares no UI dependency
+     (`roles.ui-dependency-in-agent-skill-or-workflow`); a skill, a workflow or
+     a connector that holds no agent definition declares no
+     `cinatra.fieldRenderers` entry (`roles.hitl-declaration-outside-agent`);
+     an agent, a skill or a workflow keeps no file under `src/components/ui/`
+     (`roles.primitive-copy-in-agent-skill-or-workflow`). Core's copies of
+     these classes go in a later change.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to

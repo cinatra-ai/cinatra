@@ -83,6 +83,7 @@ import {
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   AGENT_DEFINITION_PATHS,
+  checkMoreRoleRules,
   sharingPanelsImportFindings,
   SHARING_PANELS_SPECIFIERS,
   ScannerError,
@@ -2766,6 +2767,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+    // cinatra#3828: the four role rules core's own check read until now (extension tool steps,
+    // UI dependencies, HITL declarations outside an agent, design primitive copies).
+    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));
   } catch (err) {
