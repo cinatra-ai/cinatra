@@ -13,10 +13,6 @@
       "count": 9,
       "owner": "@cinatra-ai/email-outreach-agent"
     },
-    "src/lib/member-post-draft-writer-provider.ts": {
-      "count": 6,
-      "owner": "@cinatra-ai/blog-linkedin-writer-agent"
-    },
     "src/lib/object-history/retention-policy.ts": {
       "count": 6,
       "owner": "the claiming artifact extension of each id (declares its own retention)"
