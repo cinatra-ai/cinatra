@@ -10,6 +10,10 @@
  * completer read a parked run as waiting for a person and left the repair open.
  * Each waited for the other, so the next revision was never put up for review.
  *
+ * The hold is right and stays: a repair run may write more than its answer, and
+ * every other write needs its ordinary review before the run may end. The
+ * completer reads a run parked on its own work as finished producing.
+ *
  * The road is driven through the real stores, against a real Postgres: an
  * automatic review gate, a typed request for changes with a producer that can
  * repair, the repair dispatch, the repair run's answer, the executor's own hold
@@ -189,6 +193,24 @@ async function finishLikeTheExecutor(runId: string) {
   return outcome;
 }
 
+/** A person decides every review still pending on `runId`'s own work, as the
+ * decision commit leaves a gate (resolved, a disposition, a fingerprint). */
+async function decidePendingGatesOf(runId: string, disposition: (gateId: string) => "approve" | "reject") {
+  const pending = await pool(
+    `SELECT id FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE run_id=$1 AND status='pending'`,
+    [runId],
+  );
+  expect(pending.rows.length).toBeGreaterThan(0);
+  for (const { id } of pending.rows as Array<{ id: string }>) {
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+          SET status='resolved', disposition=$2, fingerprint=$3, resolved_at=now()
+        WHERE id=$1 AND status='pending'`,
+      [id, disposition(id), `fp-${randomUUID()}`],
+    );
+  }
+}
+
 beforeAll(async () => {
   if (!HAS_DB) return;
   process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
@@ -269,50 +291,68 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work goes to the next review", () => {
-  it("the repair run reaches its terminal status, the repair closes as repaired, and the review of the next revision is open", async () => {
+  it("the repair run parked on its own work is taken as finished: the repair closes as repaired, the review of the next revision opens, and the run ends once its own review is decided", async () => {
     const ctx = await driveToRunningRepairRun();
     const answer = await writeRunAnswer(ctx.repairRunId);
 
-    await finishLikeTheExecutor(ctx.repairRunId);
+    // The hold is unchanged: the run parks on its own work, as any run does.
+    expect(await finishLikeTheExecutor(ctx.repairRunId)).toEqual({ held: true, reason: "awaiting-orchestration" });
     await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
-    // red-first-expect: expected 'pending_approval' to be 'completed'
-    expect(await runStatus(ctx.repairRunId)).toBe("completed");
     const repair = await repairRow(ctx.repairId);
+    // red-first-expect: expected 'dispatched' to be 'repaired'
     expect(repair?.status).toBe("repaired");
     expect(repair?.successor_artifact_id).toBe(ctx.baseArtifactId);
     expect(repair?.successor_gate_id).not.toBeNull();
     const successor = await gateRow(repair!.successor_gate_id!);
     expect(successor?.status).toBe("pending");
     expect(successor?.pinned_targets.map((t) => t.artifactId)).toEqual([ctx.baseArtifactId]);
-    // The repair run's own write never escaped review: its outward effect is
-    // still held, fail-closed.
+    // The run has not reached its end, and its own write never escaped review.
+    expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
     expect((await effectHold.isArtifactEffectHeld(answer)).held).toBe(true);
+
+    // The review of its own work opens like any other; once decided, the release
+    // drain performs the terminal write the run withheld.
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: false, reason: "still-held" });
+    await decidePendingGatesOf(ctx.repairRunId, () => "approve");
+    expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: true, terminal: "completed" });
+    expect(await runStatus(ctx.repairRunId)).toBe("completed");
   });
 
-  it("a repair run an earlier build parked on its own answer is released by the release drain, and its repair then closes", async () => {
+  it("SIBLING: a repair run that writes two outputs: the latest is the repair's successor, the other gets an ordinary review, the run does not end before that review is decided, and a rejection of it fails the run", async () => {
     const ctx = await driveToRunningRepairRun();
+    const sibling = await writeRunAnswer(ctx.repairRunId);
     await writeRunAnswer(ctx.repairRunId);
-    // The park the hold took before this fix: the run waits in `pending_approval`
-    // carrying the terminal write it withheld.
+    // The sibling was written first, so the other write is the run's latest.
     await pool(
-      `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
-         SET status='pending_approval', produced_review_park=$2, step_results=$3
-       WHERE id=$1`,
-      [
-        ctx.repairRunId,
-        JSON.stringify({ status: "completed" }),
-        JSON.stringify([{ kind: "wayflow_response", output: "the repaired work", lifecycle_review_withheld_terminal: { status: "completed" } }]),
-      ],
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET created_at = created_at - interval '1 minute' WHERE event_id=$1`,
+      [producedEventId(sibling.artifactId, sibling.representationRevisionId)],
     );
 
-    const releasable = (await hold.listReleasableHeldRuns(200)).some((r) => r.runId === ctx.repairRunId);
-    // red-first-expect: expected false to be true
-    expect(releasable).toBe(true);
-    expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: true, terminal: "completed" });
+    expect((await finishLikeTheExecutor(ctx.repairRunId)).held).toBe(true);
     await completion.completeDispatchedProducerRepairs({ limit: 50 });
-    expect(await runStatus(ctx.repairRunId)).toBe("completed");
-    expect((await repairRow(ctx.repairId))?.status).toBe("repaired");
+    const repair = await repairRow(ctx.repairId);
+    // red-first-expect: expected 'dispatched' to be 'repaired'
+    expect(repair?.status).toBe("repaired");
+    expect(repair?.successor_artifact_id).toBe(ctx.baseArtifactId);
+    expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
+
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    const siblingGates = await pool(
+      `SELECT id FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+        WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
+      [ctx.repairRunId, JSON.stringify([{ artifactId: sibling.artifactId }])],
+    );
+    expect(siblingGates.rows).toHaveLength(1);
+    expect((await effectHold.isArtifactEffectHeld(sibling)).held).toBe(true);
+    expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: false, reason: "still-held" });
+    expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
+
+    const siblingGateId = (siblingGates.rows[0] as { id: string }).id;
+    await decidePendingGatesOf(ctx.repairRunId, (gateId) => (gateId === siblingGateId ? "reject" : "approve"));
+    expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
+    expect(await runStatus(ctx.repairRunId)).toBe("failed");
   });
 
   // red-first-pin: a run whose id only looks like a repair run's is still held on its pending work

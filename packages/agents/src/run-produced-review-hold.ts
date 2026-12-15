@@ -55,11 +55,11 @@ import "server-only";
 // released by the resume delivery it has always used.
 // ---------------------------------------------------------------------------
 
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 
 import { db } from "./db";
-import { agentRuns, artifactProducedOutbox, artifactReviewGates, lifecycleRepair } from "./schema";
+import { agentRuns, artifactProducedOutbox, artifactReviewGates } from "./schema";
 import { transitionRunStatus, type ResumeGateIdentity } from "./run-transition";
 import { RunTransitionError, type AgentRunStatus } from "./run-status";
 
@@ -377,70 +377,9 @@ async function readProducedLinkage(orgId: string, runId: string): Promise<Produc
   };
 }
 
-/** The id prefix core mints a repair run with (`repairRunId` in
- *  `./lifecycle-repair-dispatch-store`). Restated rather than imported: the
- *  executor reaches this module, and the route-graph ratchet keeps the dispatch
- *  store off that graph (the `./regenerate-segment` precedent). */
-const REPAIR_RUN_ID_PREFIX = "lifecycle-repair-run:";
-
-/** The repair statuses in which the repair has not answered yet. */
-const OPEN_REPAIR_STATUSES = ["requested", "dispatched"] as const;
-
-/**
- * IS THIS RUN THE REPAIR RUN OF A REPAIR THAT IS STILL OPEN? (cinatra#5959.)
- *
- * A request for changes starts a repair run whose answer is the next revision of
- * the reviewed work. While its repair is open, the review orchestration leaves
- * that answer's produced event PENDING on purpose ("awaiting-response"): the
- * review that decides it is the repair's successor gate, which the repair
- * completer opens once the repair run has FINISHED. Counting that pending event
- * as a hold parked the repair run, the completer read the parked run as waiting
- * for a person, and each waited for the other for ever.
- *
- * The id alone proves nothing: a repair row must carry it, in the run's own
- * organization, in an open status. Only `recordChangesRequested` writes such a
- * row, and only the repair dispatch creates a run under its id.
- */
-async function isOpenRepairRun(
-  executor: Pick<typeof db, "select">,
-  orgId: string,
-  runId: string,
-): Promise<boolean> {
-  if (!runId.startsWith(REPAIR_RUN_ID_PREFIX)) return false;
-  const repairId = runId.slice(REPAIR_RUN_ID_PREFIX.length);
-  if (repairId.length === 0) return false;
-  const [row] = await executor
-    .select({ id: lifecycleRepair.id })
-    .from(lifecycleRepair)
-    .where(
-      and(
-        eq(lifecycleRepair.id, repairId),
-        eq(lifecycleRepair.orgId, orgId),
-        inArray(lifecycleRepair.status, [...OPEN_REPAIR_STATUSES]),
-      ),
-    )
-    .limit(1);
-  return row !== undefined;
-}
-
-/**
- * The produced events of this run that no orchestration pass has settled yet AND
- * that hold the run.
- *
- * The one pending event that does not hold is a repair run's own UNLINKED answer
- * while its repair is open (`isOpenRepairRun`): the successor gate decides it.
- * It stays pending, so its outward effect stays held fail-closed
- * (`evaluateEffectHold`), and it is gated again if the repair ends without
- * answering. A pending event that already names a gate still holds.
- */
-async function readHoldingPendingEventIds(
-  executor: Pick<typeof db, "select">,
-  orgId: string,
-  runId: string,
-  limit?: number,
-): Promise<string[]> {
-  const ownRepairOpen = await isOpenRepairRun(executor, orgId, runId);
-  const query = executor
+/** The produced events of this run that no orchestration pass has settled yet. */
+async function readPendingEventIds(orgId: string, runId: string): Promise<string[]> {
+  const rows = await db
     .select({ eventId: artifactProducedOutbox.eventId })
     .from(artifactProducedOutbox)
     .where(
@@ -448,10 +387,8 @@ async function readHoldingPendingEventIds(
         eq(artifactProducedOutbox.orgId, orgId),
         eq(artifactProducedOutbox.producerRunId, runId),
         eq(artifactProducedOutbox.status, "pending"),
-        ownRepairOpen ? isNotNull(artifactProducedOutbox.continuationAddress) : undefined,
       ),
     );
-  const rows = limit === undefined ? await query : await query.limit(limit);
   return rows.map((r) => r.eventId);
 }
 
@@ -464,7 +401,7 @@ export async function resolveProducedReviewHold(
   orgId: string,
   runId: string,
 ): Promise<ProducedReviewHold> {
-  const pending = await readHoldingPendingEventIds(db, orgId, runId);
+  const pending = await readPendingEventIds(orgId, runId);
   if (pending.length > 0) {
     return { held: true, reason: "awaiting-orchestration", eventIds: pending };
   }
@@ -508,7 +445,17 @@ export async function hasUnresolvedProducedReview(
   executor: Pick<typeof db, "select"> = db,
 ): Promise<boolean> {
   try {
-    const pending = await readHoldingPendingEventIds(executor, orgId, runId, 1);
+    const pending = await executor
+      .select({ eventId: artifactProducedOutbox.eventId })
+      .from(artifactProducedOutbox)
+      .where(
+        and(
+          eq(artifactProducedOutbox.orgId, orgId),
+          eq(artifactProducedOutbox.producerRunId, runId),
+          eq(artifactProducedOutbox.status, "pending"),
+        ),
+      )
+      .limit(1);
     if (pending.length > 0) return true;
     const linked = await executor
       .select({ gateId: artifactProducedOutbox.continuationAddress })
@@ -1223,23 +1170,11 @@ export async function listReleasableHeldRuns(
         sql`(${agentRuns.producedReviewPark} IS NOT NULL
              OR (${agentRuns.stepResults} IS NOT NULL
                  AND jsonb_path_exists(${agentRuns.stepResults}::jsonb, ${WITHHELD_TERMINAL_JSONPATH}::jsonpath)))`,
-        // ...nothing it produced is still awaiting orchestration, except a repair
-        // run's own unlinked answer while its repair is open: the same reading as
-        // `readHoldingPendingEventIds` (cinatra#5959), so a repair run an earlier
-        // build parked on that answer is released as well.
+        // ...nothing it produced is still awaiting orchestration...
         sql`NOT EXISTS (
           SELECT 1 FROM ${artifactProducedOutbox} o
           WHERE o.producer_run_id = ${agentRuns.id} AND o.org_id = ${agentRuns.orgId}
             AND o.status = 'pending'
-            AND NOT (
-              o.continuation_address IS NULL
-              AND EXISTS (
-                SELECT 1 FROM ${lifecycleRepair} r
-                WHERE ${agentRuns.id} = ${REPAIR_RUN_ID_PREFIX}::text || r.id
-                  AND r.org_id = ${agentRuns.orgId}
-                  AND r.status IN ('requested', 'dispatched')
-              )
-            )
         )`,
         // ...and every gate its output linked to EXISTS IN THIS ORG and has been
         // decided. The LEFT JOIN is the fail-closed half: an unmatched linkage

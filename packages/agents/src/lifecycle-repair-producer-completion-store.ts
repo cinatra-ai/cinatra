@@ -417,7 +417,12 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // past, with no way back. A run that is still going has not answered yet:
       // it is `pending`, and the next pass asks again.
       const [run] = await db
-        .select({ status: agentRuns.status, inputParams: agentRuns.inputParams })
+        .select({
+          status: agentRuns.status,
+          inputParams: agentRuns.inputParams,
+          producedReviewPark: agentRuns.producedReviewPark,
+          stepResults: agentRuns.stepResults,
+        })
         .from(agentRuns)
         .where(eq(agentRuns.id, runId))
         .limit(1);
@@ -427,7 +432,23 @@ export async function completeDispatchedProducerRepairs(opts?: {
         summary.unresolved += 1;
         continue;
       }
-      if (!TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+      // cinatra#5959 — A RUN PARKED ON THE REVIEW OF ITS OWN WORK HAS FINISHED
+      // PRODUCING. The hold for produced work parks a run only at its terminal
+      // edge, after its writes were recorded and in place of the terminal status
+      // it then withholds (`holdRunForProducedReview`); nothing but the release of
+      // that park moves the run again, and the release only performs the withheld
+      // terminal write. A repair run always parks there: its answer stays pending
+      // while the repair is open, so the hold cannot clear before this completer
+      // answers. Waiting for a terminal status here waited for the hold, which
+      // waited for this completer. Such a run is read as finished; the hold stays
+      // in force, so the run reaches its end only when every ordinary review its
+      // work opened (a sibling's included) is decided, as for any run.
+      // A run parked at a gate its flow declares carries no withheld write and is
+      // still waiting for a person (below).
+      const parkedOnItsOwnWork =
+        run.status === "pending_approval" &&
+        (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
+      if (!parkedOnItsOwnWork && !TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
         if (WEDGED_RUN_STATUSES.has(run.status)) {
           // A repair run WAITING FOR A PERSON is not working (cinatra#3080).
           // This is the exact shape the first capture
