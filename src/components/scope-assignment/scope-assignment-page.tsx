@@ -20,7 +20,8 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import {
   Empty,
   EmptyContent,

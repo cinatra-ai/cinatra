@@ -972,7 +972,7 @@
         },
         {
           "file": "src/components/ui/tabs.tsx",
-          "literals": ["data-slot='tabs'", "data-slot='tabs-list'", "data-slot='tabs-trigger'"]
+          "literals": ["data-slot=\"tabs\"", "data-slot=\"tabs-list\"", "data-slot=\"tabs-trigger\""]
         }
       ]
     },

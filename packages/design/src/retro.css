@@ -277,6 +277,16 @@
     color: var(--muted-foreground);
   }
 
+  /* Tabs: the retro tabs are underline tabs. The list has a hairline under
+     it and a wide gap; a tab is set in the display font. */
+  [data-theme="retro"] [data-slot="tabs-list"] {
+    gap: calc(var(--spacing) * 4);
+    border-bottom: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="tabs-trigger"] {
+    font-family: var(--font-display);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1034,6 +1044,98 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Tabs: underline tabs from the stock pill tabs. The list has no ground,
+     no padding and no corner; a tab has no ground and no border, the muted
+     ink, and a 2px line under it that is primary when the tab is active. */
+  :where([data-theme="retro"] [data-slot="tabs-list"]).bg-muted {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).p-\[3px\] {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).justify-center {
+    justify-content: flex-start;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-list"]).group-data-horizontal\/tabs\:h-8:is(:where(.group\/tabs):where([data-orientation="horizontal"]) *) {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).flex-1 {
+    flex: none;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).h-\[calc\(100\%-1px\)\] {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).px-1\.5 {
+    padding-inline: calc(var(--spacing) * 1);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).py-0\.5 {
+    padding-block: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).text-sm {
+    font-size: 13px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).text-foreground\/60 {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).transition-all {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:bg-background:where([data-state="active"]) {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:text-foreground:where([data-state="active"]) {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:bg-input\/30:is(.dark *, [data-mode="dark"] *):where([data-state="active"]) {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:text-foreground:is(.dark *, [data-mode="dark"] *):where([data-state="active"]) {
+    color: var(--primary);
+  }
+  /* The active tab keeps its ink on hover. */
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).data-active\:text-foreground:where([data-state="active"]):hover {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).dark\:data-active\:text-foreground:is(.dark *, [data-mode="dark"] *):where([data-state="active"]):hover {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:ring-\[3px\]:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:ring-ring\/50:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 40%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).focus-visible\:outline-1:focus-visible {
+    outline-style: none;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:opacity-0::after {
+    opacity: 1;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:bg-foreground::after {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).after\:bg-foreground:where([data-state="active"])::after {
+    background-color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="tabs-trigger"]).group-data-horizontal\/tabs\:after\:bottom-\[-5px\]:is(:where(.group\/tabs):where([data-orientation="horizontal"]) *)::after {
+    bottom: -1px;
+  }
+  /* A call site that states its own text size keeps it. */
+  :where([data-theme="retro"] [data-slot="tabs-content"]:is([class*="flex-1 text-sm outline-none"])).text-sm {
+    font-size: inherit;
+    line-height: inherit;
   }
 
   /* Select: the trigger is a retro field (7px corner, visible border, raised

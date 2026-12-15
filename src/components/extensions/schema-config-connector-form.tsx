@@ -75,7 +75,8 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { HELP_TAB_ID } from "@/lib/extension-schema-config";
 import type {
   NamedActionField,

@@ -36,7 +36,8 @@ const actions = vi.hoisted(() => ({
 vi.mock("@/lib/scope-assignment/scope-assignment-actions", () => actions);
 
 import { ScopeAssignmentPage } from "@/components/scope-assignment/scope-assignment-page";
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import type {
   ScopeAssignmentPageModel,
   ScopeAssignmentSectionModel,
