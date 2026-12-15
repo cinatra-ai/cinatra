@@ -322,9 +322,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      files at its pinned commit and counts the pinned extensions that have no
      calling job and, for the best caller of each, those whose caller does not
      enforce and those whose caller pins a commit more than 30 days older than
-     core's HEAD. Each count must equal the recorded number,
-     and the recorded numbers may not grow against the base. List:
-     `scripts/ci/extension-conformance-caller-baseline.json`.
+     core's HEAD. A caller job whose job-level `if:` can keep it from running
+     for a pull request or a push to the default branch does not enforce. The
+     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
+     the expression; never runs), and a comparison of `github.event_name`
+     with a single-quoted string (`==` or `!=`, either way round), alone or
+     joined by `&&` and `||` when every part is such a comparison, evaluated
+     for `pull_request` and for `push`. The lexical rules are GitHub's: the
+     keywords `true` and `false`, the context name and the compared strings
+     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
+     white space is free around the operators and inside `${{ }}`; an
+     operator inside a quoted string is no operator. The YAML reader is the
+     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
+     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
+     quoted spelling are strings. Any other form (another context, an indexed
+     context such as `github['event_name']`, `!`, parentheses, a function,
+     `needs.*`, a literal mixed with a comparison, a string with an escaped
+     quote) is not read and counts as it did before: the job runs (next
+     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     to the default branch (for example only `workflow_dispatch` or a
+     schedule) is read already: it has no caller (`no-caller`). `needs` and a
+     matrix are not read. One pack that gains a gap while another loses one
+     in the same change passes, because each count is a number (a stated
+     limit); core keeps no list that names a pack. Each count must equal the
+     recorded number, and the recorded numbers may not grow against the base.
+     List: `scripts/ci/extension-conformance-caller-baseline.json`.
    - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
      `src/lib/extension-install-pipeline.ts`. It refuses a package that breaks
      one of the six kind role rules of `checkKindRoles` in

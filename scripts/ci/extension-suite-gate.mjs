@@ -104,6 +104,27 @@
 //   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
 //     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
 //     relied on);
+//   - have no job-level `if:` that can keep the job from running for a pull request or for a push to
+//     the default branch: such a job is "not-enforcing", and the run's report says so. Read
+//     (`callerJobIfRuns`), in the YAML value or inside `${{ }}`: no `if` and `true` (the job runs);
+//     `false`, as the YAML boolean or the expression (the job never runs); a comparison of
+//     `github.event_name` with a single-quoted string (`==` or `!=`, either way round, compared
+//     without regard to case), and such comparisons joined by `&&` and `||` when EVERY part is one
+//     (evaluated for `pull_request` and for `push`; no parentheses, no negation). The lexical rules
+//     are GitHub's: the keywords `true` and `false`, the context name and the compared strings are
+//     read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`); white space is free around the
+//     operators and inside `${{ }}`; an operator inside a quoted string is no operator
+//     (`github.event_name == 'a||b'` compares with the string `a||b`). The YAML reader is the `yaml`
+//     package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`, `False` and `FALSE` come out as
+//     booleans, `no`, `off`, `n` and every quoted spelling as strings. Not read, so the
+//     job counts as it did before this was read (it runs, the rule never fails work on a form it does
+//     not understand): any other context (`github.ref`, `github.actor`, `vars.*`, `needs.*`), an
+//     indexed context (`github['event_name']`), `!`, parentheses, a function (`always()`,
+//     `contains()`, `success()`), a literal mixed with a comparison, a string with an escaped quote
+//     (`'it''s'`), text around `${{ }}`, a number, an empty `if:`. These are the next stage;
+//   - the workflow's own `on:` is read already (below): a caller workflow that runs only on
+//     `workflow_dispatch`, a schedule or any other event without `pull_request` and `push` to the
+//     default branch has no caller job in the sense of this rule (`no-caller`);
 //   - pin a commit of this repository whose committer date is not more than 30 days older than
 //     the committer date of this repository's HEAD commit (the checkout the gate runs in). The age
 //     is measured against HEAD, never against the clock, so a green result of one commit stays
@@ -124,7 +145,7 @@
 //   - in each file: `on:` as a string, a list or a map (event names, and for `pull_request` and
 //     `push` the `branches`, `branches-ignore`, `paths` and `paths-ignore` filters, for
 //     `pull_request` the `types` list, and for `push` a `tags`-only filter), and each job's
-//     `uses:`, `with.ref` and `with.enforce`;
+//     `uses:`, `with.ref`, `with.enforce` and, as stated above, `if`;
 //   - a branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
 //     `**`, a leading `**/` that may match no directory, `?`, `+`, `[...]` with letters, digits
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
@@ -155,8 +176,9 @@
 // of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
 // LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
 // STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
-// required check in the pack's repository; a job-level `if:`, `needs` or matrix that stops the job in
-// some runs (the trigger-level `paths`, `paths-ignore` and `types` filters ARE read, see above); whether the pinned commit is on this repository's
+// required check in the pack's repository; a job-level `if:` of a form not listed above, and `needs`
+// or a matrix that stops the job in some runs (the trigger-level `paths`, `paths-ignore` and `types`
+// filters and the listed forms of `if` ARE read, see above); whether the pinned commit is on this repository's
 // default branch (any commit the remote serves by its id is dated); a workflow file outside the
 // top level of `.github/workflows/`.
 //
@@ -1291,6 +1313,90 @@ export const PIN_MAX_AGE_DAYS = 30;
 /** The properties a pack can miss, in the order they are reported. */
 export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too-old"]);
 
+/** The events a caller job must run for: every pull request, and every push to the default branch. */
+export const CALLER_JOB_EVENTS = Object.freeze(["pull_request", "push"]);
+
+// One comparison of the event name with a string, either way round: `github.event_name == 'push'`,
+// `'push' != github.event_name`. GitHub's expressions take single-quoted strings only, compare
+// strings without regard to case, and name contexts without regard to case (`GITHUB.EVENT_NAME`);
+// white space around the operator is free.
+const EVENT_COMPARE_RES = [
+  { re: /^github\.event_name\s*(==|!=)\s*'([^']*)'$/i, op: 1, lit: 2 },
+  { re: /^'([^']*)'\s*(==|!=)\s*github\.event_name$/i, op: 2, lit: 1 },
+];
+
+// `text` split at each `op` that stands outside a single-quoted string (GitHub writes a quote inside
+// a string as two quotes, which this reads as the string closing and opening again).
+function splitOutsideQuotes(text, op) {
+  const parts = [];
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "'") quoted = !quoted;
+    else if (!quoted && text.startsWith(op, i)) {
+      parts.push(text.slice(start, i));
+      start = i + op.length;
+      i = start - 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function eventComparison(part) {
+  for (const { re, op, lit } of EVENT_COMPARE_RES) {
+    const m = re.exec(part.trim());
+    if (m) return { equal: m[op] === "==", literal: m[lit].toLowerCase() };
+  }
+  return null;
+}
+
+/**
+ * Whether a caller job's `if:` holds for each of CALLER_JOB_EVENTS: `{ pull_request: boolean, push:
+ * boolean }`, or null for a form this rule does not read (the job then counts as it did before the
+ * `if` was read: it runs). The forms read, in the YAML value or inside `${{ ... }}`:
+ *   - no `if`, and the boolean `true`: holds for both;
+ *   - the boolean `false`, and the expression `false`: holds for neither (`true` as an expression: both);
+ *   - a comparison of `github.event_name` with a single-quoted string (`==` or `!=`, either way
+ *     round), and such comparisons joined by `&&` and `||` (`&&` binds tighter, no parentheses, no
+ *     negation), when EVERY part is such a comparison: evaluated once per event.
+ * Lexical rules, as GitHub's expressions read them: the keywords `true` and `false`, the context
+ * name `github.event_name` and the compared strings are read in any case; white space is free around
+ * the operators and inside `${{ }}`; an operator inside a quoted string is no operator.
+ * The YAML reader of this gate (the `yaml` package, YAML 1.2 core schema) gives the boolean for
+ * `true`, `True`, `TRUE`, `false`, `False` and `FALSE`, as written or not; `no`, `off`, `n`, `yes`,
+ * `on` and quoted spellings are strings. A string other than the forms above is not read.
+ * Not read: anything else (another context such as `github.ref` or `github.actor`, `!`, parentheses,
+ * a function such as `always()`, `contains()` or `success()`, `needs.*`, `vars.*`, a literal mixed
+ * with a comparison, text around `${{ }}`, a number, a null, an indexed context such as
+ * `github['event_name']`).
+ */
+export function callerJobIfRuns(value) {
+  const both = () => ({ pull_request: true, push: true });
+  if (value === undefined || value === true) return both();
+  if (value === false) return { pull_request: false, push: false };
+  if (typeof value !== "string") return null;
+  let expr = value.trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(expr);
+  if (wrapped) expr = wrapped[1].trim();
+  if (expr.includes("${{")) return null;
+  const keyword = expr.toLowerCase();
+  if (keyword === "true") return both();
+  if (keyword === "false") return { pull_request: false, push: false };
+  const groups = splitOutsideQuotes(expr, "||").map((g) => splitOutsideQuotes(g, "&&").map(eventComparison));
+  if (groups.some((g) => g.some((c) => c === null))) return null;
+  const holds = (event) => groups.some((g) => g.every((c) => (c.literal === event) === c.equal));
+  return Object.fromEntries(CALLER_JOB_EVENTS.map((e) => [e, holds(e)]));
+}
+
+/** Why a caller job's `if:` can keep it from running for a pull request or a push to the default branch; null when it cannot, or is not read (callerJobIfRuns). */
+export function callerJobIfSkips(job) {
+  const runs = callerJobIfRuns(isMap(job) ? job.if : undefined);
+  if (runs === null) return null;
+  const left = CALLER_JOB_EVENTS.filter((e) => !runs[e]);
+  return left.length === 0 ? null : `its job has an \`if:\` that does not hold for ${left.join(" and ")}, so the job is skipped`;
+}
+
 /** The pinned commit of core a caller job names (the part after `@`); null for a job that is not a caller. */
 export function callerPin(job) {
   return callsConformanceGate(job) ? job.uses.slice(job.uses.lastIndexOf("@") + 1).toLowerCase() : null;
@@ -1304,22 +1410,24 @@ export function conformanceCallerJobs(doc) {
 
 /**
  * The missing properties of ONE caller job: `not-enforcing` unless `with.enforce` is the boolean
- * true; `pin-too-old` when its pinned commit's committer date is more than PIN_MAX_AGE_DAYS before
- * `headTime` (seconds). `commitTime(sha)` returns `{ ok: true, time }` or `{ ok: false, reason }`;
- * an unknown date is `{ error: reason }`, never a pass.
+ * true, or when the job's `if:` can keep it from running for a pull request or a push to the default
+ * branch (callerJobIfSkips; `reason` then says so); `pin-too-old` when its pinned commit's committer
+ * date is more than PIN_MAX_AGE_DAYS before `headTime` (seconds). `commitTime(sha)` returns
+ * `{ ok: true, time }` or `{ ok: false, reason }`; an unknown date is `{ error: reason }`, never a pass.
  */
 export function callerGaps(job, { headTime, commitTime }) {
   const pin = callerPin(job);
   if (pin === null) return { gaps: ["no-caller"] };
   const gaps = [];
-  if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true)) gaps.push("not-enforcing");
+  const skipped = callerJobIfSkips(job);
+  if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true) || skipped !== null) gaps.push("not-enforcing");
   const at = commitTime(pin);
   if (!at || at.ok !== true || !Number.isFinite(at.time)) {
     return { error: at?.reason ?? `the date of the pinned commit ${pin.slice(0, 12)} of core was not read`, pin };
   }
   const ageDays = (headTime - at.time) / 86_400;
   if (ageDays > PIN_MAX_AGE_DAYS) gaps.push("pin-too-old");
-  return { gaps, pin, ageDays };
+  return { gaps, pin, ageDays, ...(skipped === null ? {} : { reason: skipped }) };
 }
 
 /**
@@ -1379,7 +1487,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
       unreadable.push({ ...base, reason: error.error });
       continue;
     }
-    packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays });
+    packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, ...(best.reason ? { reason: best.reason } : {}) });
   }
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
   return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
