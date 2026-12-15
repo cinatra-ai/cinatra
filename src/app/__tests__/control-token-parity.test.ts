@@ -101,7 +101,6 @@ describe("no control ground is still tinted from the boundary token", () => {
   const FILL_CALLERS = [
     "src/components/ui/select.tsx",
     "src/components/ui/input-group.tsx",
-    "src/components/ui/radio-group.tsx",
     "src/components/ui/input-otp.tsx",
     "src/components/ui/command.tsx",
     "packages/sdk-ui/src/ui/input.tsx",
@@ -120,6 +119,13 @@ describe("no control ground is still tinted from the boundary token", () => {
   // The input and the textarea are the stock shadcn files (cinatra#5902). Their
   // stock ground is `bg-input/50`, which the default pack draws. The retro
   // stylesheet gives the retro ground for that class, from the fill token.
+  it("src/components/ui/radio-group.tsx is stock, and the retro stylesheet tints the dark button from --input-fill", () => {
+    expect(read("src/components/ui/radio-group.tsx")).toContain("bg-input/90");
+    const retro = read("packages/design/src/retro.css");
+    const dark = String.raw`\[data-slot="radio-group-item"\]\)\.bg-input\\\/90:is\(\.dark \*, \[data-mode="dark"\] \*\) \{([^}]*)\}`;
+    expect(new RegExp(dark).exec(retro)?.[1]).toContain("var(--input-fill) 30%");
+  });
+
   it("src/components/ui/switch.tsx is stock, and the retro stylesheet tints the dark track from --input-fill", () => {
     expect(read("src/components/ui/switch.tsx")).toContain("data-unchecked:bg-input/90");
     const retro = read("packages/design/src/retro.css");

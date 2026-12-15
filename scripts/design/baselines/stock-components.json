@@ -126,7 +126,7 @@
     "radio-group": {
       "source": "c9226fa1107d9f51ad3b0617c0d8a6e3b04b9247db7eadc4b45699b5fbef32dd",
       "body": "421995a53c6b1afadd2b80925076901dc9852878359f805ca3f02009bf920f31",
-      "state": "differs"
+      "state": "same"
     },
     "scroll-area": {
       "source": "436777583f300e9fb0ca9df97ce9d1ca45443b7513273f39d27c6183b99db396",

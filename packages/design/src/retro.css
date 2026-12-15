@@ -75,6 +75,27 @@
     --tw-shadow: var(--shadow-xs);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+  /* Radio button: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="radio-group-item"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* The dot of the retro radio button is the circle icon of the old drawing:
+     a filled circle, then its stroke, each in the primary colour. */
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before,
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--primary);
+    mask-size: 100% 100%;
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' /%3E%3C/svg%3E");
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E");
+  }
   /* Switch: the soft shadow of a retro control. */
   [data-theme="retro"] [data-slot="switch"] {
     --tw-shadow: var(--shadow-xs);
@@ -591,6 +612,61 @@
     border-color: var(--ring);
   }
   :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-unchecked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="unchecked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Radio group. The retro group has no stated width. The retro button has
+     the input border on the muted ground (the input fill in dark) in each
+     state, and a dot in the primary colour when it is on. */
+  :where([data-theme="retro"] [data-slot="radio-group"]).w-full {
+    width: auto;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90 {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).dark\:size-2\.5:is(.dark *, [data-mode="dark"] *) {
+    width: calc(var(--spacing) * 2);
+    height: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).bg-primary-foreground {
+    background-color: transparent;
+  }
+  /* The label after a retro radio button that is off duty stays at full
+     strength: the old radio button was no peer of its label. */
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:opacity-50:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    opacity: 1;
+  }
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:cursor-not-allowed:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    cursor: default;
+  }
+  /* The focus ring of the retro radio button is at half strength, and it
+     shows on focus only. In dark the invalid border is at full strength. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  /* In a choice card the retro radio button keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not(:focus-visible) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
     border-color: var(--ring);
   }
 

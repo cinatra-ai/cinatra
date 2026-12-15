@@ -64,8 +64,9 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
 // by one descendant (the icon of a button). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
-// condition on that element.
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+// condition on that element. A slot may name its one child without a slot
+// (` > span`, the dot of a radio button).
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > span)?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
 const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
@@ -111,6 +112,10 @@ const COMPONENTS = {
   '[data-slot="checkbox"]': { file: "checkbox", tags: ["Checkbox"] },
   '[data-slot="switch"]': { file: "switch", tags: ["Switch"] },
   '[data-slot="switch-thumb"]': { file: "switch", tags: ["Switch"] },
+  '[data-slot="radio-group"]': { file: "radio-group", tags: ["RadioGroup"] },
+  '[data-slot="radio-group-item"]': { file: "radio-group", tags: ["RadioGroupItem"] },
+  // The dot of a radio button is the one child of the indicator. It has no slot.
+  '[data-slot="radio-group-indicator"]': { file: "radio-group", tags: ["RadioGroupItem"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
   '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
