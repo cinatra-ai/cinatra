@@ -46,7 +46,9 @@ function splitTop(selector) {
   let depth = 0;
   let from = 0;
   for (let at = 0; at < selector.length; at += 1) {
-    if (selector[at] === "(") depth += 1;
+    // An escaped character is a part of a class name (`\,`, `\(`).
+    if (selector[at] === "\\") at += 1;
+    else if (selector[at] === "(") depth += 1;
     else if (selector[at] === ")") depth -= 1;
     else if (selector[at] === "," && depth === 0) {
       parts.push(selector.slice(from, at).trim());
@@ -64,7 +66,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element.
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| tr(?::nth-child\(even\))?)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -109,11 +111,23 @@ const COMPONENTS = {
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
   '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
-  '[data-slot="field-label"]': { file: "label", tags: ["FieldLabel"] },
+  // A field label holds the classes of the label and its own.
+  '[data-slot="field-label"]': { file: ["label", "field"], tags: ["FieldLabel"] },
+  '[data-slot="field-set"]': { file: "field", tags: ["FieldSet"] },
+  '[data-slot="field-legend"]': { file: "field", tags: ["FieldLegend"] },
+  '[data-slot="field-group"]': { file: "field", tags: ["FieldGroup"] },
+  '[data-slot="field"]': { file: "field", tags: ["Field"] },
+  '[data-slot="field-content"]': { file: "field", tags: ["FieldContent"] },
+  '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
 };
+
+/** Each quoted text of the stock file, or files, of one target. */
+function classListsOf(target) {
+  return [target.file].flat().flatMap((file) => [...read(`src/components/ui/${file}.tsx`).matchAll(/"([^"]*)"/g)].map((text) => text[1]));
+}
 
 /** The components, sizes and variants that one REMAP rule is for. */
 function targetsOf(keys) {
@@ -226,8 +240,7 @@ describe("the retro stylesheet", () => {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
       for (const target of targetsOf(keys)) {
-        const source = read(`src/components/ui/${target.file}.tsx`);
-        const classes = [...source.matchAll(/"([^"]*)"/g)].flatMap((text) => text[1].split(/\s+/));
+        const classes = classListsOf(target).flatMap((list) => list.split(/\s+/));
         expect(classes, `${target.file}.tsx does not hold ${stockClass}`).toContain(stockClass);
       }
     }
@@ -284,7 +297,7 @@ describe("the retro stylesheet", () => {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
       for (const target of targetsOf(keys)) {
-        const lists = [...read(`src/components/ui/${target.file}.tsx`).matchAll(/"([^"]*)"/g)].map((text) => text[1]);
+        const lists = classListsOf(target);
         for (const run of runsOf(keys)) {
           expect(run.split(" "), `${run} does not hold ${stockClass}`).toContain(stockClass);
           expect(run.split(" ").length, `${run} names no neighbour`).toBeGreaterThan(1);
@@ -337,7 +350,9 @@ describe("the retro stylesheet", () => {
     expect(additive.length).toBeGreaterThan(0);
     for (const rule of additive) {
       // The marker class of a component (`group/button`) is a key, not a utility.
-      expect(rule.selector.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
+      // The dark qualifier names the mode of the page, not a utility.
+      const bare = rule.selector.replace(':is(.dark *, [data-mode="dark"] *)', "");
+      expect(bare.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
       expect(rule.selector).not.toContain(":where(");
     }
   });

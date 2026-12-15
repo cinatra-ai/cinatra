@@ -112,7 +112,9 @@ export function retroAdditive(slot: string, pseudo = ""): string {
 /** The same for a key that is not a plain slot (BUTTON_KEY). */
 export function retroAdditiveOn(key: string): string {
   const wanted = `[data-theme="retro"] ${key}`;
-  return RULES.filter((rule) => rule.selector.split(/,\s*/).includes(wanted))
+  // A selector list splits at a comma outside each pair of parentheses: the
+  // dark qualifier holds a comma of its own.
+  return RULES.filter((rule) => rule.selector.split(/,\s*(?![^()]*\))/).includes(wanted))
     .map((rule) => rule.declarations)
     .join(" ");
 }

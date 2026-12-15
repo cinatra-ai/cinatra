@@ -58,6 +58,18 @@
     --tw-tracking: 0.18em;
     letter-spacing: 0.18em;
   }
+  /* Field label as a choice card (a label that holds a field): the retro
+     card shows the checked state with a tint of the primary colour on its
+     ground and its border. The REMAP rules of the stock state classes give
+     back to these values. */
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]) {
+    background-color: color-mix(in oklab, var(--primary) 5%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 20%, transparent);
+  }
   /* Breadcrumb: the retro chevron is at half opacity. */
   [data-theme="retro"] [data-slot="breadcrumb-separator"] {
     opacity: 0.5;
@@ -400,6 +412,51 @@
   :where([data-theme="retro"] [data-slot="field-label"]).font-medium {
     --tw-font-weight: var(--font-weight-semibold);
     font-weight: var(--font-weight-semibold);
+  }
+
+  /* Field. The retro field is tighter than the stock one: each gap and the
+     margin of the legend are one step smaller, and the description is at
+     11px. No call site sets one of these stock classes. */
+  :where([data-theme="retro"] [data-slot="field-set"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="field-legend"]).mb-3 {
+    margin-bottom: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-group"]).gap-6 {
+    gap: calc(var(--spacing) * 5);
+  }
+  :where([data-theme="retro"] [data-slot="field"]).gap-3 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="field-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-description"]).text-sm {
+    font-size: 11px;
+  }
+  /* The choice card. The retro card has the large corner and a tighter
+     field. The retro pack does not draw the stock states (the ground of the
+     checked card, the hover ground, the focus border and ring): each of those
+     classes gives back to the layer below, which holds the retro values of
+     the checked card. */
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:rounded-2xl:has(> [data-slot="field"]) {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).\*\:data-\[slot\=field\]\:p-4 > [data-slot="field"] {
+    padding: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-data-checked\:bg-input\/30:has([data-checked]) {
+    background-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:not-has-\[\:disabled\,\[data-disabled\]\]\:hover\:bg-input\/40:has(> [data-slot="field"]):not(:has(:is(:disabled, [data-disabled]))):hover {
+    background-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:border-ring:has(> [data-slot="field"]):has(:focus-visible) {
+    border-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:ring-3:has(> [data-slot="field"]):has(:focus-visible) {
+    box-shadow: revert-layer;
   }
 
   /* STATE rules. They come after each REMAP rule. */

@@ -86,7 +86,7 @@
     "field": {
       "source": "3eb159fced426e61f6e9ac2e7d1d4231756338922a4dd1c866eb88a3059b4fb9",
       "body": "4c9c81f020e74c9f85ac4267896374b1d2df27e0871ee787dd6abf805ad6c7a1",
-      "state": "differs"
+      "state": "same"
     },
     "input-group": {
       "source": "60293337cac23b79d0bab2e75fc12bb94f3cb2f9d4f9ce9b149309f017e13a7a",
