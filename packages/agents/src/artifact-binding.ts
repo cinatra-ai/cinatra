@@ -881,8 +881,9 @@ export function forEachNestedObject(
 // host's context step". The step that wraps a context sub-flow carries
 // `metadata.cinatra.purpose` = `<prefix><slotId>`, and its
 // `subflow.$component_ref` names the flow that holds the context step. The
-// compiler and the server's context verifier (src/lib/artifacts/
-// context-attestation.ts, context-route-support.ts) ask here. It sits in this
+// compiler (readContextFlows) and the server's context verifier (src/lib/
+// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
+// and readContextMarkers) ask here. It sits in this
 // module because all of them can load it without a new module on a route. The
 // loader writes the same two prefixes in its own language
 // (docker/wayflow/context_subflow_injection.py); a test compares them.
@@ -929,7 +930,42 @@ export function readContextMarker(value: unknown): ContextMarker | null {
   return null;
 }
 
-/** Every context marker a document carries, at any depth, in walk order. */
+/** The flows that are the host's context steps, as the objects the document
+ *  holds: each flow that a marked FlowNode wraps, by reference or written in
+ *  place, and that no other component wraps. Only structural nesting is read
+ *  (NESTING_KEYS), so a marker inside a step's payload is data and names no
+ *  flow. A reference is the entry of the nearest enclosing
+ *  `$referenced_components`, so a flow of the same id elsewhere is another
+ *  flow. The compiler leaves these flows out when it looks for a real pause. */
+export function readContextFlows(document: unknown): ReadonlySet<object> {
+  const marked = new Set<object>();
+  const wrappedOtherwise = new Set<object>();
+  const walk = (value: unknown, outer: readonly Record<string, unknown>[]): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, outer);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    const own = value["$referenced_components"];
+    const scopes = isPlainObject(own) ? [own, ...outer] : outer;
+    const isContextStep = value["component_type"] === "FlowNode" && readContextMarker(value) !== null;
+    for (const held of [value["subflow"], value["subflows"]].flat()) {
+      const ref = isPlainObject(held) ? held["$component_ref"] : undefined;
+      const flow = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref))?.[ref] : held;
+      if (isPlainObject(flow)) (isContextStep ? marked : wrappedOtherwise).add(flow);
+    }
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") for (const entry of Object.values(isPlainObject(own) ? own : {})) walk(entry, scopes);
+      else walk(value[key], scopes);
+    }
+  };
+  walk(document, []);
+  return new Set([...marked].filter((flow) => !wrappedOtherwise.has(flow)));
+}
+
+/** Every context marker a document carries, at any depth and in any position,
+ *  payload included, in walk order: the server's verifier refuses a slot such
+ *  a marker names, as the loader injects no step for it. */
 export function readContextMarkers(document: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (value: unknown): void => {

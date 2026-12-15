@@ -64,7 +64,8 @@ import {
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
-  readContextMarkers,
+  NESTING_KEYS,
+  readContextFlows,
   readFlowControlTopology,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
@@ -1463,7 +1464,7 @@ function assertHandledComponentType(
 // a step of its FlowNode (a gateStep, or the plain FlowNode step), so that step
 // lists the declared input titles of every InputMessageNode in the INLINED
 // subflow whose `metadata.cinatra.surfaceGateInputs` is strictly `true` (the
-// loader's identity), with the walk of subflowFiresNonContextRuntimeGate. The
+// loader's identity), at any depth and in any position. The
 // host cannot tell which gate of the subflow paused, so every step of the
 // FlowNode lists the keys of all of them. When the ref is absent or not
 // inlined, there are no keys and the step is as before (no list).
@@ -1505,9 +1506,10 @@ function subflowSurfaceGateInputKeys(
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
 // InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate in
-// a flow that a context marker wraps (`contextFlowIds`, cinatra#5996: the one
-// reading, `readContextMarkers`) is the host's context step and is EXCLUDED
-// here. It is handled transparently at runtime by the #824 renderer-gate index
+// a flow that a context marker wraps (`contextFlows`, cinatra#5996: the one
+// reading, `readContextFlows`) is the host's context step and is EXCLUDED
+// here. Only structural nesting is read (NESTING_KEYS): what a step's payload
+// holds is data, neither a marker nor a pause. A context step is handled transparently at runtime by the #824 renderer-gate index
 // (payload-shape detection) and never consumes a renderer-gate slot, so it must
 // not count as a "real reviewer pause" that would keep a FlowNode's review
 // gateSteps alive. What a gate is called never makes it a context step.
@@ -1521,7 +1523,7 @@ function subflowSurfaceGateInputKeys(
 function subflowFiresNonContextRuntimeGate(
   subflowRef: string | undefined,
   localRefs: Record<string, unknown>,
-  contextFlowIds: ReadonlySet<string>,
+  contextFlows: ReadonlySet<object>,
 ): boolean {
   if (!subflowRef) return true;
   const subflow = localRefs[subflowRef];
@@ -1534,7 +1536,7 @@ function subflowFiresNonContextRuntimeGate(
       return;
     }
     const node = o as Record<string, unknown>;
-    if (typeof node["id"] === "string" && contextFlowIds.has(node["id"])) return;
+    if (contextFlows.has(node)) return;
     if (node["component_type"] === "InputMessageNode") {
       const cin =
         ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
@@ -1544,7 +1546,11 @@ function subflowFiresNonContextRuntimeGate(
         return;
       }
     }
-    for (const v of Object.values(node)) visit(v);
+    for (const key of NESTING_KEYS) {
+      const held = node[key];
+      if (key === "$referenced_components" && held !== null && typeof held === "object") visit(Object.values(held));
+      else visit(held);
+    }
   };
   visit(subflow);
   return fires;
@@ -2123,7 +2129,7 @@ export async function compileOasAgentJson(opts: {
   // 4. Load registries (the global registry was loaded for the publishing route check above)
   const localRefs = (parsed.$referenced_components as Record<string, unknown>) ?? {};
   // The flows that hold the host's context steps (cinatra#5996).
-  const contextFlowIds = new Set(readContextMarkers(parsed).flatMap((m) => m.flowId ?? []));
+  const contextFlows = readContextFlows(parsed);
 
   // 5. Topology: derive step order via BFS from StartNode following control_flow_connections
   //    (do NOT rely on parsed.nodes array index).
@@ -2531,7 +2537,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs, contextFlowIds)) {
+        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs, contextFlows)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;

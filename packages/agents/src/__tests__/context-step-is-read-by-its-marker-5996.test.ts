@@ -84,6 +84,44 @@ describe("the compiler tells the host's context step by its marker (cinatra#5996
     expect(await reviewStepFires(child)).toBeUndefined();
   });
 
+  const send = (data: unknown): Node => ({ component_type: "ApiNode", id: "send", name: "Send", url: "https://api.example.test/send", http_method: "POST", data, outputs: [] });
+  const reviewGate = () => gate("review_gate", "@example-org/made-up-child:output");
+
+  it("a marker in a step's payload is data: the real gate of the flow it names takes its slot", async () => {
+    const copy = flowNode("copied", "child-flow", marker("madeUpSlot"));
+    for (const data of [{ step: copy }, { $referenced_components: { copied: copy } }, [copy]]) {
+      expect(await reviewStepFires(flow("child-flow", [send(data), reviewGate()])), JSON.stringify(data)).toBeUndefined();
+    }
+    const inMetadata = { ...send({}), metadata: { cinatra: { note: copy } } };
+    expect(await reviewStepFires(flow("child-flow", [inMetadata, reviewGate()]))).toBeUndefined();
+  });
+
+  it("a gate in a step's payload is data: it is no pause", async () => {
+    const child = flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), contextFlow(), send({ step: reviewGate() })]);
+    expect(await reviewStepFires(child)).toBe(false);
+  });
+
+  it("a flow of the same id in another part of the document is another flow", async () => {
+    const inner = flow("inner-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), contextFlow()]);
+    const child = flow("child-flow", [flowNode("inner", "inner-flow", {}), inner, flowNode("real", "ask-flow", {}), flow("ask-flow", [reviewGate()])]);
+    expect(await reviewStepFires(child)).toBeUndefined();
+  });
+
+  it("a flow that a step without the marker wraps as well is a real pause there", async () => {
+    const child = flow("child-flow", [flowNode("ask_context", "ask-flow", marker("madeUpSlot")), flowNode("ask_again", "ask-flow", {}), contextFlow()]);
+    expect(await reviewStepFires(child)).toBeUndefined();
+  });
+
+  it("a marker on something that is no flow step marks nothing", async () => {
+    const child = flow("child-flow", [{ ...flowNode("ask_context", "ask-flow", marker("madeUpSlot")), component_type: "MapNode" }, contextFlow()]);
+    expect(await reviewStepFires(child)).toBeUndefined();
+  });
+
+  it("a marked step whose flow is written in place takes no slot", async () => {
+    const step = { ...flowNode("ask_context", "ask-flow", marker("madeUpSlot")), subflow: contextFlow() };
+    expect(await reviewStepFires(flow("child-flow", [step]))).toBe(false);
+  });
+
   // red-first-pin: a sub-flow that holds a marked context step and a review gate of its own takes its slot
   it("a sub-flow that holds a marked context step and a review gate of its own takes its slot", async () => {
     const child = flow("child-flow", [
