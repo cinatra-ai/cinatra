@@ -17,6 +17,7 @@
  */
 
 import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { readGateDrawingHint, type GateDrawingHint } from "@cinatra-ai/agent-ui-protocol";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
@@ -826,13 +827,12 @@ export function createGateValidityStore(): GateValidityStore {
  * Generic by construction: it reads a schema and a buffer, never a renderer id
  * or an agent name. A gate that declares nothing is held by nothing.
  *
- * A gate that carries a PRESENTATION HINT (`currentValues.presentation`, an
- * object with a string `type`) is out of the rule on the run panel, the card and
- * the published submit (the stepper draws no presentation-hint branch): such a gate
- * is drawn through the generic dispatch renderer, which writes nothing into the
- * buffer, so a hold would never be released. `gateCarriesPresentationHint` is
- * that reading; the run panel and the card apply identical inline copies of it
- * to choose that branch.
+ * A gate that carries a DRAWING HINT (`gateDrawingHint`: the pause's schema
+ * under GATE_DRAWING_HINT, cinatra#5951) is out of the rule on the run panel,
+ * the card and the published submit (the stepper draws no presentation-hint
+ * branch): such a gate is drawn through the generic dispatch renderer, which
+ * writes nothing into the buffer, so a hold would never be released. The run
+ * panel and the card choose that branch by the same reading.
  */
 
 function isBlankRendererValue(value: unknown): boolean {
@@ -910,18 +910,21 @@ export function withDeclaredRendererValues(
 }
 
 /**
- * `true` when a gate's current values carry a presentation hint: an object
- * `presentation` with a string `type`. Such a gate is out of the rule above.
+ * THE DRAWING HINT OF A PAUSED STEP (cinatra#5951), or null. It is read from the
+ * pause's own road, its schema under GATE_DRAWING_HINT, which only the host
+ * writes, from the step's own message. It is never read from the gate's current
+ * values: those carry the run's inputs and a step's data, keys an agent's author
+ * named. A question about one of the outer agent's inputs (a setup question)
+ * has none, whatever its schema holds.
  */
-export function gateCarriesPresentationHint(currentValues: unknown): boolean {
-  if (!currentValues || typeof currentValues !== "object") return false;
-  const candidate = (currentValues as { presentation?: unknown }).presentation;
-  return (
-    candidate !== null &&
-    typeof candidate === "object" &&
-    !Array.isArray(candidate) &&
-    typeof (candidate as { type?: unknown }).type === "string"
-  );
+export function gateDrawingHint(gate: { inputSchema: unknown; reviewTaskId: string }): GateDrawingHint | null {
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  return readGateDrawingHint(gate.inputSchema);
+}
+
+/** `true` when a gate carries a drawing hint (`gateDrawingHint`). Such a gate is out of the rule above. */
+export function gateCarriesPresentationHint(gate: { inputSchema: unknown; reviewTaskId: string }): boolean {
+  return gateDrawingHint(gate) !== null;
 }
 
 // ---------------------------------------------------------------------------

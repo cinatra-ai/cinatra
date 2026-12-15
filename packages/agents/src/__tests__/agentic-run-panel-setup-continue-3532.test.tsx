@@ -1599,3 +1599,64 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     }
   });
 });
+
+// cinatra#5951: A DRAWING HINT IS NEVER READ FROM A RUN INPUT. A run input named
+// like the hint (an object with a text `type`) is an answer, not an instruction:
+// a question about one of the outer agent's inputs asked after it draws its
+// field and is answered, and a step during the run draws its own screen.
+describe("AgenticRunPanel — a run input named like the drawing hint is no hint (cinatra#5951)", () => {
+  const RUN_INPUT_HINT = { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] };
+  async function setPause(pause: {
+    xRenderer: string;
+    schema: Record<string, unknown>;
+    reviewTaskId: string;
+    fieldName?: string;
+  }) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(pause.xRenderer, pause.fieldName ?? "", pause.schema, pause.reviewTaskId),
+      interruptContext: {
+        schema: pause.schema,
+        xRenderer: pause.xRenderer,
+        values: { presentation: RUN_INPUT_HINT, offeringCompanyWebsite: "https://example.com" },
+        reviewTaskId: pause.reviewTaskId,
+        ...(pause.fieldName ? { fieldName: pause.fieldName } : {}),
+      },
+    });
+  }
+
+  // red-first-expect: expected null not to be null
+  it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      schema: { type: "string", "x-required": true },
+      reviewTaskId: "setup-run-3532",
+      fieldName: "callToAction",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("#field-callToAction")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+    fireEvent.change(document.querySelector("#field-callToAction")!, { target: { value: "Book a call" } });
+    await waitFor(() => expect(productContinue()).not.toBeNull());
+    fireEvent.click(productContinue()!);
+    await waitFor(() =>
+      expect(hitlActions.approveReviewTask).toHaveBeenCalledWith(
+        "setup-run-3532",
+        { callToAction: "Book a call" },
+        "callToAction",
+      ),
+    );
+  });
+
+  // red-first-expect: expected null not to be null
+  it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      schema: { type: "string" },
+      reviewTaskId: "wayflow-task-5951",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+  });
+});

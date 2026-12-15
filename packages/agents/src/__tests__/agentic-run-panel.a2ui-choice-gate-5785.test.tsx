@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import * as protocol from "@cinatra-ai/agent-ui-protocol";
 import { translateHintToA2UiMessages } from "../../../agent-ui-protocol/src/a2ui-translator";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
@@ -250,6 +251,11 @@ describe("a gate whose surface is not a choice surface keeps its own screen", ()
         reviewTaskId,
       },
     };
+    // The step's own message carries the hint, so the host also hands it on on
+    // its own road, in the schema under GATE_DRAWING_HINT (cinatra#5951).
+    Object.assign((stream.current as { interruptContext: { schema: object } }).interruptContext.schema, {
+      [(protocol as Record<string, unknown>).GATE_DRAWING_HINT as string]: hint,
+    });
     await mountPanel();
     await waitFor(() => expect(document.body.textContent).toContain(shown));
     expect(surfaceRegion()).toBeNull();
