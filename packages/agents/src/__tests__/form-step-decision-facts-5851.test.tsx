@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 // A paused step's form reads a decision and read-only facts from the gate's
-// schema (cinatra#5851; Lifecycle cards V.1): a required string with `enum`
-// and `x-enum-titles` (the generic form's own declaration of a select with
-// labels) is an exact-answer decision; a string with `readOnly: true` is a fact,
-// drawn as its label over the value the gate gives it. The surface renderer
-// draws them in the step's fields region: one row per answer, nothing chosen,
-// the Continue held until an answer is chosen; the facts as text above the
-// fields. It answers as the generic form does. Made-up steps only.
+// schema (cinatra#5851; Lifecycle cards V.1): a string with `oneOf` of
+// `{ const, title }` answers and `x-required: true` is an exact-answer
+// decision; a string with `readOnly: true` is a fact, drawn as its label over
+// the value the gate gives it. The surface renderer draws them in the step's
+// fields region: the decision's label as text above one row per answer,
+// nothing chosen, the Continue held until an answer is chosen; the facts as
+// text above the fields. It answers as the generic form does. Made-up steps only.
 //
 // red-first-expect: the gate's decision and facts are read
+// red-first-expect: an enum is no decision
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -39,12 +40,15 @@ const SCHEMA = {
     decision: {
       type: "string",
       title: "Your decision",
-      enum: ["approve", "revise", "reject"],
-      "x-enum-titles": ["Approve the list", "Send it back", "Reject the run"],
+      oneOf: [
+        { const: "approve", title: "Approve the list" },
+        { const: "revise", title: "Send it back" },
+        { const: "reject", title: "Reject the run" },
+      ],
+      "x-required": true,
     },
     members: { type: "string", title: "Members", readOnly: true },
   },
-  required: ["decision"],
 };
 const VALUES = { members: "Ada Plinth\nBea Quill" };
 
@@ -68,17 +72,32 @@ describe("the gate's decision and facts", () => {
     ]);
   });
 
-  // red-first-pin: are no form where the decision is optional, given in advance or has no label for an answer, or the fact is no text
-  it("are no form where the decision is optional, given in advance or has no label for an answer, or the fact is no text", () => {
+  it("are no form unless the decision has exactly its declared form, or where the fact is no text", () => {
     const with_ = (name: string, sub: unknown, extra: Record<string, unknown> = {}) =>
       ({ ...SCHEMA, ...extra, properties: { ...SCHEMA.properties, [name]: sub } });
-    const decision = SCHEMA.properties.decision;
-    expect(form({ ...SCHEMA, required: [] })).toBeNull();
+    const { "x-required": _req, ...optional } = SCHEMA.properties.decision;
+    void _req;
+    // The generic form's labelled select is not the decision's declared form: the step keeps the generic form.
+    const asEnum = { type: "string", title: "Your decision", enum: ["approve", "revise", "reject"], "x-enum-titles": ["Approve the list", "Send it back", "Reject the run"], "x-required": true };
+    expect(form(with_("decision", asEnum)), "an enum is no decision").toBeNull();
+    expect(form(with_("decision", { type: "string", title: "Your decision", enum: ["approve", "reject"] }, { required: ["decision"] }))).toBeNull();
+    // Required only through the schema's `required`, or not at all.
+    expect(form(with_("decision", optional, { required: ["decision"] }))).toBeNull();
+    expect(form(with_("decision", optional))).toBeNull();
+    // An answer given in advance.
     expect(form(SCHEMA, { ...VALUES, decision: "approve" })).toBeNull();
-    expect(form(with_("decision", { ...decision, "x-enum-titles": ["Approve the list"] }))).toBeNull();
-    expect(form(with_("decision", { type: "string", enum: decision.enum }))).toBeNull();
+    // An answer that is not exactly { const, title } with two texts.
+    for (const answer of [{ const: "x" }, { title: "X" }, { const: "x", title: "X", description: "more" }, { const: 1, title: "One" }, { const: "x", title: 1 }, "x"]) {
+      expect(form(with_("decision", { ...SCHEMA.properties.decision, oneOf: [...SCHEMA.properties.decision.oneOf, answer] })), JSON.stringify(answer)).toBeNull();
+    }
+    expect(form(with_("decision", { ...SCHEMA.properties.decision, oneOf: "approve" }))).toBeNull();
     expect(form(SCHEMA, { members: ["Ada"] })).toBeNull();
     expect(form(with_("members", { type: "string", readOnly: false }))).toBeNull();
+  });
+
+  it("are a form with a decision required by its own x-required and nothing else", () => {
+    const step = form({ ...SCHEMA, title: undefined });
+    expect(step!.fields.find((f) => f.name === "decision")).toMatchObject({ kind: "oneOf", required: true, seed: null });
   });
 });
 
@@ -113,6 +132,13 @@ describe("the decision and facts drawn", () => {
     expect(cont().disabled).toBe(true);
     fireEvent.click(radio("Send it back"));
     expect(cont().disabled).toBe(false);
+  });
+
+  it("draws the decision's label as visible text above its rows", () => {
+    draw(vi.fn());
+    const label = screen.getByText("Your decision");
+    const firstRow = radio("Approve the list");
+    expect(label.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("answers with the chosen answer's value, as the generic form's approval", () => {

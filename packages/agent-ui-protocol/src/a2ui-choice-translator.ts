@@ -521,6 +521,11 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
       return;
     } else if (field.kind === "oneOf") {
       // One row per answer under its label, nothing chosen (Lifecycle cards V.1, an exact-answer decision).
+      // The label is drawn as its own text above the rows: the picker's own label names the
+      // group for assistive technology only, so without it a form with no heading, or with
+      // several decisions, would show answers under no question.
+      components.push({ id: `${id}-label`, component: "Text", text: field.label, variant: "body" });
+      rootChildren.push(`${id}-label`);
       const picker: ChoicePickerComponent = {
         id,
         component: "ChoicePicker",

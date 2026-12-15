@@ -1152,7 +1152,7 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
  * whose generic input is the browser's own number input.
  */
 const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
-  ["string", ["type", "title", "description", "format", "x-multiline", "x-required", "readOnly", "enum", "x-enum-titles"]],
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required", "readOnly", "oneOf"]],
   ["boolean", ["type", "title", "description", "x-required"]],
 ]);
 
@@ -1182,20 +1182,31 @@ function readGateFormField(
   // A READ-ONLY FACT (Lifecycle cards V.1): `readOnly: true`, drawn as its label
   // over the value the gate gives it, as text. It is never answered.
   if (ownValue(sub, "readOnly") !== undefined) {
-    if (ownValue(sub, "readOnly") !== true || hasAnyKey(sub, ["format", "x-multiline", "x-required", "enum", "x-enum-titles"])) return null;
+    if (ownValue(sub, "readOnly") !== true || hasAnyKey(sub, ["format", "x-multiline", "x-required", "oneOf"])) return null;
     if (seed !== null && typeof seed !== "string") return null;
     return { ...common, required: false, kind: "fact", seed: typeof seed === "string" ? seed : "" };
   }
-  // AN EXACT-ANSWER DECISION (Lifecycle cards V.1): `enum` of the answers' values
-  // with `x-enum-titles`, one label each, as the generic form reads them.
-  // Required, with no answer given in advance: nothing is chosen for the person.
-  if (ownValue(sub, "enum") !== undefined || ownValue(sub, "x-enum-titles") !== undefined) {
-    const values = ownValue(sub, "enum");
-    const titles = ownValue(sub, "x-enum-titles");
-    if (!required || seed !== null || hasAnyKey(sub, ["format", "x-multiline"])) return null;
-    if (!Array.isArray(values) || !Array.isArray(titles) || values.length !== titles.length) return null;
-    if (!values.every((v) => typeof v === "string") || !titles.every((t) => typeof t === "string")) return null;
-    return { ...common, kind: "oneOf", seed: null, options: values.map((v, i) => ({ value: v as string, label: titles[i] as string })) };
+  // AN EXACT-ANSWER DECISION (Lifecycle cards V.1), in its one declared form:
+  // `oneOf` of the answers, each exactly `{ const: <value>, title: <label> }`,
+  // with `x-required: true` and no answer given in advance, so nothing is
+  // chosen for the person. A string with `enum` (with or without
+  // `x-enum-titles`) is no decision: the key is not one this form reads, so
+  // the step keeps the generic form, which draws it as its labelled select.
+  if (ownValue(sub, "oneOf") !== undefined) {
+    const answers = ownValue(sub, "oneOf");
+    if (ownValue(sub, "x-required") !== true || !required || seed !== null || hasAnyKey(sub, ["format", "x-multiline"])) return null;
+    if (!Array.isArray(answers)) return null;
+    const options: { value: string; label: string }[] = [];
+    for (const answer of answers as unknown[]) {
+      if (!isPlainSchemaObject(answer)) return null;
+      const keys = Object.keys(answer);
+      if (keys.length !== 2 || !keys.includes("const") || !keys.includes("title")) return null;
+      const value = answer.const;
+      const label = answer.title;
+      if (typeof value !== "string" || typeof label !== "string") return null;
+      options.push({ value, label });
+    }
+    return { ...common, kind: "oneOf", seed: null, options };
   }
   const format = ownValue(sub, "format");
   const multiline = ownValue(sub, "x-multiline");
@@ -1221,8 +1232,9 @@ function readGateFormField(
  *  - each field is a string or a boolean carrying only its
  *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
  *    a `format` of `multiline` only (a number gives no form);
- *  - a required string with `enum` and one `x-enum-titles` label per value,
- *    and no value given for it, is an exact-answer decision; a string with
+ *  - a string with `oneOf` of `{ const, title }` answers and
+ *    `x-required: true`, and no value given for it, is an exact-answer
+ *    decision (an `enum` gives no form); a string with
  *    `readOnly: true` is a read-only fact drawn from the text the gate gives
  *    it (Lifecycle cards V.1, cinatra#5851); facts come first;
  *  - the value the gate gives a field (`values`, which the generic form

@@ -5,7 +5,7 @@
 // fact is its label over its value as text, with no input, and is never part
 // of the answer. The surface reader reads every surface built. Made-up fields.
 //
-// red-first-expect: a decision is one pick of its answers
+// red-first-expect: a decision's label is drawn above its answers
 import { describe, expect, it } from "vitest";
 import { readA2UiFrame } from "../a2ui-messages";
 import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel, type A2UiSurfaceNode } from "../a2ui-surface-reader";
@@ -67,6 +67,22 @@ describe("an exact-answer decision and read-only facts in a step's form", () => 
     expect(texts).toEqual(expect.arrayContaining(["Members", "Ada Plinth\nBea Quill"]));
     // A fact has no input of its own: the only inputs are the note's.
     expect(all.filter((n) => n.component === "TextField").map((n) => n.label)).toEqual(["Note"]);
+  });
+
+  it("draws each decision's label as text right above its answers, with no form heading and with two decisions", () => {
+    const second = decision({ name: "priority", label: "How soon", options: [{ value: "now", label: "Now" }, { value: "later", label: "Later" }] });
+    const model = read({ heading: null, description: null, fields: [decision(), second, note] });
+    const order = nodes(model.root).flatMap((n) => {
+      const x = n as Any;
+      return x.component === "Text" ? [`text:${x.text}`] : x.component === "ChoicePicker" ? [`answers:${x.label}`] : [];
+    });
+    expect(order, "a decision's label is drawn above its answers").toEqual([
+      "text:Your decision",
+      "answers:Your decision",
+      "text:How soon",
+      "answers:How soon",
+      "text:Continue",
+    ]);
   });
 
   it("draws nothing for a fact the step gives no text for", () => {
