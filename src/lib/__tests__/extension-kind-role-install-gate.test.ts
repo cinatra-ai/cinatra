@@ -2,8 +2,8 @@
 // (scripts/extensions/lib/conformance-rules.mjs `checkKindRoles`) on the
 // package it is about to install. For each rule: a made-up extension that
 // breaks it is refused before any durable step, with the rule's own message,
-// and the same extension without the fault installs. The agent role rule
-// (host-run code in an agent) is a next stage (#5107) and does not refuse yet.
+// and the same extension without the fault installs. cinatra#3828 adds the agent
+// role rules, judged by the effective kind.
 
 import { describe, it, expect, afterAll } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -15,7 +15,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
-import * as pipelineDeps from "@/lib/extension-install-pipeline-deps";
+import { UntrustedInstallRefusedError } from "@/lib/extension-trust";
 import { sriForBytes } from "@/lib/extension-package-store-core";
 import { AGENT_ROLE_RULES, ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 
@@ -45,7 +45,7 @@ async function install(storeDir: string, name: string, more: { expectedKind?: st
   const deps: InstallPipelineDeps = {
     ...makeTestInstallPipelineDeps(),
     resolveIntegrity: async () => ({ integrity: INTEGRITY, registryUrl: REGISTRY }),
-    materialize: async () => ({ storeDir, digest: "dgst", integrity: INTEGRITY, contentHash: "ch" }),
+    materialize: async () => ({ storeDir, digest: "dgst", integrity: INTEGRITY, contentHash: "ch", reused: false }),
     beginInstallOp: async () => {
       calls.begun += 1;
     },
@@ -139,9 +139,7 @@ describe("install road × kind role rules (cinatra#5304)", () => {
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
       expect(r.begun).toBe(0);
-      // cinatra#3828: a refusal deletes no store directory (it may be another organization's).
-      expect(r.gced).toEqual([]);
-      expect(existsSync(dir)).toBe(true);
+      expect(r.gced).toEqual([dir]);
     });
 
     it(`installs the same extension without the fault (${c.label ?? c.rule})`, async () => {
@@ -185,9 +183,7 @@ describe("install road × agent role rules (cinatra#3828)", () => {
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
       expect(r.begun).toBe(0);
-      // cinatra#3828: a refusal deletes no store directory (it may be another organization's).
-      expect(r.gced).toEqual([]);
-      expect(existsSync(dir)).toBe(true);
+      expect(r.gced).toEqual([dir]);
     });
   }
 
@@ -232,23 +228,39 @@ describe("install road × the effective kind and the kept store directory (cinat
     expect(both.begun).toBe(0);
   });
 
-  it("two organizations: a refusal for one leaves the store directory the other's live install uses", async () => {
-    const keep = (pipelineDeps as Record<string, unknown>).keepStoreDirOnRefusal as ((d: string) => Promise<void>) | undefined;
-    expect(keep, "the production road keeps a refused install's directory").toBeTypeOf("function");
+  const placed = (reused: boolean | undefined, storeDir: string) => ({
+    materialize: async () => ({ storeDir, digest: "dgst", integrity: INTEGRITY, contentHash: "ch", ...(reused === undefined ? {} : { reused }) }),
+  });
+
+  it("two organizations: a refusal for one leaves the reused store directory the other's live install uses", async () => {
     const dir = madeUpPackage(base(NAME, "agent", MIGRATIONS));
-    // Organization B has this digest live; organization A's journal holds nothing, so A's refusal sees no live install.
+    // Organization B has this digest live, so the store reuses its directory; A's journal holds nothing.
     const readInstallOp: InstallPipelineDeps["readInstallOp"] = async (_pkg, orgId) =>
-      (orgId === "org-b" ? { phase: "finalized", digest: "dgst" } : null) as never;
-    const r = await install(dir, NAME, { orgId: "org-a", deps: { readInstallOp, gcStoreDir: keep } });
+      (orgId === "org-b" ? { installOpId: "op-b", phase: "finalized", digest: "dgst" } : null) as never;
+    const r = await install(dir, NAME, { orgId: "org-a", deps: { readInstallOp, ...placed(true, dir) } });
     expect(r.error).toBeInstanceOf(Error);
+    expect(r.gced, "nothing is deleted").toEqual([]);
     expect(existsSync(join(dir, "package.json")), "organization B's payload is still there").toBe(true);
   });
 
-  it("the production road keeps a refused install's directory, whatever refused it", async () => {
-    const keep = (pipelineDeps as Record<string, unknown>).keepStoreDirOnRefusal as ((d: string) => Promise<void>) | undefined;
-    expect(keep).toBeTypeOf("function");
-    const dir = madeUpPackage(base(NAME, "agent"));
-    await keep!(dir);
-    expect(existsSync(join(dir, "package.json"))).toBe(true);
+  it("a directory this attempt placed is deleted on refusal; one whose origin was not reported is kept", async () => {
+    const fresh = madeUpPackage(base(NAME, "agent", MIGRATIONS));
+    expect((await install(fresh, NAME, { deps: placed(false, fresh) })).gced).toEqual([fresh]);
+    const unknown = madeUpPackage(base(NAME, "agent", MIGRATIONS));
+    expect((await install(unknown, NAME, { deps: placed(undefined, unknown) })).gced).toEqual([]);
+  });
+
+  it("every other refusal keeps its behaviour for a placed directory and keeps a reused one: the untrusted refusal reports what it removed", async () => {
+    const untrusted = { trustedActivationHosts: () => [], allowMarketplaceBootstrapTrust: () => false };
+    const fresh = madeUpPackage(base(NAME, "connector"));
+    const a = await install(fresh, NAME, { deps: { ...untrusted, ...placed(false, fresh) } });
+    expect(a.error).toBeInstanceOf(UntrustedInstallRefusedError);
+    expect((a.error as UntrustedInstallRefusedError).bytesRemoved).toBe(true);
+    expect(a.gced).toEqual([fresh]);
+    const reused = madeUpPackage(base(NAME, "connector"));
+    const b = await install(reused, NAME, { deps: { ...untrusted, ...placed(true, reused) } });
+    expect(b.error).toBeInstanceOf(UntrustedInstallRefusedError);
+    expect((b.error as UntrustedInstallRefusedError).bytesRemoved, "a kept directory is not reported as removed").toBe(false);
+    expect(b.gced).toEqual([]);
   });
 });

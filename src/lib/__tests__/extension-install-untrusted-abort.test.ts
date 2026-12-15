@@ -52,6 +52,7 @@ function harness(overrides: Partial<InstallPipelineDeps> = {}) {
       digest: "dgst",
       integrity: INTEGRITY,
       contentHash: "ch",
+      reused: false,
     }),
     readRequestedPorts: async () => [],
     // This suite is ABOUT the trust gate, so it states the host policy instead

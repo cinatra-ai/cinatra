@@ -195,7 +195,7 @@ function wireRealActivateHook(pipelineLeaves: () => Partial<InstallPipelineDeps>
       const deps: InstallPipelineDeps = {
         ...makeTestInstallPipelineDeps(),
         resolveIntegrity: async () => ({ integrity: "sha512-real", registryUrl: "https://registry.cinatra.ai" }),
-        materialize: async () => ({ storeDir: `/store/${packageName}/digest`, digest: "digest", integrity: "sha512-real", contentHash: "real-content-hash" }),
+        materialize: async () => ({ storeDir: `/store/${packageName}/digest`, digest: "digest", integrity: "sha512-real", contentHash: "real-content-hash", reused: false }),
         readRequestedPorts: async () => [],
         // The real default recordProvenance routes through sourceSwitchExtension —
         // here it writes onto the shared row set so the finalized row is observable.
@@ -493,7 +493,7 @@ describe("public dispatch — UPDATE re-runs the pipeline; a failing new digest 
     extensionRegistry.register(createConnectorExtensionHandler({ resolveUiSurface: async () => "schema-config" }));
     wireRealActivateHook(() => ({
       resolveIntegrity: async () => ({ integrity: "sha512-v2", registryUrl: "https://registry.cinatra.ai" }),
-      materialize: async () => ({ storeDir: "/store/upd/v2", digest: "v2", integrity: "sha512-v2", contentHash: "ch-v2" }),
+      materialize: async () => ({ storeDir: "/store/upd/v2", digest: "v2", integrity: "sha512-v2", contentHash: "ch-v2", reused: false }),
       recordProvenance: async (p) => {
         const r = rows.find((x) => x.id === "iext_v1");
         if (!r) throw new Error("no v1 row");
@@ -555,7 +555,7 @@ describe("public dispatch — UPDATE re-runs the pipeline; a failing new digest 
     const gcdDirs: string[] = [];
     wireRealActivateHook(() => ({
       resolveIntegrity: async () => ({ integrity: "sha512-v2", registryUrl: "https://registry.cinatra.ai" }),
-      materialize: async () => ({ storeDir: "/store/upd-prefinalize/v2", digest: "v2", integrity: "sha512-v2", contentHash: "ch-v2" }),
+      materialize: async () => ({ storeDir: "/store/upd-prefinalize/v2", digest: "v2", integrity: "sha512-v2", contentHash: "ch-v2", reused: false }),
       // The pre-finalize gate: this materialize SUPERSEDES the v1 digest, and the
       // new v2 digest does NOT activate (its register(ctx) throws).
       verifyActivatableBeforeFinalize: async () => ({ supersedes: true, ok: false, reason: "register-threw:new-digest-boom" }),

@@ -45,7 +45,7 @@ export type InstallPipelineDeps = {
    */
   resolveIntegrity: (packageName: string, version: string) => Promise<{ integrity: string; registryUrl: string; sha256?: string; signature?: string | null; resolvedVersion?: string; materializationPlan?: unknown }>;
   /** Materialize the verified tarball into the store (SRI-checked before write). */
-  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string }>;
+  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean }>;
   /** Read the materialized package's declared requestedHostPorts. */
   readRequestedPorts: (storeDir: string) => Promise<string[]>;
   /**

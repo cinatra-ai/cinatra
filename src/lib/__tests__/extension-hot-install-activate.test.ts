@@ -132,7 +132,7 @@ describe("installExtensionFromRegistry — post-commit activation throw is NON-F
     return {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-abc", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch" }),
+      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch", reused: false }),
       readRequestedPorts: async () => [],
       recordProvenance: async () => {},
       recordRequestedGrant: async () => {},

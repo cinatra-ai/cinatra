@@ -48,6 +48,7 @@ function harness(overrides: Partial<InstallPipelineDeps> = {}) {
       digest: "dgst",
       integrity: INTEGRITY,
       contentHash: "ch",
+      reused: false, // this attempt placed the directory (cinatra#3828)
     }),
     readRequestedPorts: async () => [],
     beginInstallOp: async (i) => {

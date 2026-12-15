@@ -347,6 +347,7 @@ describe("installExtensionFromRegistry — the context-slot gate refuses the ins
         digest: "new-digest",
         integrity: "sha512-abc",
         contentHash: "ch",
+        reused: false, // this attempt placed the directory (cinatra#3828)
       }),
       readRequestedPorts: async () => [],
       readDeclaredCompat: async () => ({ sdkAbiRange: null }),

@@ -32,6 +32,7 @@ import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
 import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
+import { withGcOfPlacedDirOnly } from "@/lib/extension-store-dir-gc";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   computeClosureHash,
@@ -160,7 +161,7 @@ type AcquiredPackage = {
    */
   operatorSuppliedOrigin?: boolean;
   /** The materialized store payload. */
-  mat: { storeDir: string; digest: string; integrity: string; contentHash: string };
+  mat: { storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean };
   /** Road-specific provenance writer (see ProvenanceWrite). */
   writeProvenance: (input: ProvenanceWrite) => Promise<void>;
   /**
@@ -328,7 +329,7 @@ export type SuppliedInstallPipelineDeps = InstallPipelineDeps & {
     tarball: Uint8Array;
     storeRoot?: string;
     expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind;
-  }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string }>;
+  }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean }>;
   /**
    * Recompute the content digest over the MATERIALIZED tree, so the digest can
    * be VERIFIED rather than believed. Recomputing over what actually landed on
@@ -411,6 +412,7 @@ export async function installExtensionFromSuppliedSnapshot(
     ...(input.storeRoot ? { storeRoot: input.storeRoot } : {}),
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
   });
+  deps = withGcOfPlacedDirOnly(deps, mat); // cinatra#3828
 
   // VERIFY THE DIGEST over what actually landed. A mismatch is a refusal, and it
   // is fully inert: `beginInstallOp` has not run, no grant exists, no provenance
@@ -497,6 +499,7 @@ async function runInstallPipelineCore(
     writeProvenance,
     untrustedInstallPolicy,
   } = acquired;
+  deps = withGcOfPlacedDirOnly(deps, mat); // cinatra#3828: delete only a dir this attempt placed
   // Minted from `input.version` exactly as the single entry minted it — the id is
   // an opaque journal key, and changing how it is spelled would change how a
   // retry resumes.
@@ -704,8 +707,7 @@ async function runInstallPipelineCore(
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
   // repository, over this package, judged by the kind the product treats it as
-  // (the caller's expected kind, else the manifest's). Same inert window; a
-  // refusal here deletes no store directory (it may be another organization's).
+  // (the caller's expected kind, else the manifest's). Same inert window and GC contract.
   await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
     packageName: input.packageName,

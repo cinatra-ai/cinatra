@@ -43,12 +43,10 @@ import "server-only";
 // that contradicts the expected kind, and a package with neither, are refused
 // here (the store refuses both as well); never judged as "no kind".
 //
-// NOTHING IS DELETED ON A REFUSAL HERE. A store directory is keyed by kind,
-// package and digest, with no organization, so the same directory can be the
-// live payload of another organization's install, and this gate cannot know.
-// The refusal leaves the directory in place (an orphan is harmless: the loader
-// only activates the digest an install's journal binds, and the store reuses a
-// directory only after it verified its integrity).
+// A refusal asks the pipeline to delete the materialized directory, as every
+// other refusal of the pipeline does; the pipeline deletes it only when this
+// install attempt placed it (`StoreDirKeptError` in extension-store-dir-gc.ts),
+// so a directory another organization may use stays.
 //
 // Placement: in the install pipeline's inert window, beside the skill-packaging
 // gate, before `beginInstallOp`; a refusal garbage-collects the just-materialized
@@ -118,9 +116,9 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged)];
 }
 
-/** Refuses the install on a kind role finding; the store directory stays in place. */
+/** Refuses the install on a kind role finding; the pipeline deletes the directory only if this attempt placed it. */
 export async function enforceKindRoleRulesInertly(
-  _deps: unknown,
+  deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
   input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
@@ -131,7 +129,13 @@ export async function enforceKindRoleRulesInertly(
     failure = err;
   }
   if (failure === null && findings.length === 0) return;
-  // Nothing is deleted: see THE EFFECTIVE KIND above.
+  if (deps.gcStoreDir && !input.isLiveDigest()) {
+    try {
+      await deps.gcStoreDir(input.storeDir);
+    } catch {
+      /* the directory stays: it was not placed by this attempt, or the deletion failed. */
+    }
+  }
   if (failure !== null) throw failure;
   const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
   throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);

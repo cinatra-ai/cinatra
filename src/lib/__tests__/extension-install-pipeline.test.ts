@@ -197,7 +197,7 @@ describe("installExtensionFromRegistry — capability split (signed auto-grants;
     const deps: InstallPipelineDeps = {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-abc", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch" }),
+      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch", reused: false }),
       readRequestedPorts: async () => ["settings", "secrets"],
       recordProvenance: async (i) => { order.push("provenance"); calls.provenance.push(i); },
       recordRequestedGrant: async (i) => { order.push("requested"); calls.requested.push(i); },
@@ -240,7 +240,7 @@ describe("installExtensionFromRegistry — capability split (signed auto-grants;
     const { deps } = fakeDeps({
       materialize: async (i) => {
         seen.push(i.expectedKind);
-        return { storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch" };
+        return { storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch", reused: false };
       },
     });
     await installExtensionFromRegistry(
@@ -426,7 +426,7 @@ describe("installExtensionFromRegistry — APPEND-ONLY journal unwind on a FAILE
     return {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new" }),
+      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new", reused: false }),
       readRequestedPorts: async () => ["settings"],
       recordProvenance: async () => {},
       recordRequestedGrant: async () => {},
@@ -612,7 +612,7 @@ describe("installExtensionFromRegistry — hot-UPDATE probe == activation's EFFE
     const deps: InstallPipelineDeps = {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new" }),
+      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new", reused: false }),
       readRequestedPorts: async () => [...REQUESTED],
       recordProvenance: async () => {},
       recordRequestedGrant: async () => {},
@@ -774,7 +774,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     return {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new" }),
+      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-new", contentHash: "ch-new", reused: false }),
       readRequestedPorts: async () => ["settings"],
       recordProvenance: async () => {},
       recordRequestedGrant: async () => {},
@@ -1082,7 +1082,7 @@ describe("installExtensionFromRegistry — HOST-COMPAT GATE (cinatra.sdkAbiRange
     const deps: InstallPipelineDeps = {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-abc", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-abc", contentHash: "ch" }),
+      materialize: async () => ({ storeDir: "/store/foo/new-digest", digest: "new-digest", integrity: "sha512-abc", contentHash: "ch", reused: false }),
       readRequestedPorts: async () => [],
       readDeclaredCompat: async () => ({ sdkAbiRange }),
       recordProvenance: async () => { calls.provenance++; },
@@ -1198,7 +1198,7 @@ describe("installExtensionFromRegistry — dependency edges become real (#180)",
     const deps: InstallPipelineDeps = {
       ...makeTestInstallPipelineDeps(),
       resolveIntegrity: async () => ({ integrity: "sha512-abc", registryUrl: REGISTRY }),
-      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch" }),
+      materialize: async () => ({ storeDir: "/store/foo/digest", digest: "digest", integrity: "sha512-abc", contentHash: "ch", reused: false }),
       readRequestedPorts: async () => [],
       recordProvenance: async () => { order.push("provenance"); },
       recordRequestedGrant: async () => { order.push("requested"); },
