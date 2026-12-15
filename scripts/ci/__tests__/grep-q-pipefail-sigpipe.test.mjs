@@ -32,6 +32,13 @@ const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..",
 
 /** The scripts whose captured-text tests must never pipe into `grep -q`. */
 export const GUARDED_SCRIPTS = ["scripts/ci/prod-boot-e2e.sh", "scripts/ci/upgrade-proof.sh"];
+// hosted-build-memory-cap.sh: its stall watchdog reads the process list; a
+// false "gone" there would skip the stop and the drain (cinatra#6011). The
+// script had no such pipe before the watchdog, so this scan passes before and
+// with the fix; the watchdog's own regression test is in
+// hosted-e2e-build-worker-cap.test.mjs.
+// red-first-pin: scripts/ci/hosted-build-memory-cap.sh reads captured text from a here-string
+GUARDED_SCRIPTS.push("scripts/ci/hosted-build-memory-cap.sh");
 
 /** The construction that carries the race. */
 const PIPED_QUIET_GREP = /\| *grep -q/;

@@ -1061,12 +1061,13 @@ function scriptDefault(name) {
 
 /**
  * The longest one stalled attempt can take, in seconds, from the script's
- * structure: its six waits (the stall limit, the diagnostics, the grace, the
- * cgroup.kill write, the drain, the read after the stop) each end at most 1 s
- * after their deadline, because a probe or pause is cut to the whole seconds
- * left and the clock may tick up to 1 s late.
+ * structure: its seven waits (the stall limit, the diagnostics, the grace,
+ * the kill of what left the group, the drain, the collection of the leader,
+ * the read after the stop) each end at most 1 s after their deadline, because
+ * a probe or pause is cut to the whole seconds left and the clock may tick up
+ * to 1 s late.
  */
-const attemptBound = ({ stall, diag, grace, drain, probe }) => stall + diag + grace + drain + 2 * probe + 6;
+const attemptBound = ({ stall, diag, grace, drain, probe }) => stall + diag + grace + drain + 3 * probe + 7;
 
 /** A folder with stand-in programs that come first on PATH. */
 function fakeBin(m, programs) {
@@ -1450,6 +1451,58 @@ describe("scripts/ci/hosted-build-memory-cap.sh stall watchdog (cinatra#6011), a
     expect(sudo.log()).not.toMatch(/cgroup\.kill/);
     expect(lines(refused, "build stall diagnostics (cinatra#6011): attempt ")).toHaveLength(1);
     expect(lines(refused, "::warning")).toHaveLength(1);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  it("never reads a running build as gone: a long list with the build's row first, a list that fails, a failed status", () => {
+    // ps reports the build's group as running for ever, in three forms. The
+    // first is a list larger than a pipe buffer with the matching row at the
+    // top: piped into `grep -q` under pipefail, the writer would die of
+    // SIGPIPE (141) and the build would read as gone (cinatra#3557). The
+    // other two fail (141 with no list; a list without the row and status 1):
+    // unknown is running. In each case the grace and the drain run to their
+    // deadlines and the build is NOT run again.
+    const filler = 'printf -v PAD "%*s" 1000 ""; PAD=${PAD// /x}; i=0; while [ "$i" -lt 200 ]; do printf "%s\\n" "$PAD"; i=$((i + 1)); done';
+    for (const [shape, psBody] of [
+      ["a 200 KB list, the build's row first", (leader) => `printf "%7s S\\n" "$(head -n 1 "${leader}")"; ${filler}`],
+      ["no list and status 141", () => "exit 141"],
+      ["a list without the row and status 1", () => `${filler}; exit 1`],
+    ]) {
+      const m = machine();
+      const leader = path.join(m.dir, "leader.txt");
+      const r = watched(m, fakeBuild(m, `echo $PPID >>"${leader}"; sleep 60`), {
+        PATH: fakeBin(m, { ps: psBody(leader) }),
+        CINATRA_MEMCAP_KILL_GRACE_SECONDS: "2",
+        CINATRA_MEMCAP_DRAIN_SECONDS: "2",
+      });
+      expect(r.status, shape + r.stdout + r.stderr).toBe(124);
+      expect(runsOf(m), shape).toBe(1);
+      expect(r.stdout, shape).toContain("and was not seen gone (or could not be read)");
+      expect(r.stdout, shape).not.toContain("::warning");
+      // the build itself was killed all the same
+      for (const pid of pidsOf(m)) expect(alive(pid), `${shape}: pid ${pid}`).toBe(false);
+    }
+  }, 180_000);
+
+  it("kills a process that left the build's group by the cgroup's list when the wrapper could not move out", () => {
+    // The wrapper stays inside the build's cgroup (its move back is refused),
+    // so no cgroup.kill; a process that started a session of its own is not
+    // reached by the group kill, and is killed by the cgroup's list instead
+    // (here a stand-in list that the build writes it to). The stand-in list
+    // keeps the dead process's line, as a kernel list would not, so the
+    // drain does not see the cgroup empty and the build is not run again.
+    const m = machine();
+    const sudo = fakeSudoLogged(m);
+    const pids = path.join(m.dir, "pids.txt");
+    const r = watched(
+      m,
+      fakeBuild(m, `setsid sleep 60 & echo $! >>"${pids}"; echo $! >>"$CINATRA_BUILD_CGROUP/cgroup.procs"; sleep 60`),
+      { CINATRA_MEMCAP_SUDO: sudo.sudo, FAKE_SUDO_REFUSE: `tee ${m.cg}/cgroup.procs` },
+    );
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(runsOf(m)).toBe(1);
+    expect(sudo.log()).not.toMatch(/cgroup\.kill/);
+    expect(pidsOf(m)).toHaveLength(2);
     for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
   }, WATCH_TIMEOUT);
 

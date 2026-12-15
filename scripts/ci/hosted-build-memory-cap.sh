@@ -83,9 +83,11 @@
 # Actions sets on every step), and off for every other caller: their builds
 # run exactly as before. Why 840 s: the slowest of 135 passes of that step
 # took 13.1 minutes. One stalled attempt ends at most STALL + DIAG + GRACE +
-# DRAIN + 2 x PROBE + 6 s after it started (each of its six waits may end up
-# to 1 s after its deadline, the clock counts whole seconds), so two take at
-# most 1824 s (30.4 minutes), inside the job's 34-minute limit. A machine that
+# DRAIN + 3 x PROBE + 7 s after it started (its seven waits: the limit, the
+# diagnostics, the grace, the kill of what left the group, the drain, the
+# collection of the leader, the read after the stop; each may end up to 1 s
+# after its deadline, the clock counts whole seconds), so two take at
+# most 1832 s (30.5 minutes), inside the job's 34-minute limit. A machine that
 # is frozen runs no watchdog either.
 #
 # Test seams (tests only): CINATRA_MEMCAP_MEMINFO (default /proc/meminfo),
@@ -364,21 +366,61 @@ pause() {
 
 # group_alive <deadline>: a process of the build's process group is still
 # running (a zombie that its parent has not collected yet does not count).
-# A process list that cannot be read in time counts as running: the watchdog
-# never takes "unknown" for "gone".
+# The watchdog never takes "unknown" for "gone": a process list that fails,
+# times out or comes back empty counts as running, and so does a grep that
+# fails. The list is read from a here-string, never piped into `grep -q`:
+# under pipefail grep's early exit would SIGPIPE the writer (141) and a
+# running build would read as gone (cinatra#3557,
+# scripts/ci/__tests__/grep-q-pipefail-sigpipe.test.mjs).
 group_alive() {
   local out
   out="$(probe "$1" ps -eo pgid=,stat= 2>/dev/null)" || return 0
-  printf '%s\n' "$out" | grep -qE "^ *${BUILD_PID} +[^Z]"
+  [ -n "$out" ] || return 0
+  grep -qE "^ *${BUILD_PID} +[^Z]" <<<"$out"
+  case $? in
+    1) return 1 ;;
+    *) return 0 ;;
+  esac
 }
 
-# cgroup_populated <deadline>: the build's cgroup still holds a process. Only
-# a kernel cgroup has cgroup.events (none: not populated); a file that cannot
-# be read in time counts as populated. Not asked while the wrapper itself is
-# inside the cgroup.
+# cgroup_populated <deadline>: the build's cgroup still lists a process other
+# than the wrapper (cgroup.procs; the wrapper is listed there only when its
+# move back was refused). A list that cannot be read in time counts as
+# populated; no list (no cgroup) is empty.
 cgroup_populated() {
-  [ -e "$CG/cgroup.events" ] || return 1
-  ! probe "$1" grep -qx "populated 0" "$CG/cgroup.events" 2>/dev/null
+  [ -e "$CG/cgroup.procs" ] || return 1
+  probe "$1" grep -qvx "$$" "$CG/cgroup.procs" 2>/dev/null
+  case $? in
+    1) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# leader_done <deadline>: the build's leader has ended: collected already
+# (no such process), or a zombie that `wait` collects at once. A state that
+# cannot be read counts as running, so `wait` never blocks on a live leader.
+leader_done() {
+  local st
+  kill -0 "$BUILD_PID" 2>/dev/null || return 0
+  st="$(probe "$1" ps -o stat= -p "$BUILD_PID" 2>/dev/null)" || return 1
+  case "$st" in
+    *Z*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# reap_leader: collects the leader within PROBE_SECONDS (it has ended, or is
+# about to: its group was seen gone, or it was seen gone itself) and sets RC
+# to its exit code; returns 1, with no `wait`, when it has not ended by then.
+reap_leader() {
+  local d=$((SECONDS + PROBE_SECONDS))
+  while ! leader_done "$d"; do
+    [ "$SECONDS" -lt "$d" ] || return 1
+    pause "$d" 1
+  done
+  wait "$BUILD_PID" 2>/dev/null
+  RC=$?
+  return 0
 }
 
 # stall_diagnostics <attempt> <seconds>: what the machine looks like now,
@@ -420,31 +462,37 @@ stall_diagnostics() {
 }
 
 # Stops the whole build: SIGTERM to its process group, SIGKILL after the
-# grace (KILL_GRACE_SECONDS of wall time), and, only when the wrapper is out
-# of the build's cgroup, the cgroup's own kill (which also takes a process
-# that left the group).
+# grace (KILL_GRACE_SECONDS of wall time), and for a process that left the
+# group: the cgroup's own kill when the wrapper is out of the build's cgroup,
+# or else SIGKILL to every process the cgroup lists but the wrapper. The
+# group's id is the leader's process id, never the wrapper's group, and
+# cgroup.kill is used only when the wrapper is out: no kill here reaches the
+# watchdog.
 stop_build() {
-  local d=$((SECONDS + KILL_GRACE_SECONDS))
+  local d=$((SECONDS + KILL_GRACE_SECONDS)) pids p
   kill -TERM -- "-$BUILD_PID" 2>/dev/null || true
   while [ "$SECONDS" -lt "$d" ] && group_alive "$d"; do
     pause "$d" 1
   done
-  if [ "$WRAPPER_OUT" = 1 ] && [ -e "$CG/cgroup.kill" ]; then
-    if ! printf '1\n' | probe "$((SECONDS + PROBE_SECONDS))" ${SUDO:+"$SUDO"} tee "$CG/cgroup.kill" >/dev/null 2>&1; then
+  if [ "$WRAPPER_OUT" = 1 ]; then
+    if [ -e "$CG/cgroup.kill" ] \
+      && ! printf '1\n' | probe "$((SECONDS + PROBE_SECONDS))" ${SUDO:+"$SUDO"} tee "$CG/cgroup.kill" >/dev/null 2>&1; then
       echo "build stall watchdog (cinatra#6011): the write to $CG/cgroup.kill was refused or timed out; the process-group kill goes on"
     fi
+  elif pids="$(probe "$((SECONDS + PROBE_SECONDS))" cat "$CG/cgroup.procs" 2>/dev/null)"; then
+    for p in $pids; do
+      if [ "$p" != "$$" ] && is_whole "$p"; then kill -KILL "$p" 2>/dev/null || true; fi
+    done
   fi
   kill -KILL -- "-$BUILD_PID" 2>/dev/null || true
 }
 
-# Waits until the build's group (and, with the wrapper out of it, its cgroup)
-# is empty; returns 1 when that is not seen within DRAIN_SECONDS.
+# Waits until the build's group and its cgroup (but the wrapper) are empty;
+# returns 1 when that is not seen within DRAIN_SECONDS.
 build_gone() {
   local d=$((SECONDS + DRAIN_SECONDS))
   while :; do
-    if ! group_alive "$d"; then
-      if [ "$WRAPPER_OUT" != 1 ] || ! cgroup_populated "$d"; then return 0; fi
-    fi
+    if ! group_alive "$d" && ! cgroup_populated "$d"; then return 0; fi
     [ "$SECONDS" -lt "$d" ] || return 1
     pause "$d" 1
   done
@@ -518,8 +566,14 @@ watch_attempt() {
     fi
     pause "$limit_at" "$POLL_SECONDS"
   done
-  wait "$BUILD_PID" 2>/dev/null
-  rc=$?
+  # Never an unbounded `wait`: the leader is collected only once it has
+  # ended; one that has not ended within PROBE_SECONDS (for example stuck in
+  # I/O after the kill) makes the attempt stuck, never a hang.
+  if ! reap_leader; then
+    OUTCOME="stuck"
+    return "$STALL_RC"
+  fi
+  rc="$RC"
   BUILD_PID=""
   # The timer alone decides nothing: a stall is a build whose leader died of
   # the watchdog's SIGTERM or SIGKILL. A leader that ended with any other
