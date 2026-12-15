@@ -226,6 +226,27 @@
     animation: exit 0.15s ease;
   }
 
+  /* Sheet: the gap and the hairline of the panel, and the etched divider
+     under its header. */
+  [data-theme="retro"] [data-slot="sheet-content"] {
+    gap: calc(var(--spacing) * 4);
+    border-color: var(--line);
+  }
+  [data-theme="retro"] [data-slot="sheet-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -977,6 +998,36 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Sheet: the light scrim, the shadow of the panel, the close button in the
+     corner with no ground, and the padding of the header and the footer. */
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: blur(var(--blur-xs));
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).top-4 {
+    top: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).right-4 {
+    right: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-content"] > button:is([class*="absolute top-4 right-4 bg-secondary"])).bg-secondary {
+    background-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-header"]).p-6 {
+    padding: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="sheet-footer"]).p-6 {
+    padding: calc(var(--spacing) * 4);
   }
 
   /* Scroll area: the 6px overlay track on both axes, with no padding and no

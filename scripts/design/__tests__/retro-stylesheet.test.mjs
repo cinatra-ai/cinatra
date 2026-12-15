@@ -66,7 +66,7 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button).
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div))?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button))?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
 const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
@@ -164,6 +164,11 @@ const COMPONENTS = {
   '[data-slot="popover-header"]': { file: "popover", tags: ["PopoverHeader"] },
   '[data-slot="popover-title"]': { file: "popover", tags: ["PopoverTitle"] },
   '[data-slot="scroll-area-scrollbar"]': { file: "scroll-area", tags: ["ScrollBar"] },
+  '[data-slot="sheet-overlay"]': { file: "sheet", tags: ["SheetOverlay"] },
+  '[data-slot="sheet-content"]': { file: "sheet", tags: ["SheetContent"] },
+  '[data-slot="sheet-content"] > button': { file: "sheet", tags: ["SheetContent"] },
+  '[data-slot="sheet-header"]': { file: "sheet", tags: ["SheetHeader"] },
+  '[data-slot="sheet-footer"]': { file: "sheet", tags: ["SheetFooter"] },
   '[data-slot="accordion"]': { file: "accordion", tags: ["Accordion"] },
   '[data-slot="accordion-item"]': { file: "accordion", tags: ["AccordionItem"] },
   '[data-slot="accordion-trigger"]': { file: "accordion", tags: ["AccordionTrigger"] },

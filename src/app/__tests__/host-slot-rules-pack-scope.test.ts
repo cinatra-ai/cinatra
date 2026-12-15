@@ -48,7 +48,21 @@ const REGIONS = [".lifecycle-fields-subordinate"];
  * The layer order is not a look: such a rule holds a `z-index` and nothing
  * more, and a test below holds that.
  */
-const LAYERS = ['[data-slot="tooltip-content"]', '[data-slot="popover-content"]:not([class*="z-["])'];
+const LAYERS = [
+  '[data-slot="tooltip-content"]',
+  '[data-slot="popover-content"]:not([class*="z-["])',
+  '[data-slot="sheet-overlay"]',
+  '[data-slot="sheet-content"]',
+];
+
+/**
+ * Header band rules of the host: the scrim and a side panel start below the
+ * app header. That is geometry of the application, so it holds in each pack.
+ */
+const HEADER_BAND = [
+  '[data-slot="sheet-overlay"]:where([data-state])',
+  '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
+];
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
@@ -126,7 +140,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
-      if (LAYERS.includes(part)) continue;
+      if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold (the form) is a Cinatra
         // file in each pack: no stock component stands behind its slots.
@@ -161,6 +175,16 @@ describe("a host rule outside a layer on a component slot", () => {
       expect(owners.get(slot), `the slot ${slot} belongs to ${file}`).toBe(file);
       expect(stock.components[file]?.state, `${file} is the stock file: give its host rules the retro scope`).toBe("differs");
       expect(unscoped.has(slot), `no unscoped host rule selects ${slot}: remove the entry`).toBe(true);
+    }
+  });
+
+  it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const rule of HEADER_BAND) {
+      const at = css.indexOf(`\n${rule} {`);
+      expect(at, `${HOST} holds no rule for ${rule}`).toBeGreaterThan(-1);
+      const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
+      expect(body, rule).toMatch(/^top: 4rem;( height: auto;)?$/);
     }
   });
 
