@@ -74,7 +74,8 @@ declared type (the annotation, an `as` or a `satisfies` type) names one of
 core's drawing contract types: `FieldRendererProps`, `FieldRendererCondition`
 or `MidRunTranslator`. On main these are `RENDERER_KIND_TABLE`
 (`packages/agents/src/register-default-renderers.ts`) and
-`A2UI_MID_RUN_TRANSLATOR_KINDS` (`packages/agent-ui-protocol/src/a2ui-adapter.ts`).
+`A2UI_MID_RUN_TRANSLATOR_KINDS` (`packages/agent-ui-protocol/src/a2ui-adapter.ts`,
+empty).
 
 Every key that is not a component of the renderer's own catalogue is an item.
 The catalogue is read from its declaration in the surface reader

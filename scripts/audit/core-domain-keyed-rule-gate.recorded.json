@@ -22,9 +22,6 @@
     }
   ],
   "kinds": [
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "drafts-output", "issue": "cinatra#5849" },
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "recipients-output", "issue": "cinatra#5849" },
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "send-output", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "blog-idea-selection", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "campaign-recipients-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },
