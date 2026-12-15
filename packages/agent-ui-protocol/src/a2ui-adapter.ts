@@ -197,7 +197,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     xRenderer: string,
     values: Record<string, unknown>,
     reviewTaskId: string,
-    _fieldName?: string,
+    fieldName?: string,
     choice?: ChoiceStepPause,
   ): void {
     // The translator emits `createSurface` on every invocation. If this adapter
@@ -297,12 +297,13 @@ export class A2UiAdapter implements AgentUIAdapter {
 
     // cinatra#5649: a step the host's generic schema form draws gets a form
     // surface when the host's reader gives its form (a plain input step of the
-    // run whose generic form asks exactly fields the catalogue draws). Fields
+    // run whose generic form asks exactly fields the catalogue draws; a setup
+    // question for one plain start input, cinatra#5850, read with its field). Fields
     // the builder does not draw whole publish nothing, and so does a surface
     // with a frame above the byte bound: the step stays on the generic schema
     // form, as before.
     const formStep =
-      xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId }) ?? null) : null;
+      xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId, fieldName }) ?? null) : null;
     if (formStep !== null) {
       const form = translateFormStepToA2Ui(surfaceId, formStep);
       if (form === null || form.some(isA2UiFrameAboveBound)) return;

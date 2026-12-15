@@ -359,12 +359,15 @@ export type FormStep = {
 /**
  * What the host gives the adapter to read a paused step its generic schema
  * form draws: the step's form, or null when that form is not one of catalogue
- * fields (or the step is not one a form surface is for).
+ * fields (or the step is not one a form surface is for). `fieldName` is the
+ * field a single-field question asks for (a setup question asks for one start
+ * input at a time, cinatra#5850), when the step names one.
  */
 export type FormStepReader = (gate: {
   schema: Record<string, unknown>;
   values: Record<string, unknown>;
   reviewTaskId: string;
+  fieldName?: string;
 }) => FormStep | null;
 
 const isTextWithin = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;

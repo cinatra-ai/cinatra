@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+// A setup question for one plain start input is published as a form surface
+// (cinatra#5850). A run asks for each required start input before it starts,
+// one setup question per input (`setup-<runId>`), drawn by the generic schema
+// form. One table, field kind x input a person can give:
+//  - where that form asks a plain text or a yes/no, the form of the question as
+//    catalogue fields (readSetupFieldGateForm) builds a surface the surface
+//    reader reads, with the form's label and kind of input; for every input its
+//    answer is what the generic form sends (its value under the field's name,
+//    wrapPrimitiveSetupPayload), or both send nothing;
+//  - a pasted text the reader refuses is refused by the answer reading too,
+//    though the generic form sends it (SURFACE_HOLDS): the one judgement is the
+//    reader's, and the surface is drawn by no screen yet;
+//  - every other question has no surface; and the adapter publishes the form
+//    surface for a setup question it is given the reader for.
+// Made-up schemas only.
+//
+// red-first-expect: the form of a setup question as catalogue fields is read
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel } from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";
+import { readFormStepAnswer, translateFormStepToA2Ui, type FormStep } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type * as GateSubmit from "../hitl-gate-submit";
+
+vi.mock("lucide-react", () => {
+  const StubIcon: React.FC = () => null;
+  return new Proxy({} as Record<string, React.FC>, {
+    get: (_target, prop) => (prop === "__esModule" ? true : prop === "then" || typeof prop === "symbol" ? undefined : StubIcon),
+    has: () => true,
+    ownKeys: () => ["ArrowRight", "Check", "CheckIcon", "LinkIcon", "MailIcon", "default"],
+    getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: StubIcon }),
+  });
+});
+
+import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
+import { hitlRendererFieldName, setupFieldRendererValue, wrapPrimitiveSetupPayload } from "../hitl-gate-submit";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+
+// Loaded inside the tests, so that the file loads where the export does not exist yet.
+async function reader(): Promise<typeof GateSubmit.readSetupFieldGateForm> {
+  const g = (await import(/* @vite-ignore */ "../hitl-gate-submit")) as Partial<typeof GateSubmit>;
+  expect(typeof g.readSetupFieldGateForm, "the form of a setup question as catalogue fields is read").toBe("function");
+  return g.readSetupFieldGateForm!;
+}
+
+afterEach(cleanup);
+
+type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const RUN = "run-5850";
+const SETUP = `setup-${RUN}`;
+const SID = `${RUN}:hitl:${SETUP}`;
+const NAME = "zorbelSite";
+/** A setup question's schema: the start input's own schema, required, as the run asks it. */
+const asked = (field: Any): Any => ({ ...field, "x-required": true });
+const SHORT = asked({ type: "string", title: "Zorbel site" });
+const LONG = asked({ type: "string", title: "Zorbel brief", format: "multiline" });
+const LONG_BY_HINT = asked({ type: "string", "x-multiline": true });
+const LONG_BY_DESCRIPTION = asked({ type: "string", description: "D".repeat(81) });
+const YES_NO = asked({ type: "boolean", title: "Keep zorbels" });
+
+/** The input a person gives: a text typed or pasted, `"toggle"` for a box, `null` for none. */
+type Input = string | null;
+
+/**
+ * The table: field kind x input. `same`: the surface's answer is what the
+ * generic form sends, or both send nothing; `held`: nothing is sent.
+ */
+const TABLE: [kind: string, schema: Any, input: Input, want: { held: boolean; same: boolean }][] = [
+  ["short text", SHORT, "Ada", { held: false, same: true }],
+  ["short text", SHORT, " Ada  ", { held: false, same: true }],
+  ["short text", SHORT, "{\"looks\":\"like json\"}", { held: false, same: true }],
+  ["short text", SHORT, "w".repeat(2000), { held: false, same: true }],
+  ["short text", SHORT, null, { held: true, same: true }],
+  ["short text", SHORT, "", { held: true, same: true }],
+  ["short text", SHORT, "   ", { held: true, same: true }],
+  ["short text", SHORT, "a\tb", { held: true, same: false }],
+  ["short text", SHORT, "a\u0001b", { held: true, same: false }],
+  ["short text", SHORT, "w".repeat(2001), { held: true, same: false }],
+  ["long text", LONG, "a\n\tb", { held: false, same: true }],
+  ["long text", LONG, "\nx\n", { held: false, same: true }],
+  ["long text", LONG, " \n\t ", { held: true, same: true }],
+  ["long text", LONG, null, { held: true, same: true }],
+  ["long text", LONG, "a\u0085b", { held: true, same: false }],
+  ["long text", LONG, "w".repeat(2001), { held: true, same: false }],
+  ["long text by its hint", LONG_BY_HINT, "p\nq", { held: false, same: true }],
+  ["long text by its description", LONG_BY_DESCRIPTION, "p\nq", { held: false, same: true }],
+  ["yes/no", YES_NO, null, { held: false, same: true }],
+  ["yes/no", YES_NO, "toggle", { held: false, same: true }],
+];
+
+/** The surface of the question, read by the surface reader, or null when the question has no form. */
+async function surfaceOf(schema: Any, reviewTaskId: string, fieldName: string | undefined): Promise<{ form: FormStep; model: A2UiSurfaceModel } | null> {
+  const form = (await reader())({ schema, values: { other: "x" }, reviewTaskId, fieldName });
+  if (form === null) return null;
+  const messages = translateFormStepToA2Ui(SID, form);
+  if (messages === null) return null;
+  const read = readA2UiSurface(messages.map((m) => readA2UiFrame(m, RUN)));
+  if (!read.ok) throw new Error(`the reader refused the surface: ${read.reason}`);
+  return { form, model: read.model };
+}
+
+/** The generic form, drawn as the run page draws a setup question: the run's whole values are its value. */
+function drawGeneric(schema: Any) {
+  const onChange = vi.fn();
+  const view = render(
+    React.createElement(SchemaOnlyFloorRenderer, {
+      fieldName: hitlRendererFieldName(NAME),
+      schema,
+      value: setupFieldRendererValue({ other: "x" }, NAME, schema),
+      onChange,
+      context: { connectedApps: [] },
+      mode: "edit",
+    } as never),
+  );
+  return { view, onChange };
+}
+
+/** What the generic form sends for the input: its value under the field's name, or `"held"`. */
+async function genericSend(schema: Any, input: Input): Promise<unknown> {
+  const { view, onChange } = drawGeneric(schema);
+  const field = view.container.querySelector(`[id="field-${NAME}"]`) as HTMLElement;
+  if (input === "toggle") fireEvent.click(field);
+  else if (input !== null) fireEvent.change(field, { target: { value: input } });
+  const press = [...view.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Continue"))!;
+  await act(async () => {
+    fireEvent.click(press);
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  const calls = onChange.mock.calls;
+  view.unmount();
+  return calls.length === 0 ? "held" : wrapPrimitiveSetupPayload(NAME, calls[0]![0]).payload;
+}
+
+/** What the surface answers for the same input: the answer reading's answer, or `"held"`. */
+function surfaceSend(form: FormStep, model: A2UiSurfaceModel, input: Input): unknown {
+  const typed = input === null ? [] : [{ path: "/values/0", value: input === "toggle" ? !form.fields[0]!.seed : input }];
+  const action = resolveA2UiAction(model, "submit-btn", [], typed);
+  if (!action.ok) return "held";
+  const answer = readFormStepAnswer(form, action);
+  return answer.ok ? answer.answer : "held";
+}
+
+describe("a setup question of one plain start input answers as the generic form does", () => {
+  it.each(TABLE.map(([kind, schema, input, want]) => [`${kind}, ${JSON.stringify(input)?.slice(0, 24)}`, schema, input, want] as const))(
+    "%s",
+    async (_label, schema, input, want) => {
+      const built = await surfaceOf(schema, SETUP, NAME);
+      expect(built, "the setup question gets a surface the reader reads").not.toBeNull();
+      const { form, model } = built!;
+      // The same label and kind of input as the generic form draws.
+      const { view } = drawGeneric(schema);
+      const el = view.container.querySelector(`[id="field-${NAME}"]`)!;
+      const kind = el.getAttribute("role") === "checkbox" ? "boolean" : el.tagName === "TEXTAREA" ? "longText" : "shortText";
+      const label = view.container.querySelector(`label[for="field-${NAME}"]`)?.textContent?.replace(/( \*|\(optional\))$/, "");
+      view.unmount();
+      expect([form.fields.length, form.fields[0]!.kind, form.fields[0]!.label, form.fields[0]!.required]).toEqual([1, kind, label, true]);
+      const generic = await genericSend(schema, input);
+      const surface = surfaceSend(form, model, input);
+      expect({ held: surface === "held", same: JSON.stringify(surface) === JSON.stringify(generic) }).toEqual(want);
+      // Where they differ, the generic form sends and the surface holds: never the other way round.
+      if (!want.same) expect(generic, "the generic form sends it").not.toBe("held");
+    },
+  );
+});
+
+const TEXT = { type: "string" };
+const NO_SURFACE: [string, Any, string?, string?][] = [
+  ["a question that is not declared required", { type: "string" }],
+  ["an enum", asked({ type: "string", enum: ["x", "y"] })],
+  ["a number", asked({ type: "number" })],
+  ["a whole number", asked({ type: "integer" })],
+  ["an email format", asked({ type: "string", format: "email" })],
+  ["a uri format", asked({ type: "string", format: "uri" })],
+  ["a date format", asked({ type: "string", format: "date" })],
+  ["a default", asked({ type: "string", default: "x" })],
+  ["a placeholder", asked({ type: "string", "x-placeholder": "type here" })],
+  ["a length bound", asked({ type: "string", minLength: 3 })],
+  ["a data source", asked({ type: "string", "x-data-source": "@example/zorbel:list" })],
+  ["a renderer of its own", asked({ type: "string", "x-renderer": "@example/zorbel:field" })],
+  ["a list", asked({ type: "array", items: TEXT })],
+  ["an object", asked({ type: "object", properties: { a: TEXT } })],
+  ["a label above the text bound", asked({ type: "string", title: "t".repeat(2001) })],
+  ["a bookkeeping key as its field", SHORT, SETUP, "approved"],
+  ["no field named", SHORT, SETUP, ""],
+  ["a step of the run, not a setup question", SHORT, "wayflow-gate-1"],
+];
+
+describe("every other question has no surface", () => {
+  it.each(NO_SURFACE)("%s", async (_name, schema, reviewTaskId = SETUP, fieldName = NAME) => {
+    expect(await surfaceOf(schema, reviewTaskId, fieldName === "" ? undefined : fieldName), "no surface").toBeNull();
+  });
+});
+
+describe("the adapter publishes the setup question's form surface", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  async function published(fieldName: string | undefined, reviewTaskId = SETUP) {
+    const messages: unknown[] = [];
+    const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), undefined, await reader());
+    adapter.onInterrupt(SHORT, SCHEMA_FIELD_FALLBACK_RENDERER_ID, { other: "x" }, reviewTaskId, fieldName);
+    await flush();
+    await flush();
+    return messages.map((m) => readA2UiFrame(m, RUN));
+  }
+
+  it("a setup question for one plain start input, named by the run", async () => {
+    const read = readA2UiSurface(await published(NAME));
+    expect(read.ok, "the surface reader reads the published surface").toBe(true);
+    if (read.ok) expect(read.model.surfaceId).toBe(SID);
+  });
+
+  it("nothing for a question that names no field, or a step of the run", async () => {
+    expect(await published(undefined)).toEqual([]);
+    expect(await published(NAME, "wayflow-gate-1")).toEqual([]);
+  });
+});

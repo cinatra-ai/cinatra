@@ -13,6 +13,9 @@ const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
   const onInterruptSpy = vi.fn();
   return { enrichSpy, onInterruptSpy };
 });
+// cinatra#5850: the adapters each DualAdapterDispatch is built with, in order.
+// red-first-expect: the per-field setup question is given the setup form reader
+const dualAdapters = vi.hoisted(() => [] as unknown[][]);
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
@@ -24,6 +27,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
     ...actual,
     enrichSchemaWithResolvedData: enrichSpy,
     DualAdapterDispatch: class MockDualAdapterDispatch {
+      constructor(...adapters: unknown[]) { dualAdapters.push(adapters); }
       onInterrupt = onInterruptSpy;
       onText = vi.fn();
       onTextChunk = vi.fn();
@@ -117,6 +121,8 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 });
 
 import { runAgentBuilderExecutionJob, handleWayflowTaskState } from "../execution";
+import { readSetupFieldGateForm } from "../hitl-gate-submit";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 // cinatra#1939 wave 2: handleWayflowTaskState now requires an org-write authority
 // (§2d). Its internal transitionRunStatus is mocked here (no-op), so an inert
 // member-shaped authority satisfies the type without affecting behavior.
@@ -270,6 +276,22 @@ describe("execution.ts — enrichment call sites", () => {
     // onInterrupt receives the extracted inner property (with __enriched from deep spy).
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     expect(onInterruptSpy.mock.calls[0]![0]).toMatchObject({ __enriched: true });
+  });
+
+  it("the per-field setup question is given the setup form reader (cinatra#5850)", async () => {
+    const run = makeRun({ runBy: "user-a" });
+    storeMock.readAgentRunById.mockResolvedValue(run);
+    bindTemplate(makeTemplate({ properties: { website: { type: "string", title: "Website" } }, required: ["website"] }));
+    dualAdapters.length = 0;
+
+    await runAgentBuilderExecutionJob({ runId: run.id }, "job-1");
+
+    // The A2UI adapter of the question reads its form with the setup reader, and is asked with the field's name.
+    const a2ui = dualAdapters.at(-1)?.[1] as { readFormStep?: unknown } | undefined;
+    expect(typeof a2ui?.readFormStep, "the per-field setup question is given the setup form reader").toBe("function");
+    expect(a2ui!.readFormStep).toBe(readSetupFieldGateForm);
+    const [, xRenderer, , reviewTaskId, fieldName] = onInterruptSpy.mock.calls[0]!;
+    expect([xRenderer, reviewTaskId, fieldName]).toEqual([SCHEMA_FIELD_FALLBACK_RENDERER_ID, `setup-${run.id}`, "website"]);
   });
 
   // -----------------------------------------------------------------------

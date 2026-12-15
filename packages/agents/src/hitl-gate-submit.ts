@@ -1259,6 +1259,40 @@ export function readSchemaFieldGateForm(gate: {
 }
 
 /**
+ * The form of a setup question as catalogue fields (cinatra#5850), or null.
+ *
+ * A run asks for its required start inputs before it starts, one per setup
+ * question (`setup-<runId>`), with the input's own schema, `x-required`, and
+ * its name as the field. The generic schema form draws such a question as one
+ * input under the field's label (`resolveFieldLabel`) and its Continue sends
+ * the input's value under its name. A question has a form when:
+ *  - it is a setup question, it names its field, and that field is no
+ *    bookkeeping key (APPROVAL_BOOKKEEPING_KEYS);
+ *  - it is declared required (`x-required`): the generic form then holds its
+ *    Continue while the text is blank once trimmed, as the form's answer
+ *    reading refuses it;
+ *  - its schema is a field the form of a gate reads (`readGateFormField`): a
+ *    string or a boolean carrying only the keys a form field may carry.
+ *
+ * The field starts as the generic form starts it: that form is handed the
+ * run's whole values, not the field's value, so its text starts empty and its
+ * box unticked (and an untouched box sends false).
+ */
+export function readSetupFieldGateForm(gate: {
+  schema: unknown;
+  values: unknown;
+  reviewTaskId: string;
+  fieldName?: string;
+}): FormStep | null {
+  if (!isSetupGateTaskId(gate.reviewTaskId)) return null;
+  const name = gate.fieldName;
+  if (typeof name !== "string" || name === "" || APPROVAL_BOOKKEEPING_KEYS.has(name)) return null;
+  if (!isPlainSchemaObject(gate.schema) || ownValue(gate.schema, "x-required") !== true) return null;
+  const field = readGateFormField(name, gate.schema, true, ownValue(gate.schema, "type") === "boolean" ? false : null);
+  return field === null ? null : { heading: null, description: null, fields: [field] };
+}
+
+/**
  * The approval payload for a non-setup gate whose fields the schema-field
  * fallback draws (cinatra#4244).
  *

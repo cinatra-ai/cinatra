@@ -573,7 +573,7 @@ import {
 } from "./field-renderer-bindings.server";
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
-import { readSchemaFieldGateForm } from "./hitl-gate-submit";
+import { readSchemaFieldGateForm, readSetupFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -4630,6 +4630,9 @@ async function runAgentBuilderExecutionJobInner(
         run.templateId,
         (message) => publishA2UiEvent(runId, message),
         buildA2UiMidRunTranslatorResolver(),
+        // cinatra#5850: a question for one plain start input is published as
+        // a form surface too; the generic schema form still draws it.
+        readSetupFieldGateForm,
       ),
     );
     // The gate identity the park will state as its lifecycle card reference
