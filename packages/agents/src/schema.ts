@@ -979,6 +979,12 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // only the per-item calls whose text the host reads from the item's pinned revision). null = not released, or released
   // by code older than the column, which behaves as a release on the run's own review.
   releaseBasis:   text("release_basis"),
+  // cinatra#5983 (core__0141): when the first publishing call under this released decision was started (stamped once by
+  // publish-decision-store claimPublishCall, in the claim's own UPDATE, and never changed or cleared afterwards). It
+  // means a publishing call was STARTED under this decision. It does NOT prove that the action outside Cinatra
+  // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
+  // it, or every call under it was started by code older than the column. Nothing reads it yet.
+  firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),

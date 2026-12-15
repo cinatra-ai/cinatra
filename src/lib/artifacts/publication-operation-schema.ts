@@ -152,6 +152,12 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       // released by older code. Operator-upgrade twin in migrations/core/core__0138.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text`,
     },
+    {
+      // first_call_at (cinatra#5983): when the first publishing call under the released decision was started, stamped
+      // once by the call's claim and never cleared. It does not prove the action outside completed. NULLABLE, no
+      // default, no backfill: null = no call was ever started. Operator-upgrade twin in migrations/core/core__0141.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz`,
+    },
   ];
 }
 
