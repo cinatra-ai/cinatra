@@ -57,27 +57,45 @@
 # prints diagnostics (memory, swap, pressure, the cgroup's counters, the
 # largest processes), stops the whole build (SIGTERM to its process group,
 # SIGKILL after a grace, and cgroup.kill), and runs <command> ONE more time in
-# a fresh cgroup. A second stall fails the step with exit code 124. A command
-# that ends on its own is never run again, whatever its exit code; a stall in
-# an attempt where the cap killed a process for memory is not run again
-# either. With the watchdog the build runs in a process group of its own and
-# the wrapper moves back to the root cgroup, so the build's cgroup holds the
-# build only; a cancel stops the build through the wrapper's trap.
+# a fresh cgroup. A second stall fails the step with exit code 124.
+# A stall is decided on evidence only: the watchdog sent its signal and the
+# build's leader died of that signal. A command that ends on its own is never
+# run again, whatever its exit code, also when it ends just as the limit is
+# reached; a stall in an attempt where the cap killed a process for memory is
+# not run again either, and neither is a build that is still running (or
+# cannot be read) when the drain time is over.
+# With the watchdog the build runs in a process group of its own, under a
+# small leader shell, and the wrapper moves back to the root cgroup, so the
+# build's cgroup holds the build only; a cancel stops the build through the
+# wrapper's trap. If the move back is refused or does not show, the wrapper is
+# still inside the build's cgroup: that attempt then stops a stall by the
+# process-group kill only, never by cgroup.kill, which would stop the
+# watchdog itself.
+# Every wait of the watchdog (the stall limit, the diagnostics, the grace
+# before SIGKILL, the drain) ends at a wall-clock deadline, and every probe
+# runs under `timeout` for at most PROBE_SECONDS and never past the deadline
+# of its wait. Without a `timeout` program the build runs without the
+# watchdog, as before.
 # The stall limit, in seconds: CINATRA_BUILD_STALL_SECONDS (0 turns it off; a
 # value that is not a whole number refuses the build like any bad setting).
 # Unset, it is STALL_DEFAULT_SECONDS for the build-image.yml job
 # presence-degraded-build (read from GITHUB_WORKFLOW_REF and GITHUB_JOB, which
 # Actions sets on every step), and off for every other caller: their builds
 # run exactly as before. Why 840 s: the slowest of 135 passes of that step
-# took 13.1 minutes, and two attempts with the bounded stop and diagnostics
-# end in about 30 minutes, inside the job's 34-minute limit. A machine that is
-# frozen runs no watchdog either.
+# took 13.1 minutes. One stalled attempt ends at most STALL + DIAG + GRACE +
+# DRAIN + 2 x PROBE + 6 s after it started (each of its six waits may end up
+# to 1 s after its deadline, the clock counts whole seconds), so two take at
+# most 1824 s (30.4 minutes), inside the job's 34-minute limit. A machine that
+# is frozen runs no watchdog either.
 #
 # Test seams (tests only): CINATRA_MEMCAP_MEMINFO (default /proc/meminfo),
 # CINATRA_MEMCAP_CGROUP_ROOT (default /sys/fs/cgroup), CINATRA_MEMCAP_SUDO
-# (default sudo; empty runs the writes directly), CINATRA_MEMCAP_POLL_SECONDS
-# (default 5), CINATRA_MEMCAP_KILL_GRACE_SECONDS (default 10),
-# CINATRA_MEMCAP_DRAIN_SECONDS (default 30).
+# (default sudo; empty runs the writes directly), CINATRA_MEMCAP_TIMEOUT
+# (default timeout), CINATRA_MEMCAP_POLL_SECONDS, CINATRA_MEMCAP_DIAG_SECONDS,
+# CINATRA_MEMCAP_KILL_GRACE_SECONDS, CINATRA_MEMCAP_DRAIN_SECONDS,
+# CINATRA_MEMCAP_PROBE_SECONDS (defaults below) and
+# CINATRA_MEMCAP_STOP_DELAY_SECONDS (default 0: a pause between the last
+# liveness check and the stop signal, to test that race).
 set -uo pipefail
 
 MEMINFO="${CINATRA_MEMCAP_MEMINFO:-/proc/meminfo}"
@@ -91,9 +109,13 @@ STALL_DEFAULT_SECONDS=840
 STALL_DEFAULT_WORKFLOW="build-image.yml"
 STALL_DEFAULT_JOB="presence-degraded-build"
 STALL_RC=124
+TIMEOUT_BIN="${CINATRA_MEMCAP_TIMEOUT:-timeout}"
 POLL_SECONDS="${CINATRA_MEMCAP_POLL_SECONDS:-5}"
+DIAG_SECONDS="${CINATRA_MEMCAP_DIAG_SECONDS:-20}"
 KILL_GRACE_SECONDS="${CINATRA_MEMCAP_KILL_GRACE_SECONDS:-10}"
 DRAIN_SECONDS="${CINATRA_MEMCAP_DRAIN_SECONDS:-30}"
+PROBE_SECONDS="${CINATRA_MEMCAP_PROBE_SECONDS:-3}"
+STOP_DELAY_SECONDS="${CINATRA_MEMCAP_STOP_DELAY_SECONDS:-0}"
 STALL_LIMIT=0
 
 as_root() {
@@ -162,9 +184,16 @@ compute_cap() {
 # Runs in the wrapper's own shell, like compute_cap.
 stall_limit() {
   local v="${CINATRA_BUILD_STALL_SECONDS:-}" n
-  for n in POLL_SECONDS KILL_GRACE_SECONDS DRAIN_SECONDS; do
+  for n in POLL_SECONDS DIAG_SECONDS KILL_GRACE_SECONDS DRAIN_SECONDS PROBE_SECONDS STOP_DELAY_SECONDS; do
     if ! is_whole "${!n}"; then
       REASON="the stall watchdog's ${n}=${!n} is not a whole number of seconds"
+      return 1
+    fi
+  done
+  # 0 would make the poll a busy loop and `timeout 0` no limit at all.
+  for n in POLL_SECONDS PROBE_SECONDS; do
+    if [ "${!n}" -lt 1 ]; then
+      REASON="the stall watchdog's ${n}=${!n} is not a whole number of seconds of at least 1"
       return 1
     fi
   done
@@ -305,83 +334,119 @@ on_signal() {
 # ---- the stall watchdog (cinatra#6011) ----
 
 BUILD_PID=""
+# 1 when the wrapper is out of the build's cgroup (read back), so cgroup.kill
+# takes the build only.
+WRAPPER_OUT=0
 
-# bounded <command>...: at most 3 s, so a read that hangs on a stalled
-# machine cannot hold the watchdog.
-bounded() {
-  if command -v timeout >/dev/null 2>&1; then timeout -s KILL 3 "$@"; else "$@"; fi
+# The clock of every wait is $SECONDS (whole seconds since the script
+# started); a deadline is a value of it. A wait ends at most 1 s after its
+# deadline: a probe or a pause is cut to the seconds left, and the clock may
+# tick up to 1 s late.
+
+# probe <deadline> <command>...: runs one probe under `timeout`, for at most
+# PROBE_SECONDS and never past <deadline>; returns 124 without running it
+# when the deadline has passed.
+probe() {
+  local left=$(($1 - SECONDS))
+  shift
+  [ "$left" -gt 0 ] || return 124
+  if [ "$left" -gt "$PROBE_SECONDS" ]; then left="$PROBE_SECONDS"; fi
+  "$TIMEOUT_BIN" -s KILL "$left" "$@"
 }
 
-# A process of the build's process group is still running (a zombie that its
-# parent has not collected yet does not count).
+# pause <deadline> <seconds>: sleeps <seconds>, but not past <deadline>.
+pause() {
+  local left=$(($1 - SECONDS))
+  [ "$left" -gt 0 ] || return 0
+  if [ "$left" -gt "$2" ]; then left="$2"; fi
+  sleep "$left"
+}
+
+# group_alive <deadline>: a process of the build's process group is still
+# running (a zombie that its parent has not collected yet does not count).
+# A process list that cannot be read in time counts as running: the watchdog
+# never takes "unknown" for "gone".
 group_alive() {
-  bounded ps -eo pgid=,stat= 2>/dev/null | grep -qE "^ *${BUILD_PID} +[^Z]"
+  local out
+  out="$(probe "$1" ps -eo pgid=,stat= 2>/dev/null)" || return 0
+  printf '%s\n' "$out" | grep -qE "^ *${BUILD_PID} +[^Z]"
 }
 
-# The build's cgroup still holds a process (only a kernel cgroup has
-# cgroup.events).
+# cgroup_populated <deadline>: the build's cgroup still holds a process. Only
+# a kernel cgroup has cgroup.events (none: not populated); a file that cannot
+# be read in time counts as populated. Not asked while the wrapper itself is
+# inside the cgroup.
 cgroup_populated() {
-  grep -qx "populated 1" "$CG/cgroup.events" 2>/dev/null
+  [ -e "$CG/cgroup.events" ] || return 1
+  ! probe "$1" grep -qx "populated 0" "$CG/cgroup.events" 2>/dev/null
 }
 
-# stall_diagnostics <attempt> <seconds>: what the machine looks like now.
-# Every read is bounded; a missing file or tool prints nothing.
+# stall_diagnostics <attempt> <seconds>: what the machine looks like now,
+# within DIAG_SECONDS. A probe that is missing, fails or would pass the
+# deadline prints nothing.
 stall_diagnostics() {
-  local f
+  local f d=$((SECONDS + DIAG_SECONDS))
   echo "build stall diagnostics (cinatra#6011): attempt $1 has run ${2} s, over the limit of ${STALL_LIMIT} s; cgroup $CG"
   echo "--- memory and swap"
-  bounded grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Dirty|Writeback):' "$MEMINFO" 2>/dev/null || true
-  bounded free -m 2>/dev/null || true
-  bounded swapon --show 2>/dev/null || true
+  probe "$d" grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Dirty|Writeback):' "$MEMINFO" 2>/dev/null || true
+  probe "$d" free -m 2>/dev/null || true
+  probe "$d" swapon --show 2>/dev/null || true
   for f in /proc/pressure/memory /proc/pressure/io /proc/pressure/cpu; do
     if [ -r "$f" ]; then
       echo "--- $f"
-      bounded cat "$f" 2>/dev/null || true
+      probe "$d" cat "$f" 2>/dev/null || true
     fi
   done
   for f in memory.current memory.peak memory.swap.current memory.swap.peak memory.events memory.pressure; do
     if [ -r "$CG/$f" ]; then
       echo "--- cgroup $f"
-      bounded cat "$CG/$f" 2>/dev/null || true
+      probe "$d" cat "$CG/$f" 2>/dev/null || true
     fi
   done
   if [ -r "$CG/memory.stat" ]; then
     echo "--- cgroup memory.stat (part)"
-    bounded grep -E '^(anon|file|shmem|file_dirty|file_writeback|swapcached|pgmajfault|workingset_refault_anon|workingset_refault_file) ' "$CG/memory.stat" 2>/dev/null || true
+    probe "$d" grep -E '^(anon|file|shmem|file_dirty|file_writeback|swapcached|pgmajfault|workingset_refault_anon|workingset_refault_file) ' "$CG/memory.stat" 2>/dev/null || true
   fi
   echo "--- load and swap traffic"
-  bounded cat /proc/loadavg 2>/dev/null || true
-  bounded grep -E '^(pswpin|pswpout|pgmajfault) ' /proc/vmstat 2>/dev/null || true
-  bounded vmstat 1 2 2>/dev/null || true
+  probe "$d" cat /proc/loadavg 2>/dev/null || true
+  probe "$d" grep -E '^(pswpin|pswpout|pgmajfault) ' /proc/vmstat 2>/dev/null || true
+  probe "$d" vmstat 1 2 2>/dev/null || true
   echo "--- largest processes (STAT D = waiting for I/O)"
-  bounded ps -eo pid,ppid,pgid,stat,etime,rss,pcpu,comm --sort=-rss 2>/dev/null | head -n 16 || true
+  probe "$d" ps -eo pid,ppid,pgid,stat,etime,rss,pcpu,comm --sort=-rss 2>/dev/null | head -n 16 || true
   echo "--- kernel messages (last 30)"
-  bounded ${SUDO:+"$SUDO"} dmesg 2>/dev/null | tail -n 30 || true
+  probe "$d" ${SUDO:+"$SUDO"} dmesg 2>/dev/null | tail -n 30 || true
+  if [ "$SECONDS" -ge "$d" ]; then echo "--- the diagnostics reached their limit of ${DIAG_SECONDS} s; later reads were left out"; fi
   echo "--- end of build stall diagnostics (cinatra#6011)"
 }
 
 # Stops the whole build: SIGTERM to its process group, SIGKILL after the
-# grace, and the cgroup's own kill (which also takes a process that left the
-# group).
+# grace (KILL_GRACE_SECONDS of wall time), and, only when the wrapper is out
+# of the build's cgroup, the cgroup's own kill (which also takes a process
+# that left the group).
 stop_build() {
-  local waited=0
+  local d=$((SECONDS + KILL_GRACE_SECONDS))
   kill -TERM -- "-$BUILD_PID" 2>/dev/null || true
-  while [ "$waited" -lt "$KILL_GRACE_SECONDS" ] && group_alive; do
-    sleep 1
-    waited=$((waited + 1))
+  while [ "$SECONDS" -lt "$d" ] && group_alive "$d"; do
+    pause "$d" 1
   done
-  if [ -e "$CG/cgroup.kill" ]; then write_file "$CG/cgroup.kill" 1 || true; fi
+  if [ "$WRAPPER_OUT" = 1 ] && [ -e "$CG/cgroup.kill" ]; then
+    if ! printf '1\n' | probe "$((SECONDS + PROBE_SECONDS))" ${SUDO:+"$SUDO"} tee "$CG/cgroup.kill" >/dev/null 2>&1; then
+      echo "build stall watchdog (cinatra#6011): the write to $CG/cgroup.kill was refused or timed out; the process-group kill goes on"
+    fi
+  fi
   kill -KILL -- "-$BUILD_PID" 2>/dev/null || true
 }
 
-# Waits up to DRAIN_SECONDS for the build's group and cgroup to be empty.
+# Waits until the build's group (and, with the wrapper out of it, its cgroup)
+# is empty; returns 1 when that is not seen within DRAIN_SECONDS.
 build_gone() {
-  local waited=0
+  local d=$((SECONDS + DRAIN_SECONDS))
   while :; do
-    if ! group_alive && ! cgroup_populated; then return 0; fi
-    [ "$waited" -lt "$DRAIN_SECONDS" ] || return 1
-    sleep 1
-    waited=$((waited + 1))
+    if ! group_alive "$d"; then
+      if [ "$WRAPPER_OUT" != 1 ] || ! cgroup_populated "$d"; then return 0; fi
+    fi
+    [ "$SECONDS" -lt "$d" ] || return 1
+    pause "$d" 1
   done
 }
 
@@ -392,6 +457,9 @@ build_gone() {
 start_attempt() {
   local attempt="$1" reason
   shift
+  # The wrapper moves into the new cgroup first: until it is out again, no
+  # cgroup.kill (a cancel in between must not stop the wrapper).
+  WRAPPER_OUT=0
   CG="$CGROOT/cinatra-build-$$"
   if [ "$attempt" -gt 1 ]; then CG="${CG}-${attempt}"; fi
   if ! as_root mkdir -p "$CG" 2>/dev/null \
@@ -406,41 +474,63 @@ start_attempt() {
   fi
   echo "::notice title=build memory cap::the build runs capped at ${CAP_MIB} MiB of RAM (machine ${TOTAL_MIB} MiB, reserve ${RESERVE_MIB} MiB), $(swap_text); cgroup $CG"
   export CINATRA_BUILD_CGROUP="$CG"
+  # The leader is a small shell that ends with the command's own exit code
+  # when the command ends, and dies of the signal only when the watchdog's
+  # signal reaches it while the command still runs. (A command such as pnpm
+  # may turn SIGTERM into an ordinary exit code; the leader does not.)
   set -m
-  "$@" &
+  ( "$@"; exit $? ) &
   BUILD_PID=$!
   set +m
-  write_file "$CGROOT/cgroup.procs" "$$" || true
+  # Back to the root cgroup, read back: a refused or lost move leaves the
+  # wrapper inside the build's cgroup, and cgroup.kill would stop the
+  # watchdog with the build.
+  if write_file "$CGROOT/cgroup.procs" "$$" && in_cgroup "$CGROOT"; then
+    WRAPPER_OUT=1
+  else
+    echo "build stall watchdog (cinatra#6011): the wrapper could not move back to the root cgroup $CGROOT; in this attempt a stall is stopped by the process-group kill only, without cgroup.kill"
+  fi
   return 0
 }
 
 # watch_attempt <attempt>: waits for the build. Sets OUTCOME to "exited" (it
-# ended on its own; the code is its exit code), "stalled" (stopped by the
-# watchdog) or "stuck" (stopped, but still running after the drain time).
+# ended on its own; the code is its own exit code), "stalled" (the watchdog's
+# signal ended it) or "stuck" (stopped, but not seen gone within the drain
+# time).
 watch_attempt() {
-  local start="$SECONDS" rc
+  local start="$SECONDS" limit_at rc stopped=0
+  limit_at=$((start + STALL_LIMIT))
   OUTCOME="exited"
   while kill -0 "$BUILD_PID" 2>/dev/null; do
-    if [ $((SECONDS - start)) -ge "$STALL_LIMIT" ]; then
+    if [ "$SECONDS" -ge "$limit_at" ]; then
       stall_diagnostics "$1" "$((SECONDS - start))"
       # It may have ended while the diagnostics ran: then it ended on its own.
       if kill -0 "$BUILD_PID" 2>/dev/null; then
-        OUTCOME="stalled"
+        if [ "$STOP_DELAY_SECONDS" -gt 0 ]; then sleep "$STOP_DELAY_SECONDS"; fi
+        stopped=1
         stop_build
         if ! build_gone; then
           OUTCOME="stuck"
           return "$STALL_RC"
         fi
-        echo "build stall watchdog (cinatra#6011): attempt $1 stopped; after the stop:"
-        bounded grep -E '^(MemAvailable|SwapFree):' "$MEMINFO" 2>/dev/null || true
       fi
       break
     fi
-    sleep "$POLL_SECONDS"
+    pause "$limit_at" "$POLL_SECONDS"
   done
   wait "$BUILD_PID" 2>/dev/null
   rc=$?
   BUILD_PID=""
+  # The timer alone decides nothing: a stall is a build whose leader died of
+  # the watchdog's SIGTERM or SIGKILL. A leader that ended with any other
+  # code ended on its own, before the signal reached it.
+  if [ "$stopped" = 1 ] && { [ "$rc" -eq $((128 + 15)) ] || [ "$rc" -eq $((128 + 9)) ]; }; then
+    OUTCOME="stalled"
+    echo "build stall watchdog (cinatra#6011): attempt $1 was stopped by the watchdog's signal (exit ${rc}); after the stop:"
+    probe "$((SECONDS + PROBE_SECONDS))" grep -E '^(MemAvailable|SwapFree):' "$MEMINFO" 2>/dev/null || true
+  elif [ "$stopped" = 1 ]; then
+    echo "build stall watchdog (cinatra#6011): attempt $1 ended on its own with exit ${rc} before the watchdog's signal reached it; that is its result"
+  fi
   return "$rc"
 }
 
@@ -465,7 +555,7 @@ run_watched() {
         return "$rc"
         ;;
       stuck)
-        echo "::error title=build stall watchdog::the build ran longer than ${STALL_LIMIT} s and was still running ${DRAIN_SECONDS} s after it was killed, so it is not run again; see the diagnostics above (cinatra#6011)"
+        echo "::error title=build stall watchdog::the build ran longer than ${STALL_LIMIT} s and was not seen gone (or could not be read) ${DRAIN_SECONDS} s after it was killed, so it is not run again; see the diagnostics above (cinatra#6011)"
         leave_cgroup
         return "$STALL_RC"
         ;;
@@ -498,6 +588,11 @@ cmd_run() {
   if ! compute_cap || ! cgroup_ready || ! stall_limit; then
     refuse "$REASON"
     return $?
+  fi
+  if [ "$STALL_LIMIT" -gt 0 ] && ! command -v "$TIMEOUT_BIN" >/dev/null 2>&1; then
+    # Without `timeout` no probe is bounded; never worse than before: no watchdog.
+    echo "::notice title=build stall watchdog::off: no \`$TIMEOUT_BIN\` program to bound its reads, so the build runs as before (cinatra#6011)"
+    STALL_LIMIT=0
   fi
   if [ "$STALL_LIMIT" -gt 0 ]; then
     trap 'on_signal 130' INT

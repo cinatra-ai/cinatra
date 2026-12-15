@@ -1043,8 +1043,58 @@ const WATCH = {
   CINATRA_MEMCAP_POLL_SECONDS: "1",
   CINATRA_MEMCAP_KILL_GRACE_SECONDS: "1",
   CINATRA_MEMCAP_DRAIN_SECONDS: "3",
+  CINATRA_MEMCAP_DIAG_SECONDS: "4",
 };
 const WATCH_TIMEOUT = 60_000;
+
+// The wrapper's process id, inside a fake build: the number in the name of
+// the build's cgroup (cinatra-build-<pid>[-<attempt>]).
+const WRAPPER_PID_SH = 'w=${CINATRA_BUILD_CGROUP##*cinatra-build-}; w=${w%%-*}';
+
+/** The script's own default for one of its settings, read from its text. */
+function scriptDefault(name) {
+  const text = fs.readFileSync(MEMCAP_SCRIPT, "utf8");
+  const m = text.match(new RegExp(`^[A-Z_]+="\\$\\{${name}:-(\\d+)\\}"$`, "m"));
+  if (!m) throw new Error(`no default for ${name} in the script`);
+  return Number(m[1]);
+}
+
+/**
+ * The longest one stalled attempt can take, in seconds, from the script's
+ * structure: its six waits (the stall limit, the diagnostics, the grace, the
+ * cgroup.kill write, the drain, the read after the stop) each end at most 1 s
+ * after their deadline, because a probe or pause is cut to the whole seconds
+ * left and the clock may tick up to 1 s late.
+ */
+const attemptBound = ({ stall, diag, grace, drain, probe }) => stall + diag + grace + drain + 2 * probe + 6;
+
+/** A folder with stand-in programs that come first on PATH. */
+function fakeBin(m, programs) {
+  const bin = path.join(m.dir, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  for (const [name, body] of Object.entries(programs)) {
+    fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  }
+  return `${bin}:${process.env.PATH}`;
+}
+
+/**
+ * fakeSudo, plus: every root action is logged to sudo.log, and a mkdir of a
+ * build cgroup also makes its cgroup.kill file, as the kernel does.
+ */
+function fakeSudoLogged(m) {
+  const file = path.join(m.dir, "fake-sudo-logged");
+  const log = path.join(m.dir, "sudo.log");
+  fs.writeFileSync(
+    file,
+    `#!/usr/bin/env bash\necho "$*" >>"${log}"\n` +
+      'if [ -n "${FAKE_SUDO_REFUSE:-}" ]; then case "$*" in $FAKE_SUDO_REFUSE) exit 1 ;; esac; fi\n' +
+      'if [ "$1" = mkdir ]; then "$@" || exit 1; d="${@: -1}"; case "$d" in */cinatra-build-*) : >"$d/cgroup.kill" ;; esac; exit 0; fi\n' +
+      'if [ "$1" = rmdir ]; then shift; exec rm -r "$@"; fi\nexec "$@"\n',
+    { mode: 0o755 },
+  );
+  return { sudo: file, log: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "") };
+}
 const BUILD_IMAGE_REF = "cinatra-ai/cinatra/.github/workflows/build-image.yml@refs/heads/main";
 
 /** A process that runs and is not a zombie (Linux reads /proc; else kill 0). */
@@ -1188,7 +1238,7 @@ describe("scripts/ci/hosted-build-memory-cap.sh stall watchdog (cinatra#6011), a
   // h
   it("stops the build, removes its cgroup and ends with the signal's code when the step is cancelled", () => {
     const m = machine();
-    const r = watched(m, fakeBuild(m, "kill -TERM $PPID; sleep 30"), { CINATRA_BUILD_STALL_SECONDS: "20" });
+    const r = watched(m, fakeBuild(m, `${WRAPPER_PID_SH}; kill -TERM "$w"; sleep 30`), { CINATRA_BUILD_STALL_SECONDS: "20" });
     expect(r.signal, r.stdout + r.stderr).toBe(null);
     expect(r.status, r.stdout + r.stderr).toBe(143);
     expect(r.stdout).toContain("build memory cap: stopped by a signal");
@@ -1279,7 +1329,7 @@ describe("scripts/ci/hosted-build-memory-cap.sh stall watchdog (cinatra#6011), a
     expect(buildCgroups(c)).toEqual([]);
     // with the watchdog the build has a process group of its own
     const w = machine();
-    const own = capScript(w, ["run", "bash", "-c", 'echo "pg=$(ps -o pgid= -p $$ | tr -d " ") wrapper-pg=$(ps -o pgid= -p $PPID | tr -d " ")"'], {
+    const own = capScript(w, ["run", "bash", "-c", `${WRAPPER_PID_SH}; echo "pg=$(ps -o pgid= -p $$ | tr -d " ") wrapper-pg=$(ps -o pgid= -p $w | tr -d " ")"`], {
       ...WATCH,
       CINATRA_BUILD_STALL_SECONDS: "20",
     });
@@ -1307,9 +1357,108 @@ describe("scripts/ci/hosted-build-memory-cap.sh stall watchdog (cinatra#6011), a
     expect(timeouts[0]).toMatch(/^    timeout-minutes: \d+\s*$/);
     const jobMinutes = Number(timeouts[0].match(/(\d+)/)[1]);
     expect(block.some((l) => MEMCAP_RUN.test(l))).toBe(true);
-    // two attempts, each with at most 5 s of polling, 55 s of diagnostics
-    // (every read bounded to 3 s), 10 s of grace and 30 s of drain, plus 2
-    // minutes of setup (the p95 of the measured setup is 1 minute)
-    expect(2 * (limit + 5 + 55 + 10 + 30) + 120).toBeLessThanOrEqual(jobMinutes * 60);
+    // two stalled attempts at the script's own defaults, plus 2 minutes of
+    // setup (the p95 of the measured setup is 1 minute)
+    const worst = 2 * attemptBound({
+      stall: limit,
+      diag: scriptDefault("CINATRA_MEMCAP_DIAG_SECONDS"),
+      grace: scriptDefault("CINATRA_MEMCAP_KILL_GRACE_SECONDS"),
+      drain: scriptDefault("CINATRA_MEMCAP_DRAIN_SECONDS"),
+      probe: scriptDefault("CINATRA_MEMCAP_PROBE_SECONDS"),
+    });
+    expect(worst + 120).toBeLessThanOrEqual(jobMinutes * 60);
+    // the bound the script's header states is this one
+    expect(script).toContain(`so two take at\n# most ${worst} s`);
   });
+
+  it("ends every wait at its deadline when each probe hangs: the grace, the drain and the diagnostics", () => {
+    // ps never answers (it is cut by the probe limit), so the build's group
+    // can never be seen gone: the grace and the drain run to their deadlines,
+    // and the build is not run again (unknown is never taken for gone).
+    const m = machine();
+    const seams = { stall: 2, diag: 3, grace: 2, drain: 3, probe: 2 };
+    const r = watched(m, fakeBuild(m, "sleep 60"), {
+      PATH: fakeBin(m, { ps: "exec sleep 20", free: "exec sleep 20", vmstat: "exec sleep 20" }),
+      CINATRA_BUILD_STALL_SECONDS: String(seams.stall),
+      CINATRA_MEMCAP_DIAG_SECONDS: String(seams.diag),
+      CINATRA_MEMCAP_KILL_GRACE_SECONDS: String(seams.grace),
+      CINATRA_MEMCAP_DRAIN_SECONDS: String(seams.drain),
+      CINATRA_MEMCAP_PROBE_SECONDS: String(seams.probe),
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).toContain("::error title=build stall watchdog::the build ran longer than 2 s and was not seen gone");
+    expect(r.stdout).toContain("the diagnostics reached their limit of 3 s");
+    // one attempt within its bound, plus 2 s for starting the processes
+    expect(r.seconds).toBeLessThanOrEqual(attemptBound(seams) + 2);
+    // the build itself was killed all the same
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  it("never runs again a build that ends on its own just as the limit is reached, failed or passed; its status is its own", () => {
+    // The build ends between the watchdog's last liveness check and its stop
+    // signal (a pause of 8 s is put between the two): the limit is reached at
+    // 1 to 2 s, the diagnostics take 1 to 3 s, so the last check is at 2 to
+    // 5 s; the build ends at 7 s; the signal goes out at 10 s or later.
+    for (const [code, body] of [[3, "sleep 7; exit 3"], [0, "sleep 7; exit 0"]]) {
+      const m = machine();
+      const r = watched(m, fakeBuild(m, body), {
+        CINATRA_BUILD_STALL_SECONDS: "1",
+        CINATRA_MEMCAP_DIAG_SECONDS: "2",
+        CINATRA_MEMCAP_PROBE_SECONDS: "1",
+        CINATRA_MEMCAP_STOP_DELAY_SECONDS: "8",
+      });
+      expect(r.stdout, body).toContain("build stall diagnostics (cinatra#6011): attempt 1");
+      expect(r.status, body + r.stdout + r.stderr).toBe(code);
+      expect(runsOf(m), body).toBe(1);
+      expect(r.stdout, body).toContain(`attempt 1 ended on its own with exit ${code} before the watchdog's signal reached it`);
+      expect(r.stdout, body).not.toContain("::warning");
+      expect(r.stdout, body).not.toContain("::error title=build stall watchdog");
+    }
+  }, WATCH_TIMEOUT);
+
+  it("counts a build whose command turns SIGTERM into an ordinary exit code as stopped, and runs it once more", () => {
+    // pnpm, for one, may end with 1 on SIGTERM; the leader shell still dies
+    // of the signal, so the stall is seen.
+    const m = machine();
+    const r = watched(m, fakeBuild(m, 'trap "exit 1" TERM; if [ "$N" -eq 1 ]; then sleep 30 & wait; fi; exit 0'));
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(runsOf(m)).toBe(2);
+    expect(lines(r, "::warning")).toHaveLength(1);
+  }, WATCH_TIMEOUT);
+
+  it("uses cgroup.kill only when the wrapper is out of the build's cgroup; a refused move back keeps the process-group kill", () => {
+    // moved out: a stall is stopped with cgroup.kill as well
+    const ok = machine();
+    const okSudo = fakeSudoLogged(ok);
+    const r = watched(ok, fakeBuild(ok, "sleep 30"), { CINATRA_MEMCAP_SUDO: okSudo.sudo });
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(okSudo.log()).toMatch(/tee .*\/cinatra-build-\d+\/cgroup\.kill/);
+    expect(r.stdout).not.toContain("could not move back");
+    // the move back to the root cgroup is refused: the wrapper stays inside,
+    // so no cgroup.kill (it would stop the watchdog), and the watchdog still
+    // stops the stall, prints its diagnostics and runs the build once more
+    const m = machine();
+    const sudo = fakeSudoLogged(m);
+    const refused = watched(m, fakeBuild(m, 'if [ "$N" -eq 1 ]; then sleep 30; fi; exit 0'), {
+      CINATRA_MEMCAP_SUDO: sudo.sudo,
+      FAKE_SUDO_REFUSE: `tee ${m.cg}/cgroup.procs`,
+    });
+    expect(refused.status, refused.stdout + refused.stderr).toBe(0);
+    expect(runsOf(m)).toBe(2);
+    expect(lines(refused, "build stall watchdog (cinatra#6011): the wrapper could not move back to the root cgroup")).toHaveLength(2);
+    expect(sudo.log()).not.toMatch(/cgroup\.kill/);
+    expect(lines(refused, "build stall diagnostics (cinatra#6011): attempt ")).toHaveLength(1);
+    expect(lines(refused, "::warning")).toHaveLength(1);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  it("runs the build as before, with a notice, when there is no timeout program to bound its reads", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "sleep 3; exit 5"), { CINATRA_BUILD_STALL_SECONDS: "1", CINATRA_MEMCAP_TIMEOUT: "no-such-timeout-program" });
+    expect(r.status, r.stdout + r.stderr).toBe(5);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).toContain("::notice title=build stall watchdog::off: no `no-such-timeout-program` program");
+    expect(r.stdout).not.toContain("build stall diagnostics");
+  }, WATCH_TIMEOUT);
 });
