@@ -265,6 +265,23 @@
   :where([data-theme="retro"] .group\/button:is([data-size="sm"], [data-size="icon-sm"], .h-7:not([data-size]), .size-7:not([data-size]))).rounded-2xl {
     border-radius: min(var(--radius-md), 12px);
   }
+  /* A corner class of the design scale that a call site gives a field or a
+     small button holds its value. (A button of the default size keeps the
+     corner of the button, as before.) The key names the class as an
+     attribute value: some tests read each `.rounded` selector as a rule of
+     its own. */
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-control"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-control"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-control"])).rounded-2xl {
+    border-radius: var(--radius-control);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-panel"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-panel"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-panel);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-card"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-card"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-card"])).rounded-2xl {
+    border-radius: var(--radius-card);
+  }
+  :where([data-theme="retro"] [data-slot="input"]:is([class~="rounded-chip"]), [data-theme="retro"] [data-slot="textarea"]:is([class~="rounded-chip"]), [data-theme="retro"] .group\/button:is([data-size="xs"], [data-size="icon-xs"], [data-size="sm"], [data-size="icon-sm"]):is([class~="rounded-chip"])).rounded-2xl {
+    border-radius: var(--radius-chip);
+  }
   :where([data-theme="retro"] [data-slot="button-group"] .group\/button).rounded-2xl {
     border-radius: var(--radius-lg);
   }
@@ -967,13 +984,24 @@
     background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
   }
 
-  /* Button, outline variant in dark mode: the control border, with and
-     without the focus. The class `dark:bg-transparent` marks the variant. */
-  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+  /* Button, outline variant in dark mode: the control border, at rest, on
+     hover and with the focus. It holds against a border colour that a call
+     site states for hover or focus. The class `dark:bg-transparent` marks
+     the variant; a call site that states its own dark ground takes that
+     class away, so the variant attribute marks it too. */
+  :where([data-theme="retro"]) .group\/button:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
   }
-  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
+  :where([data-theme="retro"]) .group\/button:hover:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--input);
+  }
+  :where([data-theme="retro"]) .group\/button:focus-visible:where(.dark\:bg-transparent, [data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--input);
+  }
+  /* Pagination, the link of the current page in dark mode: the strong line
+     holds on hover. */
+  :where([data-theme="retro"]) [data-slot="pagination-link"]:hover:where([data-variant="outline"]):where(:is(.dark *, [data-mode="dark"] *)) {
+    border-color: var(--line-strong);
   }
   /* Pagination, the link of the current page in dark mode: the focus border
      is the ring colour, as on a filled button. */
