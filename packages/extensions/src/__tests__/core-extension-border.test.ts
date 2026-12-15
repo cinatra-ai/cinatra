@@ -6028,6 +6028,42 @@ describe("core/extension border — vendor-short-name-call-in-core", () => {
     expect(read(text)).toEqual([]);
   });
 
+  it("reads the receiver and the argument of one call independently: a name in both is one finding, a tag in either skips the other", () => {
+    const text = [
+      'export const a1 = new Set(["local"]).has("quill");',
+      'export const a2 = new Set(["quill"]).has("local");',
+      'export const a3 = new Set(["quill"]).has("quill");',
+      'export const a4 = new Set(["quill"]).has("relay");',
+      'export const a5 = new Set(["local"]).has("relay");',
+      'export const a6 = (sourceKind: string) => new Set(["quill"]).has(sourceKind);',
+      'export const b1 = ["local"].indexOf("quill");',
+      'export const b2 = ["quill"].indexOf("local");',
+      'export const b3 = ["quill"].indexOf("quill");',
+      'export const b4 = (sourceType: string) => ["quill"].indexOf(sourceType);',
+      'export const b5 = (sourceKind: string) => sourceKind.indexOf("quill");',
+      "export const c1 = [\"local\"].some((n) => n.length > 1);",
+      'export const c2 = (s: string) => ["quill"].some((n) => s.endsWith(n));',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs newSet(["local"]) (has argument)`,
+      `${RULE} 2 quill vs "local" (has)`,
+      `${RULE} 3 quill vs "quill" (has)`,
+      `${RULE} 4 quill vs "relay" (has)`,
+      // "relay" is a port name here, but a literal set is no port grant.
+      `${RULE} 4 relay vs newSet(["quill"]) (has argument)`,
+      `${RULE} 5 relay vs newSet(["local"]) (has argument)`,
+      `${RULE} 7 quill vs ["local"] (indexOf argument)`,
+      `${RULE} 8 quill vs "local" (indexOf)`,
+      `${RULE} 9 quill vs "quill" (indexOf)`,
+      `${RULE} 13 quill vs (n)=>s.endsWith(n) (some)`,
+    ]);
+    // A closed set stays with its rule; a short name as the argument of its lookup is still read.
+    const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);
+    expect(read('export const d = new Set(["quill", "relay"]).has("quill");', "src/lib/x.ts", shortNames)).toEqual([
+      `${RULE} 1 quill vs newSet(["quill","relay"]) (has argument)`,
+    ]);
+  });
+
   it("leaves a comparison inside a .some predicate to the comparison rules, and a closed set to its rule", () => {
     expect(read('export const a = (list: string[]) => list.some((n) => n === "quill");')).toEqual([]);
     const shortNames = new Map([["quill", ["@example-org/quill-connector"]], ["relay", ["@example-org/relay-connector"]]]);

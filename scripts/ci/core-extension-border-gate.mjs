@@ -2682,16 +2682,21 @@ function literalListValues(node) {
  *  reads, at two positions (also `?.`):
  *  - the ARGUMENT: `<receiver>.has(<name>)` and `<receiver>.indexOf(<name>)` whose first argument
  *    (after unwrap) is a string literal or a template without a substitution equal to a short name of
- *    `vendors` (deriveVendorShortNames), whatever the receiver is, `<name> vs <receiver> (has argument)`
- *    or `(indexOf argument)`. Not read: a receiver that is a tag operand (isTagOperand), and a `.has`
- *    argument that is one of the host port names the SDK declares (`portNames`, loadHostPortNames):
- *    that call is a port grant (`granted.has("<port>")`), not a decision on an extension.
+ *    `vendors` (deriveVendorShortNames), whatever the receiver is (a literal list included),
+ *    `<name> vs <receiver> (has argument)` or `(indexOf argument)`. Not read: a receiver that is a
+ *    tag operand (isTagOperand), and a `.has` argument that is one of the host port names the SDK
+ *    declares (`portNames`, loadHostPortNames) on a receiver that is not a literal list: that call is a
+ *    port grant (`granted.has("<port>")`), which tests the granted port set, never a literal list.
  *  - the RECEIVER: `.has(<value>)`, `.indexOf(<value>)` or `.some(<predicate>)` called on a literal
  *    list (an array literal or `new Set([...])` over one, after unwrap) that holds such a short name,
  *    one finding per short name, `<name> vs <value> (has)`, `(indexOf)` or `(some)`. Not read: a call
  *    whose first argument is a tag operand, and a list that `pack-short-name-set-in-core` reports as a
  *    closed set (shortNameSetMembers over `shortNames`), which stays with that rule, as in
  *    scanVendorLookups.
+ *  The two positions are read independently: one call can cross in both. A short name found in both
+ *  positions of one call is one finding (the receiver reading's); different short names are one
+ *  finding each. A tag operand in one position skips the reading of the other, as a comparison with
+ *  a tag is not read: the call then tests core's own tagged value.
  *  A short name compared inside a `.some` predicate (`(n) => n === "<name>"`) is a comparison, read by
  *  the comparison rules of the stages before.
  *
@@ -2699,7 +2704,7 @@ function literalListValues(node) {
  *  name as the argument of other calls (`.startsWith`, a lookup function such as
  *  `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names outside the
  *  derived vendor set. A short name that is also a declared host port name is not read as the argument
- *  of `.has`. A string assembled at run time is not a literal; that takes a disguise, so it is a stated
+ *  of `.has` on a receiver that is not a literal list. A string assembled at run time is not a literal; that takes a disguise, so it is a stated
  *  limit. */
 export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
@@ -2722,17 +2727,23 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
     const method = n.expression.name.text;
     if (method !== "has" && method !== "indexOf" && method !== "some") return;
     const receiver = n.expression.expression;
+    const argument = n.arguments[0];
+    // The two positions are read independently; a short name found in both of one call is reported
+    // once, by the receiver reading.
     const list = literalListValues(receiver);
-    if (list) {
-      if (isTagOperand(n.arguments[0]) || shortNameSetMembers(list, shortNames)) return;
-      const value = n.arguments[0] ? unwrap(n.arguments[0]).getText(sf) : "";
-      for (const name of new Set(list.filter((v) => v !== null && vendors.has(v)))) report(name, value, n, method);
-      return;
+    const reported = new Set();
+    if (list && !isTagOperand(argument) && !shortNameSetMembers(list, shortNames)) {
+      const value = argument ? unwrap(argument).getText(sf) : "";
+      for (const name of new Set(list.filter((v) => v !== null && vendors.has(v)))) {
+        report(name, value, n, method);
+        reported.add(name);
+      }
     }
     if (method === "some") return;
-    const name = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-    if (name === null || !vendors.has(name) || isTagOperand(receiver)) return;
-    if (method === "has" && portNames.has(name)) return;
+    const name = argument ? stringValue(argument) : null;
+    if (name === null || !vendors.has(name) || reported.has(name) || isTagOperand(receiver)) return;
+    // A port grant tests the granted port set, a value; a literal list is never one.
+    if (method === "has" && !list && portNames.has(name)) return;
     report(name, unwrap(receiver).getText(sf), n, `${method} argument`);
   });
   return out;

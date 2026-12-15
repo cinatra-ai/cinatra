@@ -538,13 +538,18 @@ same derived set) in a `.has`, `.indexOf` or `.some` lookup, in a product file o
 (also `?.`), at two positions:
 
 - as the argument of `.has` or `.indexOf` (a string or a template without a substitution, after
-  unwrap), whatever the receiver is; not read: a receiver that is a tag operand, and a `.has`
-  argument that is one of the host port names the SDK declares (`HOST_PORT_NAMES` in
-  `packages/sdk-extensions/src/host-context.ts`, read from that declaration), because that call is
-  a port grant;
+  unwrap), whatever the receiver is, a literal list included; not read: a receiver that is a tag
+  operand, and a `.has` argument that is one of the host port names the SDK declares
+  (`HOST_PORT_NAMES` in `packages/sdk-extensions/src/host-context.ts`, read from that declaration)
+  on a receiver that is not a literal list, because that call is a port grant (it tests the granted
+  port set, never a literal list);
 - in a literal list (an array literal or `new Set([...])` over one) that is the receiver of `.has`,
   `.indexOf` or `.some`; not read: a call whose first argument is a tag operand, and a list that
   `pack-short-name-set-in-core` reports as a closed set.
+
+The two positions are read independently, so one call can cross in both: a short name found in both
+positions of one call is one finding, different short names one finding each. A tag operand in one
+position skips the reading of the other, as a comparison with a tag is not read.
 
 A short name compared inside a `.some` predicate is a comparison, read by the comparison rules of the
 stages before. On the default branch the three forms find one place, the grant test of the host's
@@ -552,7 +557,7 @@ own port of that name, which is not a decision on an extension; with the declare
 read, the rule records nothing. It guards new code.
 
 Stated limits of stage 7: a short name that is also a declared host port name is not read as the
-argument of `.has`; a string assembled at run time is not a literal; a tag-named identity value and
+argument of `.has` on a receiver that is not a literal list; a string assembled at run time is not a literal; a tag-named identity value and
 names outside the vendor set stay limits as before.
 
 Next stage: a named list or set (`PROVIDERS.has(x)`, following bindings), a short name as the
