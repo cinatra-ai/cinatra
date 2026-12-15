@@ -34,6 +34,12 @@
 //        element, read at its JSX uses in the module (one crossing per use);
 //        every spelling of that one form, the look-alikes that pass, and the
 //        forms left to the next stage, each shown not read.
+//   T-A13 class 4 stage 4: the same forwarded prop read at its uses in other
+//        modules, through static application imports (one crossing per use,
+//        in the file of the use), and the base guard over its whole road;
+//   T-A14 class 4 stage 4: a setup page drawn without the SDK's page
+//        components: a setup surface id on an element the application draws,
+//        and a component that draws from a declared settings schema.
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -495,7 +501,7 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     "src/n/factory-call.tsx": columns([`import { renderForm } from "@/components/example-form-factory";`], `renderForm(p.schema)`),
     "src/n/prop.tsx": columns([], `p.label`),
     "src/n/imported-value.tsx": columns([`import { FORM_ELEMENT } from "@/components/example-form-element";`], `FORM_ELEMENT`),
-    // NEXT STAGE (not read): createElement, and content a wrapper reads from a plain props parameter (p.body).
+    // NEXT STAGE (not read): createElement. Read since stage 4: content a wrapper reads from a plain props parameter (p.body).
     "src/n/create-element.tsx": view(
       [`import { createElement } from "react";`, `import { ConnectorSetupColumns } from "${COLUMNS}";`, form],
       `createElement(ConnectorSetupColumns, { fields: createElement(ExampleSchemaForm), aside: null })`,
@@ -574,9 +580,9 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     }
   });
 
-  it("next stage: createElement and content a wrapper reads from a plain props parameter (p.body) are not read", () => {
+  it("content a wrapper reads from a plain props parameter (p.body) is read (stage 4); createElement is not (next stage)", () => {
     expect(found[pageKey("page-nested")]).toBe(1);
-    expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual([]);
+    expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual(["src/n/wrapper.tsx :: setup :: ConnectorSetupColumns"]);
   });
 
   it("a loader reached through same-module constants is read like an inline loader", () => {
@@ -1223,7 +1229,6 @@ describe("T-A12 class 4 stage 3 — content a wrapper component of the module fo
     ["a name bound inside a nested pattern", [`function Shell({ a: { status } }) { return ${aside("status")}; }`, `export const v = <Shell a={{ status: <LocalForm /> }} />;`]],
     ["a rest element", [`function Shell({ ...rest }) { return ${aside("rest.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
     ["a computed key that is not a literal ({ [k]: s })", [`const k = "status";`, `function Shell({ [k]: s }) { return ${aside("s")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
-    ["a use through an alias of the component", [shell, `const Alias = Shell;`, `export const v = <Alias status={<LocalForm />} />;`]],
     ["a namespaced tag", [shell, `export const v = <x:Shell status={<LocalForm />} />;`]],
     ["a spread attribute at the use", [shell, `export const v = <Shell {...{ status: <LocalForm /> }} />;`]],
   ])("stated limit: %s is not read", (_name, lines) => {
@@ -1236,14 +1241,196 @@ describe("T-A12 class 4 stage 3 — content a wrapper component of the module fo
     ["a property's default", [`export function Shell({ status = <LocalForm /> }) { return ${aside("status")}; }`]],
     ["a whole-parameter default", [`export function Shell({ status } = { status: <LocalForm /> }) { return ${aside("status")}; }`]],
     ["a direct call of the component with an object-literal argument", [shell, `export const v = Shell({ status: <LocalForm /> });`]],
-    ["p.name of a plain props parameter", [`function Shell(p) { return ${aside("p.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
-    ["p[\"name\"] of a plain props parameter", [`function Shell(p) { return ${aside(`p["status"]`)}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
     ["a positional parameter given by a direct call", [`function columns(body) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`]],
-    ["a component wrapped in a call (memo)", [`const Shell = memo(({ status }) => ${aside("status")});`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["props destructured in the function's body", [`function Shell(p) { const { status } = p; return ${aside("status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
   ])("next stage: %s is not read", (_name, lines) => {
     control();
     const rel = "src/w/next.tsx";
     expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+
+  it.each([
+    ["p.name of a plain props parameter", [`function Shell(p) { return ${aside("p.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["p[\"name\"] of a plain props parameter", [`function Shell(p) { return ${aside(`p["status"]`)}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a component wrapped in a call (memo)", [`const Shell = memo(({ status }) => ${aside("status")});`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a declared component given to a call", [shell, `const Kept = memo(Shell);`, `export const v = <Kept status={<LocalForm />} />;`]],
+    ["a use through an alias of the component", [shell, `const Alias = Shell;`, `export const v = <Alias status={<LocalForm />} />;`]],
+  ])("read (stage 4): %s is one crossing", (_name, lines) => {
+    const rel = "src/w/stage4.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["a member of props the function assigns again", [`function Shell(p) { p = { status: null }; return ${aside("p.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a member of a second parameter", [`function Shell(p, q) { return ${aside("q.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+    ["a member of a local object of the same shape", [`function Shell(p) { const q = { status: null }; return ${aside("q.status")}; }`, `export const v = <Shell status={<LocalForm />} />;`]],
+  ])("look-alike (stage 4): %s gives no finding", (_name, lines) => {
+    control();
+    const rel = "src/w/stage4-look-alike.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+});
+
+describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#6004)", () => {
+  const SHELL = "src/ui/shell.tsx";
+  const USE = "src/app/widget/view.tsx";
+  const columnsHead = `import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";\n`;
+  const shell = `${columnsHead}export function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }\n`;
+  const use = (importLine, tag = "Shell") => `${importLine}\nfunction Card() { return null; }\nexport const v = <${tag} status={<Card />} />;\n`;
+  const key = (rel, name = "ConnectorSetupColumns") => `${rel} :: setup :: ${name}`;
+  const KIT = { "packages/kit/package.json": JSON.stringify({ name: "@example-org/kit", exports: { ".": "./src/index.ts", "./shell": { types: "./src/shell.tsx", default: "./src/shell.tsx" } } }) };
+  const scan = (files) => scanApplicationBorder(makeTree(files), { files: codeFiles(files).filter((rel) => !rel.endsWith(".json")) });
+
+  it.each([
+    ["a named import through the @/ alias", { [SHELL]: shell, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a relative import", { [SHELL]: shell, [USE]: use(`import { Shell } from "../../ui/shell";`) }],
+    ["a relative import that names the emitted .js file", { [SHELL]: shell, [USE]: use(`import { Shell } from "../../ui/shell.js";`) }],
+    ["an aliased import", { [SHELL]: shell, [USE]: use(`import { Shell as Frame } from "@/ui/shell";`, "Frame") }],
+    ["a namespace import", { [SHELL]: shell, [USE]: use(`import * as Ui from "@/ui/shell";`, "Ui.Shell") }],
+    ["a default export", { [SHELL]: shell.replace("export function", "export default function"), [USE]: use(`import Shell from "@/ui/shell";`) }],
+    ["a default export of a wrapped component", { [SHELL]: `import { memo } from "react";\n${shell.replace("export ", "")}export default memo(Shell);\n`, [USE]: use(`import Shell from "@/ui/shell";`) }],
+    ["an export list that renames the component", { [SHELL]: `${shell.replace("export ", "")}export { Shell as Frame };\n`, [USE]: use(`import { Frame } from "@/ui/shell";`, "Frame") }],
+    ["an exported const", { [SHELL]: `${columnsHead}export const Shell = ({ status }) => <ConnectorSetupColumns fields={null} aside={status} />;\n`, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a plain props parameter", { [SHELL]: `${columnsHead}export function Shell(props) { return <ConnectorSetupColumns fields={null} aside={props.status} />; }\n`, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a module that exports it again by name", { [SHELL]: shell, "src/ui/index.ts": `export { Shell } from "./shell";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["a module that exports everything again", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["a module that imports and exports it", { [SHELL]: shell, "src/ui/index.ts": `import { Shell } from "./shell";\nexport { Shell };\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["a workspace package's subpath", { ...KIT, "packages/kit/src/shell.tsx": shell, [USE]: use(`import { Shell } from "@example-org/kit/shell";`) }],
+    ["a workspace package's root", { ...KIT, "packages/kit/src/shell.tsx": shell, "packages/kit/src/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "@example-org/kit";`) }],
+  ])("a forwarded prop is read at its use in another module: %s", (_name, files) => {
+    const { setup } = scan(files);
+    expect(setup).toEqual({ [key(USE)]: 1 });
+  });
+
+  it("setup content nested in a wrapper component of another module reaches the page shell", () => {
+    const files = {
+      [SHELL]: `import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";\nexport function Shell({ children }) { return <ConnectorSetupPage title="t">{children}</ConnectorSetupPage>; }\n`,
+      [USE]: `import { Shell } from "@/ui/shell";\nimport { Fields } from "./fields";\nexport const v = <Shell><Fields /></Shell>;\n`,
+    };
+    expect(scan(files).setup).toEqual({ [key(USE, "ConnectorSetupPage")]: 1 });
+  });
+
+  it("a chain across three modules is followed to the module that gives the content, with every file on its road", () => {
+    const files = {
+      [SHELL]: shell,
+      "src/ui/frame.tsx": `import { Shell } from "./shell";\nexport function Frame({ card }) { return <section><Shell status={card} /></section>; }\n`,
+      [USE]: `import { Frame } from "@/ui/frame";\nexport const v = <Frame card={<p>status</p>} />;\n`,
+    };
+    const { setup, roads } = scan(files);
+    expect(setup).toEqual({ [key(USE)]: 1 });
+    expect(roads?.[key(USE)]).toEqual([USE, "src/ui/frame.tsx", SHELL].sort());
+  });
+
+  it("modules that forward to each other end, and each use counts once", () => {
+    const files = {
+      "src/ui/a.tsx": `${columnsHead}import { B } from "./b";\nexport function A({ status, deep }) { return deep ? <B status={status} /> : <ConnectorSetupColumns fields={null} aside={status} />; }\n`,
+      "src/ui/b.tsx": `import { A } from "./a";\nexport function B({ status }) { return <A status={status} />; }\n`,
+      [USE]: `import { A } from "@/ui/a";\nimport { B } from "@/ui/b";\nexport const v = <><A status={<p />} /><B status={<p />} /></>;\n`,
+    };
+    expect(scan(files).setup).toEqual({ [key(USE)]: 2 });
+  });
+
+  it.each([
+    ["the other module gives no application content", { [SHELL]: shell, [USE]: `import { Shell } from "@/ui/shell";\nimport { Badge } from "example-library";\nexport const v = <><Shell status={null} /><Shell status={<Badge />} /></>;\n` }],
+    ["a component of the same name from another module", { [SHELL]: shell, "src/ui/other.tsx": `export function Shell({ status }) { return status; }\n`, [USE]: use(`import { Shell } from "@/ui/other";`) }],
+    ["a type-only import beside a local component", { [SHELL]: shell, [USE]: `import type { Shell as T } from "@/ui/shell";\nfunction Shell({ status }) { return status; }\nexport const v = <Shell status={<p />} />;\n` }],
+    ["another prop of the wrapper", { [SHELL]: shell, [USE]: `import { Shell } from "@/ui/shell";\nexport const v = <Shell note={<p />} />;\n` }],
+    ["Sharing placed by the wrapper beside the SDK element", { [SHELL]: `${columnsHead}export function Shell({ status }) { return <><ConnectorSetupColumns fields={null} aside={null} />{status}</>; }\n`, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a wrapper that is not exported", { [SHELL]: shell.replace("export ", ""), [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a use in a test file", { [SHELL]: shell, "src/app/widget/__tests__/view.test.tsx": use(`import { Shell } from "@/ui/shell";`) }],
+    ["a component loaded by a dynamic import (next stage)", { [SHELL]: shell, [USE]: `import { lazy } from "react";\nconst Shell = lazy(() => import("@/ui/shell"));\nexport const v = <Shell status={<p />} />;\n` }],
+  ])("look-alike across modules: %s gives no finding", (_name, files) => {
+    expect(scan(files).setup).toEqual({});
+  });
+
+  it("the base guard admits a key found across modules only when every file on its road is unchanged", () => {
+    const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    const files = { [SHELL]: shell, [USE]: use(`import { Shell } from "@/ui/shell";`) };
+    const root = makeTree({ ...files, [SHELL]: shell.replace("aside={status}", "aside={null}") });
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base");
+    const grown = () => {
+      const { setup, roads } = scanApplicationBorder(root, { files: codeFiles(files) });
+      const committed = { ceilings: {}, setup: Object.fromEntries(Object.entries(setup).map(([k, count]) => [k, { count, owner: "x" }])) };
+      return { setup, problems: baseGrowth({ ceilings: {}, setup: {} }, committed, gate.baseAdmission(root, "HEAD", roads)) };
+    };
+    expect(grown()).toEqual({ setup: {}, problems: [] });
+    // The wrapper now places its prop into the SDK element; the file of the use did not change.
+    writeFileSync(join(root, SHELL), shell);
+    expect(gate.fileUnchangedAtRef(root, "HEAD", USE)).toBe(true);
+    expect(grown()).toEqual({ setup: { [key(USE)]: 1 }, problems: [`setup: ${key(USE)} (0 -> 1)`] });
+    // The same code already at the base: only a wider reading found it.
+    git(root, "add", "-A");
+    git(root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "same");
+    expect(grown()).toEqual({ setup: { [key(USE)]: 1 }, problems: [] });
+  });
+});
+
+describe("T-A14 class 4 stage 4 — a setup page the application draws without the SDK's page components (cinatra#6004)", () => {
+  const VIEW = "src/app/widget/view.tsx";
+  const SCHEMA = "src/lib/extension-schema-config.ts";
+  const schemaText = "export type SchemaConfigSurface = { fields: unknown[] };\nexport type TextField = { key: string };\nexport function parseSchemaConfig(raw: unknown) { return { ok: true, surface: raw }; }\nexport function requiresRebuildState(name: string) { return { message: name }; }\n";
+  const scanView = (lines, rel = VIEW) => {
+    const files = { [SCHEMA]: schemaText, [rel]: [...lines, ""].join("\n") };
+    return scanFixture(files).setup;
+  };
+  const idKey = (id, rel = VIEW) => `${rel} :: setup :: ${id}`;
+  const SCHEMA_KEY = idKey("declared settings schema");
+
+  it.each([
+    ["an HTML element", [`export const v = <main data-conformance-id="connector-setup"><form /></main>;`]],
+    ["a component", [`import { Panel } from "@/ui/panel";`, `export const v = <Panel data-conformance-id="connector-setup" />;`]],
+    ["an id in an expression", [`export const v = <main data-conformance-id={"connector-setup"} />;`]],
+    ["an id held by a constant", [`const ID = "connector-setup" as const;`, `export const v = <main data-conformance-id={ID} />;`]],
+    ["an id in a conditional", [`export const V = ({ ready }) => <main data-conformance-id={ready ? "connector-setup" : undefined} />;`]],
+  ])("a surface id of the setup page on an element the application draws: %s", (_name, lines) => {
+    expect(scanView(lines)).toEqual({ [idKey("connector-setup")]: 1 });
+  });
+
+  it("every setup surface id is read, one crossing for each element", () => {
+    const ids = ["connector-setup", "connector-multi-setup", "connector-connections", "connector-config-tab"];
+    expect(scanView([`export const v = <>${ids.map((id) => `<div data-conformance-id="${id}" />`).join("")}<i data-conformance-id="connector-setup" /></>;`])).toEqual({
+      ...Object.fromEntries(ids.map((id) => [idKey(id), 1])),
+      [idKey("connector-setup")]: 2,
+    });
+  });
+
+  it.each([
+    ["the schema typed on the destructured props", [`import type { SchemaConfigSurface } from "@/lib/extension-schema-config";`, `export function V({ surface }: { surface: SchemaConfigSurface }) { return <form>{surface.fields.length}</form>; }`]],
+    ["the schema in a type of the module", [`import type { SchemaConfigSurface as S } from "@/lib/extension-schema-config";`, `type Base = { surface: S };`, `interface Props extends Base { id: string }`, `export const V = (props: Props) => <form>{props.surface.fields.length}</form>;`]],
+    ["one field of the schema", [`import type { TextField } from "../../lib/extension-schema-config";`, `export const V = ({ field }: { field: TextField }) => <input name={field.key} />;`]],
+    ["the type on the const that holds the component", [`import type { FC } from "react";`, `import type { SchemaConfigSurface } from "@/lib/extension-schema-config";`, `export const V: FC<{ surface: SchemaConfigSurface }> = ({ surface }) => <form>{surface.fields.length}</form>;`]],
+    ["a namespace import of the schema module", [`import type * as Schema from "@/lib/extension-schema-config";`, `export const V = ({ surface }: { surface: Schema.SchemaConfigSurface }) => <form>{surface.fields.length}</form>;`]],
+    ["a schema the component parses", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { const parsed = parseSchemaConfig(raw); return <form>{parsed.surface.fields.length}</form>; }`]],
+  ])("a component that draws from a connector's declared settings schema: %s", (_name, lines) => {
+    expect(scanView(lines)).toEqual({ [SCHEMA_KEY]: 1 });
+  });
+
+  it("a second component in a recorded module is no growth", () => {
+    const one = `export const A = ({ field }: { field: TextField }) => <input name={field.key} />;`;
+    const head = `import type { TextField } from "@/lib/extension-schema-config";`;
+    expect(scanView([head, one, one.replace("A", "B")])).toEqual({ [SCHEMA_KEY]: 1 });
+  });
+
+  it.each([
+    ["the surface ids of Sharing, which the application supplies", [`export const v = <><section data-conformance-id="connector-sharing" /><section data-conformance-id="connector-sharing-locked" /></>;`]],
+    ["the ids of the connectors overview", [`export const v = <><section data-conformance-id="connector-grid" /><section data-conformance-id="connector-install-cta" /></>;`]],
+    ["a setup surface id that is no surface of the element", [`export const v = <a href="#connector-setup" data-testid="connector-setup" data-conformance-id="run-window" />;`]],
+    ["the SDK's own element with its id", [`import { ConnectorSetupColumns } from "@cinatra-ai/sdk-ui/connector-setup-columns";`, `export const v = <ConnectorSetupColumns data-conformance-id="connector-setup" state="error" fields={null} aside={null} />;`]],
+    ["the rebuild message of the schema module", [`import { requiresRebuildState } from "@/lib/extension-schema-config";`, `export const V = ({ name }) => <p>{requiresRebuildState(name).message}</p>;`]],
+    ["a function that reads the schema and draws nothing", [`import type { SchemaConfigSurface } from "@/lib/extension-schema-config";`, `function count(surface: SchemaConfigSurface) { return surface.fields.length; }`, `export const V = ({ raw }) => <p>{count(raw)}</p>;`]],
+    ["a page that only says whether a schema is valid", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export const V = ({ raw }) => <p>{parseSchemaConfig(raw).ok ? "valid" : "not valid"}</p>;`]],
+    ["a type of the same name from another module", [`import type { SchemaConfigSurface } from "./types";`, `export const V = ({ surface }: { surface: SchemaConfigSurface }) => <form>{surface.fields.length}</form>;`]],
+    ["the application's own page for a family of providers", [`export const V = ({ providers }) => <main><form>{providers.map((p) => <input key={p.id} name={p.id} />)}</form></main>;`]],
+  ])("look-alike: %s gives no finding", (_name, lines) => {
+    expect(scanView(lines)).toEqual({});
+  });
+
+  it("what the SDK package draws itself is not read", () => {
+    const line = [`export const v = <div data-conformance-id="connector-setup" />;`];
+    expect(scanView(line, "packages/sdk-ui/src/columns.tsx")).toEqual({});
+    expect(scanView(line, "packages/other/src/columns.tsx")).toEqual({ [idKey("connector-setup", "packages/other/src/columns.tsx")]: 1 });
   });
 });
 
@@ -1312,5 +1499,15 @@ describe("test of record: the application border floor over the real tree", () =
       expect(specifier.startsWith(`${sdk.name}/`), specifier).toBe(true);
       expect(sdk.exports[`.${specifier.slice(sdk.name.length)}`], specifier).toBeTypeOf("string");
     }
+  });
+
+  it("every setup surface id is declared by the pinned design manifest, and the schema module exports what the check reads", () => {
+    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "tests/e2e/design/conformance/manifests/app-connectors.json"), "utf8"));
+    const declared = manifest.surfaces.map((surface) => surface.id);
+    expect(gate.SETUP_SURFACE_IDS?.length).toBeGreaterThan(0);
+    for (const id of gate.SETUP_SURFACE_IDS) expect(declared).toContain(id);
+    const schema = readFileSync(join(REPO_ROOT, gate.SETTINGS_SCHEMA_MODULE), "utf8");
+    expect(schema).toMatch(/^export type SchemaConfigSurface\b/m);
+    expect(schema).toMatch(/^export function parseSchemaConfig\b/m);
   });
 });
