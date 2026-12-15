@@ -509,23 +509,24 @@ function assertNoFlattenedCatalog(
 // Connector host-deps — inert stubs so no log write / DB read happens.
 // ---------------------------------------------------------------------------
 
-function registerInertConnectorDeps() {
+/** `development`: what the HOST answers when an adapter asks for the runtime mode. */
+function registerInertConnectorDeps(development = false) {
   registerOpenAIConnector({
     // openai logging: unset ⇒ OFF, so the writer no-ops.
     readOpenAIConnectionFromDatabase: () => null,
     readConnectorConfigFromDatabase: <T,>(_id: string, fallback: T) => fallback,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
   } as never);
   registerAnthropicConnector({
     // anthropic logging defaults ON (`enabled !== false`) — turn it OFF here.
     readConnectorConfigFromDatabase: <T,>(id: string, fallback: T) =>
       (id === "anthropic-logging" ? ({ enabled: false } as unknown as T) : fallback),
     readAnthropicConnectionFromDatabase: () => null,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
   } as never);
   registerGeminiConnector({
     readConnectorConfigFromDatabase: <T,>(_id: string, fallback: T) => fallback,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
     // Folded into every Gemini request's headers by
     // `buildGeminiRequestHeaders`; empty here (the host's self-client headers
     // are not part of what this gate measures).
@@ -536,8 +537,6 @@ function registerInertConnectorDeps() {
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
-
-const ORIGINAL_RUNTIME_MODE = process.env.CINATRA_RUNTIME_MODE;
 
 beforeEach(() => {
   invalidateProvidersForPackage(TEST_PACKAGE);
@@ -552,8 +551,6 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = REAL_FETCH;
   invalidateProvidersForPackage(TEST_PACKAGE);
-  if (ORIGINAL_RUNTIME_MODE === undefined) delete process.env.CINATRA_RUNTIME_MODE;
-  else process.env.CINATRA_RUNTIME_MODE = ORIGINAL_RUNTIME_MODE;
   vi.clearAllMocks();
 });
 
@@ -645,7 +642,8 @@ describe("OpenAI — the self-MCP catalog is ONE hosted reference at the wire", 
   });
 
   it("the dev-only 424 retry REMOVES the MCP entry and flattens NOTHING", async () => {
-    process.env.CINATRA_RUNTIME_MODE = "development";
+    // The host answers development: the adapter asks the host for the runtime mode, never the environment.
+    registerInertConnectorDeps(true);
     responder = (_req, index) => (index === 0 ? openAiMcp424() : openAiSse());
 
     const send = vi.fn();
