@@ -184,6 +184,45 @@ CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY = "__cinatra_execution_attempt__"
 #: in src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
 CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__"
 
+#: cinatra#5989: the reserved message-metadata key that marks a message as an
+#: ANSWER to a run that waits in its conversation (every host resume road sets
+#: it; a first dispatch never does). MUST equal CINATRA_ANSWER_MESSAGE_KEY in
+#: src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
+CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__"
+
+#: cinatra#5989: the data-part key and the one code of a refused answer, read by
+#: the host's handler (packages/agents/src/execution.ts refusedAnswerReason).
+#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL and CONVERSATION_UNKNOWN_REFUSAL there.
+CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__"
+CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown"
+
+
+def _is_answer_message(message: Any) -> bool:
+    """True when a task's A2A message is marked as an answer (cinatra#5989).
+
+    Read only from ``message["metadata"]``, and only the literal ``True``: any
+    other value, or no metadata, is a first message, as before.
+    """
+    if not isinstance(message, dict):
+        return False
+    metadata = message.get("metadata")
+    return isinstance(metadata, dict) and metadata.get(CINATRA_ANSWER_MESSAGE_KEY) is True
+
+
+def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
+    """The one agent message a refused answer's task is stored with (cinatra#5989)."""
+    return {
+        "kind": "message",
+        "role": "agent",
+        "message_id": f"cinatra-answer-refused-{task_id}",
+        "parts": [
+            {
+                "kind": "data",
+                "data": {CINATRA_TASK_REFUSAL_SENTINEL: CONVERSATION_UNKNOWN_REFUSAL},
+            }
+        ],
+    }
+
 #: cinatra#3745: the longest context id, step id or attempt the runtime signs in
 #: an ``s2`` pair. MUST equal RUN_SOURCE_PROOF_FIELD_MAX_CHARS in
 #: src/lib/agent-run-token.ts: the application refuses a longer value, so the
@@ -2028,6 +2067,35 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     context_id=task["context_id"],
                     tools_dict=tools_dict,
                 )
+
+            # cinatra#5989: an ANSWER (the host marks every resume) for a context
+            # this runtime has no conversation for is refused here, before
+            # anything below could start the flow from its beginning: the
+            # runtime restarted, or the agent was installed again, while the run
+            # waited, and its conversation lived only in memory. The task is
+            # stored failed with one agent message carrying the refusal code; the
+            # host turns that into the run's failure reason. ONLY "no
+            # conversation" is refused: a conversation that exists but is not
+            # waiting for an answer keeps today's road below (the operator's
+            # resume of a stopped orchestrator may rely on it). The mark is not
+            # authenticated: a message without it is treated as today, so
+            # dropping it restores today's behaviour and adding it only refuses
+            # that message's own task.
+            if (
+                _segment_request is None
+                and conversation is None
+                and _is_answer_message(params.get("message"))
+            ):
+                print(
+                    f"[agent_loader] _patched_run_task: answer refused, no "
+                    f"conversation for its context task={task['id']}"
+                )
+                await self.storage.update_task(
+                    task["id"],
+                    state="failed",
+                    new_messages=[_conversation_unknown_refusal(str(task["id"]))],
+                )
+                return
 
             needs_new_conv = _segment_request is None and (
                 conversation is None

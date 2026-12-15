@@ -593,7 +593,12 @@ import { getOrAddWayflowRendererGateIndex, rememberWayflowGateTask, rememberLate
 // host-side caller injects the live `email-send` providers so sender-alias
 // enums resolve registration-driven.
 import { resolveEmailSendProviders } from "@/lib/email-send-providers";
-import { mintRunToken, CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY, verifyGateNodeClaim } from "@/lib/agent-run-token";
+import {
+  mintRunToken,
+  CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
+  refusedAnswerReason,
+  verifyGateNodeClaim,
+} from "@/lib/agent-run-token";
 import { holdRunAtPublishGate } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
@@ -678,6 +683,7 @@ export function formatWayflowInterruptLog(
 export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
+
 
 // ---------------------------------------------------------------------------
 // THE DEFAULT ROAD's runner slot (cinatra#3029, epic #3023 W5).
@@ -3372,7 +3378,10 @@ async function handleWayflowTaskStateInner(args: HandleWayflowTaskStateArgs): Pr
 
   if (taskState === "failed") {
     const firstFailPart = task.status?.message?.parts?.[0] as { text?: string } | undefined;
-    await failWayflowRun(firstFailPart?.text ?? "WayFlow task failed", "wayflow failed");
+    // cinatra#5989: an answer the runtime refused for want of a conversation fails the run with a reason a person can
+    // act on; any other failure keeps its own text.
+    const refused = refusedAnswerReason((task as { history?: ReadonlyArray<HistoryMessage> }).history);
+    await failWayflowRun(refused ?? firstFailPart?.text ?? "WayFlow task failed", "wayflow failed");
     return;
   }
 

@@ -157,8 +157,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the field name or compare with a literal (strict-id conditions excepted),
      the keys of the drawing tables (typed with `FieldRendererProps`,
      `FieldRendererCondition` or `MidRunTranslator`) that are not components of
-     the surface reader's catalogue, and the enrichers that select a schema
-     property by its name. It runs as a unit test in the job "Perpetual core
+     the surface reader's catalogue, the enrichers that select a schema
+     property by its name, and the string literals that name such a kind
+     outside the tables or stand in a table's value. It runs as a unit test in the job "Perpetual core
      invariants (loops, ratchets, unit tiers)"; it has no workflow step of its
      own. List: `scripts/audit/core-domain-keyed-rule-gate.recorded.json`; an
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
