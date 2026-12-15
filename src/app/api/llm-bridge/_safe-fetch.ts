@@ -5,7 +5,7 @@ import {
   BridgeUrlError,
   validateAddress,
   validateExternalUrl,
-} from "./_url-validation";
+} from "@/lib/llm-bridge/url-validation";
 
 const MAX_REDIRECTS = 3;
 

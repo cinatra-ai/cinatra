@@ -36,7 +36,7 @@ import * as cheerio from "cheerio";
 import {
   validateAddress,
   stripBrackets,
-} from "@/app/api/llm-bridge/_url-validation";
+} from "@/lib/llm-bridge/url-validation";
 
 // Loose alias for cheerio's domhandler node shape. We don't pull
 // `domhandler` directly — it's a transitive dep, not declared.
@@ -200,7 +200,7 @@ function buildSsrfSafeAgent(deps: UrlImportDeps): Agent {
 
 // ---------------------------------------------------------------------------
 // IP-block predicate. Thin wrapper over the shared, CIDR-accurate
-// `validateAddress` from `_url-validation.ts`. Reuse the proven classifier
+// `validateAddress` from `../llm-bridge/url-validation.ts`. Reuse the proven classifier
 // rather than maintaining a parallel one. The shared validator covers the full
 // RFC6890 + NAT64 + 6to4 + IPv4-mapped-IPv6 + IPv6 special ranges via BigInt
 // CIDR matching.

@@ -11,7 +11,8 @@ vi.mock("node:dns", () => ({
   ) => dnsLookupMock(hostname, options, callback),
 }));
 
-import { BridgeUrlError } from "../_url-validation";
+// The value is imported inside the test that uses it: the red-first gate takes the missing module as a test failure (marker there), not as a load error of this file after vi.mock rewrites a static import.
+import type { BridgeUrlError } from "../../../../lib/llm-bridge/url-validation";
 import { safeFetch, safeLookup } from "../_safe-fetch";
 
 // safeFetch now accepts an injected `fetchImpl` for testability.
@@ -60,6 +61,8 @@ describe("safeLookup — DNS rebinding TOCTOU closure", () => {
       },
     );
 
+    // red-first-expect: Cannot find module
+    const { BridgeUrlError } = await import("../../../../lib/llm-bridge/url-validation");
     expect(lookupResult.err).toBeInstanceOf(BridgeUrlError);
     expect((lookupResult.err as BridgeUrlError).code).toBe(
       "BRIDGE-URL-HOST-BLOCKED",

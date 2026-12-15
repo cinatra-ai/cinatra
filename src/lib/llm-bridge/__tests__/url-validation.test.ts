@@ -6,7 +6,7 @@ import {
   stripBrackets,
   validateAddress,
   validateExternalUrl,
-} from "../_url-validation";
+} from "../url-validation";
 
 describe("validateExternalUrl — scheme allowlist", () => {
   it("accepts https://", () => {

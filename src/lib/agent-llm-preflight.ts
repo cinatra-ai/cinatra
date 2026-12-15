@@ -23,7 +23,7 @@ import type { OasCinatraLlm, LlmProvider } from "@cinatra-ai/agents";
 import {
   resolveCinatraLlmDispatch,
   type AdapterAvailabilityProbe,
-} from "@/app/api/llm-bridge/_llm-dispatch";
+} from "@/lib/llm-bridge/dispatch";
 
 export class LlmProviderNotConfiguredError extends Error {
   override readonly name = "LlmProviderNotConfiguredError";

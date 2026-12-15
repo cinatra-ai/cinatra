@@ -62,7 +62,8 @@ describe("provider-id capability-decision ledger (#1712 AC5)", () => {
   });
 
   it("REWIRED — the dispatch resolver routes capability via the matrix", () => {
-    const dispatch = read("src/app/api/llm-bridge/_llm-dispatch.ts");
+    // red-first-expect: ENOENT: no such file or directory
+    const dispatch = read("src/lib/llm-bridge/dispatch.ts");
     expect(dispatch).toContain("canProviderSatisfyCapability(candidate, cap)");
     expect(dispatch).toContain(
       "canProviderSatisfyCapability(effectiveProvider, capability)",

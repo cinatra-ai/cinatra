@@ -10,7 +10,7 @@ An agent selects an LLM provider through the OAS `metadata.cinatra.llm` block
 `packages/agents/src/validate-agent-json.ts` against `OasCinatraLlmSchema` in
 `packages/agents/src/llm-provider-policy.ts`). The runtime bridge already
 enforces provider availability with an actionable error at dispatch time
-(`resolveCinatraLlmDispatch` in `src/app/api/llm-bridge/_llm-dispatch.ts`).
+(`resolveCinatraLlmDispatch` in `src/lib/llm-bridge/dispatch.ts`).
 
 The gap is **upstream** of the runtime: nothing surfaced an agent's provider
 requirement to run-enqueue, so a provider that is not installed/configured only

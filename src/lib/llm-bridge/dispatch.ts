@@ -47,7 +47,7 @@ import {
 // can drive them directly — Next.js restricts named imports from route files.
 //
 //   - YouTube detection (host-based parsing with an explicit hostname
-//     allowlist, no regex) lives in _url-validation.ts
+//     allowlist, no regex) lives in url-validation.ts
 //     (`isYouTubeUrlStrict` / `YOUTUBE_HOST_ALLOWLIST`), the single copy the
 //     bridge call site uses.
 //   - MIME inference uses an explicit Gemini-supported MIME set with no

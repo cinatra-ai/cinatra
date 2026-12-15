@@ -218,7 +218,7 @@ export const LLM_PURPOSE_INVENTORY: readonly LlmPurposeEntry[] = Object.freeze([
   // ---- explicit-pin ------------------------------------------------------
   {
     purpose: "agent-preferred-provider",
-    file: "src/app/api/llm-bridge/_llm-dispatch.ts",
+    file: "src/lib/llm-bridge/dispatch.ts",
     what: "An agent whose metadata.cinatra.llm names a preferredProvider (and/or a capabilityRequired).",
     policy: "explicit-pin",
     rationale:

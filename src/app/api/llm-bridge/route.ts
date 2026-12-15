@@ -130,12 +130,12 @@ import {
   GEMINI_MEDIA_MIME_ALLOWLIST,
   MEDIA_MAX_BYTES,
   streamFetchWithSizeCap,
-} from "./_llm-dispatch";
+} from "@/lib/llm-bridge/dispatch";
 import {
   BridgeUrlError,
   isYouTubeUrlStrict,
   validateExternalUrl,
-} from "./_url-validation";
+} from "@/lib/llm-bridge/url-validation";
 import { safeFetch } from "./_safe-fetch";
 
 // Built-in provider tool names travel in the same `toolbox_ids` list as
@@ -1437,7 +1437,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } as const;
 
     // Host-allowlist only: do not trust `kind === "youtube"` by itself.
-    // Uses `isYouTubeUrlStrict` from `_url-validation.ts`, whose explicit
+    // Uses `isYouTubeUrlStrict` from `src/lib/llm-bridge/url-validation.ts`, whose explicit
     // allowlist includes `youtube-nocookie.com`. The test suite covers this
     // helper directly.
     const isYouTube = isYouTubeUrlStrict(body.media.url);
