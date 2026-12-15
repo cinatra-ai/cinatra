@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { agentRuns } from "@cinatra-ai/agents/schema";
+import type { AgentRunRecord } from "../../../packages/agents/src/agent-run-record";
 
 type Pgm = { sql: (s: string) => void; noTransaction: () => void };
 type Mod = { executionLegDdlSql: string[]; up: (pgm: Pgm) => void; down: (pgm: Pgm) => void };
@@ -99,5 +100,10 @@ describe("agent_runs.execution_leg and execution_leg_ended_at — DDL parity (co
       hasDefault: false,
       columnType: "PgTimestamp",
     });
+    // The run record carries the leg number (the end stamp is a table column only). Its field and the
+    // table's column are one name: a rename on one side fails the typecheck (the key must exist on
+    // the record) or this comparison (the table must carry the column the field names).
+    const legFields: readonly (keyof AgentRunRecord)[] = ["executionLeg"];
+    expect(legFields.map((field) => columns[field]?.name)).toEqual(["execution_leg"]);
   });
 });
