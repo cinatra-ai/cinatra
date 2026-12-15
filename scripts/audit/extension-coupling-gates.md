@@ -880,8 +880,11 @@ with the TypeScript compiler API and refuses a new occurrence of:
    also through modules that export it again (`export { X } from`,
    `export * from`, an import exported again) and through a chain of
    components across modules. A specifier is resolved as the `@/` alias, a
-   relative path, or a workspace package by its `exports` (else its `main` or
-   a path in it). The value is judged in the module of the use.
+   path alias of `tsconfig.json`, a relative path, or a workspace package by
+   its `exports` (else its `main` or a path in it): every target a condition
+   or an array of `exports` can give at run time, at any depth, also by a `*`
+   pattern, and never a type declaration (`types`). The value is judged in the
+   module of the use.
    **Without the SDK's page components** (stage 4), two readings, neither over
    the SDK package itself:
    - a JSX element, not bound to an SDK setup module, that carries one of the
@@ -893,7 +896,12 @@ with the TypeScript compiler API and refuses a new occurrence of:
      function that holds an application element and either takes the schema
      (its first parameter, or the `const` that holds it, is typed with a field
      export of `src/lib/extension-schema-config.ts`, directly or through a
-     type of the module) or calls `parseSchemaConfig` and reads `surface`.
+     type of the module) or calls `parseSchemaConfig` and reads `surface`, in
+     its body or in a constant of the module it uses (the call also in a
+     function of the module it uses). The exports of that module are told
+     through a named, namespace, dynamic (`await import("…")`) or type import,
+     an alias, a member, a destructured name and modules that export them
+     again.
 
    A page that does neither must name the one connector it is for, which the
    core and extension border gate refuses.
@@ -956,9 +964,11 @@ with the TypeScript compiler API and refuses a new occurrence of:
    new `setup` key whose file is byte-identical at the base and whose
    scanning context is unchanged (the workspace packages the classification
    reads, each `packages/<dir>/package.json` path with its name, are the same
-   at the base) and, for a key found across modules, every other file on its
-   road (the wrapper's module, the modules that export it again, their package
-   manifests) is byte-identical too, because then only a wider reading of the gate can make it
+   at the base) and, for a key found across modules, each of its uses is
+   reached by a road whose every file is unchanged too (the wrappers' modules,
+   the modules on that road that export one again, and of a package manifest
+   and `tsconfig.json` what says where a specifier leads; a module that exports
+   the same wrapper beside the road does not count), because then only a wider reading of the gate can make it
    appear, while a change that adds a setup crossing changes the file or the
    packages, so its key is not admitted (a raised count, a changed file and a
    file absent at the base stay refused); the other inputs of the
