@@ -196,15 +196,15 @@
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) select,
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
-/* The input and the textarea are the stock components (cinatra#5927): the
-   rule above holds them in the retro pack only, and the default pack draws
-   their stock ground and ring. The select and the input group follow when
-   their components are the stock files. */
+/* The input, the textarea and the input group are the stock components
+   (cinatra#5927): the rule above holds them in the retro pack only, and the
+   default pack draws their stock ground and ring. The select follows when
+   its component is the stock file. */
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
@@ -669,7 +669,7 @@ select,
 /* InputGroup wrapper owns the Nova top-highlight so the addon + input read as
    one cell. Without this, the inner <input>'s inset highlight would land on
    top of the wrapper's gray border and visually "eat" the top edge. */
-[data-slot="input-group"] {
+:where([data-theme="retro"]) [data-slot="input-group"] {
   box-shadow: var(--control-highlight);
 }
 /* Dark mode drops the highlight through the token (`--control-highlight: none`

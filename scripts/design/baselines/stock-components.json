@@ -91,7 +91,7 @@
     "input-group": {
       "source": "60293337cac23b79d0bab2e75fc12bb94f3cb2f9d4f9ce9b149309f017e13a7a",
       "body": "dd0fa19b55e069533adc9ad8defdfbaa4a9cee9c24486674e9e81614d4facd0c",
-      "state": "differs"
+      "state": "same"
     },
     "input-otp": {
       "source": "9ac5e42adbc70f97761f6e06f8b19267b0d88eceb92c6f3d85dadd92cf3b3da3",

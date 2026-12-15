@@ -116,6 +116,9 @@ const COMPONENTS = {
   '[data-slot="radio-group-item"]': { file: "radio-group", tags: ["RadioGroupItem"] },
   // The dot of a radio button is the one child of the indicator. It has no slot.
   '[data-slot="radio-group-indicator"]': { file: "radio-group", tags: ["RadioGroupItem"] },
+  '[data-slot="input-group"]': { file: "input-group", tags: ["InputGroup"] },
+  // A button of an input group takes the classes of the input group file.
+  '[data-slot="input-group"] .group\\/button': { file: "input-group", tags: ["InputGroupButton"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
   '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
@@ -140,8 +143,9 @@ function classListsOf(target) {
 /** The components, sizes and variants that one REMAP rule is for. */
 function targetsOf(keys) {
   return keys.split(/, (?=\[data-theme)/).map((key) => {
-    const name = /\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(\[data-slot="[a-z-]+"\]|\.group\\\/[a-z-]+)/.exec(key)[1];
-    const component = COMPONENTS[name];
+    const [, within = "", name] = /\[data-theme="retro"\] (\[data-slot="[a-z-]+"\] )?(\[data-slot="[a-z-]+"\]|\.group\\\/[a-z-]+)/.exec(key);
+    // A key of two parts may stand for a component of its own (the button of an input group).
+    const component = COMPONENTS[`${within}${name}`] ?? COMPONENTS[name];
     if (!component) throw new Error(`no component is known for the key ${name}`);
     return {
       ...component,

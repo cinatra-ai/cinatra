@@ -670,6 +670,31 @@
     border-color: var(--ring);
   }
 
+  /* Input group: the corner, the border and the ground of the retro input,
+     the transition of each colour, the focus ring at half strength. */
+  :where([data-theme="retro"] [data-slot="input-group"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).transition-\[color\,box-shadow\] {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  /* A small button in a retro input group has a corner 3px below the radius. */
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="xs"], [data-size="icon-xs"])).rounded-xl {
+    border-radius: calc(var(--radius) - 3px);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -690,6 +715,19 @@
     background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
   }
   :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):disabled:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+
+  /* Input group: the ground in dark mode, and the ground and the strength
+     of a group that holds a disabled control. */
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+    opacity: 0.5;
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)):where(:is(.dark *, [data-mode="dark"] *)) {
     background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
   }
 
