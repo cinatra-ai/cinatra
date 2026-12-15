@@ -838,27 +838,55 @@ with the TypeScript compiler API and refuses a new occurrence of:
    (`fields={MaybeForm && <MaybeForm />}`). **Forwarded content** (stage 3,
    cinatra#6004): a value in any of those positions that names a parameter
    of a function of the module (a function declaration, an arrow function or
-   a function expression, wherever it stands; the parameter whole, also
-   optional, a property of a destructured first-level pattern, or `p.name`,
-   `p?.name` or `p["name"]` of a plain parameter; a leading TypeScript `this`
-   parameter is erased and takes no position) is read where the module gives
-   that parameter its value. Its own default is read for every function,
-   also one written as the argument of a call such as `memo(...)` or
-   `forwardRef(...)`: a default that gives application content to an SDK
-   setup element is a crossing whoever wraps it. Its uses are read only for a
-   function declaration or a function held directly by a `const` (a use of a
-   wrapped function names the call's result): the attribute of that prop
-   name at every JSX use of the function in the module (an application
-   wrapper component; for `children` also the nested children), and the
-   argument at its position, or the member of an object-literal argument, at
-   every direct call in the module. A value written as absent (`undefined`,
-   `void 0`) is no value: JavaScript applies the default. When the call
-   reading reads the function, only that call is its use, and an absent
-   value there reads the default in that call (so `(a, b = a)` reads that
-   call's `a`). A value given at a use that is itself a parameter of the
-   function around it is followed the same way (a chain of wrappers in the
-   module). Each use site, or default, that gives application content is one
-   crossing. Every JavaScript file is read with
+   a function expression, wherever it stands) is read where the module gives
+   that parameter its value, as the table below states. Its defaults are read
+   for every function, also one written as the argument of a call such as
+   `memo(...)` or `forwardRef(...)`: a default that gives application content
+   to an SDK setup element is a crossing whoever wraps it. Its uses are read
+   only for a function declaration or a function held directly by a `const`
+   (a use of a wrapped function names the call's result). Every node the
+   stage inspects is read through parentheses and casts: the receiver and
+   the key of `p.name` and `p["name"]`, the callee of a direct call, a
+   function held by a `const`, an attribute value, an argument, an object
+   member and a default (a JSX tag cannot be written with them). A member of
+   an object value is the last member written under that name (a property or
+   a shorthand property; a spread before or after it does not hide it), in an
+   object literal or a same-module `const` initialized to one. A value written
+   as absent (`undefined`, `void 0`, an empty JSX expression) is no value:
+   JavaScript applies the default. When the call reading reads the function,
+   only that call is its use and the defaults apply in that call as
+   JavaScript applies them (an absent argument takes the whole default, an
+   absent member the property's default; so `(a, b = a)` reads that call's
+   `a`); otherwise each default is read once on its own. A value given at a
+   use that is itself a parameter of the function around it is followed the
+   same way (a chain of wrappers in the module). Each use site, or default,
+   that gives application content is one crossing.
+
+   Where a parameter's value comes from, by how the parameter is written
+   (stage 3; "read" = a finding when the value holds an application element;
+   "—" = the shape has no such source: a positional parameter has no
+   property and no member, a destructured or `p.name` parameter is read
+   through its member and not whole; a `?` parameter cannot hold a default).
+   Columns: **A** the attribute at a JSX use; **B** nested children at a JSX
+   use (the prop `children`); **C** the argument of a direct call; **D** an
+   object-literal member at a direct call; **E** the default of a plain
+   parameter (for a property read, that default's member); **F** the
+   property's default; **G** the default of a whole destructured parameter.
+
+   | the parameter is written | A | B | C | D | E | F | G |
+   |---|---|---|---|---|---|---|---|
+   | positional `body` | not read (stated limit) | not read (stated limit) | read | — | read | — | — |
+   | destructured property `{ body }` | read | read | — | read | — | read | read |
+   | `p.body` | read | read | — | read | read | — | — |
+   | `p["body"]` | read | read | — | read | read | — | — |
+   | optional `body?` | not read (stated limit) | not read (stated limit) | read | — | — | — | — |
+   | optional `p?.body` | read | read | — | read | read | — | — |
+   | any row with a `this` parameter before it | as the row | as the row | as the row | as the row | as the row | as the row | as the row |
+
+   Each "read" cell and each "stated limit" cell has its own test, also with
+   a `this` parameter before it (T-A13 in
+   `scripts/audit/__tests__/application-border-gate.test.mjs`). Every
+   JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count: one for each element given
@@ -877,15 +905,18 @@ with the TypeScript compiler API and refuses a new occurrence of:
    imported values, string concatenation), an awaited call, `createElement`
    calls, a component passed as a prop and drawn as a tag, and a setup page
    drawn without the SDK modules.
-   **Stated limits:** of a forwarded parameter, these are not read: a rest
-   parameter or one after it; a nested destructuring pattern; the default of
-   a whole destructured parameter (`{ aside } = { aside: … }`); the uses of a
-   function wrapped in a call (its defaults are read); a spread attribute or
-   argument at a use site; a use through an alias of the function; a value
-   that is undefined only at run time (only `undefined` and `void` written as
-   such are absent); and, outside the call reading, another parameter a
-   default names (`(a, b = a)`), because there the default is read once on
-   its own, not per use. Of a call, only a direct call of a function
+   **Stated limits:** of a forwarded parameter, these are not read: a whole
+   parameter at a JSX use (it is the props object; the table's cells); a rest
+   parameter or one after it; a nested destructuring pattern; a property
+   read two levels deep (`p.a.body`); the uses of a function wrapped in a
+   call (its defaults are read); a spread attribute or argument at a use
+   site; a use through an alias of the function; a member only a spread or a
+   computed key gives; the member of an object value that is neither an
+   object literal nor a same-module `const` of one (a call, a parameter of
+   the caller); a value that is undefined only at run time (only `undefined`
+   and `void` written as such are absent); and, outside the call reading,
+   another parameter a default names (`(a, b = a)`), because there the
+   default is read once on its own, not per use. Of a call, only a direct call of a function
    declaration or a `const` arrow function of the module is read (a `const`
    function expression, a function reached through an alias or held in a
    property or a parameter, and an array method such as `.map`, `.flatMap`

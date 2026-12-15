@@ -32,6 +32,10 @@
 //   T-A12 class 4 stage 3 (cinatra#6004): content a module forwards into an
 //        SDK setup element through a parameter of its own function or a
 //        wrapper component used in the same module; one crossing per use site.
+//   T-A13 class 4 stage 3 as a table: one test per cell that is read and per
+//        cell that is a stated limit, each also with a `this` parameter before
+//        it; every inspection point read through parentheses and casts; the
+//        object member and default rules.
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -1328,10 +1332,6 @@ describe("T-A12 class 4 — content a module forwards into an SDK setup element 
       [`const pass = (x = <LocalForm />) => x;`, `const nothing = undefined;`, `export const v = <ConnectorSetupColumns fields={pass(nothing)} aside={null} />;`],
     ],
     [
-      "the default of a whole destructured parameter",
-      [`function Shell({ status } = { status: <LocalForm /> }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`],
-    ],
-    [
       "a parameter after a rest parameter's position (a rest parameter)",
       [`function columns(...body) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
     ],
@@ -1343,6 +1343,113 @@ describe("T-A12 class 4 — content a module forwards into an SDK setup element 
     control();
     const rel = "src/w/limit.tsx";
     expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+});
+
+describe("T-A13 class 4 stage 3 — the reading table: one test per cell (cinatra#6004)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [`import { ConnectorSetupColumns } from "${COLUMNS}";`, `function LocalForm() { return null; }`];
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const control = () => {
+    const rel = "src/t/control.tsx";
+    expect(scanOne(rel, [`export const v = ${el("<LocalForm />")};`])[key(rel)]).toBe(1);
+  };
+  // Each cell as a function of what stands before the parameter: nothing, or a TypeScript `this` parameter.
+  // Columns: A the attribute at a JSX use, B nested children at a JSX use, C the argument of a direct call,
+  // D an object-literal member at a direct call, E the default of a plain parameter (for a property read,
+  // that default's member), F the property's default, G the default of a whole destructured parameter.
+  const read = {
+    "positional `body` | C direct call argument": (t) => [`function columns(${t}body) { return ${el("body")}; }`, `export const v = columns(<LocalForm />);`],
+    "positional `body` | E parameter's default": (t) => [`export function columns(${t}body = <LocalForm />) { return ${el("body")}; }`],
+    "destructured `{ body }` | A JSX use attribute": (t) => [`function Shell(${t}{ body }) { return ${el("body")}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "destructured `{ children }` | B nested children": (t) => [`function Shell(${t}{ children }) { return ${el("children")}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    "destructured `{ body }` | D object-literal member at a call": (t) => [`function columns(${t}{ body }) { return ${el("body")}; }`, `export const v = columns({ body: <LocalForm /> });`],
+    "destructured `{ body }` | F property's default": (t) => [`export function Shell(${t}{ body = <LocalForm /> }) { return ${el("body")}; }`],
+    "destructured `{ body }` | G whole-parameter default": (t) => [`export function Shell(${t}{ body } = { body: <LocalForm /> }) { return ${el("body")}; }`],
+    "`p.body` | A JSX use attribute": (t) => [`function Shell(${t}p) { return ${el("p.body")}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "`p.children` | B nested children": (t) => [`function Shell(${t}p) { return ${el("p.children")}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    "`p.body` | D object-literal member at a call": (t) => [`function columns(${t}p) { return ${el("p.body")}; }`, `export const v = columns({ body: <LocalForm /> });`],
+    "`p.body` | E parameter's default (its member)": (t) => [`export function columns(${t}p = { body: <LocalForm /> }) { return ${el("p.body")}; }`],
+    "`p[\"body\"]` | A JSX use attribute": (t) => [`function Shell(${t}p) { return ${el(`p["body"]`)}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "`p[\"children\"]` | B nested children": (t) => [`function Shell(${t}p) { return ${el(`p["children"]`)}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    "`p[\"body\"]` | D object-literal member at a call": (t) => [`function columns(${t}p) { return ${el(`p["body"]`)}; }`, `export const v = columns({ body: <LocalForm /> });`],
+    "`p[\"body\"]` | E parameter's default (its member)": (t) => [`export function columns(${t}p = { body: <LocalForm /> }) { return ${el(`p["body"]`)}; }`],
+    "optional `body?` | C direct call argument": (t) => [`function columns(${t}body?: unknown) { return ${el("body")}; }`, `export const v = columns(<LocalForm />);`],
+    "optional `p?.body` | A JSX use attribute": (t) => [`function Shell(${t}p) { return ${el("p?.body")}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "optional `p?.children` | B nested children": (t) => [`function Shell(${t}p) { return ${el("p?.children")}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    "optional `p?.body` | D object-literal member at a call": (t) => [`function columns(${t}p) { return ${el("p?.body")}; }`, `export const v = columns({ body: <LocalForm /> });`],
+    "optional `p?.body` | E parameter's default (its member)": (t) => [`export function columns(${t}p = { body: <LocalForm /> }) { return ${el("p?.body")}; }`],
+  };
+  const limited = {
+    "positional `body` | A JSX use attribute": (t) => [`function Shell(${t}props) { return ${el("props")}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "positional `body` | B nested children": (t) => [`function Shell(${t}props) { return ${el("props")}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    "optional `body?` | A JSX use attribute": (t) => [`function Shell(${t}props?: unknown) { return ${el("props")}; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    "optional `body?` | B nested children": (t) => [`function Shell(${t}props?: unknown) { return ${el("props")}; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+  };
+  const rows = (cells) =>
+    Object.entries(cells).flatMap(([name, lines]) => [
+      [name, lines("")],
+      [`${name}, with a this parameter before it`, lines("this: void, ")],
+    ]);
+
+  it.each(rows(read))("read: %s is one crossing", (_name, lines) => {
+    control();
+    const rel = "src/t/cell.tsx";
+    expect(scanOne(rel, lines)[key(rel)]).toBe(1);
+  });
+
+  it.each(rows(limited))("stated limit: %s is not read", (_name, lines) => {
+    control();
+    const rel = "src/t/cell.tsx";
+    expect(scanOne(rel, lines)[key(rel)]).toBeUndefined();
+  });
+
+  // Every inspection point of the stage reads through parentheses and casts.
+  it.each([
+    ["the receiver of p.name cast with as", [`function Shell(p) { return ${el("(p as { body: unknown }).body")}; }`, `export const v = <Shell body={<LocalForm />} />;`]],
+    ["the receiver of p.name asserted with !", [`function Shell(p) { return ${el("p!.body")}; }`, `export const v = <Shell body={<LocalForm />} />;`]],
+    ["the receiver and the key of p[\"name\"] in parentheses", [`function Shell(p) { return ${el(`(p)[("body")]`)}; }`, `export const v = <Shell body={<LocalForm />} />;`]],
+    ["the callee of a direct call in parentheses and cast", [`function columns(body) { return ${el("body")}; }`, `export const v = (columns as typeof columns)(<LocalForm />);`]],
+    ["a function held by a const through a cast", [`const Shell = ((p) => ${el("p.body")}) as unknown as (p: unknown) => null;`, `export const v = <Shell body={<LocalForm />} />;`]],
+    ["an attribute value cast", [`function Shell({ body }) { return ${el("body")}; }`, `export const v = <Shell body={(<LocalForm />) as unknown} />;`]],
+    ["an argument cast", [`function columns(body) { return ${el("body")}; }`, `export const v = columns((<LocalForm />) as unknown);`]],
+    ["an object-literal argument cast", [`function columns(p) { return ${el("p.body")}; }`, `export const v = columns(({ body: <LocalForm /> }) as { body: unknown });`]],
+    ["a property's default cast", [`export function Shell({ body = (<LocalForm />) as unknown }) { return ${el("body")}; }`]],
+    ["a whole-parameter default cast", [`export function columns(p = ({ body: <LocalForm /> }) as { body: unknown }) { return ${el("p.body")}; }`]],
+    ["an absent argument cast, in the call reading", [`const pass = (x = <LocalForm />) => x;`, `export const v = ${el("pass(undefined as unknown)")};`]],
+  ])("inspection point: %s is read", (_name, lines) => {
+    control();
+    const rel = "src/t/unwrap.tsx";
+    expect(scanOne(rel, lines)[key(rel)]).toBe(1);
+  });
+
+  // The object member and the default rules.
+  it.each([
+    ["a shorthand member", [`function columns(p) { return ${el("p.body")}; }`, `const body = <LocalForm />;`, `export const v = columns({ body });`]],
+    ["a member written after a spread", [`function columns(p) { return ${el("p.body")}; }`, `const base = {};`, `export const v = columns({ ...base, body: <LocalForm /> });`]],
+    ["a member written before a spread", [`function columns(p) { return ${el("p.body")}; }`, `const base = {};`, `export const v = columns({ body: <LocalForm />, ...base });`]],
+    ["an object argument held by a same-module constant", [`function columns(p) { return ${el("p.body")}; }`, `const props = { body: <LocalForm /> };`, `export const v = columns(props);`]],
+    ["a whole-parameter default held by a same-module constant", [`const fallback = { body: <LocalForm /> };`, `export function columns(p = fallback) { return ${el("p.body")}; }`]],
+    ["a positional default that is a direct call of the module (the call reading)", [`function make() { return <LocalForm />; }`, `export function columns(body = make()) { return ${el("body")}; }`]],
+    ["an absent argument in the call reading takes the whole default's member", [`const pick = (p = { body: <LocalForm /> }) => p.body;`, `export const v = ${el("pick()")};`]],
+    ["an absent member in the call reading takes the property's default", [`const pick = ({ body = <LocalForm /> }) => body;`, `export const v = ${el("pick({})")};`]],
+  ])("default and member rule: %s is read", (_name, lines) => {
+    control();
+    const rel = "src/t/member.tsx";
+    expect(scanOne(rel, lines)[key(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["a member only a spread gives", [`function columns(p) { return ${el("p.body")}; }`, `const base = { body: <LocalForm /> };`, `export const v = columns({ ...base });`]],
+    ["the member of a whole-parameter default that is a call", [`function make() { return { body: <LocalForm /> }; }`, `export function columns(p = make()) { return ${el("p.body")}; }`]],
+    ["an object argument that is a parameter of the caller", [`function columns(p) { return ${el("p.body")}; }`, `export function Outer(q) { return columns(q); }`, `export const v = <Outer body={<LocalForm />} />;`]],
+    ["a property read two levels deep", [`function Shell(p) { return ${el("p.a.body")}; }`, `export const v = <Shell a={{ body: <LocalForm /> }} />;`]],
+  ])("stated limit of the member rule: %s is not read", (_name, lines) => {
+    control();
+    const rel = "src/t/member-limit.tsx";
+    expect(scanOne(rel, lines)[key(rel)]).toBeUndefined();
   });
 });
 
