@@ -14,7 +14,7 @@
  * with 1 HITL by design), the single ApiNode targeting templated
  * /api/llm-bridge with SKILL.md auto-discovery (no skill_source_path field —
  * bridge auto-discovers from agent_id), correct StartNode required+hidden
- * coverage of all 10 inputs, and EndNode shape.
+ * coverage of all 6 inputs, and EndNode shape.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/blog-image-prompt-agent-validates.test.ts
  */
@@ -39,8 +39,9 @@ const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unkno
 
 describe("blog-image-prompt-agent OAS validates against agent schema and metadata scans", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
-    // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
-    // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
+    // The OAS declares its context slot only and core's loader injects the context
+    // step at mount, so the file carries no context wiring. It is fully clean (zero
+    // findings) AND mounts in WayFlow. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-image-prompt-agent", validateOasAgentJson(oas));
   });
@@ -98,7 +99,7 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     expect(data.skill_source_path).toBeUndefined();
   });
 
-  it("StartNode required=['draft'] + hidden covers 9 other inputs incl. cinatra_run_id, context-slot wiring, contextSlotBindings, and projectId; covers all 10 inputs", () => {
+  it("StartNode required=['draft'] + hidden covers 5 other inputs incl. cinatra_run_id (the context step's own inputs are added by core's loader, not carried here); covers all 6 inputs", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;
     expect(start).toBeDefined();
@@ -112,9 +113,6 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
       "style",
       "brandKeywords",
       "cinatra_run_id",
-      "imagePromptContextParentPackageName",
-      "imagePromptContextSlotId",
-      "projectId",
     ]);
     const inputs = start!.inputs as Array<Record<string, unknown>>;
     const inputTitles = new Set(inputs.map((i) => i.title as string));
@@ -123,7 +121,7 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     const union = new Set<string>([...required, ...hidden]);
     // required + hidden union covers every StartNode input title (set-equality)
     expect(union).toEqual(inputTitles);
-    expect(union.size).toBe(9);
+    expect(union.size).toBe(6);
   });
 
   it("EndNode declares 2 expected outputs (prompts: array, notes: string)", () => {

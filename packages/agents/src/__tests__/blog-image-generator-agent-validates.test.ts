@@ -88,8 +88,9 @@ const refs = oas.$referenced_components as Record<string, Record<string, unknown
 
 describe("blog-image-generator-agent OAS validates against agent schema and metadata scans", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
-    // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
-    // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
+    // The OAS declares its context slots only and core's loader injects the context
+    // steps at mount, so the file carries no context wiring. It is fully clean (zero
+    // findings) AND mounts in WayFlow. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-image-generator-agent", validateOasAgentJson(oas));
   });
@@ -167,9 +168,6 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       "placement",
       "postArtifactId",
       "cinatra_run_id",
-      "imagePromptContextParentPackageName",
-      "imagePromptContextSlotId",
-      "projectId",
       // The hidden prompt a Regenerate of the picture fills (cinatra#4264).
       "prompt",
     ]);
@@ -185,7 +183,7 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       ...(meta?.hidden as string[]),
     ]);
     expect(union).toEqual(inputTitles);
-    expect(union.size).toBe(8);
+    expect(union.size).toBe(5);
     // The prompt reaches the picture: exactly one data edge runs from the
     // start node's `prompt` output to the generating node's declared `prompt`
     // input; both endpoints are read from this OAS.
