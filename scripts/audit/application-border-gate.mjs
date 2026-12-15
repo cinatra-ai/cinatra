@@ -118,19 +118,25 @@
 //     also through modules that export it again (`export { X } from`,
 //     `export * from`, an import exported again by `export { X }`) and
 //     through a chain of components across modules; an `export *` does not
-//     pass a name the module exports itself (an exported declaration, a name
-//     of an export list, an `export * as`), as in ESM. A specifier is resolved
-//     only as the `@/` alias or a relative path (`.`, `..`, `./`, `../`): a
-//     path that names a folder (a trailing slash, `.` or `..`) to the
-//     folder's `index`; any other to a listed file with or without its
-//     extension, else to a folder's `index`. The value is judged in the
-//     module of the use.
+//     pass a name the module exports itself BY NAME (an exported function,
+//     class, enum or variable declaration that is not `export default`,
+//     `declare` or a `const enum`; a name of an export list; an
+//     `export * as`), as in ESM. A specifier is resolved only as the `@/`
+//     alias or a relative path (`.`, `..`, `./`, `../`): a path that names a
+//     folder (a trailing slash, `.` or `..`) to the folder's `index`; any
+//     other first to a listed file (a `.js` spelling as its TypeScript
+//     source, then as written, each with or without an added extension), and
+//     only when there is none, to a folder's `index`. The value is judged in
+//     the module of the use.
 //     WITHOUT THE SDK'S PAGE COMPONENTS (stage 4), two readings, neither over
 //     the SDK package itself: (a) a JSX element, not bound to an SDK setup
 //     module, that carries one of the setup page's surface ids
 //     (SETUP_SURFACE_IDS) as `data-conformance-id`: a string, through a
 //     conditional, a logical expression or a same-module constant; (b) a
-//     function that holds an application element and reads the `surface` of
+//     function (a function declaration, an arrow function, a function
+//     expression or a method of an object literal or a class, the function
+//     forms the component reading accepts) that holds an application element
+//     and reads the `surface` of
 //     the value the settings schema parser returned: `.surface` or
 //     `["surface"]` of a direct call of `parseSchemaConfig`, or of a `const`
 //     whose initializer is that call, the parser being a name that a named or
@@ -1221,7 +1227,9 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, resolve) {
   let draws = false;
   const visit = (node) => {
     if (draws) return;
-    if ((ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && node.body) {
+    // Every function form the component reading accepts as a component: a function
+    // declaration, an arrow function, a function expression and a method.
+    if ((ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node)) && node.body) {
       draws = bodyHolds(node, readsParsedSurface) && bodyHolds(node, isApplicationElement);
     }
     ts.forEachChild(node, visit);
@@ -1230,7 +1238,10 @@ function drawsFromSettingsSchema({ rel, sf, ctx }, resolve) {
   return draws;
 }
 
-const MODULE_SUFFIXES = ["", ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"].flatMap((ext) => [ext, `/index${ext}`])];
+const MODULE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+/** A path is tried as a file (as written, then with each extension), and only then as a folder's `index`. */
+const FILE_SUFFIXES = ["", ...MODULE_EXTENSIONS];
+const INDEX_SUFFIXES = MODULE_EXTENSIONS.map((ext) => `/index${ext}`);
 
 /**
  * A resolver of static application specifiers over the listed files: the `@/`
@@ -1239,15 +1250,18 @@ const MODULE_SUFFIXES = ["", ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", "
  */
 function applicationResolver(files) {
   // A path that names a folder (a trailing slash, `.` or `..`) is looked up as
-  // the folder's `index` only; any other path as a file with or without its
-  // extension, then as a folder's `index`.
+  // the folder's `index` only. Any other path is looked up as a file first (a
+  // `.js` spelling as its TypeScript source, then as written, each with or
+  // without an added extension), and only when no file is listed, as a
+  // folder's `index`.
   const fileAt = (path, folder) => {
     const clean = posix.normalize(path).replace(/\/+$/, "");
     if (clean === "" || clean === "." || clean.startsWith("../")) return null;
-    const suffixes = folder ? MODULE_SUFFIXES.filter((suffix) => suffix.startsWith("/")) : MODULE_SUFFIXES;
     const typed = clean.replace(/\.([mc]?)js(x?)$/, ".$1ts$2");
-    const bases = folder ? [clean] : [clean, typed, typed.replace(/\.ts$/, ".tsx")];
-    return bases.flatMap((p) => suffixes.map((suffix) => p + suffix)).find((p) => files.has(p)) ?? null;
+    const bases = typed === clean ? [clean] : [typed, typed.replace(/\.ts$/, ".tsx"), clean];
+    const asFile = folder ? [] : bases.flatMap((p) => FILE_SUFFIXES.map((suffix) => p + suffix));
+    const asIndex = INDEX_SUFFIXES.map((suffix) => clean + suffix);
+    return [...asFile, ...asIndex].find((p) => files.has(p)) ?? null;
   };
   const namesFolder = (specifier) => specifier.endsWith("/") || /(?:^|\/)\.\.?$/.test(specifier);
   return (from, specifier) => {
@@ -1272,7 +1286,11 @@ function exportNamesOf({ rel, sf, ctx }, target, names, resolve) {
   // an exported value declaration, and a name of an export list or an `export * as`.
   const ownNames = new Set();
   for (const st of sf.statements) {
-    const exported = ts.canHaveModifiers(st) && (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0;
+    // Exported BY NAME at run time: `export default function Shell()` exports only `default`,
+    // and a `declare` or `const enum` declaration exports no value.
+    const flags = ts.canHaveModifiers(st) ? ts.getCombinedModifierFlags(st) : 0;
+    const constEnum = ts.isEnumDeclaration(st) && (flags & ts.ModifierFlags.Const) !== 0;
+    const exported = (flags & ts.ModifierFlags.Export) !== 0 && (flags & (ts.ModifierFlags.Default | ts.ModifierFlags.Ambient)) === 0 && !constEnum;
     if (exported && (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) ownNames.add(st.name.text);
     else if (exported && ts.isVariableStatement(st)) for (const decl of st.declarationList.declarations) bindingNames(decl.name, ownNames);
     else if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause) {

@@ -1301,6 +1301,12 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["the import \"./\" of the own folder's index", { "src/app/widget/index.tsx": shell, [USE]: use(`import { Shell } from "./";`) }],
     ["the import \".\" of the own folder's index", { "src/app/widget/index.tsx": shell, [USE]: use(`import { Shell } from ".";`) }],
     ["the import \"..\" of the parent folder's index", { "src/app/index.tsx": shell, [USE]: use(`import { Shell } from "..";`) }],
+    ["a file beside a folder of the same name, which the file wins", { [SHELL]: shell, "src/ui/shell/index.ts": `export function Shell() { return null; }\n`, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a folder's index where no file of that name is listed", { "src/ui/shell/index.tsx": shell, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
+    ["a .js spelling of the TypeScript source beside a folder of that name", { [SHELL]: shell, "src/ui/shell.js/index.ts": `export function Shell() { return null; }\n`, [USE]: use(`import { Shell } from "@/ui/shell.js";`) }],
+    ["an export * beside an export default function of the same local name", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nexport default function Shell() { return null; }\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * beside a const enum of the same name", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport const enum Shell { A }\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * beside a declared function of the same name", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport declare function Shell(): null;\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
     ["an export * beside an explicit export of another name", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport const Other = 1;\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
   ])("a forwarded prop is read at its use in another module: %s", (_name, files) => {
     const { setup } = scan(files);
@@ -1344,6 +1350,11 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["an export * whose name the module exports itself from another module", { [SHELL]: shell, "src/ui/safe.tsx": `export function Shell({ status }) { return null; }\n`, "src/ui/index.ts": `export * from "./shell";\nexport { Shell } from "./safe";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
     ["an export * whose name the module declares and exports itself", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nexport function Shell({ status }) { return null; }\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
     ["an export * whose name the module exports in an export list", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nfunction Safe() { return null; }\nexport { Safe as Shell };\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module exports by an export * as", { [SHELL]: shell, "src/ui/other.ts": `export const x = 1;\n`, "src/ui/index.ts": `export * from "./shell";\nexport * as Shell from "./other";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module exports as a class", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nexport class Shell {}\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module exports as an enum", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport enum Shell { A }\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module exports as a variable", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport const Shell = () => null;\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["a folder's index the import reaches beside a file of the same name", { "src/ui/shell.tsx": `export function Shell() { return null; }\n`, "src/ui/shell/index.tsx": shell, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
     ["a folder path with a trailing slash that names a file, not a folder", { [SHELL]: shell, [USE]: use(`import { Shell } from "@/ui/shell/";`) }],
     ["next stage: a component loaded by a dynamic import", { [SHELL]: shell, [USE]: `import { lazy } from "react";\nconst Shell = lazy(() => import("@/ui/shell"));\nexport const v = <Shell status={<p />} />;\n` }],
     ["next stage: a workspace package", { ...KIT, "packages/kit/src/shell.tsx": shell, [USE]: use(`import { Shell } from "@example-org/kit/shell";`) }],
@@ -1387,6 +1398,10 @@ describe("T-A14 class 4 stage 4 — a setup page the application draws without t
     ["the surface of a const that holds the call", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { const parsed = parseSchemaConfig(raw); return <form>{parsed.surface.fields.length}</form>; }`]],
     ["the surface read with brackets", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { const parsed = parseSchemaConfig(raw); return <form>{parsed["surface"].fields.length}</form>; }`]],
     ["a const of the module that holds the call", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `const PARSED = parseSchemaConfig({ fields: [] });`, `export const V = () => <form>{PARSED.surface.fields.length}</form>;`]],
+    ["a function declaration", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export function V({ raw }) { return <form>{parseSchemaConfig(raw).surface.fields.length}</form>; }`]],
+    ["a function expression", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export const V = function ({ raw }) { return <form>{parseSchemaConfig(raw).surface.fields.length}</form>; };`]],
+    ["a method of an object literal", [`import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export const Views = { Setup({ raw }) { return <form>{parseSchemaConfig(raw).surface.fields.length}</form>; } };`]],
+    ["a method of a class", [`import { Component } from "react";`, `import { parseSchemaConfig } from "@/lib/extension-schema-config";`, `export class V extends Component { render() { const parsed = parseSchemaConfig(this.props.raw); return <form>{parsed.surface.fields.length}</form>; } }`]],
     ["a renamed import through a relative path", [`import { parseSchemaConfig as parse } from "../../lib/extension-schema-config";`, `export const V = ({ raw }) => <form>{parse(raw).surface.fields.length}</form>;`]],
   ])("a component that draws from a connector's declared settings schema: %s", (_name, lines) => {
     expect(scanView(lines)).toEqual({ [SCHEMA_KEY]: 1 });

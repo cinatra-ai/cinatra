@@ -880,12 +880,15 @@ with the TypeScript compiler API and refuses a new occurrence of:
    also through modules that export it again (`export { X } from`,
    `export * from`, an import exported again by `export { X }`) and through a
    chain of components across modules; an `export *` does not pass a name the
-   module exports itself (an exported declaration, a name of an export list,
-   an `export * as`), as in ESM. A specifier is resolved only as the `@/`
-   alias or a relative path (`.`, `..`, `./`, `../`): a path that names a
-   folder (a trailing slash, `.` or `..`) to the folder's `index`; any other
-   to a listed file with or without its extension, else to a folder's
-   `index`. The value is judged in the module of the use.
+   module exports itself by name (an exported function, class, enum or
+   variable declaration that is not `export default`, `declare` or a
+   `const enum`; a name of an export list; an `export * as`), as in ESM. A
+   specifier is resolved only as the `@/` alias or a relative path (`.`, `..`,
+   `./`, `../`): a path that names a folder (a trailing slash, `.` or `..`) to
+   the folder's `index`; any other first to a listed file (a `.js` spelling as
+   its TypeScript source, then as written, each with or without an added
+   extension), and only when there is none, to a folder's `index`. The value
+   is judged in the module of the use.
    **Without the SDK's page components** (stage 4), two readings, neither over
    the SDK package itself:
    - a JSX element, not bound to an SDK setup module, that carries one of the
@@ -893,7 +896,10 @@ with the TypeScript compiler API and refuses a new occurrence of:
      (`connector-setup`, `connector-multi-setup`, `connector-connections`,
      `connector-config-tab`) as `data-conformance-id`: a string, through a
      conditional, a logical expression or a same-module constant;
-   - a function that holds an application element and reads the `surface` of
+   - a function (a function declaration, an arrow function, a function
+     expression or a method of an object literal or a class, the function
+     forms the component reading accepts) that holds an application element
+     and reads the `surface` of
      the value the settings schema parser returned: `.surface` or
      `["surface"]` of a direct call of `parseSchemaConfig`, or of a `const`
      whose initializer is that call, the parser being a name that a named or
