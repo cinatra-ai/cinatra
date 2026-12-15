@@ -55,8 +55,12 @@
  *     `stepNumber`, the compiled step's number; `output`, a text or no value; a
  *     key the step surfaces (`surfaceGateInputKeys`), a value of the declared
  *     input's type or none (the runtime writes null for an empty one); a start
- *     input of the same name, a value of its type, and also none unless setup
- *     asks for it; any other field, no value. Every reading must give a surface.
+ *     input of the same name, a value of its type, and also none when a run may
+ *     start without it: setup does not ask for it, and the product's own check
+ *     before a run starts (`assertUnsatisfiableHiddenInputs`,
+ *     packages/agents/src/input-schema-resolver.ts) accepts a run that leaves it
+ *     out, as it does for an input with a default; any other field, no value.
+ *     Every reading must give a surface.
  * A declared choice is published before the schema and the values are read, so
  * neither counts for it. The setup adapters are built without the form reader, so
  * a start input is read without it here. A gate of a child flow (P2) is read
@@ -126,11 +130,18 @@
  * with empty run values; a surface that appears only for a value the run supplies
  * is not seen. For a plain step, the keys of a JSON object that an earlier step
  * of the flow sends as its message are not read: they can reach a field of the
- * same name at run time, and no declaration names them. The sibling
+ * same name at run time, and no declaration names them. The same holds for what
+ * the caller who starts a run sends (`agent_run`, the API): any key, declared or
+ * not, and for a declared one a value of another type. The run lays those values
+ * into the step's fields too (execution.ts, `gateRunInputs`), and a value the
+ * field cannot hold then gives the generic form instead of a surface. Any name
+ * can come that way, so no flow could be told apart by it: the check judges a
+ * step by what its flow declares. The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
- * depth-1 checkout at the pinned commit). The schema enrichment setup applies
- * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
- * values to a field, not a surface.
+ * depth-1 checkout at the pinned commit). For a START INPUT the schema
+ * enrichment of setup (`enrichSchemaWithResolvedData`) is not applied; it adds
+ * values to a field, not a surface. For a plain step it is applied, see PLAIN
+ * STEPS.
  *
  * AN ABSENT PACK. A pack pinned only by the dev lock or `cinatra.devExtensions`
  * that is not checked out is not read: it is named on the run, and its
@@ -176,7 +187,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher, inputs] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -185,6 +196,7 @@ export async function loadProduct() {
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
     import("../../packages/agents/src/hitl-gate-submit.ts"),
     import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
+    import("../../packages/agents/src/input-schema-resolver.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -199,6 +211,7 @@ export async function loadProduct() {
     readA2UiSurface: reader.readA2UiSurface,
     readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
     enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
+    assertUnsatisfiableHiddenInputs: inputs.assertUnsatisfiableHiddenInputs,
   };
 }
 
@@ -216,22 +229,41 @@ const SAMPLES = Object.freeze({ string: "text", boolean: true, number: 1, intege
 const samplesOf = (type) => (Array.isArray(type) && type.length > 0 ? type : [type]).map((t) => (typeof t === "string" && hasOwn(SAMPLES, t) ? SAMPLES[t] : {}));
 
 /**
- * The readings of the values the run can give the fields of a plain step (see
- * PLAIN STEPS above). The form reader reads each field by itself, so reading n
- * gives every field its nth possible value (its last one when it has fewer).
+ * The start inputs a run may reach a step without: setup does not ask for them,
+ * and the product's check before a run starts accepts a run that has every
+ * other input but leaves this one out.
  */
-export function plainStepValues(step, gate, inputSchema) {
+export async function startInputsThatMayBeAbsent(product, parsed, inputSchema, packageName) {
+  const properties = isPlainObject(inputSchema?.properties) ? inputSchema.properties : {};
+  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  const declared = (Array.isArray(parsed?.inputs) ? parsed.inputs : []).map((i) => i?.title).filter((t) => typeof t === "string");
+  const all = Object.fromEntries([...Object.keys(properties), ...declared].map((name) => [name, null]));
+  const out = new Set();
+  for (const name of Object.keys(properties)) {
+    if (required.includes(name) && !properties[name]?.["x-hidden"]) continue;
+    const { [name]: _left, ...alreadySupplied } = all;
+    const accepted = await product.assertUnsatisfiableHiddenInputs({ properties, alreadySupplied, packageName, readOas: async () => parsed }).then(() => true, () => false);
+    if (accepted) out.add(name);
+  }
+  return out;
+}
+
+/**
+ * The readings of the values the run can give the fields of a plain step (see
+ * PLAIN STEPS above); `mayBeAbsent` holds the start inputs a run may lack. The
+ * form reader reads each field by itself, so reading n gives every field its
+ * nth possible value (its last one when it has fewer).
+ */
+export function plainStepValues(step, gate, inputSchema, mayBeAbsent) {
   const fields = isPlainObject(step.inputMessageSchema?.properties) ? Object.keys(step.inputMessageSchema.properties) : [];
   const surfaced = new Set(step.surfaceGateInputKeys ?? []);
   const started = isPlainObject(inputSchema?.properties) ? inputSchema.properties : {};
-  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
   const possible = fields.map((f) => {
     if (f === "stepNumber") return [step.stepNumber];
     if (f === "output") return [undefined, ...samplesOf("string")];
     if (surfaced.has(f)) return [undefined, ...samplesOf(gate.inputs.find((i) => i?.title === f)?.type)];
     if (!hasOwn(started, f)) return [undefined];
-    const asked = required.includes(f) && !started[f]?.["x-hidden"];
-    return [...(asked ? [] : [undefined]), ...samplesOf(started[f]?.type)];
+    return [...(mayBeAbsent.has(f) ? [undefined] : []), ...samplesOf(started[f]?.type)];
   });
   return Array.from({ length: Math.max(1, ...possible.map((v) => v.length)) }, (_, n) =>
     Object.fromEntries(fields.map((f, i) => [f, possible[i][Math.min(n, possible[i].length - 1)]])),
@@ -239,9 +271,9 @@ export function plainStepValues(step, gate, inputSchema) {
 }
 
 /** True when the adapter publishes a catalogue surface for a plain root step, with every reading of its values. */
-async function plainStepYieldsSurface(product, resolver, step, gate, inputSchema) {
+async function plainStepYieldsSurface(product, resolver, step, gate, inputSchema, mayBeAbsent) {
   const schema = await product.enrichSchemaWithResolvedData(step.inputMessageSchema, PERSON_WITH_SENDERS);
-  for (const values of plainStepValues(step, gate, inputSchema)) {
+  for (const values of plainStepValues(step, gate, inputSchema, mayBeAbsent)) {
     if (!(await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: step.xRenderer, field: step.inputMessageField, values, formReader: product.readSchemaFieldGateForm }))) return false;
   }
   return true;
@@ -322,6 +354,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   if (gateSteps.length !== gateIds.length) {
     throw new ScannerError(`${label}: the compiler gives ${gateSteps.length} gate step(s) for ${gateIds.length} root InputMessageNode(s); the check cannot pair them`);
   }
+  const mayBeAbsent = await startInputsThatMayBeAbsent(product, parsed, compiled.inputSchema, packOf(label));
   for (const [i, id] of gateIds.entries()) {
     const s = gateSteps[i];
     out.read.add(refs[id]);
@@ -331,7 +364,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     }
     const plain = s.choice === undefined && s.xRenderer === product.fallbackRendererId;
     const ok = plain
-      ? await plainStepYieldsSurface(product, resolver, s, refs[id], compiled.inputSchema)
+      ? await plainStepYieldsSurface(product, resolver, s, refs[id], compiled.inputSchema, mayBeAbsent)
       : await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
     if (!ok) out.steps.push(id);
   }

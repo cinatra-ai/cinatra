@@ -149,14 +149,17 @@ describe("what is an item", () => {
 
 describe("a plain step is read as the run reads it", () => {
   const ITEM = ["@example-org/ask-agent: cinatra/oas.json ask"];
-  /** The steps found for a flow whose one gate asks `properties`; `start` holds typed start inputs, `required` those setup asks for. */
-  async function stepsFor(properties, { cinatra = {}, gateInputs = [], start = {}, required = [], hidden = [] } = {}) {
+  /** The steps found for a flow whose one gate asks `properties`; `start` holds typed start inputs, `required` those setup asks for, `defaults` their declared defaults. */
+  async function stepsFor(properties, { cinatra = {}, gateInputs = [], start = {}, required = [], hidden = [], defaults = {} } = {}) {
     const ask = gate("ask", { inputMessageSchema: { type: "object", properties }, ...cinatra });
     ask.inputs = gateInputs;
     const oas = flow("f", ["ask"], { ask }, { inputs: Object.keys(start), required });
     const startNode = oas.$referenced_components["f-start"];
     startNode.metadata.cinatra.hidden = hidden;
-    for (const input of [...oas.inputs, ...startNode.inputs]) Object.assign(input, { type: start[input.title] }, input.json_schema ? { json_schema: { type: start[input.title] } } : {});
+    for (const input of [...oas.inputs, ...startNode.inputs]) {
+      const byDefault = input.title in defaults ? { default: defaults[input.title] } : {};
+      Object.assign(input, { type: start[input.title], ...byDefault }, input.json_schema ? { json_schema: { type: start[input.title], ...byDefault } } : {});
+    }
     const r = await check(makeRoot({ packs: { "ask-agent": oas } }));
     expect(r.counts, text(r)).not.toBeNull();
     return r.found.steps;
@@ -193,8 +196,25 @@ describe("a plain step is read as the run reads it", () => {
     expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "string" } }), "a text").toEqual([]);
     expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "array" } }), "a list").toEqual(ITEM);
     expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" }, required: ["agree"] }), "a yes or no that setup asks for").toEqual([]);
-    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" } }), "a yes or no the run may not have").toEqual(ITEM);
-    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" }, required: ["agree"], hidden: ["agree"] }), "a yes or no setup never asks for").toEqual(ITEM);
+  }, 120_000);
+
+  it("a start input counts as absent only when the product starts a run without it", async () => {
+    const agree = { agree: { type: "boolean" } };
+    const start = { agree: "boolean" };
+    // The product refuses to start a run that leaves these out, so the step always has the value.
+    expect(await stepsFor(agree, { start }), "shown, not asked for, no default").toEqual([]);
+    expect(await stepsFor(agree, { start, hidden: ["agree"] }), "hidden, no default").toEqual([]);
+    expect(await stepsFor(agree, { start, required: ["agree"], hidden: ["agree"] }), "hidden and named as required, no default").toEqual([]);
+    expect(await stepsFor(agree, { start: { ...start, other: "string" } }), "beside another input of the same kind").toEqual([]);
+    // With a default the run starts, and the step has no value: the yes or no field has none to show.
+    expect(await stepsFor(agree, { start, defaults: { agree: true } }), "shown, with a default").toEqual(ITEM);
+    expect(await stepsFor(agree, { start, defaults: { agree: false }, hidden: ["agree"] }), "hidden, with a default").toEqual(ITEM);
+    expect(await stepsFor({ runId: { type: "string" } }, { start: { runId: "string" }, hidden: ["runId"] }), "the run's own id, a text or none").toEqual([]);
+  }, 120_000);
+
+  it("a stated limit: what a caller sends beyond the declarations is not read", async () => {
+    // Any caller may send any key, so a text field of any name could get a number; the step is judged by its flow.
+    expect(await stepsFor({ answer: { type: "string" } }, { start: { topic: "string" } })).toEqual([]);
   }, 120_000);
 
   it("a field the step's own surfaced input fills is judged by that input's type, not by a start input's", async () => {

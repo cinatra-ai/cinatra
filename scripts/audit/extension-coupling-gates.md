@@ -1742,7 +1742,13 @@ start input name>`).
   (`readSchemaFieldGateForm`), over the schema as the run enriches it for a
   person with sender addresses, and with each value the run can give a field by
   the declared type of its source: the step's number, a text for `output`, an
-  input the step surfaces, a start input of the same name. So a step that asks
+  input the step surfaces, a start input of the same name. A start input counts
+  as absent only when a run may start without it: setup does not ask for it and
+  the product's own check before a run starts (`assertUnsatisfiableHiddenInputs`)
+  accepts a run that leaves it out, for example for its default. Stated limit:
+  a caller may send any key and any value with a run (`agent_run`, the API), and
+  the run lays them into a field of the same name; no flow declares that, so the
+  check judges a step by what its flow declares. So a step that asks
   exactly text fields is no item; a step with a number, a list of options, a
   default, a sender field, a field whose value has another type, or no field is
   one, and so is a yes or no field with no given value. A start input and a gate
