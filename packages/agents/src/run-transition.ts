@@ -288,6 +288,10 @@ export async function updateAgentRunStatusConditional(
   // `stale_from_status` (fail-closed) instead of mutating another org's row under
   // org A's lock + permit. Dispatch bookkeeping (set clause) unchanged.
   const dtx = tx as unknown as typeof db;
+  // cinatra#5983: the moment the UPDATE is issued, after every wait before it, on this process's MONOTONIC clock (a
+  // wall-clock jump cannot move it); the short lease's `clock_timestamp()` is read no earlier, so this moment plus the
+  // lease is never later than the lease's end in the database.
+  const issuedAt = performance.now();
   const result = await dtx
     .update(agentRuns)
     .set({
@@ -362,7 +366,7 @@ export async function updateAgentRunStatusConditional(
   // before the transaction commits. A renewal the keeper sends before the commit waits for the row's lock and is then
   // read against the committed row (READ COMMITTED): after the commit it lands; after a rollback it is refused. The
   // caller stops the keeper when the fence call does not succeed.
-  if (result.length === 1 && pause?.pauseFence?.keptAlive) pause.pauseFence.keptAlive.onFenced();
+  if (result.length === 1 && pause?.pauseFence?.keptAlive) pause.pauseFence.keptAlive.onFenced(issuedAt);
   return result.length === 1;
 }
 

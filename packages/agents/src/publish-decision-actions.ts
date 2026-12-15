@@ -782,12 +782,14 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
       throw err;
     }
     stage = "fenced";
-    // cinatra#5983: NOTHING may be awaited between the fence returning and the wire call (in
-    // sendWayflowResumeKeptAlive, `onDispatch` is synchronous and the send is the first await). A lease lost in such
-    // an await would still send; this road has no check before the send because it has no such await.
+    // cinatra#5983: the kept-alive send starts only while the lease is known to have PAUSE_SEND_MARGIN_MS left (a
+    // synchronous look, the last step before the wire call); every delay since the fence wrote the lease counts.
     const outcome = await sendWayflowResumeKeptAlive({
       run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token, sendLease,
     });
+    // Nothing was sent: the fence and what followed took so long that a stop could take the lease. Publish ends as
+    // after a send that failed (its lease settled, publish_resume_failed), never sending on a lease it may not hold.
+    if (outcome.kind === "not-sent") throw new Error("the send lease had too little time left; nothing was sent");
     // A send whose lease was lost while the runtime answered was not handled. Publish records nothing more of a send
     // either way, and answers as on main, where the handler found the token gone and made no move.
     if (outcome.kind === "lease-lost") console.warn("[publish-decision] the send's lease was lost; the run's answer is not applied");
@@ -820,13 +822,17 @@ async function fenceKeepingSendAlive(
   authority: OrgWriteAuthority,
 ): Promise<PauseSendKeeper> {
   let keeper: PauseSendKeeper | undefined;
-  const start = () => keepPauseSendAlive({ runId: ref.runId, orgId: ref.orgId, token: ref.token }, authority);
+  const start = (fencedFrom: number) =>
+    keepPauseSendAlive({ runId: ref.runId, orgId: ref.orgId, token: ref.token }, authority, fencedFrom);
+  // Before the whole fence call, so no later than its UPDATE: the fallback below counts from here (the keeper's
+  // monotonic clock, as the status seam's `issuedAt`).
+  const calledAt = performance.now();
   try {
     await transitionRunStatus(
       ref.runId,
       "pending_approval",
       "running",
-      { pauseFence: { token: ref.token, generation: ref.generation, keptAlive: { onFenced: () => { keeper ??= start(); } } } },
+      { pauseFence: { token: ref.token, generation: ref.generation, keptAlive: { onFenced: (issuedAt) => { keeper ??= start(issuedAt); } } } },
       authority,
     );
   } catch (err) {
@@ -834,8 +840,8 @@ async function fenceKeepingSendAlive(
     throw err;
   }
   // A fence that returned won its compare-and-set, which started the keeper. Should a status seam ever return
-  // without calling `onFenced`, the keeper starts now rather than leaving a fenced send unrenewed.
-  return keeper ?? start();
+  // without calling `onFenced`, the keeper starts now, counting the lease from before the fence call.
+  return keeper ?? start(calledAt);
 }
 
 type FlowComponent = Record<string, unknown>;

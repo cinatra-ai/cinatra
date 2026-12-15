@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
-import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
+import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, PAUSE_SEND_MARGIN_MS, RunTransitionError } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
@@ -1384,11 +1384,20 @@ type SendWayflowResumeArgs = {
  * Allow): the same send, and before the reply goes to the handler, one more renewal of the lease. A sender whose lease
  * was taken from it while the runtime answered (a status change cleared the claim) hands the reply to no handler, as
  * the resume delivery does, and gets `{ kind: "lease-lost" }`, which carries no task; otherwise
- * `{ kind: "handled", task }`. There is no renewal before the send: the caller's fence returned just before, and
- * nothing is awaited between it and the wire call.
+ * `{ kind: "handled", task }`.
+ *
+ * Before the send, one SYNCHRONOUS look at the lease (`holdsFor`, no database call, so it can neither wait nor
+ * throw): the send starts only while the lease is known to have at least PAUSE_SEND_MARGIN_MS left. Every delay since
+ * the lease was written (the rest of the fence's transaction, its commit, the status seam's post-commit steps, a pool
+ * or lock wait that kept the renewals from landing) is counted, so a send never starts on a lease a stop could have
+ * taken. Otherwise nothing is sent: `{ kind: "not-sent" }`. Nothing is awaited between this look and the wire call.
  */
 export async function sendWayflowResumeKeptAlive(args: SendWayflowResumeArgs & { sendLease: PauseSendKeeper }) {
   const { run, authority, pauseClaimToken } = args;
+  if (!args.sendLease.holdsFor(PAUSE_SEND_MARGIN_MS)) {
+    console.warn(`[sendWayflowResumeKeptAlive] run=${run.id}: the send lease has too little time left; nothing is sent`);
+    return { kind: "not-sent" as const };
+  }
   const task = await sendIntoHeldContext(args);
   if (!(await args.sendLease.fence())) {
     console.warn(`[sendWayflowResumeKeptAlive] run=${run.id} task=${task.id}: this send's lease was lost; the answer is not applied`);

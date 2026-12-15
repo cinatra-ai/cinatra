@@ -339,46 +339,70 @@ async function renewPauseSend(
 
 /** A `sending` lease kept alive while its sender waits for the runtime (keepPauseSendAlive). */
 export type PauseSendKeeper = {
-  /** An awaited renewal: true while the sender still holds the lease, false once a renewal was refused (and ever
-   *  after). A database error throws. */
+  /** Does the sender still hold the lease NOW? Waits for a renewal in flight to settle, then runs its own (one that
+   *  started after this call), through the same one-at-a-time renewal as the ticks: true when it landed, false once
+   *  a renewal was refused (and ever after). A database error, the statement bound's included, throws. */
   fence(): Promise<boolean>;
-  /** Stops the renewals and waits for every renewal a tick already started (at most one lease length). */
+  /** Synchronous, never waits and never throws: true while the lease is known to have at least `ms` left, by this
+   *  process's monotonic clock, counted from the moment before the fence's UPDATE or the last landed renewal was issued (so never
+   *  later than the lease's end in the database); false once a renewal was refused. */
+  holdsFor(ms: number): boolean;
+  /** Stops the renewals and waits for a renewal in flight (at most one lease length). */
   stop(): Promise<void>;
 };
 
 /**
  * cinatra#5983 — keep a fenced send's short `sending` lease alive while its sender waits for the runtime. The fence
- * wrote the short lease (PauseFence.keptAlive) and starts this keeper in its compare-and-set (`onFenced`), so the
- * lease is short and renewed from the fence on: it renews every third of PAUSE_SEND_KEEPALIVE_SECONDS, and the lease
- * ends that long after the sender stopped renewing (its process ended, or it hung).
+ * wrote the short lease (PauseFence.keptAlive) and starts this keeper in its compare-and-set (`onFenced`, with the
+ * moment its UPDATE was issued), so the lease is short and renewed from the fence on: it renews every third of
+ * PAUSE_SEND_KEEPALIVE_SECONDS, and the lease ends that long after the sender stopped renewing (its process ended, or
+ * it hung).
  *
- * A refused renewal stops the timer, and every later `fence()` answers false; a renewal that throws (its statement
- * bound, PAUSE_SEND_RENEWAL_TIMEOUT_MS, included) is logged and tried again on the next tick, never read as a lost
- * lease. At most one tick's renewal is in flight. Renewals that keep failing for longer than the short lease let it
- * run out while the sender is alive: a stop can then take the run, which clears the claim, and the sender's check after
- * the reply is refused, so the reply reaches no handler (the lost-lease road). `stop()` clears the timer and waits for every renewal a
- * tick already started, bounded by one lease length, so no renewal writes after the sender settled. The timer is
- * unref'd: it never keeps a process alive. Used only by the publish card's Allow (publish-decision-actions.ts).
+ * ONE renewal at a time, whoever asks (a tick, or the check after the reply): a tick that finds one in flight does
+ * nothing, and `fence()` waits for it and then runs its own. So a renewal that blocks (for a pooled connection, which
+ * the statement bound does not cover) never piles up connections. A refused renewal stops the timer, and every later
+ * `fence()` and `holdsFor()` answer false; a renewal that throws (its statement bound, PAUSE_SEND_RENEWAL_TIMEOUT_MS,
+ * included) is logged and tried again on the next tick, never read as a lost lease. Renewals that keep failing for
+ * longer than the short lease let it run out while the sender is alive: a stop can then take the run, which clears the
+ * claim; `holdsFor()` then answers false before a send, and the check after a reply is refused, so the reply reaches
+ * no handler (the lost-lease road). `stop()` clears the timer and waits for a renewal in flight, bounded by one lease
+ * length, so no renewal writes after the sender settled. The timer is unref'd: it never keeps a process alive. Used
+ * only by the publish card's Allow (publish-decision-actions.ts).
  */
 export function keepPauseSendAlive(
   ref: { readonly runId: string; readonly orgId: string; readonly token: string },
   authority: OrgWriteAuthority | undefined,
+  fencedFrom: number,
 ): PauseSendKeeper {
   const leaseMs = PAUSE_SEND_KEEPALIVE_SECONDS * 1000;
   let lost = false;
   let stopped = false;
-  const inFlight = new Set<Promise<void>>();
-  const renew = async (): Promise<boolean> => {
-    if (lost) return false;
-    const ok = await renewPauseSend(ref, authority);
-    if (!ok) lost = true;
-    return ok;
+  // No later than the lease's end in the database: each moment is taken before the statement that reads its clock,
+  // on this process's MONOTONIC clock (performance.now(): a wall-clock jump cannot make it optimistic).
+  let heldUntil = fencedFrom + leaseMs;
+  let inFlight: Promise<boolean> | null = null;
+  /** The ONE renewal: never two at once (callers check `inFlight` first). */
+  const renewNow = (): Promise<boolean> => {
+    const issuedAt = performance.now();
+    const renewal = (async () => {
+      if (lost) return false;
+      const ok = await renewPauseSend(ref, authority);
+      if (ok) heldUntil = Math.max(heldUntil, issuedAt + leaseMs);
+      else lost = true;
+      return ok;
+    })();
+    inFlight = renewal;
+    void renewal.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (inFlight === renewal) inFlight = null;
+    });
+    return renewal;
   };
   const timer = setInterval(() => {
-    // At most ONE renewal in flight: a tick that finds one still running does nothing, so a renewal that blocks
-    // (waiting for a pooled connection, which the statement bound does not cover) never piles up transactions.
-    if (stopped || inFlight.size > 0) return;
-    const tick: Promise<void> = renew().then(
+    if (stopped || inFlight) return;
+    renewNow().then(
       (ok) => {
         if (!ok) clearInterval(timer);
       },
@@ -387,19 +411,24 @@ export function keepPauseSendAlive(
           `[run-pause-claim] run=${ref.runId} the send lease could not be renewed (${err instanceof Error ? err.name : "error"}); retried on the next tick`,
         );
       },
-    ).finally(() => inFlight.delete(tick));
-    inFlight.add(tick);
+    );
   }, Math.floor(leaseMs / 3));
   (timer as { unref?: () => void }).unref?.();
   return {
-    fence: renew,
+    fence: async () => {
+      // A renewal in flight started before this question: wait for it, then ask again with a renewal of our own.
+      while (inFlight) await inFlight.then(() => undefined, () => undefined);
+      if (lost) return false;
+      return renewNow();
+    },
+    holdsFor: (ms: number) => !lost && performance.now() + ms <= heldUntil,
     stop: async () => {
       stopped = true;
       clearInterval(timer);
-      if (inFlight.size === 0) return;
+      if (!inFlight) return;
       let bound: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.all([...inFlight]),
+        inFlight.then(() => undefined, () => undefined),
         new Promise<void>((resolve) => {
           bound = setTimeout(resolve, leaseMs);
           (bound as { unref?: () => void }).unref?.();

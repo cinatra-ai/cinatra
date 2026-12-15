@@ -33,7 +33,13 @@ const lease = vi.hoisted(() => ({
   started: 0,
   open: 0,
   maxOpen: 0,
+  // Renewals asked for and not yet over, a connection's wait included, and when each was asked for.
+  pending: 0,
+  maxPending: 0,
+  startedAt: [] as number[],
   timedOut: 0,
+  // The fence's own transaction is open: it holds the run row (and the org lock) until it commits or rolls back.
+  fenceOpen: false,
   renewals: [] as Array<{ at: number; expiresAt: number; landed: boolean }>,
 }));
 const ORG_LOCK = "-- the guard waits for the org lock";
@@ -43,6 +49,16 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const fakeDb = vi.hoisted(() => ({ transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise.resolve(fn) as unknown as Promise<unknown> }));
 fakeDb.transaction = async (fn: (tx: unknown) => Promise<unknown>) => {
   lease.started += 1;
+  lease.startedAt.push(Date.now());
+  lease.pending += 1;
+  lease.maxPending = Math.max(lease.maxPending, lease.pending);
+  try {
+    return await openTransaction(fn);
+  } finally {
+    lease.pending -= 1;
+  }
+};
+const openTransaction = async (fn: (tx: unknown) => Promise<unknown>) => {
   if (lease.connectWaitMs > 0) await wait(lease.connectWaitMs); // a pooled connection: no statement bound applies
   lease.open += 1;
   lease.maxOpen = Math.max(lease.maxOpen, lease.open);
@@ -76,6 +92,14 @@ fakeDb.transaction = async (fn: (tx: unknown) => Promise<unknown>) => {
             if (lease.faults > 0) {
               lease.faults -= 1;
               throw new Error("the database is unreachable");
+            }
+            // The fence's transaction holds the row: this UPDATE waits for it, within this transaction's bound.
+            for (let waited = 0; lease.fenceOpen; waited += 1000) {
+              if (timeoutMs !== null && waited >= timeoutMs) {
+                lease.timedOut += 1;
+                throw new Error("canceling statement due to statement timeout");
+              }
+              await wait(1000);
             }
             const expr = /^(clock_timestamp\(\)|now\(\)) \+ make_interval\(secs => (\d+)\)$/.exec(render(values.pauseClaimExpiresAt as SQL).sql);
             if (!expr) throw new Error("this fake reads a lease of the form <clock> + make_interval(secs => n)");
@@ -227,9 +251,11 @@ const decision = (overrides: Record<string, unknown> = {}) => ({
   createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
 });
 const moves = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(0, 3));
-/** The status seam's double: the fence calls `onFenced` as the real compare-and-set that won does, then the fence
- *  call returns after `fenceMs` (its post-commit steps), or throws `fenceError` after its compare-and-set. */
-const seam = vi.hoisted(() => ({ fenceMs: 0, fenceError: null as Error | null }));
+/** The status seam's double, delayable at every step of the fence call: `preUpdateMs` before the UPDATE (the org lock
+ *  wait), then the UPDATE writes the lease and calls `onFenced` as the real compare-and-set that won does, then
+ *  `fenceMs` with the transaction still open (its later statements and its commit: the row stays held), or
+ *  `fenceError` there (a rollback), then `postCommitMs` after the commit (the seam's post-commit steps). */
+const seam = vi.hoisted(() => ({ preUpdateMs: 0, fenceMs: 0, postCommitMs: 0, fenceError: null as Error | null }));
 const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
 
 beforeEach(() => {
@@ -241,25 +267,42 @@ beforeEach(() => {
   lease.started = 0;
   lease.open = 0;
   lease.maxOpen = 0;
+  lease.pending = 0;
+  lease.maxPending = 0;
+  lease.startedAt = [];
   lease.timedOut = 0;
+  lease.fenceOpen = false;
   lease.renewals = [];
   runtime.sendMs = 0;
   runtime.fail = null;
+  seam.preUpdateMs = 0;
   seam.fenceMs = 0;
+  seam.postCommitMs = 0;
   seam.fenceError = null;
   reviewSeam.listReviews.mockResolvedValue([APPROVED_REVIEW]);
   reviewSeam.hasPendingProducedReview.mockResolvedValue(false);
   decisions.readRunBoundGraph.mockResolvedValue(CHECKED_GRAPH);
   storeMock.readAgentRunById.mockResolvedValue(run());
   storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@acme/poster", sourceType: "internal", agentAuthPolicy: null });
-  storeMock.transitionRunStatus.mockImplementation(async (_runId: string, _from: string, to: string, meta?: { pauseFence?: { keptAlive?: { onFenced: () => void } } }) => {
+  storeMock.transitionRunStatus.mockImplementation(async (_runId: string, _from: string, to: string, meta?: { pauseFence?: { keptAlive?: { onFenced: (issuedAt: number) => void } } }) => {
     if (to !== "running") return undefined;
-    // The fence's write: the claim's token in the `sending` phase with its lease (the short one is timed when the
-    // UPDATE runs; run-pause-claim-seam-4245.test.ts pins that expression).
+    if (seam.preUpdateMs > 0) await wait(seam.preUpdateMs);
+    // The fence's UPDATE: the claim's token in the `sending` phase with its lease, timed when the UPDATE runs
+    // (run-pause-claim-seam-4245.test.ts pins that expression).
     lease.row = { token: "tok-1", phase: "sending", expiresAt: Date.now() + (meta?.pauseFence?.keptAlive ? LEASE_MS : 86_700_000) };
-    meta?.pauseFence?.keptAlive?.onFenced();
-    if (seam.fenceError) throw seam.fenceError;
-    if (seam.fenceMs > 0) await new Promise((resolve) => setTimeout(resolve, seam.fenceMs));
+    lease.fenceOpen = true;
+    // The seam hands the keeper the moment its UPDATE was issued, on the process's monotonic clock.
+    meta?.pauseFence?.keptAlive?.onFenced(performance.now());
+    try {
+      if (seam.fenceError) {
+        lease.row = { token: "tok-1", phase: "claimed", expiresAt: 0 }; // the rollback
+        throw seam.fenceError;
+      }
+      if (seam.fenceMs > 0) await wait(seam.fenceMs);
+    } finally {
+      lease.fenceOpen = false;
+    }
+    if (seam.postCommitMs > 0) await wait(seam.postCommitMs);
     return undefined;
   });
   decisions.readOpenDecisionForRun.mockResolvedValue(decision());
@@ -271,7 +314,8 @@ beforeEach(() => {
   claims.claimPause.mockResolvedValue(CLAIMED);
   claims.releasePauseClaim.mockResolvedValue("released");
   claims.settlePauseSend.mockResolvedValue("settled");
-  vi.useFakeTimers();
+  // The keeper counts on the monotonic clock (performance.now()), so the fake clock moves it too.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
 });
 
 afterEach(() => {
@@ -298,7 +342,7 @@ describe("cinatra#5983 — Publish keeps its short send lease alive", () => {
 
   // red-first-expect: renewed while the fence's post-commit step hung
   it("the keeper runs from the compare-and-set: a fence whose post-commit step hangs for ten minutes keeps its lease renewed, and nothing is sent before it returns", async () => {
-    seam.fenceMs = 10 * 60 * 1000;
+    seam.postCommitMs = 10 * 60 * 1000;
     const answer = allow();
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000 - 1);
     expect(lease.renewals.length >= 5, "renewed while the fence's post-commit step hung").toBe(true);
@@ -348,19 +392,20 @@ describe("cinatra#5983 — time, a blocked renewal and the pool cannot defeat th
     expect(first!.landed).toBe(true);
   });
 
-  // red-first-expect: a blocked renewal started another
-  it("a renewal that blocks (waiting for a pooled connection) never starts a second one", async () => {
-    runtime.sendMs = 450_000;
-    lease.connectWaitMs = 1_000_000; // longer than the send: the first tick's renewal never gets its connection
+  // red-first-expect: two renewals were in flight at once
+  it("a renewal blocked (waiting for a pooled connection) when the reply comes: the check after the reply waits for it, then runs its own, and two are never in flight", async () => {
+    runtime.sendMs = 150_000;
+    lease.connectWaitMs = 200_000; // the tick at 100 s gets its connection only at 300 s
     const answer = allow();
-    await vi.advanceTimersByTimeAsync(440_000);
-    expect(lease.started, "a blocked renewal started another").toBe(1);
-    expect(lease.maxOpen).toBeLessThanOrEqual(1);
-    // The pool frees up; the reply comes, the check after it gets its connection at once.
+    await vi.advanceTimersByTimeAsync(450_000);
+    // The pool frees up after the check's own renewal got in line (300 s, its connection at 500 s).
     lease.connectWaitMs = 0;
-    await vi.advanceTimersByTimeAsync(10_000);
-    // stop() waits for the blocked renewal at most one lease length.
-    await vi.advanceTimersByTimeAsync(LEASE_MS);
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(lease.maxPending, "two renewals were in flight at once").toBe(1);
+    // The tick at 200 s did nothing; the check after the reply (150 s) waited for the tick's renewal and then ran a
+    // renewal of its own, which STARTED after the reply.
+    expect(lease.startedAt.length >= 2).toBe(true);
+    expect(lease.startedAt[1]! >= 150_000, "the check after the reply ran a renewal of its own, started after the reply").toBe(true);
     expect(await answer).toEqual({ ok: true, resumed: true });
     expect(handleWayflowTaskState).toHaveBeenCalledTimes(1);
   });
@@ -398,6 +443,68 @@ describe("cinatra#5983 — time, a blocked renewal and the pool cannot defeat th
     expect(await answer).toEqual({ ok: true, resumed: true });
     expect(handleWayflowTaskState).not.toHaveBeenCalled();
     expect(lease.renewals.at(-1)?.landed).toBe(false);
+  });
+});
+
+describe("cinatra#5983 — a send starts only while the lease has at least a minute left, however the fence was delayed", () => {
+  /** Run one Allow to its answer, `ms` of fake time; its answer, or the error it threw. */
+  const allowFor = async (ms: number) => {
+    const answer = allow().then((value) => value, (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(ms);
+    return answer;
+  };
+
+  // red-first-expect: sent with too little of the lease left
+  it("a fence whose transaction (its later statements, its commit) stays open 250 s sends nothing, and the Allow ends as a failed send", async () => {
+    seam.fenceMs = 250_000; // the row stays held: no renewal can land, the lease written at the UPDATE has 50 s left
+    const out = await allowFor(300_000);
+    expect(sendTask.mock.calls.length, "sent with too little of the lease left").toBe(0);
+    expect(out).toMatchObject({ code: "publish_resume_failed" });
+    // The state of a failed send, as on main: the decision released, the run running with its lease settled (a stop
+    // lands at once), nothing given back.
+    expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
+    expect(claims.settlePauseSend).toHaveBeenCalledTimes(1);
+    expect(claims.releasePauseClaim).not.toHaveBeenCalled();
+    expect(handleWayflowTaskState).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: sent after the post-commit step with too little of the lease left
+  it("a post-commit step that hangs 250 s while no renewal can land (the org lock is held elsewhere) sends nothing", async () => {
+    seam.postCommitMs = 250_000;
+    lease.lockWaitMs = 60_000; // every renewal fails at its 20-second bound
+    const out = await allowFor(300_000);
+    expect(sendTask.mock.calls.length, "sent after the post-commit step with too little of the lease left").toBe(0);
+    expect(out).toMatchObject({ code: "publish_resume_failed" });
+    expect(lease.timedOut >= 2).toBe(true);
+  });
+
+  // red-first-expect: sent after a wall-clock jump on too little of the lease
+  it("a wall clock set back 100 s while the fence stays open 250 s does not lengthen the lease: nothing is sent", async () => {
+    seam.fenceMs = 250_000;
+    const answer = allow().then((value) => value, (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(200_000);
+    vi.setSystemTime(Date.now() - 100_000); // the wall clock jumps back; the monotonic clock does not
+    await vi.advanceTimersByTimeAsync(100_000);
+    const out = await answer;
+    expect(sendTask.mock.calls.length, "sent after a wall-clock jump on too little of the lease").toBe(0);
+    expect(out).toMatchObject({ code: "publish_resume_failed" });
+  });
+
+  // red-first-pin: a fence that waits 280 s for the org lock before its UPDATE, then stays open 200 s, still sends: the wait before the UPDATE takes nothing from the lease
+  it("a fence that waits 280 s for the org lock before its UPDATE, then stays open 200 s, still sends: the wait before the UPDATE takes nothing from the lease", async () => {
+    seam.preUpdateMs = 280_000;
+    seam.fenceMs = 200_000; // 100 s of the lease left when the fence returns
+    const out = await allowFor(500_000);
+    expect(out).toEqual({ ok: true, resumed: true });
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-pin: a post-commit step that hangs 250 s while the renewals land still sends
+  it("a post-commit step that hangs 250 s while the renewals land still sends", async () => {
+    seam.postCommitMs = 250_000;
+    const out = await allowFor(300_000);
+    expect(out).toEqual({ ok: true, resumed: true });
+    expect(sendTask).toHaveBeenCalledTimes(1);
   });
 });
 

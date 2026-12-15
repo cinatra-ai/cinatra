@@ -377,9 +377,16 @@ export type PauseFence = {
   /** cinatra#5983: a sender that keeps its send lease alive. The fence then writes the short lease
    *  (PAUSE_SEND_KEEPALIVE_SECONDS) instead of the whole-send one, and calls `onFenced` in the compare-and-set that
    *  won, before its transaction commits, so the sender starts the keeper that renews the lease from the fence on.
-   *  Not a column: the status seam strips the fence before the meta write. Only the publish card's Allow sets it. */
-  readonly keptAlive?: { readonly onFenced: () => void };
+   *  `onFenced` gets the moment (this process's monotonic clock, performance.now()) the UPDATE was issued: the lease ends no earlier than that
+   *  moment plus the short lease. Not a column: the status seam strips the fence before the meta write. Only the
+   *  publish card's Allow sets it. */
+  readonly keptAlive?: { readonly onFenced: (issuedAt: number) => void };
 };
+
+/** cinatra#5983: a send whose sender keeps its lease alive starts only while the lease is known to have at least
+ *  this long left (PauseSendKeeper.holdsFor). Far longer than the synchronous step from that check to the wire call,
+ *  and three of the renewal's statement bounds, so a send never starts on a lease a stop could take. */
+export const PAUSE_SEND_MARGIN_MS = 60_000;
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };
