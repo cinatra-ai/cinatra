@@ -1149,3 +1149,35 @@ describe("round 19: the park copies its node's rows from the dispatched plan", (
     await expect(readDispatchedPublishRows("run-1", "publish")).rejects.toThrow("db down");
   });
 });
+
+// cinatra#5983: the decision keeps the time its first publishing call was started. The claim stamps it only while it is
+// still empty, the end of a call never touches it, and the record a reader gets does not carry it (nothing reads it yet).
+// Its real behaviour over two claims and an end is proven on Postgres in publish-decision-store.integration.test.ts.
+describe("cinatra#5983: the first publishing call's time", () => {
+  // red-first-expect: expected undefined to be defined
+  it("the claim stamps it in the same UPDATE, only while it is still empty", async () => {
+    const { claimPublishCall } = await import("../publish-decision-store");
+    const { db } = await import("../db");
+    expect(await claimPublishCall("d1", db as never)).toBe(true);
+    const set = calls.set.at(-1)!;
+    expect(set.firstCallAt).toBeDefined();
+    expect(rendered(set.firstCallAt).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."first_call_at", clock_timestamp())`);
+    expect(rendered(set.callsInFlight).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."calls_in_flight", 0) + 1`);
+  });
+
+  // red-first-pin: the end of a call lowers the count and leaves the first call's time alone
+  it("the end of a call lowers the count and leaves the first call's time alone", async () => {
+    const { endPublishCall } = await import("../publish-decision-store");
+    await endPublishCall("d1");
+    const set = calls.set.at(-1)!;
+    expect(Object.keys(set)).toEqual(["callsInFlight"]);
+  });
+
+  // red-first-expect: to not have property "firstCallAt"
+  it("a decision read back does not carry the first call's time", async () => {
+    answers.select = async () => [stored({ status: "released", firstCallAt: new Date("2026-12-15T10:00:00Z") })];
+    const row = await readDecisionForRunNode("run-1", "publish");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveProperty("firstCallAt");
+  });
+});
