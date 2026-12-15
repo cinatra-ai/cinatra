@@ -1028,3 +1028,288 @@ describe("scripts/ci/hosted-build-memory-cap.sh, run against a stand-in cgroup t
     }
   });
 });
+
+// ---- the stall watchdog of hosted-build-memory-cap.sh (cinatra#6011) ----
+//
+// The required-only build of build-image.yml sometimes hangs until its job
+// limit, and the job then ends cancelled with no log. The watchdog stops a
+// build that runs longer than its limit, prints diagnostics and runs it once
+// more; a second stall fails the step. Here the limit is 2 s and every wait is
+// short; each fake command writes its own process id, so a test can tell
+// that nothing of it is left running.
+
+const WATCH = {
+  CINATRA_BUILD_STALL_SECONDS: "2",
+  CINATRA_MEMCAP_POLL_SECONDS: "1",
+  CINATRA_MEMCAP_KILL_GRACE_SECONDS: "1",
+  CINATRA_MEMCAP_DRAIN_SECONDS: "3",
+};
+const WATCH_TIMEOUT = 60_000;
+const BUILD_IMAGE_REF = "cinatra-ai/cinatra/.github/workflows/build-image.yml@refs/heads/main";
+
+/** A process that runs and is not a zombie (Linux reads /proc; else kill 0). */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return true;
+  }
+}
+
+/** Every process id the fake commands of machine m wrote to pids.txt. */
+const pidsOf = (m) =>
+  fs.existsSync(path.join(m.dir, "pids.txt"))
+    ? fs.readFileSync(path.join(m.dir, "pids.txt"), "utf8").split(/\s+/).filter(Boolean).map(Number)
+    : [];
+
+/** How many times the fake command of machine m started. */
+const runsOf = (m) =>
+  fs.existsSync(path.join(m.dir, "runs.txt"))
+    ? fs.readFileSync(path.join(m.dir, "runs.txt"), "utf8").trim().split("\n").length
+    : 0;
+
+/**
+ * A fake build: it counts its runs in runs.txt and records its process id in
+ * pids.txt, then runs `body` (bash) with $N = the number of this run.
+ */
+const fakeBuild = (m, body) => [
+  "bash",
+  "-c",
+  `echo run >>"${path.join(m.dir, "runs.txt")}"; N=$(wc -l <"${path.join(m.dir, "runs.txt")}"); N=$((N)); echo $$ >>"${path.join(m.dir, "pids.txt")}"; ${body}`,
+];
+
+const lines = (r, prefix) => r.stdout.split("\n").filter((l) => l.startsWith(prefix));
+
+function watched(m, command, env = {}) {
+  const started = Date.now();
+  const r = capScript(m, ["run", ...command], { CINATRA_MEMCAP_SUDO: fakeSudo(m), ...WATCH, ...env });
+  return { ...r, seconds: (Date.now() - started) / 1000 };
+}
+
+describe("scripts/ci/hosted-build-memory-cap.sh stall watchdog (cinatra#6011), against a stand-in cgroup tree", () => {
+  afterEach(() => {
+    for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // a
+  it("fails a build that stalls twice with one error naming the issue, diagnostics for each attempt, nothing left running", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "sleep 30"));
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(runsOf(m)).toBe(2);
+    expect(lines(r, "build stall diagnostics (cinatra#6011): attempt ")).toHaveLength(2);
+    const errors = lines(r, "::error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("::error title=build stall watchdog::the build stalled twice");
+    expect(errors[0]).toContain("cinatra#6011");
+    expect(lines(r, "::warning")).toHaveLength(1);
+    expect(r.seconds).toBeLessThan(30);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+    expect(buildCgroups(m)).toEqual([]);
+  }, WATCH_TIMEOUT);
+
+  // b
+  it("kills a build that ignores SIGTERM after the grace", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "trap '' TERM; sleep 30; sleep 30"));
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(runsOf(m)).toBe(2);
+    expect(r.seconds).toBeLessThan(30);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  // c
+  it("never runs a failing build again: its exit code, one attempt, no stall text", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "exit 7"));
+    expect(r.status, r.stdout + r.stderr).toBe(7);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).not.toContain("build stall diagnostics");
+    expect(r.stdout).not.toContain("::warning");
+    expect(r.stdout).not.toContain("::error");
+  }, WATCH_TIMEOUT);
+
+  // d
+  it("passes a build that stalls once and then passes, with one warning naming the issue", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, 'if [ "$N" -eq 1 ]; then sleep 30; fi; exit 0'));
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(runsOf(m)).toBe(2);
+    const warnings = lines(r, "::warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("::warning title=build stall watchdog::the build ran longer than 2 s and was stopped; it runs once more (cinatra#6011)");
+    expect(r.stdout).not.toContain("::error");
+    expect(lines(r, "build stall diagnostics (cinatra#6011): attempt ")).toHaveLength(1);
+    // each attempt had a fresh cgroup, and both are removed
+    const notices = lines(r, "::notice title=build memory cap::the build runs capped at ");
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toMatch(/cgroup .*\/cinatra-build-\d+$/);
+    expect(notices[1]).toMatch(/cgroup .*\/cinatra-build-\d+-2$/);
+    expect(buildCgroups(m)).toEqual([]);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  // e
+  it("returns the failure of the second attempt after a stall, not a stall code", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, 'if [ "$N" -eq 1 ]; then sleep 30; fi; exit 3'));
+    expect(r.status, r.stdout + r.stderr).toBe(3);
+    expect(runsOf(m)).toBe(2);
+    expect(lines(r, "::warning")).toHaveLength(1);
+    expect(r.stdout).not.toContain("stalled twice");
+  }, WATCH_TIMEOUT);
+
+  // f
+  it("stops the whole build: a background grandchild goes with it", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, `sleep 30 & echo $! >>"${path.join(m.dir, "pids.txt")}"; sleep 30`));
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    // two attempts, each with its own shell and its grandchild
+    expect(pidsOf(m)).toHaveLength(4);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  // g
+  it("leaves a build under the limit alone", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "sleep 1; exit 0"), { CINATRA_BUILD_STALL_SECONDS: "6" });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).not.toContain("build stall diagnostics");
+    expect(r.stdout).not.toContain("::warning");
+  }, WATCH_TIMEOUT);
+
+  // h
+  it("stops the build, removes its cgroup and ends with the signal's code when the step is cancelled", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, "kill -TERM $PPID; sleep 30"), { CINATRA_BUILD_STALL_SECONDS: "20" });
+    expect(r.signal, r.stdout + r.stderr).toBe(null);
+    expect(r.status, r.stdout + r.stderr).toBe(143);
+    expect(r.stdout).toContain("build memory cap: stopped by a signal");
+    expect(runsOf(m)).toBe(1);
+    expect(r.seconds).toBeLessThan(15);
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+    expect(buildCgroups(m)).toEqual([]);
+  }, WATCH_TIMEOUT);
+
+  it("keeps an out-of-memory kill by the cap what it was: no run again, the memory error, no stall text", () => {
+    const m = machine();
+    const r = watched(
+      m,
+      fakeBuild(m, 'printf "max 7\\noom 1\\noom_kill 1\\n" >"$CINATRA_BUILD_CGROUP/memory.events"; exit 137'),
+      { CINATRA_BUILD_STALL_SECONDS: "6" },
+    );
+    expect(r.status, r.stdout + r.stderr).toBe(137);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).toContain("::error title=build memory cap::the build was killed for memory");
+    expect(lines(r, "::error")).toHaveLength(1);
+    expect(r.stdout).not.toContain("build stall diagnostics");
+    expect(r.stdout).not.toContain("::error title=build stall watchdog");
+    expect(r.stdout).not.toContain("::warning");
+  }, WATCH_TIMEOUT);
+
+  it("does not run a stalled build again when the cap killed a process of it for memory", () => {
+    const m = machine();
+    const r = watched(m, fakeBuild(m, 'printf "max 7\\noom 1\\noom_kill 1\\n" >"$CINATRA_BUILD_CGROUP/memory.events"; sleep 30'));
+    expect(r.status, r.stdout + r.stderr).toBe(124);
+    expect(runsOf(m)).toBe(1);
+    expect(r.stdout).toContain("::error title=build memory cap::the build was killed for memory");
+    expect(r.stdout).toContain("so it is not run again; see the diagnostics above (cinatra#6011)");
+    expect(r.stdout).not.toContain("::warning");
+    for (const pid of pidsOf(m)) expect(alive(pid), `pid ${pid}`).toBe(false);
+  }, WATCH_TIMEOUT);
+
+  // i
+  it("is on by default only for the required-only build job of build-image.yml, and its setting is checked", () => {
+    const on = machine();
+    const r = capScript(on, ["run", "true"], {
+      GITHUB_WORKFLOW_REF: BUILD_IMAGE_REF,
+      GITHUB_JOB: "presence-degraded-build",
+      CINATRA_MEMCAP_POLL_SECONDS: "1",
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("::notice title=build stall watchdog::a build that runs longer than 840 s is stopped");
+    for (const env of [
+      { GITHUB_WORKFLOW_REF: BUILD_IMAGE_REF, GITHUB_JOB: "e2e-rbac" },
+      { GITHUB_WORKFLOW_REF: "cinatra-ai/cinatra/.github/workflows/e2e-app-suites.yml@refs/heads/main", GITHUB_JOB: "presence-degraded-build" },
+      {},
+      { GITHUB_WORKFLOW_REF: BUILD_IMAGE_REF, GITHUB_JOB: "presence-degraded-build", CINATRA_BUILD_STALL_SECONDS: "0" },
+    ]) {
+      const m = machine();
+      const off = capScript(m, ["run", "true"], env);
+      expect(off.status, JSON.stringify(env)).toBe(0);
+      expect(off.stdout, JSON.stringify(env)).not.toContain("build stall watchdog");
+    }
+    // not on a hosted runner: no cap, so no watchdog, even with a limit set
+    const s = machine();
+    const self = watched(s, fakeBuild(s, "sleep 3; exit 0"), { RUNNER_ENVIRONMENT: "self-hosted", CINATRA_BUILD_STALL_SECONDS: "1" });
+    expect(self.status, self.stdout + self.stderr).toBe(0);
+    expect(runsOf(s)).toBe(1);
+    expect(self.stdout).not.toContain("build stall");
+    // a bad setting refuses the build, like every other bad setting
+    for (const env of [{ CINATRA_BUILD_STALL_SECONDS: "14m" }, { CINATRA_BUILD_STALL_SECONDS: "0840" }, { CINATRA_MEMCAP_POLL_SECONDS: "0.5" }]) {
+      const b = machine();
+      const bad = capScript(b, ["run", ...markerBuild(b)], { CINATRA_BUILD_STALL_SECONDS: "2", ...env });
+      expectOneRefusal(bad, "is not a whole number of seconds");
+      expect(fs.existsSync(path.join(b.dir, MARKER)), JSON.stringify(env)).toBe(false);
+    }
+  }, WATCH_TIMEOUT);
+
+  it("runs a caller without the watchdog as before: foreground, the wrapper's process group and cgroup, its exit code, its cancel", () => {
+    const e2e = { GITHUB_WORKFLOW_REF: BUILD_IMAGE_REF, GITHUB_JOB: "e2e-rbac" };
+    const m = machine();
+    const r = capScript(m, ["run", "bash", "-c", 'echo "pg=$(ps -o pgid= -p $$ | tr -d " ") wrapper-pg=$(ps -o pgid= -p $PPID | tr -d " ")"; exit 3'], e2e);
+    expect(r.status, r.stdout + r.stderr).toBe(3);
+    const pg = r.stdout.match(/pg=(\d+) wrapper-pg=(\d+)/);
+    expect(pg, r.stdout).not.toBe(null);
+    expect(pg[1]).toBe(pg[2]);
+    // the wrapper moved itself into the cgroup and only out again at the end
+    const cg = path.join(m.cg, buildCgroups(m)[0]);
+    expect(fs.readFileSync(path.join(cg, "cgroup.procs"), "utf8")).toMatch(/^\d+\n$/);
+    expect(r.stdout).not.toContain("build stall");
+    const c = machine();
+    const cancel = capScript(c, ["run", "bash", "-c", "kill -TERM $PPID; sleep 0.3; exit 0"], { ...e2e, CINATRA_MEMCAP_SUDO: fakeSudo(c) });
+    expect(cancel.status, cancel.stdout + cancel.stderr).toBe(143);
+    expect(buildCgroups(c)).toEqual([]);
+    // with the watchdog the build has a process group of its own
+    const w = machine();
+    const own = capScript(w, ["run", "bash", "-c", 'echo "pg=$(ps -o pgid= -p $$ | tr -d " ") wrapper-pg=$(ps -o pgid= -p $PPID | tr -d " ")"'], {
+      ...WATCH,
+      CINATRA_BUILD_STALL_SECONDS: "20",
+    });
+    const wpg = own.stdout.match(/pg=(\d+) wrapper-pg=(\d+)/);
+    expect(wpg, own.stdout).not.toBe(null);
+    expect(wpg[1]).not.toBe(wpg[2]);
+  }, WATCH_TIMEOUT);
+
+  // j
+  it("fits two stalled attempts into the job limit of the one job it is on for, which has no step limit", () => {
+    const script = fs.readFileSync(MEMCAP_SCRIPT, "utf8");
+    const limit = Number(script.match(/^STALL_DEFAULT_SECONDS=(\d+)$/m)?.[1]);
+    const workflow = script.match(/^STALL_DEFAULT_WORKFLOW="([^"]+)"$/m)?.[1];
+    const job = script.match(/^STALL_DEFAULT_JOB="([^"]+)"$/m)?.[1];
+    expect(limit).toBe(840);
+    const text = fs.readFileSync(path.join(WORKFLOW_DIR, workflow), "utf8").split("\n");
+    const start = text.indexOf(`  ${job}:`);
+    expect(start, `job ${job} in ${workflow}`).toBeGreaterThan(-1);
+    let end = start + 1;
+    while (end < text.length && !/^  [A-Za-z0-9_-]+:\s*$/.test(text[end])) end += 1;
+    const block = text.slice(start, end);
+    const timeouts = block.filter((l) => /^\s*timeout-minutes:/.test(l));
+    // one job limit, no step limit (a step limit could end a retry early)
+    expect(timeouts).toHaveLength(1);
+    expect(timeouts[0]).toMatch(/^    timeout-minutes: \d+\s*$/);
+    const jobMinutes = Number(timeouts[0].match(/(\d+)/)[1]);
+    expect(block.some((l) => MEMCAP_RUN.test(l))).toBe(true);
+    // two attempts, each with at most 5 s of polling, 55 s of diagnostics
+    // (every read bounded to 3 s), 10 s of grace and 30 s of drain, plus 2
+    // minutes of setup (the p95 of the measured setup is 1 minute)
+    expect(2 * (limit + 5 + 55 + 10 + 30) + 120).toBeLessThanOrEqual(jobMinutes * 60);
+  });
+});
