@@ -17,6 +17,13 @@
 // byte-exact source — adding/removing a package is ONE manifest edit + regen,
 // not scattered tsconfig + next.config hand-edits.
 //
+// One input is generated, not hand-kept (cinatra#5318): the committed
+// src/lib/generated/artifact-renderer-aliases.json, which
+// scripts/extensions/generate-extension-manifest.mjs writes from the extension
+// manifests (one alias per artifact renderer specifier it imports). Its entries
+// are appended to the manifest's tsconfigPaths. It is a committed file, so this
+// generator still reads no extension tree.
+//
 // The generator OWNS the formatting of the two regions it writes (it normalizes
 // the previously hand-aligned whitespace), exactly like
 // generate-extension-manifest.mjs / build-design-registry.mjs own their outputs.
@@ -36,6 +43,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
+const GENERATED_PATHS_PATH = join(REPO_ROOT, "src", "lib", "generated", "artifact-renderer-aliases.json");
 
 // ---------------------------------------------------------------------------
 // Manifest loading + validation
@@ -101,15 +109,47 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-function loadManifest() {
-  const raw = readFileSync(MANIFEST_PATH, "utf8");
-  let manifest;
-  try {
-    manifest = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(`config/build-config.manifest.json is not valid JSON: ${err.message}`);
+/**
+ * Append the generated tsconfig paths to the manifest's own and validate the
+ * result. A generated entry the manifest already holds with the same target is
+ * kept once, at the manifest's position, so the rendered tsconfig.json does not
+ * change when the generator starts to emit an alias that is still written by
+ * hand; the same alias with another target is refused. Pure; exported for unit
+ * testing.
+ */
+export function withGeneratedTsconfigPaths(manifest, generated) {
+  if (generated === null || typeof generated !== "object" || !Array.isArray(generated.tsconfigPaths)) {
+    throw new Error("the generated tsconfig paths file must be an object with a tsconfigPaths array");
   }
-  return validateManifest(manifest);
+  const handTargets = new Map(manifest.tsconfigPaths.map((e) => [e.alias, e.target]));
+  const added = [];
+  for (const entry of generated.tsconfigPaths) {
+    const hand = handTargets.get(entry?.alias);
+    if (hand === undefined) {
+      added.push(entry);
+    } else if (hand !== entry.target) {
+      throw new Error(
+        `generated alias ${entry.alias} -> ${entry.target} differs from the hand-written target ${hand}`,
+      );
+    }
+  }
+  return validateManifest({ ...manifest, tsconfigPaths: [...manifest.tsconfigPaths, ...added] });
+}
+
+function readJson(path, label) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    throw new Error(`${label} cannot be read as JSON: ${err.message}`);
+  }
+}
+
+function loadManifest() {
+  const manifest = validateManifest(readJson(MANIFEST_PATH, "config/build-config.manifest.json"));
+  return withGeneratedTsconfigPaths(
+    manifest,
+    readJson(GENERATED_PATHS_PATH, "src/lib/generated/artifact-renderer-aliases.json"),
+  );
 }
 
 // ---------------------------------------------------------------------------

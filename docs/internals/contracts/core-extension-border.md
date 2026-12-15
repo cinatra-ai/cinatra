@@ -258,8 +258,9 @@ names a pinned pack today (the compose service names are short names without a k
 cinatra#5356). `package.json` needs no new reading: stage 5 reads every place of it except the three
 declared lists, which the lock tests hold equal to the locks (`cinatra.extensions` is a bijection with
 the required lock, `cinatra.systemExtensions` the same set, and every key of `cinatra.devExtensions` is
-pinned in one of the two locks, and the dev lock pins nothing else); its root dependency edges on
-artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
+pinned in one of the two locks, and the dev lock pins nothing else); the vendored skill bundle's agent
+id stands on the list already (the root dependency edges on artifact packs left with cinatra#5318:
+their renderers resolve through generated path aliases). Stated limits: YAML
 outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
 number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
