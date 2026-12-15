@@ -404,7 +404,19 @@ export type HostObjectsPort = {
 
 /** Background job enqueue + worker registration (the `@/lib/background-jobs` surface). */
 export type HostJobsPort = {
-  enqueue(jobName: string, payload: unknown, opts?: Record<string, unknown>): Promise<{ id: string }>;
+  /**
+   * Queue a job of this package by its local name.
+   *
+   * `payload`: the host refuses anything that is not a plain JSON object, and
+   * takes an absent payload as an empty object. The type states the object
+   * part: it excludes a string, a number, a boolean, null and every other
+   * primitive, and accepts an object literal, an `interface` value, optional
+   * fields and a `Record<string, unknown>`. The rest is checked at run time:
+   * the host reads the payload once through JSON, refuses a value JSON cannot
+   * carry (a cycle, a BigInt), then refuses an array and the top-level key
+   * `__actorContext` (cinatra#5249, cinatra#5346).
+   */
+  enqueue(jobName: string, payload?: object, opts?: Record<string, unknown>): Promise<{ id: string }>;
   registerWorker(jobName: string, handler: (payload: unknown) => Promise<void>): void;
 };
 

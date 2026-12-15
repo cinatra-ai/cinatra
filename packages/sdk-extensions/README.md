@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.8.1`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.9.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -89,6 +89,16 @@ The ABI is semantic-versioned independently of the npm package version (see
   `options` of `HostGoogleOAuthService.apiFetch` now name `signal` (an
   `AbortSignal`). The host already passed it to the Google request; a caller
   that limits its own work in time can cancel the call (cinatra#5169).
+- **`2.9.0`** — `jobs.enqueue` types its payload as an optional object
+  (`payload?: object`) instead of `unknown`. The host refuses anything that is
+  not a plain JSON object and takes an absent payload as an empty object; the
+  type states the object part (a string, a number, null and the other
+  primitives no longer compile), and the host still checks the rest at run
+  time: it reads the payload once through JSON, refuses a value JSON cannot
+  carry (a cycle, a BigInt), then refuses an array and the key
+  `__actorContext`.
+  An object literal, an `interface` value, optional fields and a
+  `Record<string, unknown>` compile as before (cinatra#5346).
 
 ### ABI-evolution policy
 

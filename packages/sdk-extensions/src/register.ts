@@ -48,8 +48,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   service — whether the application's Google OAuth client is configured,
  *   as presence only (cinatra#5319).
  * 2.8.1: `HostGoogleOAuthService.apiFetch` options name `signal` (typing
- *   clarification only; the host already passed it on, cinatra#5169). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.8.1" as const;
+ *   clarification only; the host already passed it on, cinatra#5169).
+ * 2.9.0: `jobs.enqueue` types its payload as an optional object (`payload?:
+ *   object`): the type states what the host already refuses at run time (a
+ *   primitive or null; the host takes only a plain JSON object, or none as an
+ *   empty object), so no call the host accepts stops compiling (cinatra#5346). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.9.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

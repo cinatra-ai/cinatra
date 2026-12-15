@@ -2303,11 +2303,13 @@ describe("core/extension border — unbounded-port-member", () => {
         rmSync(dir, { recursive: true, force: true });
       }
     }, 60_000);
-    it("the real tree: the four members on main, whole list, each recorded", () => {
+    it("the real tree: the three members on main, whole list, each recorded (jobs.enqueue is typed, cinatra#5346)", () => {
       const file = "packages/sdk-extensions/src/host-context.ts";
       const real = (gate as unknown as Ports).unboundedPortMemberFindings?.({ repoRoot: REPO_ROOT }) ?? [];
       const list = real.map((f) => `${f.file}::${f.detail}`).sort();
-      expect(list).toEqual(["jobs.enqueue", "mcp.callPrimitive", "objects.write", "settings.set"].map((d) => `${file}::${d}`));
+      // red-first-expect: expected false to be true
+      expect(list.every((k) => k !== `${file}::jobs.enqueue`)).toBe(true);
+      expect(list).toEqual(["mcp.callPrimitive", "objects.write", "settings.set"].map((d) => `${file}::${d}`));
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
     }, 60_000);
@@ -5850,7 +5852,7 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
 // `.includes` on any receiver, in a core file of any source kind). A made-up vendor only; a missing
 // function shows as a line of the compared list, so on a tree without the reading every case fails by
 // assertion.
-// red-first-expect: not a function
+// red-first-pin: as the argument of .includes on a named list, a string or a call, in every source kind
 describe("core/extension border — vendor-short-name-includes-in-core", () => {
   const RULE = "vendor-short-name-includes-in-core";
   const LOOKUP_RULE = "vendor-short-name-lookup-in-core";

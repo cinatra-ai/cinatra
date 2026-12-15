@@ -4247,11 +4247,6 @@
     },
     {
       "rule": "unbounded-port-member",
-      "key": "packages/sdk-extensions/src/host-context.ts::jobs.enqueue",
-      "reason": "The jobs port takes any host job name as a free string with an untyped payload; the host casts the name to its job-name type and enqueues it. It stood in the SDK when this rule landed. cinatra#5346 removes it."
-    },
-    {
-      "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::mcp.callPrimitive",
       "reason": "The MCP port takes any host primitive name as a free string with an untyped input; the call is authorized per call but the port bounds nothing the manifest declares. It stood in the SDK when this rule landed. cinatra#5346 removes it."
     },
