@@ -210,6 +210,11 @@
     transition-duration: 200ms;
   }
 
+  /* Popover: the hairline border of the panel. */
+  [data-theme="retro"] [data-slot="popover-content"] {
+    border: 1px solid var(--line);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -961,6 +966,31 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Popover: the retro panel (corner, padding, gap, shadow, ring) and the
+     retro type of its header. */
+  :where([data-theme="retro"] [data-slot="popover-content"]).rounded-3xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).p-4 {
+    padding: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).gap-4 {
+    gap: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="popover-content"]).ring-foreground\/5 {
+    --tw-ring-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="popover-header"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="popover-title"]).text-base {
+    font-size: inherit;
+    line-height: inherit;
   }
 
   /* Accordion: no frame around the list and no ground under an open item;

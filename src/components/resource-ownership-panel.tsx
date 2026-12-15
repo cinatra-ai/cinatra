@@ -36,11 +36,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   AlertDialog,
@@ -347,7 +344,7 @@ export function ResourceOwnershipPanel({
             differently at other cmdk sites, so cmdk-affected sites need to be
             handled holistically.
           */}
-          <PopoverContent
+          <BoundedPopoverContent
             align="start"
             sideOffset={4}
             onOpenAutoFocus={(e) => e.preventDefault()}
@@ -388,7 +385,7 @@ export function ResourceOwnershipPanel({
                 )}
               </CommandList>
             </Command>
-          </PopoverContent>
+          </BoundedPopoverContent>
         </Popover>
       )}
 

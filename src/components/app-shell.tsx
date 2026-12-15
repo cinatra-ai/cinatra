@@ -15,7 +15,8 @@ import {
 import { ThemeSwitch } from "@/components/theme-switch";
 import { IconButton } from "@/components/icon-button";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import {
   Breadcrumb,
@@ -1006,7 +1007,7 @@ export function AppShell({
                   <Wrench className="h-5 w-5 fill-warning/10" />
                 </IconButton>
               </PopoverTrigger>
-              <PopoverContent align="end" className="z-[200] w-[20rem] rounded-control border border-warning/30 bg-warning/10 p-2 shadow-[0_24px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl">
+              <BoundedPopoverContent align="end" className="z-[200] w-[20rem] rounded-control border border-warning/30 bg-warning/10 p-2 shadow-[0_24px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl">
                 <div className="px-3 py-2">
                   <p className="text-sm font-semibold text-warning">Development tools</p>
                 </div>
@@ -1091,7 +1092,7 @@ export function AppShell({
                   </Link>
                 </div>
                 ) : null}
-              </PopoverContent>
+              </BoundedPopoverContent>
             </Popover>}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

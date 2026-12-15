@@ -39,11 +39,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import {
@@ -259,7 +256,7 @@ export function PermissionsFormDraft({
                   className="bg-surface-strong"
                 />
               </PopoverAnchor>
-              <PopoverContent
+              <BoundedPopoverContent
                 align="start"
                 sideOffset={4}
                 onOpenAutoFocus={(e) => e.preventDefault()}
@@ -308,7 +305,7 @@ export function PermissionsFormDraft({
                     )}
                   </CommandList>
                 </Command>
-              </PopoverContent>
+              </BoundedPopoverContent>
             </Popover>
             <p className="text-xs text-muted-foreground">
               Owners have full rights such as view, edit, delete, manage permissions.

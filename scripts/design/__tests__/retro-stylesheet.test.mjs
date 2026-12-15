@@ -160,6 +160,9 @@ const COMPONENTS = {
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
+  '[data-slot="popover-content"]': { file: "popover", tags: ["PopoverContent", "BoundedPopoverContent"] },
+  '[data-slot="popover-header"]': { file: "popover", tags: ["PopoverHeader"] },
+  '[data-slot="popover-title"]': { file: "popover", tags: ["PopoverTitle"] },
   '[data-slot="accordion"]': { file: "accordion", tags: ["Accordion"] },
   '[data-slot="accordion-item"]': { file: "accordion", tags: ["AccordionItem"] },
   '[data-slot="accordion-trigger"]': { file: "accordion", tags: ["AccordionTrigger"] },

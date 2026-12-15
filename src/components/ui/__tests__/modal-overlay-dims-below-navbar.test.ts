@@ -64,10 +64,15 @@ const SIDEBAR_Z = zIndexOf(
  * the number no scrim or dialog panel may reach, or a select opened from
  * inside a dialog would render behind it.
  */
-const POPOVER_Z = zIndexOf(
-  slotClasses(read("src/components/ui/popover.tsx"), "popover-content"),
-  "the portalled popover content",
-);
+// The popover is the stock shadcn file (cinatra#5902). Its layer above the
+// app chrome is a rule of the host stylesheet, which holds in each pack.
+const POPOVER_Z = (() => {
+  const layer = read("src/app/globals.css").match(
+    /\n\[data-slot="popover-content"\]:not\(\[class\*="z-\["\]\) \{\s*z-index: (\d+);\s*\}/,
+  );
+  if (!layer) throw new Error("src/app/globals.css holds no layer rule for the portalled popover content");
+  return Number(layer[1]);
+})();
 
 /** The three modal families that paint a dim scrim below the navbar. */
 const MODALS = [

@@ -4,6 +4,7 @@ import * as React from "react"
 import { ChevronDownIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { overlayCollisionPadding } from "@/lib/overlay-collision"
 import {
   Command,
   CommandEmpty,
@@ -182,6 +183,7 @@ function Combobox({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        collisionPadding={overlayCollisionPadding()}
         id={listId}
         align="start"
         // THE OPEN LIST IS JOINED TO ITS TRIGGER.

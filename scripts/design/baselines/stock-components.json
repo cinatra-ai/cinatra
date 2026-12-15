@@ -121,7 +121,7 @@
     "popover": {
       "source": "5caa97cf800d31fc14e8af26eeaff6d22c6c52ace48c4aecbb5fa581d67185b2",
       "body": "774dafa90383df59a2c6b748e41c6d4188dcaebba04e2a092859bf66b5cd2d9f",
-      "state": "differs"
+      "state": "same"
     },
     "radio-group": {
       "source": "c9226fa1107d9f51ad3b0617c0d8a6e3b04b9247db7eadc4b45699b5fbef32dd",
