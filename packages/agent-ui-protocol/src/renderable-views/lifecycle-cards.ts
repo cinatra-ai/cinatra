@@ -125,6 +125,30 @@ export const LIFECYCLE_MOMENT_CARD_KIND = {
 } as const satisfies Record<LifecycleMoment, LifecycleCardKind>;
 
 /**
+ * How core raises each kind's card (cinatra#5941). One row per kind,
+ * exhaustively: a new kind does not compile until it is ruled here.
+ *
+ *   moment — the run states the kind's moment (`LIFECYCLE_MOMENT_CARD_KIND`)
+ *            through the lifecycle coordinator, and every host mounts the
+ *            card from the run's own row.
+ *   read   — the card is drawn from a record a host reads: the publish card
+ *            from the decision its host-inserted gate parks; the verification
+ *            card from the audit row the review page reads. The audit moment
+ *            exists in the table above, but no run states it today.
+ *
+ * A declaration only: nothing in the product branches on it. The tests named
+ * by `scripts/audit/lifecycle-card-raised-gate.mjs` hold each row true.
+ */
+export const LIFECYCLE_CARD_ROAD = {
+  artifact_review_gate: "moment",
+  verification_summary: "read",
+  recommendation_hold: "moment",
+  trigger_schedule_proposal: "moment",
+  agent_hitl_screen: "moment",
+  publish_decision: "read",
+} as const satisfies Record<LifecycleCardKind, "moment" | "read">;
+
+/**
  * Does this moment PARK the run?
  *
  * Four of the five do. The audit is a READING: it is recorded and signalled and

@@ -193,6 +193,7 @@ describe("the moments the run states raise core's cards (cinatra#5941)", () => {
     });
     expect(row.lifecycleMoment).toBe("schedule");
     expect(row.lifecycleCardKind).toBe(LIFECYCLE_MOMENT_CARD_KIND.schedule);
+    expect(row.lifecycleCardKind).toBe("trigger_schedule_proposal");
     expect(row.lifecycleCardRef).toBe("trigger-made-up");
   });
 });

@@ -6,86 +6,115 @@
 
 Every card of core's closed set (`LIFECYCLE_CARD_KINDS` in
 `packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts`) is raised by
-core at its moment, and a test proves it. Where a flow author can write a
-declaration that touches the card, a test proves the compiler refuses its misuse,
-so no step an author writes stands in for the card. The context step is not a kind
-of the set (it pauses through the agent input card), and it needs a raising test
-too. A kind without these fails, so a seventh kind cannot arrive unprotected.
+core on the road core declares for it, and a test proves it. Where a flow author
+can write a declaration that touches the card, a test proves the compiler refuses
+its misuse, so no step an author writes stands in for the card. The context step
+is not a kind of the set (it pauses through the agent input card), and it needs a
+raising test too.
+
+## The declared road
+
+`LIFECYCLE_CARD_ROAD`, next to the closed set, states for each kind how core
+raises its card:
+
+- `moment`: the run states the kind's moment (`LIFECYCLE_MOMENT_CARD_KIND`)
+  through the lifecycle coordinator, and every host mounts the card from the
+  run's row.
+- `read`: the card is drawn from a record that a host reads.
+
+The table is `satisfies Record<LifecycleCardKind, "moment" | "read">`, so a new
+kind does not compile until it has a ruled road. The table is a declaration:
+nothing in the product branches on it. It sits in a module that the routes already
+load, so it adds no module to any route.
 
 ## What the check reads
 
-- **The kinds and the moments.** The array literal `LIFECYCLE_CARD_KINDS` and the
-  object literal `LIFECYCLE_MOMENT_CARD_KIND` (moment to kind), read with the
+It infers nothing from how the product's code is written. It reads:
+
+- The closed set, the moment table and the road table, as literals, with the
   TypeScript parser.
-- **The entries.** In `packages/agents/src/lifecycle-coordinator.ts`, every
-  exported function states a moment when its body, or the body of a top-level
-  function of the same file that it calls (followed to any depth), passes an
-  object literal with `moment: "<moment>"` as an argument of a call. A returned
-  answer that names a moment does not count.
-- **Whether the run states a moment.** A moment is stated when a production file
-  (`.ts` and `.tsx` under `packages/*/src/**` and `src/**`, no test file, not the
-  coordinator) imports one of its entries from a module whose specifier ends in
-  `lifecycle-coordinator` and calls it.
-- **The road of a kind.** A kind whose moment is stated is raised by that
-  **moment**. Every other kind (no moment in the table, or a moment no production
-  code states) is raised by a **read** of its own record.
-- **The tests.** Every test file (`__tests__/` folders, `*.test.*` and `*.spec.*`
-  under `packages/`, `src/` and `scripts/`, and `docker/wayflow/tests/test_*.py`),
-  and three markers in them:
+- Every test file (`__tests__/` folders, `*.test.*` and `*.spec.*` under
+  `packages/`, `src/` and `scripts/`, and `docker/wayflow/tests/test_*.py`), and
+  three markers in them:
   - `lifecycle-card-raised: <kind> by <moment|read> author <key|none>` on a test
     that proves the kind is raised by that road. `author` names the
     `metadata.cinatra` key a flow author writes to touch the kind, or `none`.
-  - `lifecycle-card-misuse: <kind>` on a test that proves the compiler refuses
-    an author's misuse of that key.
+  - `lifecycle-card-misuse: <kind>` on a test that proves the compiler refuses an
+    author's misuse of that key.
   - `lifecycle-step-raised: context` on a test that proves the context step is
     raised.
+- The text of `packages/agents/src/oas-compiler.ts`, only to see that a named
+  author key is a key the compiler reads.
 
 ## What fails
 
-1. A kind with no `lifecycle-card-raised` marker. A marker that names no kind of
-   the set.
-2. A marker whose road is not the kind's road. If a moment marker names a moment
-   that no production code states, the check fails. If the run states the moment
-   and the only marker is a read marker, the check fails too.
-3. A moment marker in a file that names none of the moment's entries. A read
-   marker in a file that does not name the kind. The marker lines themselves
-   are not read for these names.
-4. An `author` key that `packages/agents/src/oas-compiler.ts` does not read. A
-   kind with an author key and no `lifecycle-card-misuse` marker.
-5. No `lifecycle-step-raised: context` marker.
+1. The road table does not hold exactly the kinds of the set. A road is not
+   `moment` or `read`. A kind declared `moment` has no moment in the moment table.
+2. A kind has no `lifecycle-card-raised` marker, or a marker names no kind of the
+   set.
+3. A marker's road is not the kind's declared road, or a marker sits in a file
+   that does not name the kind outside the marker lines.
+4. A named `author` key is one the compiler does not read, or a kind has an
+   author key and no `lifecycle-card-misuse` marker.
+5. No `lifecycle-step-raised: context` marker exists.
 
 The check keeps no recorded list and names no extension.
 
+## How the declaration is held true
+
+The road table is held true by tests, not by reading code:
+
+- Each kind declared `moment` has a marked test that drives the run's real code
+  and asserts the moment is stated. Each kind declared `read` has a marked test
+  of the read road.
+- **The audit limit.** The audit moment exists in the moment table, but no run
+  states it today, so `verification_summary` is declared `read`: the review page
+  reads the audit row and draws `VerificationSummaryCard`. The test of record holds
+  this limit in both directions:
+  - It asks the TypeScript type checker which production files refer to the
+    coordinator entry that states the audit moment (`onReviewedWorkChanged`). The
+    checker resolves symbols, so it sees every import form (named, renamed,
+    namespace, dynamic, re-exported) and every use (a call, a value handed on).
+  - If a reference appears while the table still says `read`, that test fails.
+    If the table says `moment`, the existing read marker no longer matches and
+    the check fails.
+  - The same test proves the finder reads the real program: it finds the
+    production references of `onRunStoppedAtReviewGate`, `onAgentHitl` and
+    `launchAgentRun`.
+  - Every kind declared `read` that has a moment must have a row in the test's
+    table of moment entries, so a new such kind fails until it has one.
+
 ## The roads on main
 
-| Kind | Road | Proof |
+| Kind | Declared road | Proof |
 |---|---|---|
-| `artifact_review_gate` | moment `review` (`onRunStoppedAtReviewGate`, the marked review gate in `execution.ts`) | `execution-raises-lifecycle-moments-5941.test.ts`; misuse: `choice-gate-root-flow-5666.test.ts` (a choice on a review gate) |
-| `verification_summary` | read: the review page reads the audit row and draws `VerificationSummaryCard` | `verification-view.test.tsx` |
-| `recommendation_hold` | moment `recommendation` (`launchAgentRun`) | `lifecycle-coordinator-raises-cards-5941.test.ts` |
-| `trigger_schedule_proposal` | moment `schedule` (`stateRunScheduleMoment`, called by the executor) | `lifecycle-coordinator-raises-cards-5941.test.ts` |
-| `agent_hitl_screen` | moment `hitl` (`onAgentHitl`: the setup questions and a context ask) | `execution-setup-raises-hitl-moment-5941.test.ts`, `execution-raises-lifecycle-moments-5941.test.ts` |
-| `publish_decision` | read: the host-inserted publish gate parks a decision record every host reads | `execution-publish-gate.test.ts`; misuse: `oas-compiler-publishing-steps.test.ts` (a misplaced flag, the reserved gate name) |
+| `artifact_review_gate` | moment `review` | `execution-raises-lifecycle-moments-5941.test.ts`; misuse: `choice-gate-root-flow-5666.test.ts` |
+| `verification_summary` | read (the audit row on the review page) | `verification-view.test.tsx`, and the audit limit above |
+| `recommendation_hold` | moment `recommendation` | `lifecycle-coordinator-raises-cards-5941.test.ts` |
+| `trigger_schedule_proposal` | moment `schedule` | `lifecycle-coordinator-raises-cards-5941.test.ts` |
+| `agent_hitl_screen` | moment `hitl` | `execution-setup-raises-hitl-moment-5941.test.ts`, `execution-raises-lifecycle-moments-5941.test.ts` |
+| `publish_decision` | read (the decision parked by the host-inserted gate) | `execution-publish-gate.test.ts`; misuse: `oas-compiler-publishing-steps.test.ts` |
 | the context step | core's loader injects its sub-flow; the ask pauses on core's context selector | `docker/wayflow/tests/test_context_subflow_injection.py`, `execution-raises-lifecycle-moments-5941.test.ts` |
 
 ## Stated limits
 
-- **The audit moment is not stated by a run today.** `onReviewedWorkChanged` has no
-  production caller, so the verification card is raised by the page's read of the
-  audit row. The check holds this in both directions. If a production caller
-  appears, the kind's road becomes the moment, and a moment test is required. If
-  the read test goes, the kind has no raising test.
-- **A marker is a claim.** The check proves that each marker exists, names its
-  road truthfully and sits in a file that names the entry or the kind. It does not
-  prove that the test asserts what the marker says. Review proves that.
-- **`author none` cannot be proven.** The check verifies that a named key is one
-  the compiler reads. It cannot tell that no key touches a kind marked `none`.
+- **A marker is a claim.** The check proves that each marker exists, matches the
+  declared road and sits in a file that names the kind. It does not prove that the
+  test asserts what the marker says; review proves that.
+- **`author none` cannot be proven.** The check verifies only that a named key is
+  one the compiler reads.
+- **The audit finder follows re-exports by a written form.** A file counts as
+  re-exporting when it writes `export {` or `export *`. It also does not find a
+  production file that states the audit moment without the coordinator entry (a
+  second writer of the moment, for example a direct call of the store's moment
+  writer). The coordinator is the moment's one writer by design; a second writer
+  is not seen.
 - **An ordinary agent gate states no moment** (`execution.ts`, the park of a
   WayFlow gate). Its card is read from the gate's durable record. The agent input
   card's moment road is proven by the setup questions and the context ask.
-- **The loader test runs in "Validate Agent Definitions"**, which runs on a pull
-  request only for its listed paths and is not a required context. The run's side
-  of the context step is in the root suite.
+- **The loader test runs in "Validate Agent Definitions".** That workflow runs on
+  a pull request only for its listed paths and is not a required context. The
+  run's side of the context step is in the root suite.
 
 ## Where it runs
 
