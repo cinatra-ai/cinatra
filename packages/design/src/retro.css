@@ -195,6 +195,21 @@
     border-radius: 7px;
   }
 
+  /* Accordion: the hairline between the items, and the corner of the
+     trigger (its focus ring follows it). */
+  [data-theme="retro"] [data-slot="accordion-item"] {
+    border-color: var(--line);
+  }
+  [data-theme="retro"] [data-slot="accordion-trigger"] {
+    border-radius: var(--radius-lg);
+  }
+  /* The chevron turns over 200ms (the stock file swaps two icons). */
+  [data-theme="retro"] [data-slot="accordion-trigger-icon"] {
+    transition-property: transform, translate, scale, rotate;
+    transition-timing-function: var(--default-transition-timing-function);
+    transition-duration: 200ms;
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -948,6 +963,47 @@
     height: calc(var(--spacing) * 8);
   }
 
+  /* Accordion: no frame around the list and no ground under an open item;
+     the retro paddings of the trigger and of the content. The border rule
+     matches the stock run of classes, so a border of a call site holds. A
+     padding class of a call site for one axis holds too. */
+  :where([data-theme="retro"] [data-slot="accordion"]).overflow-hidden {
+    overflow: visible;
+  }
+  :where([data-theme="retro"] [data-slot="accordion"]).rounded-2xl {
+    border-radius: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion"]:is([class*="rounded-2xl border"])).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-item"]).data-open\:bg-muted\/50:where([data-state="open"]) {
+    background-color: transparent;
+  }
+  /* One chevron: in an open row the down icon stays and turns over, and the
+     up icon of the stock file stays away. */
+  :where([data-theme="retro"] [data-slot="accordion-trigger-icon"]).group-aria-expanded\/accordion-trigger\:hidden:is(:where(.group\/accordion-trigger)[aria-expanded="true"] *) {
+    display: block;
+    rotate: 180deg;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger-icon"]).group-aria-expanded\/accordion-trigger\:inline:is(:where(.group\/accordion-trigger)[aria-expanded="true"] *) {
+    display: none;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]).gap-6 {
+    gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]:not([class*=" px-"])).p-4 {
+    padding-inline: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-trigger"]:not([class*=" py-"])).p-4 {
+    padding-block: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="accordion-content"]).px-4 {
+    padding-inline: 0;
+  }
+  :where([data-theme="retro"] [data-slot="accordion-content"] > div).pb-4 {
+    padding-bottom: calc(var(--spacing) * 2.5);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -984,6 +1040,12 @@
     background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
   }
 
+  /* Accordion, the trigger with the focus: the ring colour on its border and
+     the 3px ring. The stock trigger has no focus style. */
+  :where([data-theme="retro"]) [data-slot="accordion-trigger"]:focus-visible:where(button) {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  }
   /* Button, outline variant in dark mode: the control border, at rest, on
      hover and with the focus. It holds against a border colour that a call
      site states for hover or focus. The class `dark:bg-transparent` marks

@@ -6,7 +6,7 @@
     "accordion": {
       "source": "961db817fecfa2af9e680ecf7521a6074e30904b38c29c301dd4b10d71fbbe2b",
       "body": "97310fdd48726ce6e3f912414bed40e976d078e012fd8645b67eb06ca7478c95",
-      "state": "differs"
+      "state": "same"
     },
     "alert-dialog": {
       "source": "9691219f285bcb490b89a5372cafa8acfec513db364978e1489d2163fcb57c86",
