@@ -4,6 +4,19 @@ import { A2UI_FRAME_MAX_BYTES } from "../a2ui-messages";
 import { A2UiAdapter, __disconnectSharedA2UiPublisher, publishA2UiEvent } from "../a2ui-adapter";
 import { translateChoiceStepToA2Ui, type ChoiceStepDeclaration, type StepSurfaceRuling } from "../a2ui-choice-translator";
 
+// cinatra#5941: an agent input step, as the run records it: the adapter is
+// built with a ruling that admits it (core's is in the agents package, which
+// depends on this one), and the pause's schema carries the run's facts of an
+// agent input. Core's ruling and the run's facts are tested in the agents package.
+class AgentInputAdapter extends A2UiAdapter {
+  constructor(runId: string, threadId: string, publish: (m: A2UiMessage) => Promise<void>) {
+    super(runId, threadId, publish, undefined, undefined, Object.assign(() => true, { runFrame: true }) as unknown as StepSurfaceRuling);
+  }
+  override onInterrupt(...[schema, ...rest]: Parameters<A2UiAdapter["onInterrupt"]>): void {
+    super.onInterrupt({ ...schema, "x-gate-pause-facts": { asksForContext: false, reviewsArtifact: false, publishGate: false } }, ...rest);
+  }
+}
+
 // cinatra#5680: the publisher refuses to write an A2UI frame whose run log
 // entry is above the byte bound, and a choice step whose surface is refused
 // publishes its error surface instead.
@@ -56,9 +69,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 function choiceAdapter() {
   const messages: A2UiMessage[] = [];
-  // cinatra#5941: a ruling that admits this agent input step (core's is in the agents package).
-  // Core's ruling lives in the agents package (which depends on this one); this agent input step gets a ruling that admits it.
-  const adapter = new A2UiAdapter(RUN, "tpl-b", async (m) => { messages.push(m); }, undefined, undefined, Object.assign(() => true, { runFrame: true }) as unknown as StepSurfaceRuling);
+  const adapter = new AgentInputAdapter(RUN, "tpl-b", async (m) => { messages.push(m); });
   return { messages, adapter };
 }
 
@@ -83,7 +94,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   it("a choice step whose frames are within the bound publishes its picker surface", async () => {
     const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES);
     const { messages, adapter } = choiceAdapter();
-    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows }, { reviewTaskId: "t1", xRenderer: "x" });
+    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();
     expect(messages).toHaveLength(3);
     expect(entryBytes(messages[2])).toBe(A2UI_FRAME_MAX_BYTES);
@@ -93,7 +104,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   it("a choice step whose surface has a frame one byte above the bound publishes its error surface", async () => {
     const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES + 1);
     const { messages, adapter } = choiceAdapter();
-    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows }, { reviewTaskId: "t1", xRenderer: "x" });
+    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();
     expect(messages).toEqual(translateChoiceStepToA2Ui(SURFACE, { declaration, rows: null }));
     expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: declaration.selection, read: "failed", rows: [] });

@@ -55,20 +55,11 @@
  *     start inputs, so it never counts one.
  *   - The run's other pauses (a trigger wait, a hold for produced output) are
  *     no InputMessageNode and not read.
- * Everything else that pauses for a person is read as an input: a plain gate, a
- * gate with its own renderer, a gate that reviews the agent's own output without
+ * Everything else that pauses for a person is an input: a plain gate, a gate
+ * with its own renderer, a gate that reviews the agent's own output without
  * declaring an artifact review, and a context selection gate (the runtime tells
- * that one from its message, not from its declaration).
- * THE BORDER (cinatra#5941). A lifecycle pause is not an item of this list, and
- * the list reaches zero without one being redrawn as a surface: a surface of step
- * data fills only the agent input card (scripts/audit/surface-lifecycle-border.md,
- * `pauseMayCarryStepSurface`). The context ask is core's lifecycle step: core's
- * loader injects its sub-flow from the author's `contextSlots`; a context gate
- * listed here is a legacy hand-copied sub-flow, and it leaves the list when its
- * pack is released again on the injected sub-flow, not by a surface. A required
- * start input is the agent asking (the run states its setup question as the
- * `hitl` moment and core shows it in the agent input card), so it stays an item
- * and leaves the list by a surface in that card.
+ * that one from its message, not from its declaration; it asks the person which
+ * context to use, so it counts).
  *
  * POSITIONS READ:
  *   - P1, a root gate: an InputMessageNode the root flow lists in its own
@@ -157,13 +148,15 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, ruling, predicate] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-adapter.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
+    import("../../packages/agents/src/hitl-gate-submit.ts"),
+    import("../../packages/agents/src/orchestrator-gate-predicate.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -176,8 +169,33 @@ export async function loadProduct() {
     readA2UiFrame: messages.readA2UiFrame,
     a2uiGateSurfaceId: messages.a2uiGateSurfaceId,
     readA2UiSurface: reader.readA2UiSurface,
+    // cinatra#5941: core's ruling, the facts' writer the run uses, and the
+    // context ask signature the run reads a gate's message by.
+    pauseMayCarryStepSurface: ruling.pauseMayCarryStepSurface,
+    withStepSurfacePauseFacts: messages.withStepSurfacePauseFacts,
+    contextSignatureKeys: predicate.CONTEXT_SELECTOR_SIGNATURE_KEYS,
   };
 }
+
+/**
+ * The facts the run records for a gate's pause (cinatra#5941). The run reads a
+ * context ask from the gate's message; a gate's message carries its inputs, so
+ * a gate whose inputs carry the whole context-selector signature is read as a
+ * context ask (the compiler's own reading, CHOICE_GATE_CONTEXT_SELECTOR). An
+ * artifact review is not probed (it is a lifecycle item), and an
+ * InputMessageNode is never a publish gate.
+ */
+export function gatePauseFacts(product, gate) {
+  const titles = Array.isArray(gate?.inputs) ? gate.inputs.map((i) => (isPlainObject(i) ? i.title : undefined)) : [];
+  return {
+    asksForContext: product.contextSignatureKeys.every((k) => titles.includes(k)),
+    reviewsArtifact: false,
+    publishGate: false,
+  };
+}
+
+/** The facts of a setup question's pause: the agent asking for its own inputs. */
+const SETUP_QUESTION_FACTS = { asksForContext: false, reviewsArtifact: false, publishGate: false };
 
 const RUN_ID = "input-step-surface-check";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -186,19 +204,17 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
  * True when the adapter, called as the run calls it, publishes a surface the
  * surface reader accepts. `choice` is the compiled declaration or undefined.
  */
-export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice }) {
+export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, facts }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
   for (const [n, rows] of rowsVariants.entries()) {
     const reviewTaskId = `gate-${n}`;
     const published = [];
-    // cinatra#5941: the adapter is built with a ruling and handed the pause's
-    // facts. Every input read here is an agent input (an artifact review and a
-    // publishing step are not read), which core's ruling admits, so the ruling
-    // here admits it too and the facts are an agent input's.
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, undefined, () => true);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined, { reviewTaskId, xRenderer });
+    // cinatra#5941: built as the run builds it: with core's ruling, and the
+    // pause's facts written into its schema as the run writes them.
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, undefined, product.pauseMayCarryStepSurface);
+    adapter.onInterrupt(product.withStepSurfacePauseFacts(schema ?? { type: "object" }, facts), xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);
@@ -267,7 +283,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       out.lifecycle.push(id);
       continue;
     }
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice, facts: gatePauseFacts(product, refs[id]) });
     if (!ok) out.steps.push(id);
   }
 
@@ -293,7 +309,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
       const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
       const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
+      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined, facts: gatePauseFacts(product, gate) });
       if (!ok) out.steps.push(itemId);
     }
   }
@@ -306,12 +322,12 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   if (grouped) {
     const groupedProperties = Object.fromEntries(pending.map((f) => [f, props[f] ?? {}]));
     for (const [f, p] of Object.entries(props)) if (!required.includes(f) && !(isPlainObject(p) && p["x-hidden"])) groupedProperties[f] = p;
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: { type: "object", properties: groupedProperties, required: pending }, xRenderer: product.groupedSetupRendererId, field: undefined, choice: undefined });
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema: { type: "object", properties: groupedProperties, required: pending }, xRenderer: product.groupedSetupRendererId, field: undefined, choice: undefined, facts: SETUP_QUESTION_FACTS });
     if (!ok) out.startInputs.push(...pending);
   } else {
     for (const f of pending) {
       const p = isPlainObject(props[f]) ? props[f] : {};
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema: { ...p, "x-required": true }, xRenderer: typeof p["x-renderer"] === "string" ? p["x-renderer"] : product.fallbackRendererId, field: f, choice: undefined });
+      const ok = await yieldsCatalogueSurface(product, resolver, { schema: { ...p, "x-required": true }, xRenderer: typeof p["x-renderer"] === "string" ? p["x-renderer"] : product.fallbackRendererId, field: f, choice: undefined, facts: SETUP_QUESTION_FACTS });
       if (!ok) out.startInputs.push(f);
     }
   }

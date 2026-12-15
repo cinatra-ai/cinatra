@@ -561,6 +561,8 @@ import {
   enrichSchemaWithResolvedData,
   readLatestAgUiInterrupt,
 } from "@cinatra-ai/agent-ui-protocol/server";
+// cinatra#5941: the facts of a pause, written once into its schema.
+import { withStepSurfacePauseFacts, type StepSurfacePauseFacts } from "@cinatra-ai/agent-ui-protocol";
 // The ONE seam that parks a run on a human approval gate. It materializes the
 // gate artifact, READS IT BACK through the same reader the approval surfaces
 // use, and only then transitions the run into `pending_approval`; an
@@ -573,7 +575,9 @@ import {
 } from "./field-renderer-bindings.server";
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
-import { pauseMayCarryStepSurface, readSchemaFieldGateForm, type PauseSurfaceFacts } from "./hitl-gate-submit";
+import { pauseMayCarryStepSurface, readSchemaFieldGateForm } from "./hitl-gate-submit";
+/** The facts of a setup question's pause: the agent asking for its own inputs. */
+const SETUP_QUESTION_FACTS: StepSurfacePauseFacts = { asksForContext: false, reviewsArtifact: false, publishGate: false };
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
@@ -2517,13 +2521,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         pauseMayCarryStepSurface,
       ),
     );
-    // The facts of this pause as the run reads them (cinatra#5941), handed to
-    // the adapter with the pause: the step's declared review marker, the
-    // context ask predicate on the gate's message, and the publish gate's node
-    // (a publish gate never reaches here: it is held above).
-    const stepSurfaceFacts = (reviewTaskId: string): PauseSurfaceFacts => ({
-      reviewTaskId,
-      xRenderer: wayflowXRenderer,
+    // THE FACTS OF THIS PAUSE (cinatra#5941), decided here, once, where the run
+    // records the pause: the context ask predicate on the gate's message, the
+    // step's declared review marker, and the publish gate's node (a publish
+    // gate never reaches here: it is held above). They are written into the
+    // pause's schema (GATE_PAUSE_FACTS) and travel with it to every reader: the
+    // surface adapter, the run panel and the card's mount; no reader derives
+    // them again.
+    const pauseFacts = (): StepSurfacePauseFacts => ({
       asksForContext: gateAsksForContext,
       reviewsArtifact: typeof wayflowArtifactReviewTargetsInput === "string" && wayflowArtifactReviewTargetsInput.length > 0,
       publishGate: signedPauseNode !== null && signedPauseNode.startsWith(PUBLISH_GATE_NODE_PREFIX),
@@ -3099,7 +3104,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // WHERE the human may take it: the card renders in place instead of
         // sending them away.
         adapter.onInterrupt(
-          { type: "object" },
+          // cinatra#5941: the facts of this pause, an artifact review (no surface).
+          withStepSurfacePauseFacts({ type: "object" }, pauseFacts()),
           ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
           {
             reviewSurfaceUrl,
@@ -3109,10 +3115,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             agentSummary: historyText ?? "",
           },
           reviewTaskId,
-          undefined,
-          undefined,
-          // cinatra#5941: the facts of this pause: an artifact review (no surface).
-          stepSurfaceFacts(reviewTaskId),
         );
         console.log(
           `[artifact-review-gate] run=${runId} task=${task.id} pinned review targets + routed to ${reviewSurfaceUrl}`,
@@ -3251,11 +3253,16 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       gateLabel: `WayFlow gate ${wayflowGateId}`,
       alreadyParked: fromStatus === "pending_approval",
       buildArtifact: async () => ({
-        schema: await enrichSchemaWithResolvedData(
-          gateKeysNotFromRunInputs.length > 0
-            ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
-            : gateSchemaBase,
-          enrichmentContextFor(run.runBy),
+        // cinatra#5941: the facts of this pause ride in its schema; a value the
+        // step's own schema brought under the key is replaced.
+        schema: withStepSurfacePauseFacts(
+          await enrichSchemaWithResolvedData(
+            gateKeysNotFromRunInputs.length > 0
+              ? { ...gateSchemaBase, [GATE_KEYS_NOT_FROM_RUN_INPUTS]: gateKeysNotFromRunInputs }
+              : gateSchemaBase,
+            enrichmentContextFor(run.runBy),
+          ),
+          pauseFacts(),
         ),
         xRenderer: wayflowXRenderer,
         values: enrichedValues,
@@ -3265,7 +3272,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         // cinatra#5666: a step that declares a choice also gets its surface,
         // with the rows of the gate's own signed message (pauseChoiceRows).
         // cinatra#5941: the adapter publishes a surface of step data only when
-        // core's ruling admits this pause's facts.
+        // core's ruling admits the facts recorded in the pause's schema.
         adapter.onInterrupt(
           artifact.schema,
           artifact.xRenderer,
@@ -3273,7 +3280,6 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           artifact.reviewTaskId,
           undefined,
           pauseChoice ? { declaration: pauseChoice.declaration, rows: pauseChoiceRows } : undefined,
-          stepSurfaceFacts(artifact.reviewTaskId),
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4684,7 +4690,9 @@ async function runAgentBuilderExecutionJobInner(
           // not know the key ignores it — so no protocol argument, no new
           // column and no migration. Without it the screen is handed no
           // requiredness at all and draws a required field as "(optional)".
-          schema: { ...enrichedFieldSchema, "x-required": true },
+          // cinatra#5941: the facts of this pause: a setup question is the
+          // agent's own input, never a context ask, a review or a publish gate.
+          schema: { ...withStepSurfacePauseFacts(enrichedFieldSchema, SETUP_QUESTION_FACTS), "x-required": true },
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -4702,9 +4710,6 @@ async function runAgentBuilderExecutionJobInner(
           artifact.values,
           artifact.reviewTaskId,
           artifact.fieldName,
-          undefined,
-          // cinatra#5941: a setup question is the agent's own input.
-          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),
@@ -4820,7 +4825,8 @@ async function runAgentBuilderExecutionJobInner(
           enrichmentContextFor(run.runBy),
         );
         return {
-          schema: enrichedGroupedSchema,
+          // cinatra#5941: the facts of this pause: the agent's own inputs.
+          schema: withStepSurfacePauseFacts(enrichedGroupedSchema, SETUP_QUESTION_FACTS),
           xRenderer,
           values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
@@ -4832,10 +4838,6 @@ async function runAgentBuilderExecutionJobInner(
           artifact.xRenderer,
           artifact.values,
           artifact.reviewTaskId,
-          undefined,
-          undefined,
-          // cinatra#5941: the grouped collection of the agent's own inputs.
-          { reviewTaskId: artifact.reviewTaskId, xRenderer: artifact.xRenderer },
         );
       },
       readBackGate: (id) => readLatestAgUiInterrupt(id),

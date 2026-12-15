@@ -52,7 +52,8 @@ import {
   type PublishDecisionCardRead,
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
-import { continueAwaitsAPick, declaredBindingKind, fieldRendererRegistry } from "./field-renderer-registry";
+import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
+import { readStepSurfacePause } from "@cinatra-ai/agent-ui-protocol";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
@@ -107,6 +108,7 @@ import {
   isSetupGateTaskId,
   liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
+  pauseMayCarryStepSurface,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
@@ -1558,7 +1560,19 @@ export function AgenticRunPanel({
         fieldName: effectiveHitlContext.fieldName,
       }
     : null;
-  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  const publishedGateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  // cinatra#5941: the pause's facts as the run recorded them in its schema
+  // (GATE_PAUSE_FACTS), never derived here. The shared mount draws the step's
+  // surface only where core's ruling admits them; a pause without recorded
+  // facts, or one the ruling refuses, keeps the card's ordinary screen.
+  const gateSurfacePause =
+    surfaceGate === null || !effectiveHitlContext
+      ? undefined
+      : readStepSurfacePause({ schema: effectiveHitlContext.inputSchema, reviewTaskId: surfaceGate.reviewTaskId, xRenderer: surfaceGate.xRenderer });
+  const gateSurface =
+    publishedGateSurface !== undefined && gateSurfacePause !== undefined && pauseMayCarryStepSurface(gateSurfacePause, publishedGateSurface.kind)
+      ? publishedGateSurface
+      : undefined;
   const sendGateSurfaceAnswer = useCallback(
     async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
@@ -3211,21 +3225,12 @@ export function AgenticRunPanel({
               it can be selected". Nothing replaces it — the settled chips above
               the card are the reading. */}
           {drawSkillPicker ? <HitlSkillChips skills={hitlSkills} /> : null}
-          {gateSurface !== undefined && surfaceGate !== null ? (
+          {gateSurface !== undefined && surfaceGate !== null && gateSurfacePause !== undefined ? (
             <GateSurfaceMount
               surface={gateSurface}
               gate={surfaceGate}
-              // cinatra#5941: the pause's facts, read from what core put on
-              // the gate (never from the step's values): this panel's own
-              // review redirect reading, its publish gate reading, and the
-              // kind the gate's renderer binding declares.
-              pause={{
-                reviewTaskId: surfaceGate.reviewTaskId,
-                xRenderer: surfaceGate.xRenderer,
-                reviewsArtifact: markedReviewGate,
-                publishGate: parkedAtPublishGate,
-                asksForContext: declaredBindingKind(surfaceGate.xRenderer) === "context-selector",
-              }}
+              // cinatra#5941: the facts the run recorded with the pause.
+              pause={gateSurfacePause}
               submitting={isApproving}
               blocked={gateBlocked}
               readPendingAttachments={() => pendingAttachmentsRef.current}

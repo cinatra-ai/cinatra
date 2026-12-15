@@ -32,12 +32,17 @@ its closed set.
   class that can reach it, and it takes only core's answer. So a path that computes its own
   answer (`pause !== undefined`, `true`), a path that forgets the ruling, and an adapter built
   without core's ruling do not compile.
-- The run hands the pause's facts on every `onInterrupt` call, read with its own predicates
-  (`execution.ts`: the step's declared review marker, the context ask predicate on the gate's
-  message, the publish gate's node, the setup id). A call without facts publishes nothing.
+- The run decides a pause's facts once, where it records the pause (`execution.ts`: the
+  context ask predicate on the gate's message, the step's declared review marker, the publish
+  gate's node; a setup question is the agent's own input), and writes them into the pause's
+  schema under `x-gate-pause-facts` (`GATE_PAUSE_FACTS`, with its writer and reader in
+  `packages/agent-ui-protocol/src/a2ui-messages.ts`), replacing any value the step's own
+  schema brought. Every reader reads them from there and derives nothing: the surface adapter
+  (`readStepSurfacePause` in `onInterrupt`) and the run panel, which hands them to the shared
+  mount. A pause recorded without them gets no surface and keeps the card's ordinary screen.
 - The shared mount (`GateSurfaceMount`) takes the pause's facts as a required prop and draws
-  nothing unless core's ruling says yes. The run panel hands it facts core put on the gate:
-  its review redirect reading, its publish gate reading, the kind of the renderer binding.
+  nothing unless core's ruling says yes. The run panel chooses the mount only where core's
+  ruling admits the recorded facts, so a refused pause keeps its ordinary screen.
 
 The type-level lines that must not compile are in
 `packages/agents/src/__tests__/step-surface-border-by-construction-5941.test.tsx`
@@ -50,7 +55,12 @@ and, with core's real ruling, shows for every path that an agent's question publ
 that a context ask, an artifact review, a publish gate and a pause without facts publish
 nothing; that the run's own frames are published; that the mount draws an agent's question
 and nothing for the three denied pauses. `choice-gate-root-flow-5666.test.ts` shows that the
-run builds its adapter with core's ruling and hands the pause's facts.
+run builds its adapter with core's ruling and records the pause's facts in its schema.
+`pause-facts-recorded-once-5941.test.tsx` goes end to end: a compiled step, the real run's
+recording, the real adapter and the real run panel; a pause recorded without facts keeps an
+ordinary screen that can be answered. The input step check
+(`scripts/audit/input-step-surface-gate.mjs`) builds the adapter with core's ruling and the
+facts as the run records them, so a context gate never counts as having a surface there.
 
 ## Stated limits
 

@@ -82,7 +82,8 @@ function gateStream(args: { reviewTaskId: string; xRenderer: string; stepNumber:
     dataPartFrames: [],
     interruptContext: {
       xRenderer: args.xRenderer,
-      schema: { type: "object", "x-renderer": args.xRenderer, properties: {} },
+      // cinatra#5941: the facts the run records with an agent's own question.
+      schema: { type: "object", "x-renderer": args.xRenderer, properties: {}, "x-gate-pause-facts": { asksForContext: false, reviewsArtifact: false, publishGate: false } },
       values: { stepNumber: args.stepNumber },
       reviewTaskId: args.reviewTaskId,
     },

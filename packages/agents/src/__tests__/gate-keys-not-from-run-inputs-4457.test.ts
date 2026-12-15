@@ -168,6 +168,10 @@ const SCHEMA_RENDERER = "@cinatra-ai/list-curator-agent:scrape-schema";
 const FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
 const LIST_RENDERER = "@cinatra-ai/list-curator-agent:list-review";
 const GATE_SCHEMA = { type: "object" };
+// cinatra#5941: the gate's schema as the run records it, with the facts of the
+// pause (an agent's own question) the run writes in.
+// red-first-expect: to deeply equal
+const RECORDED_GATE_SCHEMA = { ...GATE_SCHEMA, "x-gate-pause-facts": { asksForContext: false, reviewsArtifact: false, publishGate: false } };
 const SCHEMA_GATE_KEYS = ["outputSchema", "seedUrls", "plan"];
 const LIST_GATE_KEYS = ["candidateMembers", "listName", "dispatchedRuns", "failures"];
 
@@ -383,8 +387,8 @@ describe("cinatra#4457 — a value-surfacing gate's keys never come from run inp
       // The gate's own null is its value; the stored name does not fill it.
       expect(ctx.currentValues.listName).toBeNull();
       expect(ctx.currentValues.campaignNote).toBe("kept");
-      expect(emitted.schema).toEqual(GATE_SCHEMA);
-      expect(ctx.inputSchema).toEqual(GATE_SCHEMA);
+      expect(emitted.schema).toEqual(RECORDED_GATE_SCHEMA);
+      expect(ctx.inputSchema).toEqual(RECORDED_GATE_SCHEMA);
     });
 
     it("a parsed message that lacks a gate key: that key stays absent", async () => {
@@ -420,8 +424,8 @@ describe("cinatra#4457 — a value-surfacing gate's keys never come from run inp
       const { emitted, ctx } = await emitAndRead(road, gateTask('{"candidateMembers": [{"name": "Act'));
       expect(ctx.currentValues.candidateMembers).toEqual(STORED.candidateMembers);
       expect(ctx.currentValues.listName).toBe(STORED.listName);
-      expect(emitted.schema).toEqual(GATE_SCHEMA);
-      expect(ctx.inputSchema).toEqual(GATE_SCHEMA);
+      expect(emitted.schema).toEqual(RECORDED_GATE_SCHEMA);
+      expect(ctx.inputSchema).toEqual(RECORDED_GATE_SCHEMA);
     });
 
     const TWO_GATES: Array<[number, string, string[]]> = [

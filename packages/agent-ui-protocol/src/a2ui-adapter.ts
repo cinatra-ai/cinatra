@@ -6,6 +6,8 @@ import {
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
+  readStepSurfacePause,
+  withoutStepSurfacePauseFacts,
   type A2UiMessage,
 } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
@@ -246,17 +248,20 @@ export class A2UiAdapter implements AgentUIAdapter {
   onToolCallStart(_toolCallId: string, _toolName: string, _args: unknown): void {}
   onToolCallEnd(_toolCallId: string, _toolName: string, _result: unknown): void {}
   onInterrupt(
-    schema: Record<string, unknown>,
+    pauseSchema: Record<string, unknown>,
     xRenderer: string,
     values: Record<string, unknown>,
     reviewTaskId: string,
     _fieldName?: string,
     choice?: ChoiceStepPause,
-    /** The run's facts of this pause (cinatra#5941); none: no surface at all. */
-    pause?: StepSurfacePause,
   ): void {
     // Every path below hands its frames to `emit` with the ruling's answer for
-    // this pause on that path (cinatra#5941).
+    // this pause on that path (cinatra#5941), asked with the facts the run
+    // recorded in the pause's schema (GATE_PAUSE_FACTS); none: no surface.
+    // The translators and the form reader read the step's own schema, without
+    // the host's note.
+    const pause = readStepSurfacePause({ schema: pauseSchema, reviewTaskId, xRenderer });
+    const schema = withoutStepSurfacePauseFacts(pauseSchema);
     // The translator emits `createSurface` on every invocation. If this adapter
     // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
     // paths, retries), downstream A2UI consumers MUST dedupe by surfaceId — see

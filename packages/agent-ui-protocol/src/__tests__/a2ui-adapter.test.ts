@@ -6,14 +6,15 @@ import {
   type MidRunTranslatorResolver,
 } from "../a2ui-adapter";
 import type { A2UiMessage } from "../a2ui-messages";
-import type { ChoiceStepPause, StepSurfacePause, StepSurfaceRuling } from "../a2ui-choice-translator";
+import type { ChoiceStepPause, StepSurfaceRuling } from "../a2ui-choice-translator";
 
 // cinatra#5941: each case here is an agent's own step, so the adapter is built
-// with a ruling that admits it and each pause is handed the facts of an agent
-// input. Core's ruling lives in the agents package, which depends on this one,
-// so a test of this package cannot import it: this one is made with a cast.
-// Core's own ruling, on every path, is tested in the agents package
-// (step-surface-border-by-construction-5941.test.ts).
+// with a ruling that admits it, and each pause's schema carries the facts the
+// run records for an agent input. Core's ruling lives in the agents package,
+// which depends on this one, so a test of this package cannot import it: this
+// one is made with a cast. Core's own ruling, on every path, and the facts the
+// run records are tested in the agents package
+// (step-surface-border-by-construction-5941.test.tsx, choice-gate-root-flow-5666.test.ts).
 const admitsAgentInput = Object.assign(() => true, { runFrame: true }) as unknown as StepSurfaceRuling;
 class RuledAdapter extends A2UiAdapter {
   constructor(runId: string, threadId: string, publish: (m: A2UiMessage) => Promise<void>, resolver?: MidRunTranslatorResolver) {
@@ -26,9 +27,9 @@ class RuledAdapter extends A2UiAdapter {
     reviewTaskId: string,
     fieldName?: string,
     choice?: ChoiceStepPause,
-    pause?: StepSurfacePause,
   ): void {
-    super.onInterrupt(schema, xRenderer, values, reviewTaskId, fieldName, choice, pause ?? { reviewTaskId, xRenderer });
+    const agentInput = { asksForContext: false, reviewsArtifact: false, publishGate: false };
+    super.onInterrupt({ ...schema, "x-gate-pause-facts": agentInput }, xRenderer, values, reviewTaskId, fieldName, choice);
   }
 }
 

@@ -282,3 +282,70 @@ export function a2uiSerialisedBytes(text: string, stopAbove: number): number {
   }
   return bytes;
 }
+
+// ---------------------------------------------------------------------------
+// THE FACTS OF A PAUSE, RECORDED ONCE (cinatra#5941). The run decides a
+// pause's facts where it records the pause and writes them into the pause's
+// schema; every reader of the pause (the surface adapter, the run panel and
+// the card's mount) reads them from there and derives nothing. Kept in this
+// module, which every route that records or reads a pause already loads.
+// ---------------------------------------------------------------------------
+
+/**
+ * The facts of a pause as the run decides them, once, where it records the
+ * pause: whether it is a context ask, an artifact review or a host-inserted
+ * publish gate.
+ */
+export type StepSurfacePauseFacts = {
+  asksForContext: boolean;
+  reviewsArtifact: boolean;
+  publishGate: boolean;
+};
+
+/**
+ * The key of the pause's schema under which the run writes the pause's facts.
+ * Only the host writes it (`withStepSurfacePauseFacts` replaces any value the
+ * step's own schema brought).
+ */
+export const GATE_PAUSE_FACTS = "x-gate-pause-facts";
+
+/** The pause's schema without the run's facts: the step's own schema. */
+export function withoutStepSurfacePauseFacts(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(schema, GATE_PAUSE_FACTS)) return schema;
+  const rest: Record<string, unknown> = { ...schema };
+  delete rest[GATE_PAUSE_FACTS];
+  return rest;
+}
+
+/** The pause's schema with the run's facts under GATE_PAUSE_FACTS, replacing any value already there. */
+export function withStepSurfacePauseFacts(
+  schema: Record<string, unknown>,
+  facts: StepSurfacePauseFacts,
+): Record<string, unknown> {
+  return {
+    ...withoutStepSurfacePauseFacts(schema),
+    [GATE_PAUSE_FACTS]: { asksForContext: facts.asksForContext, reviewsArtifact: facts.reviewsArtifact, publishGate: facts.publishGate },
+  };
+}
+
+/**
+ * The pause's facts as the run recorded them in its schema, with the pause's
+ * review task and renderer; undefined when the schema carries no whole record
+ * of them (a pause recorded before the run wrote them). A reader draws or
+ * publishes no surface of step data for such a pause: core's ruling is asked
+ * only with recorded facts.
+ */
+export function readStepSurfacePause(gate: {
+  schema: unknown;
+  reviewTaskId: string;
+  xRenderer: string;
+}): ({ reviewTaskId: string; xRenderer: string } & StepSurfacePauseFacts) | undefined {
+  const schema = gate.schema;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(schema, GATE_PAUSE_FACTS)) return undefined;
+  const facts = (schema as Record<string, unknown>)[GATE_PAUSE_FACTS];
+  if (facts === null || typeof facts !== "object" || Array.isArray(facts)) return undefined;
+  const { asksForContext, reviewsArtifact, publishGate } = facts as Record<string, unknown>;
+  if (typeof asksForContext !== "boolean" || typeof reviewsArtifact !== "boolean" || typeof publishGate !== "boolean") return undefined;
+  return { reviewTaskId: gate.reviewTaskId, xRenderer: gate.xRenderer, asksForContext, reviewsArtifact, publishGate };
+}

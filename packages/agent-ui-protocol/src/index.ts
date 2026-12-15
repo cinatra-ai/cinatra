@@ -64,7 +64,13 @@ export {
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
   readA2UiFrame,
+  // The facts of a pause, recorded once in its schema (cinatra#5941).
+  GATE_PAUSE_FACTS,
+  readStepSurfacePause,
+  withStepSurfacePauseFacts,
+  withoutStepSurfacePauseFacts,
 } from "./a2ui-messages";
+export type { StepSurfacePauseFacts } from "./a2ui-messages";
 
 // ---------------------------------------------------------------------------
 // Email sender field whitelist (tier-neutral, provider-neutral)

@@ -11,7 +11,7 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { readA2UiFrame, withStepSurfacePauseFacts, type StepSurfacePauseFacts } from "@cinatra-ai/agent-ui-protocol";
 import {
   translateChoiceGateToA2Ui,
   type FormStep,
@@ -37,6 +37,8 @@ const STEP = "wayflow-task-1";
 const OUTPUT_RENDERER = "@example-org/made-up-agent:output";
 
 const agentQuestion = (xRenderer: string): submit.PauseSurfaceFacts => ({ reviewTaskId: STEP, xRenderer });
+/** The facts the run records for an agent's own question. */
+const AGENT_INPUT: StepSurfacePauseFacts = { asksForContext: false, reviewsArtifact: false, publishGate: false };
 /** The pauses core keeps for its own cards: never a surface of step data. */
 const DENIED = {
   "a context ask": { asksForContext: true },
@@ -54,7 +56,8 @@ type PathCase = {
   xRenderer: string;
   resolver?: (xRenderer: string) => (typeof A2UI_MID_RUN_TRANSLATOR_KINDS)[string] | undefined;
   reader?: () => FormStep;
-  fire: (adapter: A2UiAdapter, pause: submit.PauseSurfaceFacts | undefined) => void;
+  /** Calls the adapter as the run does; `recorded` is the pause's schema as the run records it. */
+  fire: (adapter: A2UiAdapter, recorded: (schema: Record<string, unknown>) => Record<string, unknown>) => void;
 };
 
 // ONE ROW PER PATH OF THE RULING'S OWN TABLE. The type requires every path; the
@@ -62,40 +65,44 @@ type PathCase = {
 const PATHS: Record<StepSurfacePath, PathCase> = {
   choice: {
     xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
-    fire: (a, pause) =>
-      a.onInterrupt({}, SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, STEP, undefined, {
+    fire: (a, recorded) =>
+      a.onInterrupt(recorded({}), SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, STEP, undefined, {
         declaration: { rowsFrom: "candidates", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Use it", emptyText: "None.", errorText: "Unreadable." },
         rows: [{ id: "row-a", title: "One" }],
-      }, pause),
+      }),
   },
   form: {
     xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
     reader: () => FORM,
-    fire: (a, pause) => a.onInterrupt({ type: "object" }, SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, STEP, undefined, undefined, pause),
+    fire: (a, recorded) => a.onInterrupt(recorded({ type: "object" }), SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, STEP),
   },
   groupedInputs: {
     xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
-    fire: (a, pause) =>
-      a.onInterrupt({ type: "object", properties: { topic: { type: "string" } }, required: ["topic"] }, GROUPED_SETUP_FORM_RENDERER_ID, {}, STEP, undefined, undefined, pause),
+    fire: (a, recorded) =>
+      a.onInterrupt(recorded({ type: "object", properties: { topic: { type: "string" } }, required: ["topic"] }), GROUPED_SETUP_FORM_RENDERER_ID, {}, STEP),
   },
   presentation: {
     xRenderer: OUTPUT_RENDERER,
-    fire: (a, pause) =>
-      a.onInterrupt({ type: "object" }, OUTPUT_RENDERER, { presentation: { type: "card_list", title: "Review", items: [{ title: "A", description: "B" }] } }, STEP, undefined, undefined, pause),
+    fire: (a, recorded) =>
+      a.onInterrupt(recorded({ type: "object" }), OUTPUT_RENDERER, { presentation: { type: "card_list", title: "Review", items: [{ title: "A", description: "B" }] } }, STEP),
   },
   midRunTranslator: {
     xRenderer: OUTPUT_RENDERER,
     resolver: (x) => (x === OUTPUT_RENDERER ? A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"] : undefined),
-    fire: (a, pause) => a.onInterrupt({ type: "object" }, OUTPUT_RENDERER, { campaignId: "c1", recipients: [] }, STEP, undefined, undefined, pause),
+    fire: (a, recorded) => a.onInterrupt(recorded({ type: "object" }), OUTPUT_RENDERER, { campaignId: "c1", recipients: [] }, STEP),
   },
 };
 
-/** How many frames an adapter built with core's REAL ruling publishes for one pause on one path. */
-async function publishedOn(path: StepSurfacePath, pause: submit.PauseSurfaceFacts | undefined): Promise<number> {
+/**
+ * How many frames an adapter built with core's REAL ruling publishes for one
+ * pause on one path, its facts written into its schema with the run's own
+ * writer; `undefined`: a pause recorded without facts.
+ */
+async function publishedOn(path: StepSurfacePath, facts: StepSurfacePauseFacts | undefined): Promise<number> {
   const messages: unknown[] = [];
   const row = PATHS[path];
   const adapter = new A2UiAdapter(RUN, RUN, async (m) => void messages.push(m), row.resolver, row.reader, submit.pauseMayCarryStepSurface);
-  row.fire(adapter, pause);
+  row.fire(adapter, (schema) => (facts === undefined ? schema : withStepSurfacePauseFacts(schema, facts)));
   await new Promise((r) => setTimeout(r, 0));
   await new Promise((r) => setTimeout(r, 0));
   return messages.length;
@@ -110,16 +117,16 @@ describe("every publishing path asks core's ruling (behaviour, core's real rulin
 
   for (const path of Object.keys(PATHS) as StepSurfacePath[]) {
     it(`${path}: an agent's question publishes its surface`, async () => {
-      expect(await publishedOn(path, agentQuestion(PATHS[path].xRenderer))).toBeGreaterThan(0);
+      expect(await publishedOn(path, AGENT_INPUT)).toBeGreaterThan(0);
     });
 
     for (const [name, facts] of Object.entries(DENIED)) {
       it(`${path}: ${name} publishes nothing`, async () => {
-        expect(await publishedOn(path, { ...agentQuestion(PATHS[path].xRenderer), ...facts })).toBe(0);
+        expect(await publishedOn(path, { ...AGENT_INPUT, ...facts })).toBe(0);
       });
     }
 
-    it(`${path}: a pause the run gave no facts for publishes nothing`, async () => {
+    it(`${path}: a pause the run recorded no facts for publishes nothing`, async () => {
       expect(await publishedOn(path, undefined)).toBe(0);
     });
   }
