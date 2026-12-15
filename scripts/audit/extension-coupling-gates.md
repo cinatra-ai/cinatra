@@ -520,7 +520,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — growth of a module the core border ledger records under `pack-type-id-in-core` (class 3), an SDK setup-page element it gives setup content (class 4, cinatra#3968); the type ids themselves are recorded once, by the core and extension border gate | a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
+| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — growth of a module the core border ledger records under `pack-type-id-in-core` (class 3), an SDK setup-page element it gives setup content, also through a component of another module, and a setup page it draws without the SDK (class 4, cinatra#3968, cinatra#6004); the type ids themselves are recorded once, by the core and extension border gate | a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
@@ -870,35 +870,75 @@ with the TypeScript compiler API and refuses a new occurrence of:
    is followed the same way (a chain of components in the module; a
    component that uses itself is read once, the cycle guard ends it). Each such
    JSX use whose value contains an application element is one crossing.
+   Stage 4 (cinatra#6004) also reads `p.status` and `p["status"]` of a plain
+   first parameter the function never writes again, and a component reached
+   through a `const` alias or wrapped in a call that is given it
+   (`memo(Shell)`, `forwardRef(...)`).
+   **Across modules** (stage 4): the same forwarded prop is read at every JSX
+   use of the component in another application module that names it by a
+   static import (named, aliased, default or through a namespace import),
+   also through modules that export it again (`export { X } from`,
+   `export * from`, an import exported again by `export { X }`) and through a
+   chain of components across modules. A specifier is resolved only as the
+   `@/` alias or a relative path (`./`, `../`), to a listed file with or
+   without its extension or as a folder's `index`. The value is judged in the
+   module of the use.
+   **Without the SDK's page components** (stage 4), two readings, neither over
+   the SDK package itself:
+   - a JSX element, not bound to an SDK setup module, that carries one of the
+     setup page's surface ids of the pinned design manifest
+     (`connector-setup`, `connector-multi-setup`, `connector-connections`,
+     `connector-config-tab`) as `data-conformance-id`: a string, through a
+     conditional, a logical expression or a same-module constant;
+   - a function that holds an application element and reads the `surface` of
+     the value the settings schema parser returned: `.surface` or
+     `["surface"]` of a direct call of `parseSchemaConfig`, or of a `const`
+     whose initializer is that call, the parser being a name that a named or
+     renamed static import takes from `src/lib/extension-schema-config.ts`
+     through the `@/` alias or a relative path.
+
    Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
-   Key `file :: setup :: export`, with its count: one for each element given
-   application content in place, plus one for each JSX use of a wrapper
-   component that gives it application content (a second ordinary use of a
-   wrapper raises the count). The floor holds the page shell of the
-   schema-config setup form and the status card the setup route puts into
-   one connector's status column, and (stage 2) the columns the
-   schema-config form fills with `renderGroup(...)`. Stage 3 records nothing
-   new on main: none of the three recorded modules has a wrapper component
-   used in the same module. **Next stage** (not read): a forwarded prop whose
-   component is used in another module (bindings followed across files: the
-   status column of
-   `src/components/extensions/schema-config-connector-form.tsx`, whose `aside`
-   the setup shape gives, cinatra#5468); every default (a property's default
+   Key `file :: setup :: name`, with its count. For an SDK export: one for
+   each element given application content in place, plus one for each JSX use
+   in this file of a wrapper component that gives it application content (a
+   second ordinary use raises the count; the file of the use holds the
+   crossing, not the file of the SDK element). For a surface id: one for each
+   element. For `declared settings schema`: 1 for the module, so a new field
+   in a recorded module is no growth.
+   The floor holds the status card the setup route puts into one connector's
+   status column (cinatra#5637) and the generic schema setup form
+   (cinatra#5468): its page shell, its columns, its custom tab, the route that
+   gives the page shell its content, and the two design fixtures that give the
+   form a status card and draw from the parsed schema. A design fixture is
+   application code that draws a setup page, so it is recorded, not exempt.
+   Sharing has no exemption by name: it passes beside the SDK element or in a
+   tab panel of its own, and its surface ids are not read. Sharing (or the
+   breadcrumb publisher) given into the page shell through an application
+   component is part of an application-drawn setup page and is reported with
+   it.
+   **Next stage** (not read): every default (a property's default
    and a whole-parameter default); a direct call of the component, an
-   object-literal argument and its members; `p.name` and `p["name"]` of a
-   plain props parameter; a positional parameter; a component wrapped in a
-   call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
-   again; a value written as `undefined`; any
+   object-literal argument and its members; a positional parameter; a binding
+   the function assigns again; props destructured in the function's body; a
+   value written as `undefined`; any
    other value that is not a JSX element (strings, numbers, calls of imported
    functions such as a factory, imported values, string concatenation); an
-   awaited call; `createElement` calls; a setup page drawn without the SDK
-   modules.
+   awaited call; `createElement` calls; a component loaded by a dynamic
+   import (`lazy`, `next/dynamic`); a schema reached through another module's
+   result (`chooseConnectorUiRender`); a specifier of a workspace package (its
+   `exports` or `main`) or a path alias of `tsconfig.json` other than `@/`;
+   the parser through a namespace, a dynamic import, a `const` alias, a module
+   that exports it again, a destructured name, or a value passed through a
+   function, a hook or a `let`; a component typed with the schema's types;
+   and a base guard for keys found across modules (the admission below reads
+   only the file of the use, so a new key whose wrapper, barrel or resolution
+   changed while the file of the use did not is admitted).
    **Stated limits:** of the wrapper component, a name bound inside a nested
    pattern, a rest element, a computed key that is not a string literal or a
-   template without substitution (`{ [k]: s }`), a use through an alias of
-   the component or a namespaced tag, and spread attributes at its use are
+   template without substitution (`{ [k]: s }`), a class component,
+   `export * as ns`, a namespaced tag, and spread attributes at its use are
    not read. A binding the function writes again is not read in either
    direction: a wrapper that sets it to `null` gives no finding, and one that
    sets it to application content is not found (next stage). A function

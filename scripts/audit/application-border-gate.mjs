@@ -108,30 +108,67 @@
 //     same way (a chain of components in the module; a component that uses
 //     itself is read once, the cycle guard ends it). Each such JSX use whose
 //     value contains an application element is ONE CROSSING.
+//     Stage 4 (cinatra#6004) also reads `p.status` and `p["status"]` of a
+//     plain first parameter the function never writes again, and a component
+//     reached through a `const` alias or wrapped in a call that is given it
+//     (`memo(Shell)`, `forwardRef(...)`).
+//     ACROSS MODULES (stage 4): the same forwarded prop is read at every JSX
+//     use of the component in another application module that names it by a
+//     STATIC import (named, aliased, default or through a namespace import),
+//     also through modules that export it again (`export { X } from`,
+//     `export * from`, an import exported again by `export { X }`) and
+//     through a chain of components across modules. A specifier is resolved
+//     only as the `@/` alias or a relative path (`./`, `../`), to a listed
+//     file with or without its extension or as a folder's `index`. The value
+//     is judged in the module of the use.
+//     WITHOUT THE SDK'S PAGE COMPONENTS (stage 4), two readings, neither over
+//     the SDK package itself: (a) a JSX element, not bound to an SDK setup
+//     module, that carries one of the setup page's surface ids
+//     (SETUP_SURFACE_IDS) as `data-conformance-id`: a string, through a
+//     conditional, a logical expression or a same-module constant; (b) a
+//     function that holds an application element and reads the `surface` of
+//     the value the settings schema parser returned: `.surface` or
+//     `["surface"]` of a direct call of `parseSchemaConfig`, or of a `const`
+//     whose initializer is that call, the parser being a name that a named or
+//     renamed static import takes from SETTINGS_SCHEMA_MODULE through the
+//     `@/` alias or a relative path.
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
-//     Key `<file> :: setup :: <SDK export name>`, with its count: one for each
-//     element given application content in place, plus one for each JSX use
-//     of a wrapper component that gives it application content (a second
-//     ordinary use of a wrapper raises the count).
-//     NEXT STAGE (not read): a forwarded prop whose component is used in
-//     ANOTHER module (bindings followed across files: the schema-config
-//     form's status column, its `aside` given by the setup shape,
-//     cinatra#5468); every DEFAULT (a property's default `{ status = … }` and
-//     a whole-parameter default); a DIRECT CALL of the component and an
-//     object-literal argument and its members; `p.name` and `p["name"]` of a
-//     plain props parameter; a positional parameter; a component wrapped in a
-//     call (`memo(...)`, `forwardRef(...)`); a binding the function assigns
-//     again; a value written as `undefined`;
+//     Key `<file> :: setup :: <name>`, with its count. For an SDK export: one
+//     for each element given application content in place, plus one for each
+//     JSX use in THIS file of a wrapper component that gives it application
+//     content (a second ordinary use raises the count; the file of the use
+//     holds the crossing, not the file of the SDK element). For a surface id:
+//     one for each element. For SETTINGS_SCHEMA_KEY: 1 for the module, so a
+//     new field in a recorded module is no growth.
+//     Sharing has no exemption by name: it passes beside the SDK element or in
+//     a tab panel of its own, and its surface ids are not read. Sharing (or
+//     the breadcrumb publisher) given INTO the page shell through an
+//     application component is part of an application-drawn setup page and is
+//     reported with it.
+//     NEXT STAGE (not read): every DEFAULT (a property's default
+//     `{ status = … }` and a whole-parameter default); a DIRECT CALL of the
+//     component and an object-literal argument and its members; a positional
+//     parameter; a binding the function assigns again; props destructured in
+//     the function's body; a value written as `undefined`;
 //     any other value that is not a JSX element (strings, numbers, calls of
 //     imported functions such as a factory, imported values, string
-//     concatenation); an awaited call; `createElement` calls; a setup page
-//     drawn without the SDK modules.
+//     concatenation); an awaited call; `createElement` calls; a component
+//     loaded by a dynamic import (`lazy`, `next/dynamic`); a schema reached
+//     through another module's result (`chooseConnectorUiRender`); a
+//     specifier of a workspace package (its `exports` or `main`) or a path
+//     alias of tsconfig.json other than `@/`; the parser through a namespace,
+//     a dynamic import, a `const` alias, a module that exports it again, a
+//     destructured name, or a value passed through a function, a hook or a
+//     `let`; a component typed with the schema's types; and a BASE GUARD
+//     for keys found across modules (the admission below reads only the file
+//     of the use, so a new key whose wrapper, barrel or resolution changed
+//     while the file of the use did not is admitted).
 //     STATED LIMITS: of the wrapper component, a name bound inside a nested
 //     pattern (`{ a: { status } }`), a rest element (`{ ...rest }`), a
 //     computed key that is not a string literal or a template without
-//     substitution (`{ [k]: s }`), a use through an alias of the component or
-//     a namespaced tag, and spread attributes at its use are not read. A
+//     substitution (`{ [k]: s }`), a class component, `export * as ns`, a
+//     namespaced tag, and spread attributes at its use are not read. A
 //     binding the function writes again is not read in either direction: a
 //     wrapper that sets it to `null` gives no finding, and one that sets it to
 //     application content is not found (next stage). A function declaration
@@ -193,7 +230,7 @@
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { join, dirname, relative } from "node:path";
+import { join, dirname, posix, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
@@ -239,7 +276,22 @@ const ANY_SETUP_EXPORT = {
   childSyntax: true,
 };
 
-const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+/** The SDK package that owns those modules: what it draws, it draws for the connectors. */
+const SDK_PACKAGE_DIR = "packages/sdk-ui/";
+/**
+ * The design's surface ids of a connector's setup page (the pinned manifest
+ * app-connectors.json): the setup body of one and of many connections, its
+ * connections tab and its custom tabs. The Sharing ids are not here: the
+ * application supplies Sharing.
+ */
+export const SETUP_SURFACE_IDS = Object.freeze(["connector-setup", "connector-multi-setup", "connector-connections", "connector-config-tab"]);
+const SURFACE_ID_ATTRIBUTE = "data-conformance-id";
+/** The module that declares and parses a connector's settings schema. */
+export const SETTINGS_SCHEMA_MODULE = "src/lib/extension-schema-config.ts";
+/** The name a drawing from that schema is recorded under. */
+export const SETTINGS_SCHEMA_KEY = "declared settings schema";
+
+const CODE_FILE_RE =/\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
   /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?)\/)/;
 const STORY_RE = /\.stories\.[mc]?[tj]sx?$/;
@@ -415,9 +467,10 @@ function moduleBindings(sf) {
   const entries = new Map();
   const symbolOf = (identifier) => {
     const parent = identifier.parent;
-    return parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
-      ? checker.getShorthandAssignmentValueSymbol(parent)
-      : checker.getSymbolAtLocation(identifier);
+    if (parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier) return checker.getShorthandAssignmentValueSymbol(parent);
+    // `export { Shell as Page }` names the local binding, not the export.
+    if (parent && ts.isExportSpecifier(parent)) return checker.getExportSpecifierLocalTargetSymbol(parent);
+    return checker.getSymbolAtLocation(identifier);
   };
   const valueDeclarationsOf = (identifier) =>
     (symbolOf(identifier)?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
@@ -476,6 +529,24 @@ function moduleBindings(sf) {
       if (!ts.isIdentifier(decl.name) || isWrittenIn(decl.name, fn)) return null;
       if (ts.isFunctionDeclaration(fn) && fn.name && isWrittenIn(fn.name, fn.getSourceFile())) return null;
       return { fn, propName: key.text, decl };
+    },
+    /**
+     * The prop `p.status` or `p["status"]` forwards (cinatra#6004), or null: `p`
+     * is the plain first parameter of a function that never writes it again.
+     */
+    forwardedMemberOf(access) {
+      const base = unwrapExpression(access.expression);
+      const key = ts.isPropertyAccessExpression(access) ? access.name : unwrapExpression(access.argumentExpression);
+      const isStaticName = ts.isPropertyAccessExpression(access) ? ts.isIdentifier(key) : Boolean(key) && ts.isStringLiteralLike(key);
+      if (!base || !ts.isIdentifier(base) || !isStaticName) return null;
+      const decls = valueDeclarationsOf(base);
+      const parameter = decls.length === 1 ? decls[0] : null;
+      if (!parameter || !ts.isParameter(parameter) || parameter.dotDotDotToken || !ts.isIdentifier(parameter.name)) return null;
+      const fn = parameter.parent;
+      if (!(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
+      if (firstOwnParameter(fn) !== parameter || isWrittenIn(parameter.name, fn)) return null;
+      if (ts.isFunctionDeclaration(fn) && fn.name && isWrittenIn(fn.name, fn.getSourceFile())) return null;
+      return { fn, propName: key.text, decl: parameter };
     },
   };
 }
@@ -861,49 +932,73 @@ function jsxUsesOfModule(sf) {
 }
 
 /**
- * Does a JSX tag name the component `fn` of the module? Its tag is an
- * identifier bound to the function declaration, or to a `const` whose
- * initializer is the function (through parentheses and casts).
+ * Does an expression (a JSX tag, an exported value) name the component
+ * `target`? It is the function itself; an identifier bound to it, to a
+ * `const` that holds it or names it; a member of a namespace import of its
+ * module; or a call given it (`memo(Shell)`, `forwardRef(...)`), each through
+ * parentheses and casts. `target.is(node)` tells the function, and
+ * `target.binds(entry, member)` the import entry that names it in another module.
  */
-function tagNamesComponent(tag, fn, ctx) {
-  if (!ts.isIdentifier(tag)) return false;
-  return (ctx.bindings.get(tag) ?? []).some(
-    (entry) =>
-      (entry.kind === "declared" && entry.node === fn) ||
-      (entry.kind === "variable" && unwrapExpression(entry.initializer) === fn),
+function namesComponent(node, target, ctx, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (target.is(expr)) return true;
+  if (ts.isIdentifier(expr)) {
+    return (ctx.bindings.get(expr) ?? []).some((entry) => {
+      if (entry.kind === "declared") return target.is(entry.node);
+      if (entry.kind === "variable") return followOnce(seen, entry, () => namesComponent(entry.initializer, target, ctx, seen));
+      return entry.kind === "import" && target.binds(entry, null);
+    });
+  }
+  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+    return (ctx.bindings.get(expr.expression) ?? []).some((entry) => entry.kind === "namespace" && target.binds(entry, expr.name.text));
+  }
+  if (ts.isCallExpression(expr)) return expr.arguments.some((argument) => namesComponent(argument, target, ctx, seen));
+  return false;
+}
+
+/** The component `fn` as a target in its own module. */
+const ownComponent = (fn) => ({ is: (node) => node === fn, binds: () => false });
+
+/**
+ * The values a JSX use gives the prop `propName`: the LAST attribute of that
+ * name, as JavaScript builds the props (a boolean attribute has no value and a
+ * string is no element), and for `children` also the nested children.
+ */
+function propValuesAtUse(use, propName) {
+  const named = use.attributes.properties.filter(
+    (attribute) => ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && attribute.name.text === propName,
   );
+  const last = named[named.length - 1];
+  const values = last?.initializer ? [last.initializer] : [];
+  if (propName === "children" && ts.isJsxOpeningElement(use)) values.push(...use.parent.children);
+  return values;
 }
 
 /**
- * The forwarded reading (stage 3, cinatra#6004): a content value that names a
- * prop of a component of the module (forwardedPropOf) is read at every JSX
- * use of that component in the module: the attribute of that prop name, and
- * for `children` also the nested children, each judged by the content reading
- * (so a value that is itself a forwarded prop of the component around the use
- * is followed the same way: a chain of components). Each JSX use whose value
- * contains an application element is recorded in `ctx.sites`, one crossing
- * each. A direct call of the component, its defaults and every other way a
- * parameter gets a value are not read (next stage); so when the call reading
- * is reading this very function, the prop gives nothing. The value of the
- * prop is never direct content: this returns false.
+ * The forwarded reading (cinatra#6004): a content value that names a prop of a
+ * component of the module (`forward`, from forwardedPropOf or
+ * forwardedMemberOf) is read at every JSX use of that component in the
+ * module: the attribute of that prop name, and for `children` also the nested
+ * children, each judged by the content reading (so a value that is itself a
+ * forwarded prop of the component around the use is followed the same way: a
+ * chain of components). Each JSX use whose value contains an application
+ * element is recorded in `ctx.sites`, one crossing each. The forwarded prop
+ * itself is recorded in `ctx.forwards`, so that its uses in OTHER modules are
+ * read too (crossModuleCrossings). A direct call of the component, its
+ * defaults and every other way a parameter gets a value are not read (next
+ * stage); so when the call reading is reading this very function, the prop
+ * gives nothing. The value of the prop is never direct content: this returns
+ * false.
  */
-function readForwardedProp(identifier, ctx, seen) {
-  if (!ctx.sites || !ctx.bindings.forwardedPropOf) return false;
-  const forward = ctx.bindings.forwardedPropOf(identifier);
-  if (!forward || ctx.readingCall === forward.fn) return false;
-  followOnce(seen, forward.decl, () => {
+function readForwardedProp(forward, ctx, seen) {
+  if (!ctx.sites || !forward || ctx.readingCall === forward.fn) return false;
+  followOnce(seen, `${forward.decl.pos}:${forward.propName}`, () => {
+    ctx.forwards.push(forward);
     ctx.jsxUses ??= jsxUsesOfModule(forward.fn.getSourceFile());
     for (const use of ctx.jsxUses) {
-      if (!tagNamesComponent(use.tagName, forward.fn, ctx)) continue;
-      // The LAST attribute of that name, as JavaScript builds the props; a
-      // boolean attribute (no value) and a string are no element.
-      const named = use.attributes.properties.filter(
-        (attribute) => ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && attribute.name.text === forward.propName,
-      );
-      const last = named[named.length - 1];
-      const values = last?.initializer ? [last.initializer] : [];
-      if (forward.propName === "children" && ts.isJsxOpeningElement(use)) values.push(...use.parent.children);
-      if (anyContains(values, ctx, seen)) ctx.sites.add(use);
+      if (!namesComponent(use.tagName, ownComponent(forward.fn), ctx)) continue;
+      if (anyContains(propValuesAtUse(use, forward.propName), ctx, seen)) ctx.sites.add(use);
     }
     return false;
   });
@@ -949,13 +1044,16 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   if (ts.isCallExpression(expr)) return callContainsApplicationElement(expr, ctx, seen);
   if (ts.isIdentifier(expr)) {
     const entries = ctx.bindings.get(expr) ?? [];
-    if (entries.length === 0) return readForwardedProp(expr, ctx, seen);
+    if (entries.length === 0) return ctx.sites ? readForwardedProp(ctx.bindings.forwardedPropOf(expr), ctx, seen) : false;
     return entries.some(
       (entry) =>
         entry.kind === "variable" &&
         Boolean(entry.initializer) &&
         followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
     );
+  }
+  if (ctx.sites && (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr))) {
+    return readForwardedProp(ctx.bindings.forwardedMemberOf(expr), ctx, seen);
   }
   return false;
 }
@@ -977,13 +1075,33 @@ function setupModuleExportOf(tag, bindings) {
   return null;
 }
 
-/** Class 4 elements in one module that the application gives setup content, as Map<SDK export, count>. */
-export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {}) {
-  const found = new Map();
-  if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
+/** One module read by the compiler: its syntax tree, its bindings and the state of the content reading. */
+function readModule(rel, text, workspacePackages) {
   const sf = parse(rel, text);
-  const bindings = moduleBindings(sf);
-  const ctx = { bindings, workspacePackages, readingCall: null, sites: null, jsxUses: null };
+  const ctx = { bindings: moduleBindings(sf), workspacePackages, readingCall: null, sites: null, forwards: [], jsxUses: null };
+  return { rel, sf, ctx };
+}
+
+/** Read `values` at the place `use`: the JSX uses that give application content, and the props they forward. */
+function readPlace(values, use, ctx) {
+  ctx.sites = new Set();
+  ctx.forwards = [];
+  const direct = anyContains(values, ctx, new Set());
+  if (direct && use) ctx.sites.add(use);
+  const { sites, forwards } = ctx;
+  ctx.sites = null;
+  ctx.forwards = [];
+  return { direct, sites, forwards };
+}
+
+/**
+ * Class 4 elements in one module that the application gives setup content, as
+ * Map<SDK export, count>. `onForward(export, forward)` is told each prop of a
+ * component of the module that reaches such an element.
+ */
+function mountsOfModule({ sf, ctx }, onForward = () => {}) {
+  const found = new Map();
+  const { bindings } = ctx;
   const visit = (node) => {
     let opening = null;
     let children = [];
@@ -1004,10 +1122,9 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
         // One crossing for content the element is given in place, and one for
         // each JSX use of a component of the module that gives content through
         // a forwarded prop (stage 3).
-        ctx.sites = new Set();
-        const direct = anyContains(values, ctx, new Set());
-        const crossings = (direct ? 1 : 0) + ctx.sites.size;
-        ctx.sites = null;
+        const { direct, sites, forwards } = readPlace(values, null, ctx);
+        const crossings = (direct ? 1 : 0) + sites.size;
+        for (const forward of forwards) onForward(exported, forward);
         if (crossings > 0) {
           found.set(exported, (found.get(exported) ?? 0) + crossings);
         }
@@ -1017,6 +1134,261 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
   };
   visit(sf);
   return found;
+}
+
+/**
+ * The elements of one module that carry one of the setup page's surface ids
+ * (SETUP_SURFACE_IDS) and are not the SDK's own, as Map<surface id, count>: a
+ * setup page, or a part of it, the application draws without the SDK's page
+ * components (cinatra#6004). The id is read as a string, through parentheses,
+ * casts, a conditional, a logical expression and a same-module constant.
+ */
+function surfaceIdMounts({ sf, ctx }) {
+  const found = new Map();
+  const idsOf = (node, seen) => {
+    const expr = node && ts.isJsxExpression(node) ? unwrapExpression(node.expression) : unwrapExpression(node);
+    if (!expr) return [];
+    if (ts.isStringLiteralLike(expr)) return [expr.text];
+    if (ts.isConditionalExpression(expr)) return [...idsOf(expr.whenTrue, seen), ...idsOf(expr.whenFalse, seen)];
+    if (isLogical(expr)) return [...idsOf(expr.left, seen), ...idsOf(expr.right, seen)];
+    if (!ts.isIdentifier(expr)) return [];
+    const ids = [];
+    for (const entry of ctx.bindings.get(expr)) {
+      if (entry.kind === "variable") followOnce(seen, entry, () => ids.push(...idsOf(entry.initializer, seen)));
+    }
+    return ids;
+  };
+  for (const use of jsxUsesOfModule(sf)) {
+    if (setupModuleExportOf(use.tagName, ctx.bindings)) continue;
+    for (const id of new Set(propValuesAtUse(use, SURFACE_ID_ATTRIBUTE).flatMap((value) => idsOf(value, new Set())))) {
+      if (SETUP_SURFACE_IDS.includes(id)) found.set(id, (found.get(id) ?? 0) + 1);
+    }
+  }
+  return found;
+}
+
+/**
+ * Does a component of the module draw from a connector's declared settings
+ * schema (cinatra#6004)? A function whose body holds an application element
+ * and reads the `surface` of the value the parser returned: `.surface` or
+ * `["surface"]` of a direct call of `parseSchemaConfig`, or of a `const` whose
+ * initializer is that call. The parser is a name a static import (named or
+ * renamed) takes from SETTINGS_SCHEMA_MODULE through the `@/` alias or a
+ * relative path. Nothing else is read (next stage).
+ */
+function drawsFromSettingsSchema({ rel, sf, ctx }, resolve) {
+  const { bindings } = ctx;
+  const fromSchema = (entry) => resolve(rel, entry.specifier) === SETTINGS_SCHEMA_MODULE;
+  const bodyHolds = (fn, test) => {
+    let held = false;
+    const visit = (node) => {
+      held ||= test(node);
+      if (!held) ts.forEachChild(node, visit);
+    };
+    visit(fn.body);
+    return held;
+  };
+  const isApplicationElement = (node) =>
+    (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && tagIsApplication(node.tagName, ctx, new Set());
+  // A direct call of the parser.
+  const isParse = (node) => {
+    const expr = unwrapExpression(node);
+    if (!expr || !ts.isCallExpression(expr)) return false;
+    const callee = unwrapExpression(expr.expression);
+    return (
+      Boolean(callee) &&
+      ts.isIdentifier(callee) &&
+      bindings.get(callee).some((entry) => entry.kind === "import" && !entry.typeOnly && entry.exported === "parseSchemaConfig" && fromSchema(entry))
+    );
+  };
+  // The value the parser returned: the call, or a `const` whose initializer is the call.
+  const isParsed = (node) => {
+    const expr = unwrapExpression(node);
+    if (!expr) return false;
+    if (isParse(expr)) return true;
+    return ts.isIdentifier(expr) && bindings.get(expr).some((entry) => entry.kind === "variable" && isParse(entry.initializer));
+  };
+  const readsParsedSurface = (node) =>
+    (ts.isPropertyAccessExpression(node) && node.name.text === "surface" && isParsed(node.expression)) ||
+    (ts.isElementAccessExpression(node) &&
+      ts.isStringLiteralLike(node.argumentExpression) &&
+      node.argumentExpression.text === "surface" &&
+      isParsed(node.expression));
+  let draws = false;
+  const visit = (node) => {
+    if (draws) return;
+    if ((ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && node.body) {
+      draws = bodyHolds(node, readsParsedSurface) && bodyHolds(node, isApplicationElement);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return draws;
+}
+
+const MODULE_SUFFIXES = ["", ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"].flatMap((ext) => [ext, `/index${ext}`])];
+
+/**
+ * A resolver of static application specifiers over the listed files: the `@/`
+ * alias and a relative path, as `(from, specifier) => file | null`. Nothing
+ * else is resolved (next stage).
+ */
+function applicationResolver(files) {
+  const fileAt = (path) => {
+    const clean = posix.normalize(path);
+    const typed = clean.replace(/\.([mc]?)js(x?)$/, ".$1ts$2");
+    return [clean, typed, typed.replace(/\.ts$/, ".tsx")].flatMap((p) => MODULE_SUFFIXES.map((suffix) => p + suffix)).find((p) => files.has(p)) ?? null;
+  };
+  return (from, specifier) => {
+    if (specifier.startsWith("@/")) return fileAt(`src/${specifier.slice(2)}`);
+    if (specifier.startsWith("./") || specifier.startsWith("../")) return fileAt(posix.join(posix.dirname(from), specifier));
+    return null;
+  };
+}
+
+/** Is a statement exported, and as what? */
+const exportedAs = (statement, name) => {
+  const flags = ts.getCombinedModifierFlags(statement);
+  return flags & ts.ModifierFlags.Export ? [flags & ts.ModifierFlags.Default ? "default" : name] : [];
+};
+
+/** The names under which a module exports the component `target`; `names` are the (file, export) pairs it already has. */
+function exportNamesOf({ rel, sf, ctx }, target, names, resolve) {
+  const out = [];
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && target.is(st)) out.push(...exportedAs(st, st.name?.text));
+    else if (ts.isVariableStatement(st)) {
+      for (const decl of st.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer && namesComponent(decl.initializer, target, ctx)) out.push(...exportedAs(st, decl.name.text));
+      }
+    } else if (ts.isExportAssignment(st) && !st.isExportEquals) {
+      if (namesComponent(st.expression, target, ctx)) out.push("default");
+    } else if (ts.isExportDeclaration(st) && !st.isTypeOnly) {
+      const from = st.moduleSpecifier ? resolve(rel, st.moduleSpecifier.text) : null;
+      if (st.moduleSpecifier && !from) continue;
+      if (!st.exportClause) {
+        // `export * from` passes every name but the default.
+        for (const key of names) {
+          const [file, exported] = key.split("\0");
+          if (file === from && exported !== "default") out.push(exported);
+        }
+      } else if (ts.isNamedExports(st.exportClause)) {
+        for (const spec of st.exportClause.elements) {
+          const local = spec.propertyName ?? spec.name;
+          const named = from ? names.has(`${from}\0${local.text}`) : namesComponent(local, target, ctx);
+          if (named && !spec.isTypeOnly) out.push(spec.name.text);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The crossings a forwarded prop gives in OTHER modules (cinatra#6004). Each
+ * item of `pending` is a prop of a component that reaches an SDK setup
+ * element: `{ module, forward, exported }`. The component's exports are
+ * followed through re-exporting modules; at each JSX use of it in a module
+ * that imports it statically, the prop's value is judged by the content
+ * reading of that module, and a value that is again a forwarded prop is
+ * followed on. Returns Map<key, Set<place>>: the key names the file of the
+ * USE, with one place for each JSX use.
+ */
+function crossModuleCrossings(pending, { moduleOf, importersOf, resolve, textOf }) {
+  const crossings = new Map();
+  const visited = new Set();
+  while (pending.length) {
+    const { module, forward, exported } = pending.pop();
+    const id = [module.rel, forward.fn.pos, forward.propName, exported].join("\0");
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const names = new Set();
+    const users = new Set();
+    const open = exportNamesOf(module, ownComponent(forward.fn), names, resolve).map((name) => [module.rel, name]);
+    const targetIn = (rel) => ({
+      is: () => false,
+      binds: (entry, member) => !entry.typeOnly && names.has(`${resolve(rel, entry.specifier)}\0${member ?? entry.exported}`),
+    });
+    while (open.length) {
+      const [file, name] = open.pop();
+      if (names.has(`${file}\0${name}`)) continue;
+      names.add(`${file}\0${name}`);
+      for (const rel of importersOf(file)) {
+        if (name !== "default" && !textOf(rel).includes(name) && !/export\s*\*/.test(textOf(rel))) continue;
+        users.add(rel);
+        for (const again of exportNamesOf(moduleOf(rel), targetIn(rel), names, resolve)) open.push([rel, again]);
+      }
+    }
+    for (const rel of users) {
+      const user = moduleOf(rel);
+      user.ctx.jsxUses ??= jsxUsesOfModule(user.sf);
+      for (const use of user.ctx.jsxUses) {
+        if (!namesComponent(use.tagName, targetIn(rel), user.ctx)) continue;
+        const { sites, forwards } = readPlace(propValuesAtUse(use, forward.propName), use, user.ctx);
+        for (const site of sites) {
+          const key = `${rel} :: setup :: ${exported}`;
+          if (!crossings.has(key)) crossings.set(key, new Set());
+          crossings.get(key).add(site.pos);
+        }
+        for (const next of forwards) pending.push({ module: user, forward: next, exported });
+      }
+    }
+  }
+  return crossings;
+}
+
+/**
+ * Class 4 over the files `rels` (application code, not exempt), as {key: count}.
+ */
+function scanSetup(repoRoot, rels, workspacePackages) {
+  const texts = new Map();
+  const textOf = (rel) => {
+    if (!texts.has(rel)) texts.set(rel, readFileSync(join(repoRoot, rel), "utf8"));
+    return texts.get(rel);
+  };
+  const modules = new Map();
+  const moduleOf = (rel) => {
+    if (!modules.has(rel)) modules.set(rel, readModule(rel, textOf(rel), workspacePackages));
+    return modules.get(rel);
+  };
+  const resolve = applicationResolver(new Set(rels));
+  let importers = null;
+  const importersOf = (file) => {
+    if (!importers) {
+      importers = new Map();
+      for (const rel of rels) {
+        for (const [, specifier] of textOf(rel).matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) {
+          const target = resolve(rel, specifier);
+          if (!target || target === rel) continue;
+          if (!importers.has(target)) importers.set(target, new Set());
+          importers.get(target).add(rel);
+        }
+      }
+    }
+    return importers.get(file) ?? [];
+  };
+  const setup = {};
+  const pending = [];
+  const add = (key, n) => {
+    setup[key] = (setup[key] ?? 0) + n;
+  };
+  const schemaName = posix.basename(SETTINGS_SCHEMA_MODULE).replace(/\.ts$/, "");
+  for (const rel of rels) {
+    const text = textOf(rel);
+    if (CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) {
+      const own = moduleOf(rel);
+      const mounts = mountsOfModule(own, (exported, forward) => pending.push({ module: own, forward, exported }));
+      for (const [name, n] of mounts) add(`${rel} :: setup :: ${name}`, n);
+    }
+    // The SDK draws its own elements for the connectors.
+    if (rel.startsWith(SDK_PACKAGE_DIR)) continue;
+    if (text.includes(SURFACE_ID_ATTRIBUTE) && SETUP_SURFACE_IDS.some((id) => text.includes(id))) {
+      for (const [id, n] of surfaceIdMounts(moduleOf(rel))) add(`${rel} :: setup :: ${id}`, n);
+    }
+    if (text.includes(schemaName) && drawsFromSettingsSchema(moduleOf(rel), resolve)) add(`${rel} :: setup :: ${SETTINGS_SCHEMA_KEY}`, 1);
+  }
+  for (const [key, uses] of crossModuleCrossings(pending, { moduleOf, importersOf, resolve, textOf })) add(key, uses.size);
+  return setup;
 }
 
 // `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
@@ -1085,20 +1457,15 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
   const recordedFiles = options.recordedFiles ?? recordedTypeIdFiles(repoRoot);
   const files = options.files ?? listScanFiles(repoRoot);
   const ceilings = {};
-  const setup = {};
   for (const rel of [...recordedFiles].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     if (!existsSync(join(repoRoot, rel))) continue;
     ceilings[rel] = countTopLevelValueNames(readFileSync(join(repoRoot, rel), "utf8"), rel);
   }
   const workspacePackages = options.workspacePackages ?? workspacePackageNames(repoRoot);
-  for (const rel of [...files].sort()) {
-    if (!isInScope(rel) || isExemptFile(rel)) continue;
-    // Scan the worktree truth: a file deleted but still in the index is gone.
-    if (!existsSync(join(repoRoot, rel))) continue;
-    const text = readFileSync(join(repoRoot, rel), "utf8");
-    for (const [name, n] of setupPageMounts(rel, text, { workspacePackages })) setup[`${rel} :: setup :: ${name}`] = n;
-  }
+  // Scan the worktree truth: a file deleted but still in the index is gone.
+  const rels = [...new Set(files)].filter((rel) => isInScope(rel) && !isExemptFile(rel) && existsSync(join(repoRoot, rel))).sort();
+  const setup = scanSetup(repoRoot, rels, workspacePackages);
   return { ceilings, setup, recordedFiles };
 }
 
