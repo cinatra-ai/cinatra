@@ -108,6 +108,7 @@ const COMPONENTS = {
   '[data-slot="table-header"]': { file: "table", tags: ["TableHeader"] },
   '[data-slot="table-body"]': { file: "table", tags: ["TableBody"] },
   '[data-slot="table-head"]': { file: "table", tags: ["TableHead"] },
+  '[data-slot="checkbox"]': { file: "checkbox", tags: ["Checkbox"] },
   '[data-slot="label"]': { file: "label", tags: ["Label"] },
   // A form label and a field label render the label: its classes are theirs.
   '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },

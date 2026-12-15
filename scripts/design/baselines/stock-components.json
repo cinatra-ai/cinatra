@@ -51,7 +51,7 @@
     "checkbox": {
       "source": "c649e637903e3bd2699b94be48d78c69b21b33ff249442fc046673618a1dd345",
       "body": "406affc7f6048fb930b43682eb4955b4c16ad5a6b354a5448c0d0d32d03ab011",
-      "state": "differs"
+      "state": "same"
     },
     "collapsible": {
       "source": "c6598e5584f4258b5d9fefadbc5ad6a66888ad58729f4b634a0bb2d9c513188b",

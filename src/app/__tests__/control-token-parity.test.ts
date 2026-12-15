@@ -101,7 +101,6 @@ describe("no control ground is still tinted from the boundary token", () => {
   const FILL_CALLERS = [
     "src/components/ui/select.tsx",
     "src/components/ui/input-group.tsx",
-    "src/components/ui/checkbox.tsx",
     "src/components/ui/radio-group.tsx",
     "src/components/ui/switch.tsx",
     "src/components/ui/input-otp.tsx",
@@ -122,6 +121,20 @@ describe("no control ground is still tinted from the boundary token", () => {
   // The input and the textarea are the stock shadcn files (cinatra#5902). Their
   // stock ground is `bg-input/50`, which the default pack draws. The retro
   // stylesheet gives the retro ground for that class, from the fill token.
+  it("src/components/ui/checkbox.tsx is stock, and the retro stylesheet tints the dark box from --input-fill", () => {
+    // The stock ground `bg-input/90` is what the default pack draws. Under the
+    // retro pack the box rests on `--surface-muted`, and on the fill token in
+    // dark, as it did (cinatra#5902).
+    expect(read("src/components/ui/checkbox.tsx")).toContain("bg-input/90");
+    const retro = read("packages/design/src/retro.css");
+    const rule = (dark: string) =>
+      new RegExp(
+        String.raw`\[data-slot="checkbox"\]\)\.bg-input\\\/90:where\(:not\(\[data-state="checked"\]\)\)${dark} \{([^}]*)\}`,
+      ).exec(retro)?.[1];
+    expect(rule("")).toContain("var(--surface-muted)");
+    expect(rule(String.raw`:is\(\.dark \*, \[data-mode="dark"\] \*\)`)).toContain("var(--input-fill) 30%");
+  });
+
   it("src/components/ui/button.tsx is stock, and the retro stylesheet tints the dark outline button from --input-fill", () => {
     const source = read("src/components/ui/button.tsx");
     expect(source).toContain("dark:bg-transparent dark:hover:bg-input/30");

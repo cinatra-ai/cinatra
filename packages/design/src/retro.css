@@ -70,6 +70,11 @@
     background-color: color-mix(in oklab, var(--primary) 10%, transparent);
     border-color: color-mix(in oklab, var(--primary) 20%, transparent);
   }
+  /* Checkbox: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="checkbox"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
   /* Breadcrumb: the retro chevron is at half opacity. */
   [data-theme="retro"] [data-slot="breadcrumb-separator"] {
     opacity: 0.5;
@@ -464,6 +469,58 @@
   }
   :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:ring-3:has(> [data-slot="field"]):has(:focus-visible) {
     box-shadow: revert-layer;
+  }
+
+  /* Checkbox. The retro box is an inline block with the 4px corner, the
+     input border, and the muted ground (the input fill in dark). The border
+     and the ground hold while the box is not checked: the checked box takes
+     the stock classes, which have the same specificity. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).rounded-\[5px\] {
+    border-radius: 4px;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).border-transparent:where(:not([data-state="checked"])) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  /* The focus ring of the retro box is at half strength. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* An invalid retro box shows the ring on focus only, and holds the full
+     destructive border in dark. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not([aria-checked="true"]) {
+    border-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"][aria-checked="true"] {
+    border-color: var(--primary);
+  }
+  /* The stock box dims in a field that holds a disabled control. The retro
+     box dims only when it is disabled itself. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-disabled\/field\:opacity-50:is(:where(.group\/field):has(:disabled) *):not(:disabled) {
+    opacity: 1;
+  }
+  /* In a choice card the stock box gives its focus ring to the card. The
+     retro card has no focus ring, so the retro box keeps its own ring and
+     border. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
   }
 
   /* STATE rules. They come after each REMAP rule. */
