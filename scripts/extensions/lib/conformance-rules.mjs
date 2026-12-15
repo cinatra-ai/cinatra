@@ -509,7 +509,7 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 // parsed package.json and, for the page files, the list of its files (relative
 // paths: every regular file of the package's tree, published or not). An
 // extension's own repository meets them, and core's run over the pinned packs
-// is this same check. All six rules live only here: core keeps no second copy
+// is this same check. All seven rules live only here: core keeps no second copy
 // (cinatra#3828). A form not read yet is a finding of its rule here: never a
 // pass. No rule names an extension; the kind is the manifest's `cinatra.kind`,
 // spelled exactly.
@@ -522,6 +522,7 @@ export const ROLE_RULES = Object.freeze({
   setupSurface: "roles.setup-surface-outside-connector",
   setupPageFiles: "roles.setup-page-file-outside-connector",
   setupPageExports: "roles.setup-page-export-outside-connector",
+  stepScreenComponent: "roles.step-screen-component-declared",
 });
 
 const ARTIFACT_KIND = "artifact";
@@ -927,7 +928,40 @@ export function setupPageExportFindings(pkg) {
   );
 }
 
-/** All six kind role rules over one package: its manifest and its files (see setupPageFileFindings). */
+/**
+ * No step screen component in a package of most kinds (cinatra#5649): an agent's step is never drawn by a
+ * screen component an extension ships; core draws it from the data the step emits (A2UI).
+ * WHAT IT READS: the manifest's `cinatra.fieldRenderers` array, the entries that carry a `component`
+ * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind but two:
+ *   - kind `agent`: its own rule reads the same entries (`roles.host-run-code-declared-in-agent`), with
+ *     findings and keys as they were;
+ *   - kind `artifact`: NOT READ YET. The one pinned artifact package that still ships such components
+ *     (9 at the pin of 2026-12-15) would fail core's enforcing run, and the shared rules have no mode that
+ *     holds a package which keeps findings of a new rule without a list of packages (the known findings
+ *     list may not grow for a rule, and core keeps no list that names a package). The artifact kind joins
+ *     when those components are gone (A2UI, cinatra#5290 and #5291): the check then needs no change but
+ *     deleting the two lines that skip the kind.
+ * It does NOT read `cinatra.artifact.ui` (the views of an artifact: another block, a package of kind
+ * artifact that only declares it has no finding), nor a flow's reference to a component, nor a file.
+ * A `cinatra.fieldRenderers` that is present and is not an array is a form not read yet: a finding.
+ * A package without a kind, or of a kind not known today, is read as any other kind.
+ * The finding is keyed by the renderer's declared id, as the agent rule's is.
+ */
+export function stepScreenComponentFindings(pkg) {
+  const kind = kindOf(pkg);
+  if (kind === "agent" || kind === ARTIFACT_KIND || !isPlainObject(pkg?.cinatra)) return [];
+  const read = rendererComponentEntries(pkg.cinatra);
+  if (!read.declared) return [];
+  if (!read.array) {
+    return [finding(ROLE_RULES.stepScreenComponent, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships.`, "cinatra.fieldRenderers")];
+  }
+  return read.components.map(({ entry: e, index: i }) => {
+    const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
+    return finding(ROLE_RULES.stepScreenComponent, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships. Remove the component entry.`, rendererItem(e));
+  });
+}
+
+/** All seven kind role rules over one package: its manifest and its files (see setupPageFileFindings). */
 export function checkKindRoles(pkg, files) {
   return [
     ...artifactDisplayFindings(pkg),
@@ -936,6 +970,7 @@ export function checkKindRoles(pkg, files) {
     ...setupSurfaceFindings(pkg),
     ...setupPageFileFindings(pkg, files),
     ...setupPageExportFindings(pkg),
+    ...stepScreenComponentFindings(pkg),
   ];
 }
 
@@ -1015,23 +1050,39 @@ function serverEntryFindings(pkg, block) {
   return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`, "cinatra.serverEntry")];
 }
 
+/**
+ * The `cinatra.fieldRenderers` of a manifest block, read once for the agent rule and the step screen rule:
+ * `{ declared: false }` when the key is absent or null; `{ declared: true, array: false }` for a present value
+ * that is not an array (a form not read yet); else `{ declared: true, array: true, components }`, the entries
+ * that carry the key `component` (the product's own test is `component !== undefined`), each `{ entry, index }`.
+ * It reads the manifest's `cinatra.fieldRenderers` and nothing else: `cinatra.artifact.ui` (the views of an
+ * artifact) is another block.
+ */
+function rendererComponentEntries(block) {
+  const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
+  if (absent(declared)) return { declared: false };
+  if (!Array.isArray(declared)) return { declared: true, array: false };
+  const components = [];
+  declared.forEach((entry, index) => {
+    if (isPlainObject(entry) && entry.component !== undefined) components.push({ entry, index });
+  });
+  return { declared: true, array: true, components };
+}
+
+/** The item of a renderer finding: the renderer's declared id (the host keys its components by id); an entry without a string id is named by its own declared value. Never its index. */
+const rendererItem = (e) => `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
+
 /** `cinatra.fieldRenderers`: an entry that carries the key `component` (the product's own test is `component !== undefined`). A value that is not an array is a finding. */
 function rendererComponentFindings(pkg, block) {
-  const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
-  if (absent(declared)) return [];
-  if (!Array.isArray(declared)) {
+  const read = rendererComponentEntries(block);
+  if (!read.declared) return [];
+  if (!read.array) {
     return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`, "cinatra.fieldRenderers")];
   }
-  const found = [];
-  declared.forEach((e, i) => {
-    if (!isPlainObject(e) || e.component === undefined) return;
+  return read.components.map(({ entry: e, index: i }) => {
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    // The item is the renderer's declared id (the host keys its components by id); an entry without
-    // a string id is named by its own declared value. Never its index.
-    const item = `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
-    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, item));
+    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, rendererItem(e));
   });
-  return found;
 }
 
 /** `cinatra.views`: a present value (not `null`/`undefined`) is a finding; the host loads each entry of it as a chat view component. */
