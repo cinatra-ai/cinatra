@@ -616,50 +616,246 @@ export function setupPageFileFindings(pkg, files) {
   );
 }
 
-/**
- * The key of `patternKeys` (each holds exactly one `*`) that Node's package exports
- * resolution selects for `subpath` when no exact key matches, or null. A key matches when
- * the subpath starts with the text before its `*`, ends with the text after it and is at
- * least as long as the key; of the matching keys Node takes the one with the longest text
- * before the `*`, then the longest key (`PATTERN_KEY_COMPARE` in Node's `esm/resolve`; the
- * same order `scripts/route-graph.mjs` reads: longest prefix, then longest suffix).
- */
-function selectedPatternKey(patternKeys, subpath) {
-  let best = null;
-  for (const key of patternKeys) {
-    const star = key.indexOf("*");
-    if (!subpath.startsWith(key.slice(0, star)) || !subpath.endsWith(key.slice(star + 1)) || subpath.length < key.length) continue;
-    if (best === null) {
-      best = key;
-      continue;
-    }
-    const bestStar = best.indexOf("*");
-    if (star > bestStar || (star === bestStar && key.length > best.length)) best = key;
+// ---------------------------------------------------------------------------
+// A PORT of how Node resolves an entry of `exports` (cinatra#3828).
+//
+// Source: lib/internal/modules/esm/resolve.js of Node 24.20.0 (the copy inside the binary, read with
+// process.binding("natives")); the same functions, line for line apart from comments and code this
+// port does not need, are in Node 22.23.2 (a diff of the two files differs only in unrelated places). It
+// is one resolver for both loaders: `import()` calls packageExportsResolve with the conditions
+// `node`, `import`, and `require.resolve` of the CommonJS loader calls the same function with `node`,
+// `require` (`module-sync` and `node-addons` are in both sets on Node 22.12 and later and 24).
+// Ported, in Node's order: invalidSegmentRegEx and deprecatedInvalidSegmentRegEx, patternRegEx,
+// resolvePackageTargetString, isArrayIndex, resolvePackageTarget (with the array's last-exception
+// and null rules and the conditions loop with its integer-key check and `default`),
+// patternKeyCompare and packageExportsResolve (exact key, then the best pattern).
+// What the port leaves out, for a reason each:
+//   - `internal`, `base` and the branch of a bare specifier: they serve `imports` ("#..."), never `exports`;
+//   - the deprecation warnings Node emits (DEP0166 for an empty segment, DEP0155 for a trailing slash):
+//     Node goes on after them, so the port goes on, silently;
+//   - `isPathMap` is only read to decide whether to warn, so it is not carried;
+//   - the files of a target: Node looks for the file after this function; the rule reads the manifest.
+// The URL of the package is a made-up constant (file:///package/package.json): Node resolves a target
+// against it and checks that the result stays under the package folder; any base would do.
+// The result of the port is an OUTCOME: "served" (a URL: a target is named), "not-exported" (Node's
+// null and undefined results, which packageExportsResolve both turns into ERR_PACKAGE_PATH_NOT_EXPORTED),
+// or the code of the error Node throws (ERR_INVALID_PACKAGE_TARGET, ERR_INVALID_PACKAGE_CONFIG,
+// ERR_INVALID_MODULE_SPECIFIER). A test compares it with real Node on thousands of generated values.
+// ---------------------------------------------------------------------------
+
+class NodePackageError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
   }
-  return best;
 }
 
-const RESOLVER_CONDITIONS = Object.freeze(["import", "default", "require"]);
+const NODE_INVALID_SEGMENT_RE = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)/i;
+const NODE_DEPRECATED_INVALID_SEGMENT_RE = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))(\\|\/|$)/i;
+const NODE_PATTERN_RE = /\*/g;
+const NODE_PACKAGE_JSON_URL = new URL("file:///package/package.json");
+
+function nodeResolvePackageTargetString(target, subpath, match, pattern) {
+  if (subpath !== "" && !pattern && target[target.length - 1] !== "/") throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (!target.startsWith("./")) throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (NODE_INVALID_SEGMENT_RE.exec(target.slice(2)) !== null) {
+    if (NODE_DEPRECATED_INVALID_SEGMENT_RE.exec(target.slice(2)) === null) {
+      // Node emits a deprecation warning here and goes on.
+    } else {
+      throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+    }
+  }
+
+  const resolved = new URL(target, NODE_PACKAGE_JSON_URL);
+  const resolvedPath = resolved.pathname;
+  const packagePath = new URL(".", NODE_PACKAGE_JSON_URL).pathname;
+
+  if (!resolvedPath.startsWith(packagePath)) throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+
+  if (subpath === "") return resolved;
+
+  if (NODE_INVALID_SEGMENT_RE.exec(subpath) !== null) {
+    if (NODE_DEPRECATED_INVALID_SEGMENT_RE.exec(subpath) === null) {
+      // Node emits a deprecation warning here and goes on.
+    } else {
+      throw new NodePackageError("ERR_INVALID_MODULE_SPECIFIER");
+    }
+  }
+
+  if (pattern) return new URL(resolved.href.replace(NODE_PATTERN_RE, () => subpath));
+
+  return new URL(subpath, resolved);
+}
+
+function nodeIsArrayIndex(key) {
+  const keyNum = +key;
+  if (`${keyNum}` !== key) return false;
+  return keyNum >= 0 && keyNum < 0xffff_ffff;
+}
+
+function nodeResolvePackageTarget(target, subpath, packageSubpath, pattern, conditions) {
+  if (typeof target === "string") {
+    return nodeResolvePackageTargetString(target, subpath, packageSubpath, pattern);
+  } else if (Array.isArray(target)) {
+    if (target.length === 0) return null;
+
+    let lastException;
+    for (let i = 0; i < target.length; i++) {
+      const targetItem = target[i];
+      let resolveResult;
+      try {
+        resolveResult = nodeResolvePackageTarget(targetItem, subpath, packageSubpath, pattern, conditions);
+      } catch (e) {
+        lastException = e;
+        if (e.code === "ERR_INVALID_PACKAGE_TARGET") continue;
+        throw e;
+      }
+      if (resolveResult === undefined) continue;
+      if (resolveResult === null) {
+        lastException = null;
+        continue;
+      }
+      return resolveResult;
+    }
+    if (lastException == null) return lastException;
+    throw lastException;
+  } else if (typeof target === "object" && target !== null) {
+    const keys = Object.getOwnPropertyNames(target);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (nodeIsArrayIndex(key)) throw new NodePackageError("ERR_INVALID_PACKAGE_CONFIG");
+    }
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === "default" || conditions.has(key)) {
+        const conditionalTarget = target[key];
+        const resolveResult = nodeResolvePackageTarget(conditionalTarget, subpath, packageSubpath, pattern, conditions);
+        if (resolveResult === undefined) continue;
+        return resolveResult;
+      }
+    }
+    return undefined;
+  } else if (target === null) {
+    return null;
+  }
+  throw new NodePackageError("ERR_INVALID_PACKAGE_TARGET");
+}
+
+function nodePatternKeyCompare(a, b) {
+  const aPatternIndex = a.indexOf("*");
+  const bPatternIndex = b.indexOf("*");
+  const baseLenA = aPatternIndex === -1 ? a.length : aPatternIndex + 1;
+  const baseLenB = bPatternIndex === -1 ? b.length : bPatternIndex + 1;
+  if (baseLenA > baseLenB) return -1;
+  if (baseLenB > baseLenA) return 1;
+  if (aPatternIndex === -1) return 1;
+  if (bPatternIndex === -1) return -1;
+  if (a.length > b.length) return -1;
+  if (b.length > a.length) return 1;
+  return 0;
+}
+
+// The outcome of one resolution (see the header): a result of Node's functions, or the error they throw.
+function nodeOutcome(resolve, key, exact) {
+  try {
+    const result = resolve();
+    return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
+  } catch (e) {
+    return { outcome: e?.code ?? "unexpected-error", key, exact };
+  }
+}
 
 /**
- * Whether an `exports` subpath value resolves to no target, read exactly as the
- * pinned resolver `resolveExportsSubpath` (packages/sdk-extensions/src/runtime-loader.ts)
- * reads one (a drift test runs both over one table of value shapes): a string is a
- * target when it starts with "./"; a plain object is a target when its first of
- * `import`, `default`, `require` that is neither null nor undefined is such a string
- * (one level: a nested object is no target); null, an array (empty or not), an
- * empty object and any other value resolve to no target.
+ * Node's packageExportsResolve over the map of subpath keys `exportsMap` for the request
+ * `packageSubpath` (`"./setup-page"`), with the condition sets `conditions` (anything with `has(key)`):
+ * `{ outcome, key, exact }`, `key` being the key of the map Node selects (null when none), `exact`
+ * whether it is an exact key and not a pattern.
  */
-export function exportValueResolvesToNoTarget(value) {
-  const isTarget = (t) => typeof t === "string" && t.startsWith("./");
-  if (typeof value === "string") return !isTarget(value);
-  if (!isPlainObject(value)) return true;
-  // The first condition whose value is neither null nor undefined decides (`a ?? b ?? c`).
-  const first = RESOLVER_CONDITIONS.map((c) => value[c]).find((v) => v !== undefined && v !== null);
-  return !isTarget(first);
+export function nodePackageExportsResolve(exportsMap, packageSubpath, conditions) {
+  if (Object.prototype.hasOwnProperty.call(exportsMap, packageSubpath) && !packageSubpath.includes("*") && !packageSubpath.endsWith("/")) {
+    const target = exportsMap[packageSubpath];
+    return nodeOutcome(() => nodeResolvePackageTarget(target, "", packageSubpath, false, conditions), packageSubpath, true);
+  }
+
+  let bestMatch = "";
+  let bestMatchSubpath;
+  const keys = Object.getOwnPropertyNames(exportsMap);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const patternIndex = key.indexOf("*");
+    if (patternIndex !== -1 && packageSubpath.startsWith(key.slice(0, patternIndex))) {
+      const patternTrailer = key.slice(patternIndex + 1);
+      if (packageSubpath.length >= key.length && packageSubpath.endsWith(patternTrailer) && nodePatternKeyCompare(bestMatch, key) === 1 && key.lastIndexOf("*") === patternIndex) {
+        bestMatch = key;
+        bestMatchSubpath = packageSubpath.slice(patternIndex, packageSubpath.length - patternTrailer.length);
+      }
+    }
+  }
+
+  if (bestMatch) {
+    const target = exportsMap[bestMatch];
+    return nodeOutcome(() => nodeResolvePackageTarget(target, bestMatchSubpath, bestMatch, true, conditions), bestMatch, false);
+  }
+
+  return { outcome: "not-exported", key: null, exact: false };
 }
 
-/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value resolves to a target (null and the other values that resolve to none export nothing). */
+// The conditions Node matches, besides `default`, for `import("<pkg>/<page>")` and for
+// `require.resolve("<pkg>/<page>")` (Node 22.12 and later and 24: `module-sync` and `node-addons` are on
+// by default in both). A test compares the port with real Node, so a change of Node's sets is seen.
+export const NODE_IMPORT_CONDITIONS = Object.freeze(new Set(["node", "import", "module-sync", "node-addons"]));
+export const NODE_REQUIRE_CONDITIONS = Object.freeze(new Set(["node", "require", "module-sync", "node-addons"]));
+
+// The conditions the rule knows: the ones above, `default`, and `types`, which only the TypeScript compiler
+// matches. Any other key (`browser`, `module`, `webpack`, `turbopack`, `next`, `react-server`,
+// `development` ...) is an UNKNOWN condition.
+const KNOWN_CONDITIONS = new Set(["import", "require", "node", "default", "module-sync", "node-addons", "types"]);
+const NODE_CONDITION_SETS = Object.freeze([NODE_IMPORT_CONDITIONS, NODE_REQUIRE_CONDITIONS]);
+
+// WHAT THE RULE READS. The rule reads a value whose every condition key is one it knows (an integer-like
+// key is read too: Node refuses it, and the port follows). For such a value it equals Node (a test
+// compares the two on thousands of values). A value that holds ANY unknown condition key, at any depth,
+// inside an array too, is NOT resolved: it is a form not read yet (never a pass), because the page is a
+// literal import that the host's bundler resolves, a bundler is not Node, and which of its conditions
+// are active (several at once, in the order of the keys) is not something the rule can model: a
+// condition the bundler does not match is skipped and a later one is taken. Whether such a value really
+// serves a page is the next stage.
+//
+// Not a difference but the edge of the question: the rule asks whether the map NAMES a target. Node then
+// looks for the file; a "./" target whose file the package does not hold is a target for the rule (the
+// rule reads the manifest, not files). The test counts a module-not-found of Node as "named a target".
+
+/** Whether `value` holds an object key that is neither a condition the rule knows nor an integer-like key, at any depth (arrays included). */
+function holdsUnknownCondition(value) {
+  if (Array.isArray(value)) return value.some(holdsUnknownCondition);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.getOwnPropertyNames(value).some((key) => (!KNOWN_CONDITIONS.has(key) && !nodeIsArrayIndex(key)) || holdsUnknownCondition(value[key]));
+}
+
+/**
+ * Whether the page `packageSubpath` may be served from the map of subpath keys `exportsMap`:
+ * `{ serves, unread, key, exact }`. `key` is the key Node selects (null when none) and `exact` whether it is
+ * an exact key and not a pattern. `unread`: the value of that key holds an unknown condition, so it is not
+ * resolved (never a pass). Otherwise `serves`: Node's packageExportsResolve (the port above) names a target
+ * for `import()` or for `require()`.
+ */
+function exportsMayServe(exportsMap, packageSubpath) {
+  const selected = nodePackageExportsResolve(exportsMap, packageSubpath, NODE_IMPORT_CONDITIONS);
+  const where = { key: selected.key, exact: selected.exact };
+  if (selected.key !== null && holdsUnknownCondition(exportsMap[selected.key])) return { serves: false, unread: true, ...where };
+  const serves = NODE_CONDITION_SETS.some((conditions) => nodePackageExportsResolve(exportsMap, packageSubpath, conditions).outcome === "served");
+  return { serves, unread: false, ...where };
+}
+
+/** Whether the value of a key that Node never selects may serve, were it an exact key; a value with an unknown condition is not read, so it may. */
+function valueMayServe(value, key) {
+  if (holdsUnknownCondition(value)) return true;
+  return NODE_CONDITION_SETS.some((conditions) => nodeOutcome(() => nodeResolvePackageTarget(value, "", key, false, conditions), key, true).outcome === "served");
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS whose value Node resolves to a target (null and every other value that serves nothing export nothing). */
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
@@ -678,55 +874,54 @@ export function setupPageExportFindings(pkg) {
   const subpathKeys = keys.filter((k) => k.startsWith("."));
   if (subpathKeys.length === 0) return [];
   if (subpathKeys.length !== keys.length) return notYet(" mixes subpath keys and condition keys");
-  const items = [];
-  const patternKeys = [];
+  // Scope (cinatra#3828): the keys of `exports` that are subpath keys (no other position of `exports`
+  // holds one), asked per PAGE PATH, because only all keys together decide what Node serves at a path.
+  // For each of the three page paths the rule asks Node's own steps (the port above,
+  // `nodePackageExportsResolve`): which key Node selects (an exact key wins over every pattern; among
+  // patterns the longest text before the `*`, then the longest key), and what Node does with its value,
+  // for `import()` and for `require()`. If the value of that key holds a condition the rule does not know
+  // (at any depth), it is not resolved: a form not read yet. Otherwise, if Node names a target, that is a
+  // finding: an item for an exact key, a form not read yet for a pattern. Otherwise the path is not
+  // exported and there is no finding, whatever other key also could match: `{"./*": t, "./*-page": null}`
+  // exports no page; a pattern Node selects for no page path gives none. Every value form of known
+  // conditions is read by the port (a string, an array, a conditions object nested to any depth, null,
+  // false, a number, an integer-like key, a forbidden segment): the rule holds no reading of its own of
+  // any of them. A test generates thousands of values from a grammar with a fixed seed and compares the
+  // port with real Node (`import()` and `require.resolve`) on each.
+  //
+  // Keys Node never selects. A key with more than one `*` matches no path in Node, and Node 17 and later
+  // does not read a folder mapping (`"./"`, `"./lib/"`); an older or another bundler may. Such a key whose
+  // value may serve (read as an exact key, with the same port; a value with an unknown condition may) stays
+  // a form not read yet, as it was; a folder mapping counts only when a page path starts with it.
+  //
+  // Next stage (not read yet): a value with a condition the rule does not know (`browser`, `module`,
+  // `webpack` ...), which bundler conditions are active and whether the value then serves a page; the files
+  // of a target (a "./" string whose file the package does not hold); the exports of a path other than
+  // the three page paths; what a bundler does with a key Node never selects.
   for (const key of keys) {
-    if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
-      // A value that resolves to no target exports nothing (null blocks the subpath).
-      if (exportValueResolvesToNoTarget(value[key])) continue;
-      items.push(`exports[${JSON.stringify(key)}]`);
-      continue;
-    }
     const stars = key.split("*").length - 1;
-    if (stars > 1) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
-    if (stars === 1) {
-      patternKeys.push(key);
+    if (stars > 1) {
+      if (valueMayServe(value[key], key)) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
       continue;
     }
-    if (key.endsWith("/")) {
+    if (stars === 0 && key.endsWith("/")) {
       const hit = CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.startsWith(key));
-      if (hit) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+      if (hit && valueMayServe(value[key], key)) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
     }
   }
-  // Scope of this stage (cinatra#3828): the keys of `exports` that are subpath keys (no other
-  // position of `exports` holds one), asked per PAGE PATH, because only all keys together decide
-  // what Node serves at a path. For each of the three page paths: an exact key wins over every
-  // pattern (read above, as before); otherwise Node selects the best of the keys with one `*`
-  // (longest text before the `*`, then the longest key, `selectedPatternKey`). If that key's
-  // value is exactly `null`, Node blocks the path and exports nothing: no finding from it,
-  // whatever other pattern also matches (`{"./*": t, "./*-page": null}` exports no page). If it
-  // is a pattern with any other value, that is a form not read yet (as before). A pattern that
-  // Node selects for no page path (it matches none, or an exact key or a better pattern wins)
-  // gives no finding; main gave a finding for a pattern that merely could match a path an exact
-  // key or a better pattern wins, which Node never serves from that pattern. A key with more than
-  // one `*` and a folder mapping (`"./lib/"`) keep main's result (a form not read yet), so
-  // `null` on such a key is not read.
-  // `exportValueResolvesToNoTarget` is NOT used for a pattern value: it reads the pinned
-  // server-entry resolver (exact keys, one level), but a setup page is a literal
-  // `import("<pkg>/setup-page")` that the host's bundler resolves with Node's rules, and Node
-  // resolves an array of targets, a nested conditions object and the `node` condition, which the
-  // helper reads as no target. A test runs Node itself, with several keys per package.
-  // Next stage (not read yet): a selected pattern whose value Node resolves to nothing under its
-  // default conditions (false, a number, a string that does not start with "./", an empty array,
-  // an array of only null, an empty object, a conditions object without `import`, `default`,
-  // `require` or `node`); a multi-`*` key or folder mapping set to null; and the exact-key
-  // reading of an array or nested-conditions value, which follows the pinned resolver (above).
+  const items = [];
+  let notYetWhat = null; // the first form not read yet: a pattern that serves, or a value with an unknown condition
   for (const page of CONNECTOR_ONLY_EXPORT_SUBPATHS) {
-    if (Object.prototype.hasOwnProperty.call(value, page)) continue;
-    const selected = selectedPatternKey(patternKeys, page);
-    if (selected === null || value[selected] === null) continue;
-    return notYet(`: the subpath pattern ${JSON.stringify(selected)} could match ${JSON.stringify(page)}`);
+    const served = exportsMayServe(value, page);
+    if (served.unread) {
+      if (notYetWhat === null) notYetWhat = `: the value of ${JSON.stringify(served.key)}, which Node selects for ${JSON.stringify(page)}, holds a condition the rule does not know`;
+      continue;
+    }
+    if (!served.serves) continue;
+    if (served.exact) items.push(`exports[${JSON.stringify(page)}]`);
+    else if (notYetWhat === null) notYetWhat = `: the subpath pattern ${JSON.stringify(served.key)} could match ${JSON.stringify(page)}`;
   }
+  if (notYetWhat !== null) return notYet(notYetWhat);
   return items.sort().map((item) =>
     finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`, item),
   );

@@ -21,9 +21,10 @@ import {
   OTHER_KIND_EXPORT_SUBPATHS,
   setupPageFileFindings,
   setupPageExportFindings,
-  exportValueResolvesToNoTarget,
+  nodePackageExportsResolve,
+  NODE_IMPORT_CONDITIONS,
+  NODE_REQUIRE_CONDITIONS,
 } from "../lib/conformance-rules.mjs";
-import { resolveExportsSubpath } from "../../../packages/sdk-extensions/src/runtime-loader";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -32,64 +33,205 @@ const REGISTER_REL = "packages/sdk-extensions/src/register.ts";
 // Every kind but connector, a kind not known today, and a kind not spelled exactly.
 const OTHER_KINDS = ["agent", "skill", "workflow", "artifact", "something-new", "Connector"];
 const PAGE = "export default function Page() { return null; }\n";
-// One table of `exports` subpath value shapes and whether the pinned resolver (`resolveExportsSubpath`) gives each a target.
-// The first row is null: the first failure on the rules before this stage names it.
-const VALUE_SHAPES = [
-  [null, false],
-  ["./a.js", true],
-  ["a.js", false],
-  [[null], false],
-  [[null, "./a.js"], false],
-  [["./a.js"], false],
-  [[], false],
-  [{}, false],
-  [{ import: null, default: null }, false],
-  [{ import: null, default: "./a.js" }, true],
-  [{ import: "./a.js" }, true],
-  [{ default: "./a.js" }, true],
-  [{ require: "./a.js" }, true],
-  [{ import: "a.js", default: "./a.js" }, false],
-  [{ node: "./a.js" }, false],
-  [{ types: "./a.d.ts" }, false],
-  [{ import: { default: "./a.js" } }, false],
-  [{ import: [null, "./a.js"], default: null }, false],
-  [1, false],
-  [true, false],
+// Every value form of an `exports` key that the rule can see: [label, value, inScope]. What Node serves for each is NOT
+// written here: a test runs real Node (`import()` and `require()`) over each form, as the value of four kinds of key
+// (VALUE_CARRIERS), and reads the rule against that. In scope (every condition key of the value is one the rule knows,
+// an integer-like key included): the rule and Node agree both ways (a finding if and only if Node serves some page
+// path). Out of scope (the value holds a condition the rule does not know, at any depth): the rule does not resolve
+// it, it is a form not read yet, so there is always a finding (the host's bundler is not Node).
+const TARGET = "./a.dat";
+const VALUE_FORMS = [
+  ["null", null, true],
+  ["false", false, true],
+  ["true", true, true],
+  ["number 1", 1, true],
+  ["string target", TARGET, true],
+  ["string that is not a ./ target", "a.dat", true],
+  ["string with a .. segment", "./../a.dat", true],
+  ["string with a node_modules segment", "./node_modules/a.dat", true],
+  ["string with a node_modules segment in capitals", "./NODE_MODULES/a.dat", true],
+  ["string with a percent-encoded node_modules segment", "./%6eode%5Fmodules/a.dat", true],
+  ["string with a percent-encoded .. segment", "./%2e%2E/a.dat", true],
+  ["string with a . segment", "./a/./b.dat", true],
+  ["string with an empty segment", "./a//b.dat", true],
+  ["string that is only ./", "./", true],
+  ["array [target]", [TARGET], true],
+  ["array [null, target]", [null, TARGET], true],
+  ["array [not a target, target]", ["a.dat", TARGET], true],
+  ["array [[target]]", [[TARGET]], true],
+  ["array [false]", [false], true],
+  ["array [null]", [null], true],
+  ["array []", [], true],
+  ["empty object", {}, true],
+  ["{ import: null, default: target }", { import: null, default: TARGET }, true],
+  ["{ default: target, import: null }", { default: TARGET, import: null }, true],
+  ["{ import: target }", { import: TARGET }, true],
+  ["{ default: target }", { default: TARGET }, true],
+  ["{ require: target }", { require: TARGET }, true],
+  ["{ node: target }", { node: TARGET }, true],
+  ["{ module-sync: target }", { "module-sync": TARGET }, true],
+  ["{ node-addons: target }", { "node-addons": TARGET }, true],
+  ["{ types: target }", { types: TARGET }, true],
+  ["{ import: { default: target } }", { import: { default: TARGET } }, true],
+  ["{ import: { require: target } }", { import: { require: TARGET } }, true],
+  ["{ import: [null, target], default: null }", { import: [null, TARGET], default: null }, true],
+  ["{ import: not a target, default: target }", { import: "a.dat", default: TARGET }, true],
+  ["{ import: false, default: target }", { import: false, default: TARGET }, true],
+  ["{ 0: null }", { 0: null }, true],
+  ["{ 1: null, import: target }", { 1: null, import: TARGET }, true],
+  ["{ import: { node: [{ types: target }], default: target } }", { import: { node: [{ types: TARGET }], default: TARGET } }, true],
+  ["array [{ types: target }]", [{ types: TARGET }], true],
+  ["array [[], {}]", [[], {}], true],
+  ["{ 0: target }", { 0: TARGET }, true],
+  ["{ 0: null, browser: target }", { 0: null, browser: TARGET }, false],
+  ["{ browser: target }", { browser: TARGET }, false],
+  ["{ webpack: target }", { webpack: TARGET }, false],
+  ["{ import: { browser: target } }", { import: { browser: TARGET } }, false],
+  ["{ import: null, browser: target }", { import: null, browser: TARGET }, false],
+  // The case of the third review: an unknown condition that is null before one the bundler takes.
+  ["{ unused: null, webpack: ./page.js }", { unused: null, webpack: "./page.js" }, false],
+  ["{ webpack: ./page.js, unused: null }", { webpack: "./page.js", unused: null }, false],
+  ["{ unused: null, webpack: null }", { unused: null, webpack: null }, false],
+  ["{ unused: null }", { unused: null }, false],
+  ["array [{ unused: null, webpack: ./page.js }]", [{ unused: null, webpack: "./page.js" }], false],
+  ["array [null, { webpack: ./page.js }]", [null, { webpack: "./page.js" }], false],
+  ["{ import: [{ unused: null, webpack: ./page.js }], default: null }", { import: [{ unused: null, webpack: "./page.js" }], default: null }, false],
+  ["{ import: target, webpack: target }", { import: TARGET, webpack: TARGET }, false],
+  ["{ 01: null }", { "01": null }, false],
+  ["{ -1: null }", { "-1": null }, false],
 ];
 
-// Every value shape the rule can see for a PATTERN key (`"./skills-*": <value>`), with what Node's package exports
-// resolution really does for `<pkg>/skills-settings-page` (the setup pages are literal `import("<pkg>/...")` that
-// the host's bundler resolves with Node's rules; the pinned `resolveExportsSubpath` reads exact keys of a server entry
-// only and is not the loader of a page). `expected` is read from Node 22 by the test below: `import()` and `require()`.
-// `skipped` is what the rule does: only null is skipped. A shape Node resolves to nothing but the rule does not skip
-// (false, a number, a string without "./", [], [null], {}, a types-only object) is the next stage, listed in the rule's
-// comment. Rows: [label, value, node, skipped].
-const NO = { import: false, require: false };
-const BOTH = { import: true, require: true };
-const PATTERN_VALUE_SHAPES = [
-  ["null", null, NO, true],
-  ["false", false, NO, false],
-  ["true", true, NO, false],
-  ["number 1", 1, NO, false],
-  ["string target", "./a.dat", BOTH, false],
-  ["string that is not a ./ target", "a.dat", NO, false],
-  ["array [target]", ["./a.dat"], BOTH, false],
-  ["array [null, target]", [null, "./a.dat"], BOTH, false],
-  ["array [null]", [null], NO, false],
-  ["array []", [], NO, false],
-  ["empty object", {}, NO, false],
-  ["{ import: null, default: target }", { import: null, default: "./a.dat" }, { import: false, require: true }, false],
-  ["{ import: target }", { import: "./a.dat" }, { import: true, require: false }, false],
-  ["{ default: target }", { default: "./a.dat" }, BOTH, false],
-  ["{ require: target }", { require: "./a.dat" }, { import: false, require: true }, false],
-  ["{ node: target }", { node: "./a.dat" }, BOTH, false],
-  ["{ types: target }", { types: "./a.dat" }, NO, false],
-  ["{ import: { default: target } }", { import: { default: "./a.dat" } }, { import: true, require: false }, false],
-  ["{ import: [null, target], default: null }", { import: [null, "./a.dat"], default: null }, { import: true, require: false }, false],
-  ["{ import: a string that is not a ./ target, default: target }", { import: "a.dat", default: "./a.dat" }, { import: false, require: true }, false],
+// The four kinds of key whose value the rule reads: [label, build(value), inScope]. Node never reads a key with more than
+// one `*` or a folder mapping (`"./lib/"`), so it serves nothing for them whatever the value; the rule gives a finding
+// there when the same value would serve as an exact key, or holds an unknown condition (the host's bundler is not Node,
+// so such a key stays a form not read yet while its value may serve).
+const VALUE_CARRIERS = [
+  ["an exact page key", (value) => ({ "./setup-page": value }), true],
+  ["a selected pattern", (value) => ({ "./skills-*": value }), true],
+  ["a key with more than one star", (value) => ({ "./*/*": value }), false],
+  ["a folder mapping", (value) => ({ "./": value }), false],
+];
+
+// How a value form stands beside a valid target: as an item of an array before and after it, and as the value of a
+// condition of an object whose sibling is valid. Node's outcomes differ in combination: an array skips an invalid
+// TARGET and goes on, but an invalid package CONFIGURATION (an object with an integer-like key) ends the resolution.
+const VALUE_COMBINATIONS = [
+  ["an array with the form before a valid target", (value) => [value, TARGET]],
+  ["an array with the form after a valid target", (value) => [TARGET, value]],
+  ["the form under import beside a valid default", (value) => ({ import: value, default: TARGET })],
+  ["the form under default beside a valid import", (value) => ({ default: value, import: TARGET })],
+  ["the form under import beside a valid require", (value) => ({ import: value, require: TARGET })],
+  ["the form under require beside a valid import", (value) => ({ require: value, import: TARGET })],
+  ["the form under node beside a valid default", (value) => ({ node: value, default: TARGET })],
+  ["the form in an array under import beside a valid default", (value) => ({ import: [value], default: TARGET })],
 ];
 
 const SETUP_PAGE_SUBPATHS = [...CONNECTOR_ONLY_EXPORT_SUBPATHS];
+
+// THE GENERATED COMPARISON. The grammar: strings (valid targets, targets with each forbidden segment in each spelling,
+// bare names, empty), null, booleans, numbers, arrays of any of these to depth 3 (also empty), objects to depth 3 whose
+// keys are drawn from the known conditions, `types`, `default`, unknown conditions and integer-like keys (and keys that
+// only look like them), in every order. A fixed seed makes the same values every run.
+const GENERATED_SEED = 3828;
+const GENERATED_COUNT = 3000;
+const GENERATED_STRINGS = [
+  "./a.dat", "./a.dat", "./a.dat", "./b.dat", "./a/b.dat", "./package.json", "./a.dat/", "./", "./.", "./..", "./a//b.dat",
+  "./node_modules/a.dat", "./NODE_MODULES/a.dat", "./%6eode%5Fmodules/a.dat", "./a/node_modules/b.dat", "./node_modules",
+  "./../a.dat", "./%2e%2E/a.dat", "./.%2e/a.dat", "./%2e/a.dat", "./a/./b.dat", "./a/../a.dat", "./a\\b.dat", "./a\\..\\b.dat",
+  "a.dat", "../a.dat", "/a.dat", "", ".", "node:fs", "#a",
+];
+const GENERATED_KEYS = ["import", "require", "node", "default", "module-sync", "node-addons", "types", "browser", "webpack", "development", "0", "1", "7", "01", "-1", "1.5", "4294967295", "4294967294"];
+const KNOWN_CONDITION_KEYS = new Set(["import", "require", "node", "default", "module-sync", "node-addons", "types"]);
+
+/** `count` distinct JSON values of the grammar, from the seed (mulberry32). */
+function generatedValues(count, seed) {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const leaf = () => {
+    const r = random();
+    if (r < 0.66) return pick(GENERATED_STRINGS);
+    if (r < 0.76) return null;
+    if (r < 0.84) return pick([true, false]);
+    return pick([0, 1, -1, 2.5]);
+  };
+  const generate = (depth) => {
+    if (depth >= 3 || random() < (depth === 0 ? 0.2 : 0.4)) return leaf();
+    if (random() < 0.45) return Array.from({ length: Math.floor(random() * 4) }, () => generate(depth + 1));
+    const pool = [...GENERATED_KEYS];
+    const object = {};
+    for (let n = Math.floor(random() * 5); n > 0 && pool.length > 0; n--) object[pool.splice(Math.floor(random() * pool.length), 1)[0]] = generate(depth + 1);
+    return object;
+  };
+  const seen = new Set();
+  const values = [];
+  for (let attempts = 0; values.length < count && attempts < count * 50; attempts++) {
+    const value = generate(0);
+    const text = JSON.stringify(value);
+    if (seen.has(text)) continue;
+    seen.add(text);
+    values.push(value);
+  }
+  return values;
+}
+
+/** Node's own `isArrayIndex` for a key: it counts `0`, `7`, `1.5` and `4294967294`, not `01`, `-1` or `4294967295`. */
+const isIntegerLikeKey = (key) => {
+  const keyNumber = +key;
+  return `${keyNumber}` === key && keyNumber >= 0 && keyNumber < 0xffffffff;
+};
+
+/** Whether a value has, at any depth (arrays included), an object key that is neither a known condition nor an integer-like key. */
+function holdsUnknownCondition(value) {
+  if (Array.isArray(value)) return value.some(holdsUnknownCondition);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, inner]) => (!KNOWN_CONDITION_KEYS.has(key) && !isIntegerLikeKey(key)) || holdsUnknownCondition(inner));
+}
+
+/**
+ * Real Node, once for all the fixtures: for each `{ map, request }`, a package whose `exports` is `map` and the outcome
+ * of `import(<pkg>/<request>)` and of `require.resolve(<pkg>/<request>)`: "served" (a target was named: Node went on to
+ * the file, which may be missing or of an unknown type), "not-exported", or the code of the error Node threw.
+ */
+function nodeOutcomes(fixtures) {
+  const dir = mkdtempSync(join(tmpdir(), "conformance-node-generated-"));
+  try {
+    fixtures.forEach((fixture, i) => {
+      const packageDir = join(dir, "node_modules", `g${i}`);
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(join(packageDir, "package.json"), JSON.stringify({ name: `g${i}`, exports: fixture.map }));
+      writeFileSync(join(packageDir, "a.dat"), "");
+    });
+    writeFileSync(join(dir, "requests.json"), JSON.stringify(fixtures.map((fixture) => fixture.request)));
+    const child = [
+      'import { createRequire } from "node:module";',
+      'import { readFileSync } from "node:fs";',
+      "const loader = createRequire(process.cwd() + '/x.js');",
+      "const requests = JSON.parse(readFileSync('requests.json', 'utf8'));",
+      "const reached = new Set(['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_UNSUPPORTED_DIR_IMPORT', 'ERR_IMPORT_ATTRIBUTE_MISSING']);",
+      "const kind = (e) => (e && e.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ? 'not-exported' : e && reached.has(e.code) ? 'served' : (e && e.code) || 'unexpected-error');",
+      "const out = [];",
+      "for (let i = 0; i < requests.length; i++) {",
+      "  const specifier = 'g' + i + requests[i].slice(1);",
+      "  let viaImport = 'served';",
+      "  try { await import(specifier); } catch (e) { viaImport = kind(e); }",
+      "  let viaResolve = 'served';",
+      "  try { loader.resolve(specifier); } catch (e) { viaResolve = kind(e); }",
+      "  out.push({ import: viaImport, require: viaResolve });",
+      "}",
+      "console.log(JSON.stringify(out));",
+    ].join("\n");
+    return JSON.parse(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", child], { cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /**
  * Node itself, over one package per `exports` map: for each of `subpaths` (`"./setup-page"`), whether
@@ -115,8 +257,9 @@ function nodeResolution(exportsMaps, subpaths) {
       "  out[n] = {};",
       "  for (const s of subpaths) {",
       "    let esm, cjs;",
-      "    try { await import(n + s.slice(1)); esm = true; } catch (e) { esm = e.code === 'ERR_UNKNOWN_FILE_EXTENSION'; }",
-      "    try { require.resolve(n + s.slice(1)); cjs = true; } catch { cjs = false; }",
+      "    const reached = ['ERR_UNKNOWN_FILE_EXTENSION', 'ERR_MODULE_NOT_FOUND', 'ERR_UNSUPPORTED_DIR_IMPORT', 'ERR_IMPORT_ATTRIBUTE_MISSING'];",
+      "    try { await import(n + s.slice(1)); esm = true; } catch (e) { esm = reached.includes(e.code); }",
+      "    try { require.resolve(n + s.slice(1)); cjs = true; } catch (e) { cjs = e.code === 'MODULE_NOT_FOUND'; }",
       "    out[n][s] = { import: esm, require: cjs };",
       "  }",
       "}",
@@ -132,8 +275,8 @@ function nodeResolution(exportsMaps, subpaths) {
 // Packages of SEVERAL top-level `exports` keys, for the question the rule is about: which key does Node select for
 // each page path, and is its value null. Rows: [label, exports, inScope]. In scope: every key has one `*` or none,
 // no folder mapping, and every non-null value is a string target; there the rule and Node agree both ways (a finding
-// only where Node resolves some page path). Out of scope rows (a key with more than one `*`, a folder mapping) keep
-// the rule's earlier finding: it may give a finding where Node resolves nothing, never the reverse.
+// only where Node resolves some page path). The out of scope rows (a key with more than one `*`, a folder mapping) are
+// keys Node never reads: the rule may give a finding where Node resolves nothing, never the reverse.
 const T = "./a.dat";
 const PAGE_PATH_FIXTURES = [
   ["a broad pattern beside a more specific null pattern", { "./*": T, "./*-page": null }, true],
@@ -281,22 +424,6 @@ describe("rule: only a connector has setup page exports (every decision of core'
     // null exempts one path from a broader pattern that is itself read as a finding (a form not read yet): the exact key adds no finding of its own.
     expect(items(kind, { "./*-page": "./x.js", "./skills-settings-page": null })).toEqual(["exports"]);
   });
-  // red-first-pin: a agent: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  // red-first-pin: a skill: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  // red-first-pin: a workflow: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  // red-first-pin: a artifact: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  // red-first-pin: a something-new: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  // red-first-pin: a Connector: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing
-  it.each(OTHER_KINDS)("a %s: a page subpath whose value resolves to no target, as the resolver reads it, exports nothing and is no finding", (kind) => {
-    for (const [value] of VALUE_SHAPES.filter(([, t]) => !t)) {
-      for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([]);
-    }
-  });
-  it.each(OTHER_KINDS)("a %s: a page subpath whose value resolves to a target, as the resolver reads it, is a finding", (kind) => {
-    for (const [value] of VALUE_SHAPES.filter(([, t]) => t)) {
-      for (const key of CONNECTOR_ONLY_EXPORT_SUBPATHS) expect(items(kind, { ".": "./i.js", [key]: value }), `${key} ${JSON.stringify(value)}`).toEqual([`exports[${JSON.stringify(key)}]`]);
-    }
-  });
   // red-first-pin: a agent: a pattern that could match the skills settings page subpath is a form not read yet
   // red-first-pin: a skill: a pattern that could match the skills settings page subpath is a form not read yet
   // red-first-pin: a workflow: a pattern that could match the skills settings page subpath is a form not read yet
@@ -309,25 +436,168 @@ describe("rule: only a connector has setup page exports (every decision of core'
     }
     expect(setupPageExportFindings(pkgOf(kind, { exports: { "./skills-*": "./x.js" } }))[0].detail).toMatch(/the subpath pattern "\.\/skills-\*" could match "\.\/skills-settings-page", a form not read yet/);
   });
+  // red-first-pin: a agent: a pattern key whose value is null exports nothing and is no finding
+  // red-first-pin: a skill: a pattern key whose value is null exports nothing and is no finding
+  // red-first-pin: a workflow: a pattern key whose value is null exports nothing and is no finding
+  // red-first-pin: a artifact: a pattern key whose value is null exports nothing and is no finding
+  // red-first-pin: a something-new: a pattern key whose value is null exports nothing and is no finding
+  // red-first-pin: a Connector: a pattern key whose value is null exports nothing and is no finding
   it.each(OTHER_KINDS)("a %s: a pattern key whose value is null exports nothing and is no finding, whatever page path it could match", (kind) => {
     for (const key of ["./skills-*", "./*-settings-page", "./skills-settings-*", "./*", "./set*", "./*-page", "./*page", "./settings-*", "./setup-*"]) {
-      // red-first-expect: ./skills-* null: expected [ 'exports' ] to deeply equal []
       expect(items(kind, { ".": "./i.js", [key]: null }), `${key} null`).toEqual([]);
     }
   });
-  it("a pattern key: the table of value shapes agrees with Node, the rule skips null only, and every other shape stays a form not read yet", () => {
-    const node = nodeResolution(PATTERN_VALUE_SHAPES.map(([, value]) => ({ "./skills-*": value })), ["./skills-settings-page"]);
-    PATTERN_VALUE_SHAPES.forEach(([label, value, expected, skipped], i) => {
-      expect(node[i]["./skills-settings-page"], `Node, ${label}`).toEqual(expected);
-      for (const kind of OTHER_KINDS) {
-        const got = items(kind, { ".": "./i.js", "./skills-*": value });
-        // red-first-expect: the rule, agent, null: expected [ 'exports' ] to deeply equal []
-        expect(got, `the rule, ${kind}, ${label}`).toEqual(skipped ? [] : ["exports"]);
+  it("every value form of an exports key, as an exact page key, a selected pattern, a key with several stars and a folder mapping, is read against real Node", () => {
+    const maps = [];
+    const rows = [];
+    for (const [label, value, formInScope] of VALUE_FORMS) {
+      expect(formInScope, `the row's scope flag is "holds no unknown condition": ${label}`).toBe(!holdsUnknownCondition(value));
+      for (const [carrier, build, carrierInScope] of VALUE_CARRIERS) {
+        maps.push(build(value));
+        rows.push({ label, carrier, formInScope, carrierInScope, value, form: label });
       }
-      // The rule never skips what Node resolves, through import() or require().
-      if (skipped) expect(expected, `a skipped value that Node resolves, ${label}`).toEqual({ import: false, require: false });
+    }
+    const node = nodeResolution(maps, SETUP_PAGE_SUBPATHS);
+    const served = (i) => SETUP_PAGE_SUBPATHS.some((page) => node[i][page].import || node[i][page].require);
+    rows.forEach((row, i) => {
+      // The same value form as an exact page key shows what Node would serve if the key were read: the carriers that Node never reads must give a finding exactly then.
+      const asExact = served(rows.findIndex((r) => r.form === row.form && r.carrier === "an exact page key"));
+      for (const kind of OTHER_KINDS) {
+        const found = items(kind, maps[i]).length > 0;
+        const message = `${row.carrier}, ${kind}, ${row.label}`;
+        // Node serves a page path: the rule gives a finding (never a pass for what the product serves).
+        if (served(i)) expect(found, `Node serves it, the rule, ${message}`).toBe(true);
+        // The rule gives no finding: Node serves nothing at any page path.
+        if (!found) expect(served(i), `no finding, Node, ${message}`).toBe(false);
+        // In scope the two agree both ways. A key Node never reads (several stars, a folder mapping) serves nothing
+        // in Node whatever its value: there the rule gives a finding exactly when the same value would serve as an exact key.
+        if (row.formInScope && row.carrierInScope) expect(found, `in scope, the rule against Node, ${message}`).toBe(served(i));
+        if (row.formInScope && !row.carrierInScope) {
+          expect(served(i), `Node never reads this key, ${message}`).toBe(false);
+          // red-first-expect: the key Node never reads, the rule, a key with more than one star, agent, null: expected true to be false
+          expect(found, `the key Node never reads, the rule, ${message}`).toBe(asExact);
+        }
+        // A value with a condition the rule does not know is not resolved: always a finding, for every carrier.
+        if (!row.formInScope) expect(found, `an unknown condition, the rule gives a finding, ${message}`).toBe(true);
+      }
     });
   });
+  it("every value form in combination, as an item of an array before and after a valid target and under a condition of an object beside a valid sibling, is read against real Node", () => {
+    const rows = [];
+    for (const [label, value, formInScope] of VALUE_FORMS) {
+      for (const [combination, build] of VALUE_COMBINATIONS) {
+        for (const [carrier, carry] of VALUE_CARRIERS.slice(0, 2)) rows.push({ label, combination, carrier, formInScope, map: carry(build(value)) });
+      }
+    }
+    const node = nodeResolution(rows.map((r) => r.map), SETUP_PAGE_SUBPATHS);
+    rows.forEach((row, i) => {
+      const served = SETUP_PAGE_SUBPATHS.some((page) => node[i][page].import || node[i][page].require);
+      for (const kind of OTHER_KINDS) {
+        const found = items(kind, row.map).length > 0;
+        const message = `${row.combination}, ${row.carrier}, ${kind}, ${row.label}`;
+        // Node serves a page path: the rule gives a finding. The rule gives no finding: Node serves nothing.
+        // red-first-expect: Node serves it, the rule, an array with the form before a valid target, an exact page key, agent, null: expected false to be true
+        if (served) expect(found, `Node serves it, the rule, ${message}`).toBe(true);
+        if (!found) expect(served, `no finding, Node, ${message}`).toBe(false);
+        // In scope the two agree both ways. A form with a condition the rule does not know is not resolved: always a finding.
+        if (row.formInScope) expect(found, `in scope, the rule against Node, ${message}`).toBe(served);
+        else expect(found, `an unknown condition, the rule gives a finding, ${message}`).toBe(true);
+      }
+    });
+  });
+  // The case of the review of the pull request: an invalid package configuration (an object with an integer-like key)
+  // ends the whole resolution, also inside an array that goes on after an invalid TARGET.
+  it("an invalid package configuration inside an array ends the resolution: Node serves nothing and the rule gives no finding", () => {
+    const values = [[{ 0: null }, TARGET], [{ 0: null }, [TARGET]], [{ 1: null, import: TARGET }, TARGET], ["a.dat", { 0: null }, TARGET], { default: { 0: null }, import: TARGET }];
+    const maps = values.flatMap((value) => VALUE_CARRIERS.slice(0, 2).map(([carrier, carry]) => ({ carrier, value, map: carry(value) })));
+    const node = nodeResolution(maps.map((m) => m.map), SETUP_PAGE_SUBPATHS);
+    maps.forEach((m, i) => {
+      const served = SETUP_PAGE_SUBPATHS.filter((page) => node[i][page].import || node[i][page].require);
+      for (const kind of OTHER_KINDS) {
+        const name = `${m.carrier}, ${kind}, ${JSON.stringify(m.value)}`;
+        // red-first-expect: the rule, a selected pattern, agent, [{"0":null},"./a.dat"]: expected [ 'exports' ] to deeply equal []
+        expect(served, `Node, ${name}`).toEqual([]);
+        expect(items(kind, m.map), `the rule, ${name}`).toEqual([]);
+      }
+    });
+  });
+  // The case of the third review: a condition the rule does not know is null before one the host's bundler takes. Whether the
+  // bundler takes `webpack` and skips `unused` is not something the rule models, so the value is not resolved: a form not
+  // read yet, in either key order, at any depth, and inside an array.
+  it("a value that holds a condition the rule does not know is a form not read yet, in either key order, at any depth and inside an array", () => {
+    const values = [
+      { unused: null, webpack: "./page.js" },
+      { webpack: "./page.js", unused: null },
+      { unused: null },
+      [{ unused: null, webpack: "./page.js" }],
+      { import: [{ unused: null, webpack: "./page.js" }], default: null },
+      { import: { default: { browser: "./page.js" } } },
+    ];
+    for (const kind of OTHER_KINDS) {
+      for (const value of values) {
+        for (const [carrier, carry] of VALUE_CARRIERS) {
+          const name = `${carrier}, ${kind}, ${JSON.stringify(value)}`;
+          // red-first-expect: the rule, an exact page key, agent, {"unused":null,"webpack":"./page.js"}: expected [] to deeply equal [ 'exports' ]
+          expect(items(kind, carry(value)), `the rule, ${name}`).toEqual(["exports"]);
+        }
+      }
+    }
+    const detail = setupPageExportFindings(pkgOf("agent", { exports: { "./setup-page": { unused: null, webpack: "./page.js" } } }))[0].detail;
+    expect(detail).toMatch(/the value of "\.\/setup-page", which Node selects for "\.\/setup-page", holds a condition the rule does not know, a form not read yet/);
+    // Only the value of the key Node selects counts: an unknown condition under a key that is never selected is not read, and an
+    // integer-like key (Node refuses it) is no unknown condition.
+    expect(items("agent", { "./setup-page": null, "./settings-page": null, "./skills-settings-page": null, "./*": { webpack: "./page.js" } }), "an exact null key beats the pattern").toEqual([]);
+    expect(items("agent", { "./setup-page": { 0: null } }), "an integer-like key alone is refused by Node").toEqual([]);
+    expect(items("agent", { "./setup-page": { import: "./a.js" } }), "only known conditions: the item of the exact key").toEqual(['exports["./setup-page"]']);
+  });
+  // The comparison that does not depend on anyone thinking of the next form: values generated from a grammar with
+  // a fixed seed, each as an exact page key and as a selected pattern, the port (Node's own steps, ported) against real
+  // Node on every one, in the outcome Node gives for import() and for require.resolve(), not only "served or not".
+  it("the port of Node's steps equals real Node on every value generated from a grammar with a fixed seed, and the rule follows it", () => {
+    // red-first-expect: the port is exported: expected 'undefined' to be 'function'
+    expect(typeof nodePackageExportsResolve, "the port is exported").toBe("function");
+    const started = Date.now();
+    const values = generatedValues(GENERATED_COUNT, GENERATED_SEED);
+    expect(values.length, "the generator gives the count it was asked for").toBe(GENERATED_COUNT);
+    const fixtures = values.flatMap((value) => [
+      { value, carrier: "an exact page key", map: { "./setup-page": value }, request: "./setup-page" },
+      { value, carrier: "a selected pattern", map: { "./skills-*": value }, request: "./skills-settings-page" },
+    ]);
+    const node = nodeOutcomes(fixtures);
+    // The grammar must reach every outcome, or the comparison proves little.
+    const seen = new Set(node.flatMap((n) => [n.import, n.require]));
+    for (const outcome of ["served", "not-exported", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_PACKAGE_CONFIG"]) expect(seen.has(outcome), `the grammar reaches ${outcome}`).toBe(true);
+    expect(node.some((n) => n.import !== n.require), "the grammar reaches a value that import and require read differently").toBe(true);
+    const mismatches = [];
+    const ruleMismatches = [];
+    let unknownCount = 0;
+    fixtures.forEach((fixture, i) => {
+      const label = `${fixture.carrier} ${JSON.stringify(fixture.value)}`;
+      const port = {
+        import: nodePackageExportsResolve(fixture.map, fixture.request, NODE_IMPORT_CONDITIONS).outcome,
+        require: nodePackageExportsResolve(fixture.map, fixture.request, NODE_REQUIRE_CONDITIONS).outcome,
+      };
+      if (port.import !== node[i].import || port.require !== node[i].require) mismatches.push(`${label}: port ${JSON.stringify(port)}, Node ${JSON.stringify(node[i])}`);
+      // The rule. A value with only known conditions: a finding if and only if Node serves the page (the two are equal).
+      // A value with an unknown condition key: not resolved, always a finding (a form not read yet).
+      const served = node[i].import === "served" || node[i].require === "served";
+      const found = setupPageExportFindings(pkgOf("agent", { exports: fixture.map })).length > 0;
+      if (holdsUnknownCondition(fixture.value)) {
+        unknownCount++;
+        if (!found) ruleMismatches.push(`${label}: the value holds an unknown condition, the rule gives no finding`);
+      } else {
+        if (served && !found) ruleMismatches.push(`${label}: Node serves it, the rule gives no finding`);
+        if (!served && found) ruleMismatches.push(`${label}: Node serves nothing, the rule gives a finding, and no unknown condition is in the value`);
+      }
+    });
+    expect(unknownCount, "the grammar reaches values with an unknown condition").toBeGreaterThan(100);
+    expect(fixtures.length - unknownCount, "the grammar reaches values with only known conditions").toBeGreaterThan(100);
+    expect(mismatches.slice(0, 8), `the port against Node: ${mismatches.length} of ${fixtures.length} differ`).toEqual([]);
+    expect(ruleMismatches.slice(0, 8), `the rule against Node: ${ruleMismatches.length} of ${fixtures.length} differ`).toEqual([]);
+    // How long the whole comparison took, for the record of the pull request.
+    expect(Date.now() - started, "the generated comparison finishes in a minute").toBeLessThan(60_000);
+  }, 120_000);
+  // red-first-pin: the rule asks which exports key Node selects for each page path: a fixture of several keys, read against Node
   it("the rule asks which exports key Node selects for each page path: a fixture of several keys, read against Node", () => {
     const maps = PAGE_PATH_FIXTURES.map(([, map]) => map);
     const node = nodeResolution(maps, SETUP_PAGE_SUBPATHS);
@@ -340,7 +610,6 @@ describe("rule: only a connector has setup page exports (every decision of core'
         // No finding: Node resolves nothing at any page path. In scope (one `*` per key, every non-null value a string
         // target) the two agree both ways: a finding only where Node resolves a page path.
         if (found.length === 0) expect(resolved, `the rule gives no finding, Node, ${kind}, ${label}`).toEqual([]);
-        // red-first-expect: in scope, the rule against Node, agent, a broad pattern beside a more specific null pattern: expected true to be false
         if (inScope) expect(found.length > 0, `in scope, the rule against Node, ${kind}, ${label}`).toBe(resolved.length > 0);
       }
     });
@@ -349,8 +618,13 @@ describe("rule: only a connector has setup page exports (every decision of core'
     expect(SETUP_PAGE_SUBPATHS.filter((p) => node[labelOf("a broad pattern beside a more specific null pattern")][p].import)).toEqual([]);
     expect(SETUP_PAGE_SUBPATHS.filter((p) => node[labelOf("a broad null pattern beside a more specific target pattern, for one page path")][p].import)).toEqual(["./skills-settings-page"]);
   });
+  // red-first-pin: a agent: a null pattern key beside a real page export leaves the real finding
+  // red-first-pin: a skill: a null pattern key beside a real page export leaves the real finding
+  // red-first-pin: a workflow: a null pattern key beside a real page export leaves the real finding
+  // red-first-pin: a artifact: a null pattern key beside a real page export leaves the real finding
+  // red-first-pin: a something-new: a null pattern key beside a real page export leaves the real finding
+  // red-first-pin: a Connector: a null pattern key beside a real page export leaves the real finding
   it.each(OTHER_KINDS)("a %s: a null pattern key beside a real page export leaves the real finding, whatever the key order", (kind) => {
-    // red-first-expect: a null pattern beside a real page export: expected [ 'exports' ] to deeply equal [ 'exports["./setup-page"]' ]
     expect(items(kind, { "./skills-*": null, "./setup-page": "./a.js" }), "a null pattern beside a real page export").toEqual(['exports["./setup-page"]']);
     expect(items(kind, { "./setup-page": "./a.js", "./*-page": null }), "a null pattern after a real page export").toEqual(['exports["./setup-page"]']);
     expect(items(kind, { "./*": null, "./skills-settings-page": { import: "./a.js" }, "./set*": null }), "two null patterns around a real page export").toEqual(['exports["./skills-settings-page"]']);
@@ -362,8 +636,6 @@ describe("rule: only a connector has setup page exports (every decision of core'
         expect(items(kind, { "./skills-*": null, "./*-page": target }), `${kind} ${JSON.stringify(target)}`).toEqual(["exports"]);
         expect(items(kind, { "./*-page": target, "./skills-*": null }), `${kind} ${JSON.stringify(target)} first`).toEqual(["exports"]);
       }
-      // A pattern with more than one `*` is still a form not read yet, whatever its value (this stage reads one `*` only).
-      expect(items(kind, { "./*/*": null }), `${kind} two stars, null`).toEqual(["exports"]);
     }
   });
   // red-first-pin: a connector exporting the skills settings page subpath, or a pattern that could match it, is never read
@@ -513,13 +785,6 @@ describe("the export subpaths against the contract and the generator", () => {
     // The rule reads the contract's connector subpaths and the one the generator loads that the contract does not list.
     expect([...GENERATOR_CONNECTOR_EXPORT_SUBPATHS]).toEqual(["./skills-settings-page"]);
     expect([...CONNECTOR_ONLY_EXPORT_SUBPATHS].sort()).toEqual(["./settings-page", "./setup-page", "./skills-settings-page"]);
-  });
-  it("the rule's reading of a value that resolves to no target agrees with the pinned resolver on every value shape of the table", () => {
-    for (const [value, target] of VALUE_SHAPES) {
-      const label = JSON.stringify(value) ?? String(value);
-      expect(resolveExportsSubpath({ k: value }, "k") !== null, `the resolver, ${label}`).toBe(target);
-      expect(!exportValueResolvesToNoTarget(value), `the rule, ${label}`).toBe(target);
-    }
   });
   it("the contract reading fails on a changed contract", () => {
     const source = readFileSync(join(REPO_ROOT, REGISTER_REL), "utf8");
