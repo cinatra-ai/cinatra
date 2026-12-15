@@ -798,7 +798,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   {
     file: "src/components/ui/alert.tsx",
     tokens: 0,
-    sites: [{ anchor: "data-slot='alert'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
     file: "src/components/ui/breadcrumb.tsx",

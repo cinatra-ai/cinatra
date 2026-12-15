@@ -103,6 +103,30 @@
     --tw-font-weight: var(--font-weight-extrabold);
     font-weight: var(--font-weight-extrabold);
   }
+  /* Alert: the parts start at the top. The title is one line with a tight
+     tracking. The text has a line height of 1.55 and is in the column after
+     the icon, and a paragraph after a paragraph has a small space above it. */
+  [data-theme="retro"] [data-slot="alert"] {
+    align-items: start;
+  }
+  [data-theme="retro"] [data-slot="alert-title"] {
+    display: -webkit-box;
+    min-height: calc(var(--spacing) * 4);
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    --tw-tracking: var(--tracking-tight);
+    letter-spacing: var(--tracking-tight);
+  }
+  [data-theme="retro"] [data-slot="alert-description"] {
+    --tw-leading: 1.55;
+  }
+  [data-theme="retro"] [data-slot="alert"]:has(> svg) > [data-slot="alert-description"] {
+    grid-column-start: 2;
+  }
+  [data-theme="retro"] [data-slot="alert-description"] > p + p {
+    margin-top: calc(var(--spacing) * 1.5);
+  }
   /* Switch: the soft shadow of a retro control. */
   [data-theme="retro"] [data-slot="switch"] {
     --tw-shadow: var(--shadow-xs);
@@ -724,6 +748,51 @@
   :where([data-theme="retro"] [data-slot="avatar-group-count"]).size-8 {
     width: calc(var(--spacing) * 9);
     height: calc(var(--spacing) * 9);
+  }
+
+  /* Alert: the large corner, no gap between the columns, a 16px column and a
+     12px gap for the icon, the text in the direction of the page. */
+  :where([data-theme="retro"] [data-slot="alert"]:not([class*="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).gap-0\.5 {
+    column-gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).text-left {
+    text-align: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:grid-cols-\[auto_1fr\]:has(> svg) {
+    grid-template-columns: calc(var(--spacing) * 4) 1fr;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:gap-x-2\.5:has(> svg) {
+    column-gap: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).\*\:\[svg\]\:row-span-2 > svg {
+    grid-row: auto;
+  }
+  /* The destructive alert of the retro pack has a tinted ground and border. */
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive)).bg-card {
+    background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
+  }
+  /* A link in a retro alert has no line of its own (a link with its own class
+     keeps that class), and the text wraps as before. */
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline a:not([class*="underline"]) {
+    text-decoration-line: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline-offset-3 a:not([class*="underline-offset"]) {
+    text-underline-offset: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:hover\:text-foreground a:not([class*="hover"]):hover {
+    color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).text-balance {
+    text-wrap: pretty;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).\[\&_p\:not\(\:last-child\)\]\:mb-4 p:not(:last-child) {
+    margin-bottom: 0;
   }
 
   /* STATE rules. They come after each REMAP rule. */

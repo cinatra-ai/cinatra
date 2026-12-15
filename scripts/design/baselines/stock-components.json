@@ -16,7 +16,7 @@
     "alert": {
       "source": "7714c2755858297a65dbadc91e3ab3a425b6ec1c34fdfa590a46d40f91a72e50",
       "body": "f7a47e1545317909ce33d6bb26def0775f14b7089fa3da8533967885fe2346e8",
-      "state": "differs"
+      "state": "same"
     },
     "avatar": {
       "source": "036b8f39d9f42962a9eedd097103c90450d58a50ea55c693896c4cea4b5953a4",
