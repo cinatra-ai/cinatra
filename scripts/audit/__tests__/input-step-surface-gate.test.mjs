@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: input-step-surface-gate
+// red-first-expect: expected [ Array(1) ] to deeply equal []
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -144,6 +144,72 @@ describe("what is an item", () => {
     expect(r.found?.steps, text(r)).toEqual([]);
     expect(r.counts.inputNodesNotRead).toBe(1);
     expect(r.ok).toBe(true);
+  }, 120_000);
+});
+
+describe("a plain step is read as the run reads it", () => {
+  const ITEM = ["@example-org/ask-agent: cinatra/oas.json ask"];
+  /** The steps found for a flow whose one gate asks `properties`; `start` holds typed start inputs, `required` those setup asks for. */
+  async function stepsFor(properties, { cinatra = {}, gateInputs = [], start = {}, required = [], hidden = [] } = {}) {
+    const ask = gate("ask", { inputMessageSchema: { type: "object", properties }, ...cinatra });
+    ask.inputs = gateInputs;
+    const oas = flow("f", ["ask"], { ask }, { inputs: Object.keys(start), required });
+    const startNode = oas.$referenced_components["f-start"];
+    startNode.metadata.cinatra.hidden = hidden;
+    for (const input of [...oas.inputs, ...startNode.inputs]) Object.assign(input, { type: start[input.title] }, input.json_schema ? { json_schema: { type: start[input.title] } } : {});
+    const r = await check(makeRoot({ packs: { "ask-agent": oas } }));
+    expect(r.counts, text(r)).not.toBeNull();
+    return r.found.steps;
+  }
+
+  it("a step that asks exactly text fields is not an item", async () => {
+    expect(await stepsFor({ answer: { type: "string", title: "Your answer" } })).toEqual([]);
+    expect(await stepsFor({ answer: { type: "string" }, notes: { type: "string", "x-multiline": true } })).toEqual([]);
+  }, 120_000);
+
+  it("a step the form reader refuses stays an item", async () => {
+    for (const field of [{ type: "number" }, { type: "string", enum: ["a", "b"] }, { type: "string", default: "x" }, { type: "boolean" }]) {
+      expect(await stepsFor({ answer: field }), JSON.stringify(field)).toEqual(ITEM);
+    }
+    expect(await stepsFor({}), "no field").toEqual(ITEM);
+    expect(await stepsFor({ answer: { type: "string" } }, { cinatra: { renderer: "@example-org/made-up:screen" } }), "a renderer of its own").toEqual(ITEM);
+  }, 120_000);
+
+  it("a sender field stays an item: the run gives it the person's addresses as a list", async () => {
+    expect(await stepsFor({ sender: { type: "string" } })).toEqual(ITEM);
+  }, 120_000);
+
+  it("a choice is not an item when the step's schema also names the choice's rows", async () => {
+    const cinatra = { surfaceGateInputs: true, choice, inputMessageSchema: { type: "object", properties: { candidates: { type: "array" } } } };
+    expect(await stepsFor({}, { cinatra, gateInputs: [{ title: "candidates", type: "array" }] })).toEqual([]);
+  }, 120_000);
+
+  it("a text field named output is not an item: the run gives it a text or nothing; one named stepNumber is, for the run gives it a number", async () => {
+    expect(await stepsFor({ output: { type: "string" } })).toEqual([]);
+    expect(await stepsFor({ stepNumber: { type: "string" } })).toEqual(ITEM);
+  }, 120_000);
+
+  it("a field a start input of the same name fills is judged by that input's type", async () => {
+    expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "string" } }), "a text").toEqual([]);
+    expect(await stepsFor({ topic: { type: "string" } }, { start: { topic: "array" } }), "a list").toEqual(ITEM);
+    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" }, required: ["agree"] }), "a yes or no that setup asks for").toEqual([]);
+    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" } }), "a yes or no the run may not have").toEqual(ITEM);
+    expect(await stepsFor({ agree: { type: "boolean" } }, { start: { agree: "boolean" }, required: ["agree"], hidden: ["agree"] }), "a yes or no setup never asks for").toEqual(ITEM);
+  }, 120_000);
+
+  it("a field the step's own surfaced input fills is judged by that input's type, not by a start input's", async () => {
+    const cinatra = { surfaceGateInputs: true };
+    const start = { draft: "array" };
+    expect(await stepsFor({ draft: { type: "string" } }, { cinatra, start, gateInputs: [{ title: "draft", type: "string" }] }), "a text").toEqual([]);
+    expect(await stepsFor({ draft: { type: "string" } }, { cinatra, gateInputs: [{ title: "draft", type: "array" }] }), "a list").toEqual(ITEM);
+  }, 120_000);
+
+  it("a text step of a child flow and a text start input stay items: the run publishes no form for them", async () => {
+    const child = flow("child_flow", ["ask"], { ask: gate("ask", { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } }) });
+    const oas = flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }, { inputs: ["topic"], required: ["topic"] });
+    const r = await check(makeRoot({ packs: { "nest-agent": oas } }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/nest-agent: cinatra/oas.json child/ask"]);
+    expect(r.found.startInputs).toEqual(["@example-org/nest-agent: cinatra/oas.json topic"]);
   }, 120_000);
 });
 

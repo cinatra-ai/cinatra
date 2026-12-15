@@ -1737,6 +1737,17 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
+- **Plain steps.** A gate the root flow lists, that declares no choice and that
+  the generic schema form draws, is read with the run's own form reader
+  (`readSchemaFieldGateForm`), over the schema as the run enriches it for a
+  person with sender addresses, and with each value the run can give a field by
+  the declared type of its source: the step's number, a text for `output`, an
+  input the step surfaces, a start input of the same name. So a step that asks
+  exactly text fields is no item; a step with a number, a list of options, a
+  default, a sender field, a field whose value has another type, or no field is
+  one, and so is a yes or no field with no given value. A start input and a gate
+  of a child flow are read without the form reader, because the run publishes no
+  form for them.
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
@@ -1752,7 +1763,9 @@ start input name>`).
 - **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
   inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
   flow; a surface that depends on a value of the run's message (the
-  `presentation` road); the optional inputs the grouped setup form shows. The
+  `presentation` road); a key of a JSON object an earlier step sends as its
+  message, which can reach a plain step's field of the same name; the optional
+  inputs the grouped setup form shows. The
   run reports how many input steps it did not read.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named on the run and its recorded items are not judged; a pack of the

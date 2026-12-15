@@ -2,12 +2,13 @@
  * Input step surface check (cinatra#5850, first stage; epic cinatra#5056).
  *
  * THE RULE. When an agent needs input from a person, it asks through a declared
- * step that core draws as a surface of catalogue components (A2UI). Today only
- * a declared choice (`metadata.cinatra.choice` on a gate of the root flow) is
- * drawn that way; a plain human-input step and every required start input are
- * drawn by core's generic schema form. This check lists every such input over
- * the pinned extensions. It fails on main, so it starts with a RECORDED LIST
- * that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
+ * step that core draws as a surface of catalogue components (A2UI). Today the
+ * run publishes such a surface for a declared choice (`metadata.cinatra.choice`
+ * on a gate of the root flow) and for a plain step of the root flow whose form
+ * asks exactly fields the catalogue draws; any other human-input step and every
+ * required start input are drawn by core's generic schema form or a renderer of
+ * their own. This check lists every such input over the pinned extensions. It
+ * fails on main, so it starts with a RECORDED LIST that may only shrink: `scripts/audit/input-step-surface-gate.recorded.json`.
  *
  * HOW IT DECIDES, WITHOUT NAMES. The check reads the product's own result,
  * never a name:
@@ -20,7 +21,8 @@
  *      A root gate's step passes its compiled `xRenderer`, `inputMessageSchema`,
  *      `inputMessageField` and `choice` (oas-compiler.ts, the InputMessageNode
  *      branch); the adapter publishes a choice surface only for a step with a
- *      choice (a2ui-adapter.ts, the `if (choice)` branch). A start input passes
+ *      choice (a2ui-adapter.ts, the `if (choice)` branch). A plain step of the
+ *      root flow is read as the run reads it, see PLAIN STEPS. A start input passes
  *      what setup passes (packages/agents/src/execution.ts, the per-field and
  *      the grouped setup interrupt). The mid-run translator resolver is built
  *      the way the host builds it (`buildA2UiMidRunTranslatorResolver`,
@@ -37,6 +39,29 @@
  * surface the reader refuses. A declared choice is read three times, with no
  * readable rows, with an empty list of rows and with as many made-up rows as
  * its minimum asks (at least one); all three must read `ok`.
+ *
+ * PLAIN STEPS. The run gives the adapter of a flow's pause the host's reader of
+ * a step's form, `readSchemaFieldGateForm`
+ * (packages/agents/src/hitl-gate-submit.ts; execution.ts, where the adapter of
+ * the input-required leg is built). For a root gate that declares no choice and
+ * that the generic schema form draws, the check gives the adapter that same
+ * function, and calls it with the schema and the values the run would pass:
+ *   - The schema is enriched first by the product's `enrichSchemaWithResolvedData`,
+ *     as the run does, for a person who has sender addresses: a sender field then
+ *     carries a list of addresses, which the reader refuses.
+ *   - The values. The reader refuses a value the field's input cannot hold, so
+ *     the check passes, for each field, the values the run can give it
+ *     (execution.ts, `enrichedValues`), by the DECLARED type of their source:
+ *     `stepNumber`, the compiled step's number; `output`, a text or no value; a
+ *     key the step surfaces (`surfaceGateInputKeys`), a value of the declared
+ *     input's type or none (the runtime writes null for an empty one); a start
+ *     input of the same name, a value of its type, and also none unless setup
+ *     asks for it; any other field, no value. Every reading must give a surface.
+ * A declared choice is published before the schema and the values are read, so
+ * neither counts for it. The setup adapters are built without the form reader, so
+ * a start input is read without it here. A gate of a child flow (P2) is read
+ * without it too: the compiler copies no schema of the child's gate into the
+ * parent's step, so the run has no form to read.
  *
  * WHAT IS AN INPUT, AND WHAT IS NOT (lifecycle pauses). An item is only an
  * input the AGENT asks a person for. Core's own lifecycle cards are not
@@ -97,8 +122,11 @@
  * scripts/audit/agent-extension-code-gate.mjs). A file whose root object is
  * not a Flow (`component_type` "Flow") is not a flow and is not compiled.
  *
- * STATED LIMITS. The adapter is called with empty run values; a surface that
- * appears only for a value the run supplies is not seen. The sibling
+ * STATED LIMITS. Except for the fields of a plain step, the adapter is called
+ * with empty run values; a surface that appears only for a value the run supplies
+ * is not seen. For a plain step, the keys of a JSON object that an earlier step
+ * of the flow sends as its message are not read: they can reach a field of the
+ * same name at run time, and no declaration names them. The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
  * depth-1 checkout at the pinned commit). The schema enrichment setup applies
  * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
@@ -148,13 +176,15 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm, enricher] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-adapter.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
+    import("../../packages/agents/src/hitl-gate-submit.ts"),
+    import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -167,25 +197,70 @@ export async function loadProduct() {
     readA2UiFrame: messages.readA2UiFrame,
     a2uiGateSurfaceId: messages.a2uiGateSurfaceId,
     readA2UiSurface: reader.readA2UiSurface,
+    readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
+    enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
   };
 }
 
 const RUN_ID = "input-step-surface-check";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+/** A person with a sender address: the enrichment then gives each sender field its list of addresses. */
+const PERSON_WITH_SENDERS = Object.freeze({
+  userId: "input-step-surface-check",
+  resolveEmailSendProviders: () => [{ listFromAddresses: async () => [{ email: "sender@example.invalid" }] }],
+});
+
+/** One value of each declared type. A type that is not one of these gives an object, which no drawn field holds. */
+const SAMPLES = Object.freeze({ string: "text", boolean: true, number: 1, integer: 1, array: [], object: {}, null: null });
+const samplesOf = (type) => (Array.isArray(type) && type.length > 0 ? type : [type]).map((t) => (typeof t === "string" && hasOwn(SAMPLES, t) ? SAMPLES[t] : {}));
+
+/**
+ * The readings of the values the run can give the fields of a plain step (see
+ * PLAIN STEPS above). The form reader reads each field by itself, so reading n
+ * gives every field its nth possible value (its last one when it has fewer).
+ */
+export function plainStepValues(step, gate, inputSchema) {
+  const fields = isPlainObject(step.inputMessageSchema?.properties) ? Object.keys(step.inputMessageSchema.properties) : [];
+  const surfaced = new Set(step.surfaceGateInputKeys ?? []);
+  const started = isPlainObject(inputSchema?.properties) ? inputSchema.properties : {};
+  const required = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  const possible = fields.map((f) => {
+    if (f === "stepNumber") return [step.stepNumber];
+    if (f === "output") return [undefined, ...samplesOf("string")];
+    if (surfaced.has(f)) return [undefined, ...samplesOf(gate.inputs.find((i) => i?.title === f)?.type)];
+    if (!hasOwn(started, f)) return [undefined];
+    const asked = required.includes(f) && !started[f]?.["x-hidden"];
+    return [...(asked ? [] : [undefined]), ...samplesOf(started[f]?.type)];
+  });
+  return Array.from({ length: Math.max(1, ...possible.map((v) => v.length)) }, (_, n) =>
+    Object.fromEntries(fields.map((f, i) => [f, possible[i][Math.min(n, possible[i].length - 1)]])),
+  );
+}
+
+/** True when the adapter publishes a catalogue surface for a plain root step, with every reading of its values. */
+async function plainStepYieldsSurface(product, resolver, step, gate, inputSchema) {
+  const schema = await product.enrichSchemaWithResolvedData(step.inputMessageSchema, PERSON_WITH_SENDERS);
+  for (const values of plainStepValues(step, gate, inputSchema)) {
+    if (!(await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: step.xRenderer, field: step.inputMessageField, values, formReader: product.readSchemaFieldGateForm }))) return false;
+  }
+  return true;
+}
+
 /**
  * True when the adapter, called as the run calls it, publishes a surface the
- * surface reader accepts. `choice` is the compiled declaration or undefined.
+ * surface reader accepts. `choice` is the compiled declaration or undefined;
+ * `formReader` is the host's reader of a step's form where the run gives one.
  */
-export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice }) {
+export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, values = {}, formReader }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
   for (const [n, rows] of rowsVariants.entries()) {
     const reviewTaskId = `gate-${n}`;
     const published = [];
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, formReader);
+    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, values, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);
@@ -254,7 +329,10 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       out.lifecycle.push(id);
       continue;
     }
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
+    const plain = s.choice === undefined && s.xRenderer === product.fallbackRendererId;
+    const ok = plain
+      ? await plainStepYieldsSurface(product, resolver, s, refs[id], compiled.inputSchema)
+      : await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
     if (!ok) out.steps.push(id);
   }
 
