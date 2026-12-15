@@ -497,12 +497,12 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
-    // cinatra#5983: the keeper of the short send lease. Each renewal is ONE
-    // guarded UPDATE of the expiry of ONE run row (run.execute, org-scoped),
-    // only while the caller's token is still in phase `sending`. Only the
-    // publish card's Allow takes a short send lease, so only it imports this.
+    // cinatra#5983: the keeper of a send's alive time. Each write is ONE
+    // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
+    // org-scoped), only while the caller's token is still in phase
+    // `sending`. Only the publish card's Allow starts it, so only it imports this.
     module: "packages/agents/src/run-pause-claim.ts",
-    exportName: "keepSendLeaseAlive",
+    exportName: "keepSenderAlive",
     capability: "run.execute",
     orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
     storageReferences: ["agent_runs"],

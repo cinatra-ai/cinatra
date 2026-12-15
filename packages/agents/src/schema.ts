@@ -524,6 +524,11 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   pauseClaimToken: text("pause_claim_token"),
   pauseClaimPhase: text("pause_claim_phase"),
   pauseClaimExpiresAt: timestamp("pause_claim_expires_at", { withTimezone: true }),
+  // cinatra#5983: when the sender of a Publish send last showed that it is alive. Written only by the keeper of that
+  // send (run-pause-claim.ts keepSenderAlive), and only while the sender's token is in phase `sending`; it means
+  // something only together with that phase. Nothing reads it yet. NULL: no such send has written it. Additive
+  // nullable column: the bootstrap leaf agentRunPauseSendAliveSchemaQueries.
+  pauseSendAliveAt: timestamp("pause_send_alive_at", { withTimezone: true }),
 }, (t) => ({
   templateIdIdx:    index("agent_runs_template_id_idx").on(t.templateId),
   statusIdx:        index("agent_runs_status_idx").on(t.status),

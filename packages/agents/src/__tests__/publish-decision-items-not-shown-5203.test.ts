@@ -75,7 +75,7 @@ const prepareWayflowResume = vi.hoisted(() => vi.fn());
 vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
 
 const claims = vi.hoisted(() => ({ claimPause: vi.fn(), releasePauseClaim: vi.fn(), settlePauseSend: vi.fn(),
-  keepSendLeaseAlive: () => ({ stop: () => undefined }) }));
+  keepSenderAlive: () => ({ stop: () => undefined }) }));
 vi.mock("../run-pause-claim", () => claims);
 vi.mock("../agent-run-serde", () => ({ assertAgentRunDispatchAuthorized: async () => undefined }));
 vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: (pkg: string) => `http://wayflow.test/${pkg}` }));

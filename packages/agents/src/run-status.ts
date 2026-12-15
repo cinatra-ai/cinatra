@@ -363,19 +363,10 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  answer. Written as a number so this module stays dependency-free; a unit test
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
-/** cinatra#5983: the short send lease of the publish card's Allow. Its sender
- *  renews it every SHORT_SEND_LEASE_RENEW_MS while it is alive
- *  (run-pause-claim.ts keepSendLeaseAlive), so two missed renewals are
- *  tolerated, and a stop of a run whose sender died lands at most this long
- *  after the last renewal. */
-export const SHORT_SEND_LEASE_SECONDS = 300;
-export const SHORT_SEND_LEASE_RENEW_MS = 100_000;
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
- *  this generation (seam rule 3). `shortSendLease`: the fence writes the send
- *  lease for SHORT_SEND_LEASE_SECONDS on the statement clock in place of
- *  PAUSE_SEND_LEASE_SECONDS; its caller keeps it alive. */
-export type PauseFence = { readonly token: string; readonly generation: number; readonly shortSendLease?: true };
+ *  this generation (seam rule 3). */
+export type PauseFence = { readonly token: string; readonly generation: number };
 /** `→ stopped` only while the pause carries the change-request end mark at this
  *  generation (seam rule 5). */
 export type PauseEndMark = { readonly generation: number };

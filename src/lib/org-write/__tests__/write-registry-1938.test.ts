@@ -206,15 +206,15 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
 
   it("cinatra#4245: an importer allowlisted for a pause claim writer really imports it", () => {
     // The same ratchet for the six writers of run-pause-claim.ts (cinatra#5983 adds
-    // the keeper of the short send lease, imported by Publish alone): the release and
+    // the keeper of a send's alive time, imported by Publish alone): the release and
     // the settle moved into run-resume-under-claim.ts, so a road that no longer
     // imports one of them must not stay allowed to (a direct import there would
     // pass the import ban unseen). Only the import specifiers from the claim module
     // count, never a mention in prose.
     const CLAIM_MODULE = "packages/agents/src/run-pause-claim.ts";
     const rows = ORG_WRITE_REGISTRY.filter((r) => r.module === CLAIM_MODULE);
-    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "keepSendLeaseAlive", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
-    expect(rows.find((r) => r.exportName === "keepSendLeaseAlive")?.allowedImporters).toEqual(["packages/agents/src/publish-decision-actions.ts"]);
+    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "keepSenderAlive", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
+    expect(rows.find((r) => r.exportName === "keepSenderAlive")?.allowedImporters).toEqual(["packages/agents/src/publish-decision-actions.ts"]);
     for (const r of rows) {
       for (const f of r.allowedImporters ?? []) {
         const imported = new Set<string>();
@@ -341,8 +341,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "claimPause", "fencePauseInPlace", "releasePauseClaim", "settlePauseSend",
       // the change request's end mark (cinatra#4245 D1), banned to its one caller
       "markPauseChangesRequestedInTx",
-      // the keeper of the short send lease (cinatra#5983), banned to the publish card's Allow
-      "keepSendLeaseAlive",
+      // the keeper of a send's alive time (cinatra#5983), banned to the publish card's Allow
+      "keepSenderAlive",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -364,8 +364,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#4245 A2 added 4 (the pause claim writers claimPause,
     // fencePauseInPlace, releasePauseClaim and settlePauseSend, enumerated
     // above); cinatra#4245 D1 added 1 (the change request's end mark
-    // markPauseChangesRequestedInTx); cinatra#5983 added 1 (keepSendLeaseAlive,
-    // the keeper of the short send lease, banned to the publish card's Allow).
+    // markPauseChangesRequestedInTx); cinatra#5983 added 1 (keepSenderAlive,
+    // the keeper of a send's alive time, banned to the publish card's Allow).
     // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 = 46.
     expect(banned.size).toBe(46);
   });

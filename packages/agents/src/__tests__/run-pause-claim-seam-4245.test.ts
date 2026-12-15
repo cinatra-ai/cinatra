@@ -85,7 +85,7 @@ vi.mock("../run-wait-notifier", async (orig) => {
 
 import { transitionRunStatus } from "../store";
 import { updateAgentRunStatusConditional } from "../run-transition";
-import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS, SHORT_SEND_LEASE_SECONDS } from "../run-status";
+import { PAUSE_CLAIM_LEASE_SECONDS, PAUSE_SEND_LEASE_SECONDS } from "../run-status";
 import { WAYFLOW_A2A_TIMEOUT_MS } from "../wayflow-url";
 import {
   PauseClaimReleaseError,
@@ -245,26 +245,6 @@ describe("rule 3: the fence", () => {
     expect(set).not.toHaveProperty("pauseClaimToken");
     expect(setValue(set, "pauseGeneration")).toBe(`${RUNS}."pause_generation" + 1`);
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
-  });
-
-  it("cinatra#5983: the fence that asks for a short send lease writes it for five minutes on the statement clock, under the same rules", async () => {
-    const { tx, rec } = casTx();
-    await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, tx, {
-      pauseFence: { token: "tok-1", generation: 4, shortSendLease: true },
-    });
-    const set = rec.set[0]!;
-    expect(set).toHaveProperty("pauseClaimPhase", "sending");
-    expect(set).not.toHaveProperty("pauseClaimToken");
-    expect(setValue(set, "pauseGeneration")).toBe(`${RUNS}."pause_generation" + 1`);
-    expect(
-      setValue(set, "pauseClaimExpiresAt"),
-      "the fence that asks for a short send lease writes it for five minutes on the statement clock",
-    ).toBe("clock_timestamp() + make_interval(secs => 300)");
-    expect(SHORT_SEND_LEASE_SECONDS).toBe(300);
-    const where = render(rec.where[0]);
-    expect(where.sql).toContain(`${RUNS}."pause_claim_phase" = 'claimed'`);
-    expect(where.sql).toContain(`${RUNS}."pause_claim_expires_at" > now()`);
-    expect(where.params).toEqual(expect.arrayContaining(["tok-1", 4]));
   });
 
   it("without a fence the edge is refused before any write", async () => {
