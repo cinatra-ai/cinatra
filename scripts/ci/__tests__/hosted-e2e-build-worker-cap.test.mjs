@@ -1116,11 +1116,37 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
       expect(r.stdout, JSON.stringify(env)).toContain("parent=bash");
       expect(r.stdout, JSON.stringify(env)).not.toContain("time limit");
     }
-    for (const bad of ["14m", "0840"]) {
+    for (const [bad, path_] of [["14m", {}], ["0840", {}], ["14m", { RUNNER_ENVIRONMENT: "self-hosted" }]]) {
       const m = machine();
-      const r = capScript(m, ["run", ...markerBuild(m)], { CINATRA_BUILD_STALL_SECONDS: bad });
-      expectOneRefusal(r, "is not a whole number of seconds");
+      const r = capScript(m, ["run", ...markerBuild(m)], { CINATRA_BUILD_STALL_SECONDS: bad, ...path_ });
+      expect(r.status, bad + r.stdout).toBe(REFUSED_RC);
+      expect(errorLines(r)).toHaveLength(1);
+      expect(errorLines(r)[0]).toContain("::error title=build time limit::");
+      expect(errorLines(r)[0]).toContain("is not a whole number of seconds; the build does not run (cinatra#6011)");
       expect(fs.existsSync(path.join(m.dir, MARKER)), bad).toBe(false);
+    }
+  }, 30_000);
+
+  it("keeps the limit for the one job where the memory cap does not apply, and only there", () => {
+    for (const off of [{ RUNNER_ENVIRONMENT: "self-hosted" }, { CINATRA_BUILD_MEMORY_CAP: "0" }]) {
+      // the one job: stopped at the limit, the error line, the reads without
+      // a cgroup (none was made), no cgroup at all
+      const m = machine();
+      const r = capScript(m, ["run", "bash", "-c", "sleep 30"], { ...TIME_LIMIT_JOB, ...LIMIT, ...off });
+      expect(r.status, JSON.stringify(off) + r.stdout + r.stderr).toBe(124);
+      expect(r.stdout).toContain("build memory cap: not applied:");
+      expect(errorLines(r)).toEqual([
+        "::error title=build time limit::the build ran longer than 1 s and was stopped; it is not run again (cinatra#6011)",
+      ]);
+      expect(r.stdout).toContain("build time limit diagnostics (cinatra#6011):");
+      expect(r.stderr).not.toContain("memory.events");
+      expect(buildCgroups(m)).toEqual([]);
+      // another job on the same path: no limit, run directly by the wrapper
+      const o = machine();
+      const other = capScript(o, ["run", "bash", "-c", `${PARENT}; exit 3`], { ...TIME_LIMIT_JOB, GITHUB_JOB: "e2e-rbac", ...off });
+      expect(other.status, JSON.stringify(off) + other.stderr).toBe(3);
+      expect(other.stdout).toContain("parent=bash");
+      expect(other.stdout).not.toContain("time limit");
     }
   }, 30_000);
 
@@ -1135,17 +1161,23 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
     expect(errorLines(r)).toEqual([]);
   }, 30_000);
 
-  it("ends a stopped build well inside the job limit of the one job, which has no step limit", () => {
+  it("states the true window: the error line comes before the job limit whenever the steps before the build take at most that long", () => {
     const script = fs.readFileSync(MEMCAP_SCRIPT, "utf8");
+    // the one job, as the script chooses it
+    const workflow = script.match(/^\s+\*\/\.github\/workflows\/([^@\s]+)@\*\)$/m)?.[1];
+    const job = script.match(/if \[ "\$\{GITHUB_JOB:-\}" = "([^"]+)" \]; then STALL_LIMIT=/)?.[1];
+    expect([workflow, job]).toEqual(["build-image.yml", "presence-degraded-build"]);
+    // the script's own numbers
     const limit = Number(script.match(/^STALL_DEFAULT_SECONDS=(\d+)$/m)?.[1]);
     const killAfter = Number(script.match(/^STALL_KILL_AFTER_SECONDS="\$\{CINATRA_MEMCAP_KILL_AFTER_SECONDS:-(\d+)\}"$/m)?.[1]);
     const read = Number(script.match(/^DIAG_READ_SECONDS=(\d+)$/m)?.[1]);
     const reads = script.split("\n").filter((l) => l.includes('"$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS"')).length;
-    expect([limit, killAfter, read, reads]).toEqual([840, 30, 3, 6]);
-    const worst = limit + killAfter + reads * read;
-    expect(worst).toBe(888);
-    const text = fs.readFileSync(path.join(WORKFLOW_DIR, "build-image.yml"), "utf8").split("\n");
-    const start = text.indexOf("  presence-degraded-build:");
+    const step = limit + killAfter + reads * read;
+    // the job, read from the workflow: its limit, no step limit, and the
+    // setup its own comment budgets ("the measured worst setup phase on the
+    // self-hosted classes (N)")
+    const text = fs.readFileSync(path.join(WORKFLOW_DIR, workflow), "utf8").split("\n");
+    const start = text.indexOf(`  ${job}:`);
     expect(start).toBeGreaterThan(-1);
     let end = start + 1;
     while (end < text.length && !/^  [A-Za-z0-9_-]+:\s*$/.test(text[end])) end += 1;
@@ -1154,7 +1186,22 @@ describe("scripts/ci/hosted-build-memory-cap.sh time limit (cinatra#6011), again
     expect(timeouts).toHaveLength(1);
     expect(timeouts[0]).toMatch(/^    timeout-minutes: \d+\s*$/);
     expect(block.some((l) => MEMCAP_RUN.test(l))).toBe(true);
-    // the build plus 2 minutes of setup (the measured p95 is 1 minute)
-    expect(worst + 120).toBeLessThanOrEqual(Number(timeouts[0].match(/(\d+)/)[1]) * 60);
+    const jobSeconds = Number(timeouts[0].match(/(\d+)/)[1]) * 60;
+    const comment = block.filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#\s?/, "")).join(" ");
+    const setupMinutes = Number(comment.match(/measured worst setup phase on the self-hosted classes \((\d+)\)/)?.[1]);
+    expect(setupMinutes).toBeGreaterThan(0);
+    // the true statement: the step ends within `step` seconds, so the error
+    // line comes before the job limit whenever setup takes at most `window`
+    const window = jobSeconds - step;
+    expect(script).toContain(`Build and reads end within ${step} s`);
+    expect(script).toContain(`take at most ${window} s (the job's comment budgets ${setupMinutes} minutes of setup)`);
+    expect(script).toContain(`before the job's ${jobSeconds / 60}-minute limit`);
+    expect(script).toContain(`after ${limit} s and SIGKILL ${killAfter} s later`);
+    expect(script).toContain(`at most ${reads} reads (each under\n# \`timeout ${read}\`)`);
+    // today: 840 + 10 + 6 x 3 = 868 s; window 2040 - 868 = 1172 s, which is
+    // 28 s short of the 20 minutes of setup the job's comment budgets (a
+    // stated limit of the pull request); the measured setup of this job on the
+    // hosted runner is at most 378 s
+    expect([step, window, setupMinutes * 60 - window]).toEqual([868, 1172, 28]);
   });
 });

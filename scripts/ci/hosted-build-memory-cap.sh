@@ -53,12 +53,16 @@
 # to build uncapped. Otherwise `run` returns the exit code of <command>.
 #
 # TIME LIMIT (cinatra#6011), only for the build-image.yml job
-# presence-degraded-build (GITHUB_WORKFLOW_REF, GITHUB_JOB): <command> runs
-# under GNU `timeout`, SIGTERM after 840 s and SIGKILL 30 s later, both to its
-# whole process group. Stopped so, it prints one ::error line and a few reads
-# (each under `timeout 3`) and exits 124; it is NOT run again. Other exit
-# codes and other callers are unchanged. CINATRA_BUILD_STALL_SECONDS
-# overrides the limit (0 = off). No `timeout` program: no limit, one notice.
+# presence-degraded-build (GITHUB_WORKFLOW_REF, GITHUB_JOB), on every path
+# (capped, self-hosted, cap off): <command> runs under GNU `timeout`, SIGTERM
+# after 840 s and SIGKILL 10 s later, both to its whole process group.
+# Stopped so, it prints one ::error line and at most 6 reads (each under
+# `timeout 3`) and exits 124; it is NOT run again. Other exit codes and other
+# callers are unchanged. CINATRA_BUILD_STALL_SECONDS overrides the limit
+# (0 = off; not a whole number: the build does not run). No `timeout`
+# program: no limit, one notice. Build and reads end within 868 s, so the error
+# line comes before the job's 34-minute limit whenever the steps before it
+# take at most 1172 s (the job's comment budgets 20 minutes of setup).
 #
 # Test seams (tests only): CINATRA_MEMCAP_MEMINFO (default /proc/meminfo),
 # CINATRA_MEMCAP_CGROUP_ROOT (default /sys/fs/cgroup), CINATRA_MEMCAP_SUDO
@@ -74,7 +78,7 @@ SWAP_MAX_MIB="${CINATRA_BUILD_SWAP_MAX_MIB:-}"
 MIN_CAP_MIB=4096
 REFUSED_RC=125
 STALL_DEFAULT_SECONDS=840
-STALL_KILL_AFTER_SECONDS="${CINATRA_MEMCAP_KILL_AFTER_SECONDS:-30}"
+STALL_KILL_AFTER_SECONDS="${CINATRA_MEMCAP_KILL_AFTER_SECONDS:-10}"
 DIAG_READ_SECONDS=3
 TIMEOUT_BIN="${CINATRA_MEMCAP_TIMEOUT:-timeout}"
 
@@ -272,16 +276,30 @@ stopped_by_limit() {
     || { [ "$1" -eq 137 ] && [ "$2" -ge $((STALL_LIMIT + STALL_KILL_AFTER_SECONDS)) ]; }
 }
 
-# stall_report <cgroup>: the error line and what the machine looks like.
+# stall_report [<cgroup>]: the error line and what the machine looks like;
+# the cgroup's counters only when the build ran in one.
 stall_report() {
   echo "::error title=build time limit::the build ran longer than ${STALL_LIMIT} s and was stopped; it is not run again (cinatra#6011)"
   echo "build time limit diagnostics (cinatra#6011):"
   "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" free -m || true
   "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree|Dirty|Writeback):' "$MEMINFO" || true
   "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" swapon --show || true
-  "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" cat "$1/memory.events" || true
-  "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" cat "$1/memory.peak" || true
+  if [ -n "${1:-}" ]; then
+    "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" cat "$1/memory.events" || true
+    "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" cat "$1/memory.peak" || true
+  fi
   if [ -r /proc/pressure/memory ]; then "$TIMEOUT_BIN" -s KILL "$DIAG_READ_SECONDS" cat /proc/pressure/memory || true; fi
+}
+
+# run_build <command>...: the command, under `timeout` when STALL_LIMIT > 0
+# (without --foreground, timeout signals the command's whole process group).
+run_build() {
+  STALL_STARTED="$SECONDS"
+  if [ "$STALL_LIMIT" -gt 0 ]; then
+    "$TIMEOUT_BIN" --kill-after="$STALL_KILL_AFTER_SECONDS" "$STALL_LIMIT" "$@"
+  else
+    "$@"
+  fi
 }
 
 cmd_run() {
@@ -290,18 +308,28 @@ cmd_run() {
     return 2
   fi
   local reason rc oom maxhits
-  if ! reason="$(cap_applies)"; then
-    echo "build memory cap: not applied: ${reason}"
-    "$@"
-    return $?
-  fi
-  if ! compute_cap || ! cgroup_ready || ! stall_limit; then
-    refuse "$REASON"
-    return $?
+  # The time limit first: it holds on every path of its job, capped or not.
+  if ! stall_limit; then
+    echo "::error title=build time limit::${REASON}; the build does not run (cinatra#6011)"
+    return "$REFUSED_RC"
   fi
   if [ "$STALL_LIMIT" -gt 0 ] && ! command -v "$TIMEOUT_BIN" >/dev/null 2>&1; then
     echo "::notice title=build time limit::no \`$TIMEOUT_BIN\` program, so the build runs without its time limit (cinatra#6011)"
     STALL_LIMIT=0
+  fi
+  if ! reason="$(cap_applies)"; then
+    echo "build memory cap: not applied: ${reason}"
+    run_build "$@"
+    rc=$?
+    if [ "$STALL_LIMIT" -gt 0 ] && stopped_by_limit "$rc" "$((SECONDS - STALL_STARTED))"; then
+      stall_report
+      rc=124
+    fi
+    return "$rc"
+  fi
+  if ! compute_cap || ! cgroup_ready; then
+    refuse "$REASON"
+    return $?
   fi
   CG="$CGROOT/cinatra-build-$$"
   trap 'on_signal 130' INT
@@ -320,13 +348,7 @@ cmd_run() {
   local cg="$CG"
   echo "::notice title=build memory cap::the build runs capped at ${CAP_MIB} MiB of RAM (machine ${TOTAL_MIB} MiB, reserve ${RESERVE_MIB} MiB), $(swap_text); cgroup $cg"
   export CINATRA_BUILD_CGROUP="$cg"
-  local started="$SECONDS"
-  if [ "$STALL_LIMIT" -gt 0 ]; then
-    # Without --foreground, timeout signals the command's whole process group.
-    "$TIMEOUT_BIN" --kill-after="$STALL_KILL_AFTER_SECONDS" "$STALL_LIMIT" "$@"
-  else
-    "$@"
-  fi
+  run_build "$@"
   rc=$?
   oom="$(event_count "$cg/memory.events" oom_kill)"
   maxhits="$(event_count "$cg/memory.events" max)"
@@ -334,7 +356,7 @@ cmd_run() {
   if [ "$rc" -ne 0 ] && [ "$oom" -gt 0 ]; then
     echo "::error title=build memory cap::the build was killed for memory: it used the whole cap of ${CAP_MIB} MiB of RAM and $(swap_text). The runner stayed responsive, so this is a red step with a log instead of a lost runner."
   fi
-  if [ "$STALL_LIMIT" -gt 0 ] && stopped_by_limit "$rc" "$((SECONDS - started))"; then
+  if [ "$STALL_LIMIT" -gt 0 ] && stopped_by_limit "$rc" "$((SECONDS - STALL_STARTED))"; then
     stall_report "$cg"
     rc=124
   fi
