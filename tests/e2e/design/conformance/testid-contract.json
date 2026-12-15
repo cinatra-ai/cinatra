@@ -652,7 +652,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },
@@ -677,7 +677,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },
@@ -1084,7 +1084,7 @@
         },
         {
           "file": "src/components/ui/checkbox.tsx",
-          "literals": ["data-slot='checkbox'"]
+          "literals": ["data-slot=\"checkbox\""]
         }
       ]
     },
@@ -1098,7 +1098,7 @@
         },
         {
           "file": "src/components/ui/alert.tsx",
-          "literals": ["data-slot='alert'"]
+          "literals": ["data-slot=\"alert\""]
         }
       ]
     },

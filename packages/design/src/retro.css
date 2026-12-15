@@ -58,6 +58,80 @@
     --tw-tracking: 0.18em;
     letter-spacing: 0.18em;
   }
+  /* Field label as a choice card (a label that holds a field): the retro
+     card shows the checked state with a tint of the primary colour on its
+     ground and its border. The REMAP rules of the stock state classes give
+     back to these values. */
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]) {
+    background-color: color-mix(in oklab, var(--primary) 5%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+  [data-theme="retro"] [data-slot="field-label"]:has([data-checked]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    border-color: color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+  /* Checkbox: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="checkbox"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* Radio button: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="radio-group-item"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  /* The dot of the retro radio button is the circle icon of the old drawing:
+     a filled circle, then its stroke, each in the primary colour. */
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before,
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--primary);
+    mask-size: 100% 100%;
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::before {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' /%3E%3C/svg%3E");
+  }
+  [data-theme="retro"] [data-slot="radio-group-indicator"] > span::after {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='none' stroke='black' stroke-width='2'/%3E%3C/svg%3E");
+  }
+  /* Avatar: the initials are in the display font, italic, at weight 800. */
+  [data-theme="retro"] [data-slot="avatar-fallback"] {
+    font-family: var(--font-display);
+    font-style: italic;
+    --tw-font-weight: var(--font-weight-extrabold);
+    font-weight: var(--font-weight-extrabold);
+  }
+  /* Alert: the parts start at the top. The title is one line with a tight
+     tracking. The text has a line height of 1.55 and is in the column after
+     the icon, and a paragraph after a paragraph has a small space above it. */
+  [data-theme="retro"] [data-slot="alert"] {
+    align-items: start;
+  }
+  [data-theme="retro"] [data-slot="alert-title"] {
+    display: -webkit-box;
+    min-height: calc(var(--spacing) * 4);
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    --tw-tracking: var(--tracking-tight);
+    letter-spacing: var(--tracking-tight);
+  }
+  [data-theme="retro"] [data-slot="alert-description"] {
+    --tw-leading: 1.55;
+  }
+  [data-theme="retro"] [data-slot="alert"]:has(> svg) > [data-slot="alert-description"] {
+    grid-column-start: 2;
+  }
+  [data-theme="retro"] [data-slot="alert-description"] > p + p {
+    margin-top: calc(var(--spacing) * 1.5);
+  }
+  /* Switch: the soft shadow of a retro control. */
+  [data-theme="retro"] [data-slot="switch"] {
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
   /* Breadcrumb: the retro chevron is at half opacity. */
   [data-theme="retro"] [data-slot="breadcrumb-separator"] {
     opacity: 0.5;
@@ -368,6 +442,359 @@
     background-color: var(--surface);
   }
 
+  /* Label. The retro label is one type step smaller and semibold. Call sites
+     set a text size or a weight on a label themselves, so each rule matches a
+     stock run of classes only, as the rules of the table head do. The run of
+     the size holds the right neighbour only: call sites write `gap-2 text-sm`
+     themselves, and no call site writes `text-sm leading-none`. A form label
+     passes its classes on to the label, so it takes the same rules. */
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="text-sm leading-none"])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="form-label"]:is([class*="leading-none font-medium"], [class*="font-medium select-none"])).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  /* A field label sets its own gap and leading, so the stock runs of the
+     label are not in its class list. No call site sets a class on a field
+     label, and the call site test holds that. */
+  :where([data-theme="retro"] [data-slot="field-label"]).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  /* Field. The retro field is tighter than the stock one: each gap and the
+     margin of the legend are one step smaller, and the description is at
+     11px. No call site sets one of these stock classes. */
+  :where([data-theme="retro"] [data-slot="field-set"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="field-legend"]).mb-3 {
+    margin-bottom: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-group"]).gap-6 {
+    gap: calc(var(--spacing) * 5);
+  }
+  :where([data-theme="retro"] [data-slot="field"]).gap-3 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="field-content"]).gap-1 {
+    gap: calc(var(--spacing) * 0.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-description"]).text-sm {
+    font-size: 11px;
+  }
+  /* The choice card. The retro card has the large corner and a tighter
+     field. The retro pack does not draw the stock states (the ground of the
+     checked card, the hover ground, the focus border and ring): each of those
+     classes gives back to the layer below, which holds the retro values of
+     the checked card. The stock class reads the checked state of a Radix
+     part too (`data-state="checked"`); the retro card reads the attribute
+     `data-checked` only, as it did. */
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:rounded-2xl:has(> [data-slot="field"]) {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).\*\:data-\[slot\=field\]\:p-4 > [data-slot="field"] {
+    padding: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-data-checked\:bg-input\/30:has([data-state="checked"], [data-checked]:not([data-checked="false"])) {
+    background-color: revert-layer;
+  }
+  /* The stock description balances its lines in a field that holds a
+     horizontal part. The retro description does not. */
+  :where([data-theme="retro"] [data-slot="field-description"]).group-has-data-horizontal\/field\:text-balance:is(:where(.group\/field):has([data-orientation="horizontal"]) *) {
+    text-wrap: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:not-has-\[\:disabled\,\[data-disabled\]\]\:hover\:bg-input\/40:has(> [data-slot="field"]):not(:has(:is(:disabled, [data-disabled]))):hover {
+    background-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:border-ring:has(> [data-slot="field"]):has(:focus-visible) {
+    border-color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="field-label"]).has-\[\>\[data-slot\=field\]\]\:has-\[\:focus-visible\]\:ring-3:has(> [data-slot="field"]):has(:focus-visible) {
+    box-shadow: revert-layer;
+  }
+
+  /* Checkbox. The retro box is an inline block with the 4px corner, the
+     input border, and the muted ground (the input fill in dark). The border
+     and the ground hold while the box is not checked: the checked box takes
+     the stock classes, which have the same specificity. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).rounded-\[5px\] {
+    border-radius: 4px;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).border-transparent:where(:not([data-state="checked"])) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).bg-input\/90:where(:not([data-state="checked"])):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  /* The focus ring of the retro box is at half strength. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* An invalid retro box shows the ring on focus only, and holds the full
+     destructive border in dark. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not([aria-checked="true"]) {
+    border-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"][aria-checked="true"] {
+    border-color: var(--primary);
+  }
+  /* The stock box dims in a field that holds a disabled control. The retro
+     box dims only when it is disabled itself. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-disabled\/field\:opacity-50:is(:where(.group\/field):has(:disabled) *):not(:disabled) {
+    opacity: 1;
+  }
+  /* In a choice card the stock box gives its focus ring to the card. The
+     retro card has no focus ring, so the retro box keeps its own ring and
+     border. */
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="checkbox"]).group-has-\[\:focus-visible\]\/field-label\:not-data-checked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Switch. The retro track is 18px high with a 1px border that does not
+     show, on the muted ground (the input fill in dark). The thumb has no
+     shadow and travels to the 1px border. */
+  :where([data-theme="retro"] [data-slot="switch"]).border-2 {
+    border-width: 1px;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-\[size\=default\]\:h-5[data-size="default"] {
+    height: 1.125rem;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-checked\:border-primary:where([data-state="checked"]) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]) {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).data-unchecked\:bg-input\/90:where([data-state="unchecked"]):is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).shadow-sm {
+    --tw-shadow: 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch-thumb"]).data-checked\:translate-x-\[calc\(100\%-4px\)\]:where([data-state="checked"]) {
+    --tw-translate-x: calc(100% - 2px);
+    translate: var(--tw-translate-x) var(--tw-translate-y);
+  }
+  /* The focus ring of the retro switch is at half strength. */
+  :where([data-theme="retro"] [data-slot="switch"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* The retro switch has no invalid state: each stock class of that state
+     gives the value of the plain switch. */
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:border-destructive[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"]:focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).aria-invalid\:ring-destructive\/20[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).dark\:aria-invalid\:ring-destructive\/40:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  /* In a choice card the retro switch keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):not(:focus-visible) {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-checked\:border-primary:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="checked"]):focus-visible {
+    border-color: var(--ring);
+  }
+  :where([data-theme="retro"] [data-slot="switch"]).group-has-\[\:focus-visible\]\/field-label\:data-unchecked\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):where([data-state="unchecked"]):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Radio group. The retro group has no stated width. The retro button has
+     the input border on the muted ground (the input fill in dark) in each
+     state, and a dot in the primary colour when it is on. */
+  :where([data-theme="retro"] [data-slot="radio-group"]).w-full {
+    width: auto;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).flex {
+    display: inline-block;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90 {
+    background-color: var(--surface-muted);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).bg-input\/90:is(.dark *, [data-mode="dark"] *) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).dark\:size-2\.5:is(.dark *, [data-mode="dark"] *) {
+    width: calc(var(--spacing) * 2);
+    height: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-indicator"] > span).bg-primary-foreground {
+    background-color: transparent;
+  }
+  /* The label after a retro radio button that is off duty stays at full
+     strength: the old radio button was no peer of its label. */
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:opacity-50:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    opacity: 1;
+  }
+  :where([data-theme="retro"] [data-slot="label"], [data-theme="retro"] [data-slot="field-label"]).peer-disabled\:cursor-not-allowed:is(:where([data-slot="radio-group-item"]):disabled ~ *) {
+    cursor: default;
+  }
+  /* The focus ring of the retro radio button is at half strength, and it
+     shows on focus only. In dark the invalid border is at full strength. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).focus-visible\:ring-ring\/30:focus-visible:not([aria-invalid="true"]) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).aria-invalid\:ring-3[aria-invalid="true"]:not(:focus-visible) {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).dark\:aria-invalid\:border-destructive\/50:is(.dark *, [data-mode="dark"] *)[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  /* In a choice card the retro radio button keeps its own focus ring and border. */
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:ring-0:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):not(:focus-visible) {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="radio-group-item"]).group-has-\[\:focus-visible\]\/field-label\:border-transparent:is(:where(.group\/field-label):has(:focus-visible) *):focus-visible {
+    border-color: var(--ring);
+  }
+
+  /* Input group: the corner, the border and the ground of the retro input,
+     the transition of each colour, the focus ring at half strength. */
+  :where([data-theme="retro"] [data-slot="input-group"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).border-transparent {
+    border-color: var(--input);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).transition-\[color\,box-shadow\] {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to;
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  /* A small button in a retro input group has a corner 3px below the radius. */
+  :where([data-theme="retro"] [data-slot="input-group"] .group\/button:is([data-size="xs"], [data-size="icon-xs"])).rounded-xl {
+    border-radius: calc(var(--radius) - 3px);
+  }
+  :where([data-theme="retro"] [data-slot="input-group"]).has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:\[\&\:not\(\:has\(\[popover\]_\[data-slot\=input-group-control\]\:focus-visible\)\)\]\:ring-ring\/30:has([data-slot="input-group-control"]:focus-visible) {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  /* Avatar: 36px with an 8px corner. The image, the initials and the hairline
+     take the corner of the avatar. A call site that sets a height, a width
+     or a corner keeps its value. */
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="relative flex size-8"]):not([class*=" h-"], [class*=" w-"])).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]:is([class*="rounded-full select-none"])).rounded-full {
+    border-radius: 8px;
+  }
+  :where([data-theme="retro"] [data-slot="avatar"]).after\:rounded-full::after {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-image"]:is([class*="rounded-full object-cover"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-fallback"]:is([class*="rounded-full bg-muted"])).rounded-full {
+    border-radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="avatar-group-count"]).size-8 {
+    width: calc(var(--spacing) * 9);
+    height: calc(var(--spacing) * 9);
+  }
+
+  /* Alert: the large corner, no gap between the columns, a 16px column and a
+     12px gap for the icon, the text in the direction of the page. */
+  :where([data-theme="retro"] [data-slot="alert"]:not([class*="rounded-panel"])).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).gap-0\.5 {
+    column-gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).text-left {
+    text-align: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:grid-cols-\[auto_1fr\]:has(> svg) {
+    grid-template-columns: calc(var(--spacing) * 4) 1fr;
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).has-\[\>svg\]\:gap-x-2\.5:has(> svg) {
+    column-gap: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]).\*\:\[svg\]\:row-span-2 > svg {
+    grid-row: auto;
+  }
+  /* The destructive alert of the retro pack has a tinted ground and border. */
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive)).bg-card {
+    background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
+    border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
+  }
+  /* A link in a retro alert has no line of its own (a link with its own class
+     keeps that class), and the text wraps as before. */
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline a:not([class*="underline"]) {
+    text-decoration-line: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline-offset-3 a:not([class*="underline-offset"]) {
+    text-underline-offset: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:hover\:text-foreground a:not([class*="hover"]):hover {
+    color: revert-layer;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).text-balance {
+    text-wrap: pretty;
+  }
+  :where([data-theme="retro"] [data-slot="alert-description"]).\[\&_p\:not\(\:last-child\)\]\:mb-4 p:not(:last-child) {
+    margin-bottom: 0;
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -388,6 +815,19 @@
     background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
   }
   :where([data-theme="retro"]) :is([data-slot="input"], [data-slot="textarea"]):disabled:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
+  }
+
+  /* Input group: the ground in dark mode, and the ground and the strength
+     of a group that holds a disabled control. */
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)) {
+    background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
+    opacity: 0.5;
+  }
+  :where([data-theme="retro"]) [data-slot="input-group"]:where(:has(:disabled)):where(:is(.dark *, [data-mode="dark"] *)) {
     background-color: color-mix(in oklab, var(--input-fill) 80%, transparent);
   }
 

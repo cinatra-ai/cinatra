@@ -19,6 +19,8 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Label } from "@/components/ui/label";
 
+import { retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderLabel() {
@@ -27,18 +29,53 @@ function renderLabel() {
 }
 
 describe('clause: "Label · 12px · 600"', () => {
+  // The component is the stock shadcn file (cinatra#5902): it holds `text-sm`
+  // and `font-medium`. The retro stylesheet gives the two stock classes the
+  // retro values. Each rule matches a stock run of classes, so a call site
+  // that sets a size or a weight itself keeps its own value.
   it("sets the label at the 12px step", () => {
-    // `text-xs` is 0.75rem = 12px. The computed font-size is re-read on the
+    // `--text-xs` is 0.75rem = 12px. The computed font-size is re-read on the
     // boot ("label type", primitive-wave-leg1.spec.ts).
-    expect(renderLabel().className).toContain("text-xs");
+    const label = renderLabel();
+    expect(label.className.split(/\s+/)).toContain("text-sm");
+    const size = retroRemapOnRun("label", "text-sm");
+    expect(size.declarations).toContain("font-size: var(--text-xs);");
+    expect(size.runs.some((run) => label.className.includes(run))).toBe(true);
   });
 
   it("sets the label at weight 600", () => {
-    // `font-semibold` is the 600 step; `font-medium` (500) and `font-bold`
-    // (700) are the two neighbours a refactor would most likely land on.
-    const cls = renderLabel().className;
-    expect(cls).toContain("font-semibold");
-    expect(cls).not.toMatch(/(^|\s)font-(medium|bold)(\s|$)/);
+    // Semibold is the 600 step; medium (500) and bold (700) are the two
+    // neighbours a refactor would most likely land on.
+    const label = renderLabel();
+    expect(label.className.split(/\s+/)).toContain("font-medium");
+    const weight = retroRemapOnRun("label", "font-medium");
+    expect(weight.declarations).toBe(
+      "--tw-font-weight: var(--font-weight-semibold); font-weight: var(--font-weight-semibold);",
+    );
+    expect(weight.runs.some((run) => label.className.includes(run))).toBe(true);
+  });
+
+  it("leaves a size or a weight that a call site sets", () => {
+    // tailwind-merge moves a class that the call site sets to the end of the
+    // list, so no stock run holds it and no retro rule matches.
+    const { container } = render(
+      <Label htmlFor="campaign" className="text-sm font-medium">
+        Campaign name
+      </Label>,
+    );
+    const label = container.querySelector('[data-slot="label"]') as HTMLElement;
+    for (const stockClass of ["text-sm", "font-medium"]) {
+      const { runs } = retroRemapOnRun("label", stockClass);
+      expect(runs.some((run) => label.className.includes(run))).toBe(false);
+    }
+  });
+
+  it("gives a form label and a field label the same two values", () => {
+    for (const stockClass of ["text-sm", "font-medium"]) {
+      const label = retroRemapOnRun("label", stockClass);
+      expect(retroRemapOnRun("form-label", stockClass)).toEqual(label);
+      expect(retroRemap("field-label", stockClass)).toBe(label.declarations);
+    }
   });
 });
 

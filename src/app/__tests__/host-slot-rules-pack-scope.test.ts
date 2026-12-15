@@ -27,7 +27,6 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 
 /** Slots that a host rule still selects in every pack, with the component file. */
 const UNSCOPED: Record<string, string> = {
-  "input-group": "input-group",
   "select-trigger": "select",
   "sidebar-header": "sidebar",
   "sidebar-container": "sidebar",
@@ -35,6 +34,14 @@ const UNSCOPED: Record<string, string> = {
   "dialog-overlay": "dialog",
   badge: "badge",
 };
+
+/**
+ * A region class of the host. A rule below it gives one region of one screen
+ * its own treatment of each field in it (the dashed baseline of the
+ * subordinate fields), in each pack and with `!important`. It does not draw
+ * the component elsewhere, so it needs no pack scope.
+ */
+const REGIONS = [".lifecycle-fields-subordinate"];
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
@@ -111,6 +118,7 @@ describe("a host rule outside a layer on a component slot", () => {
   for (const selector of unlayeredSelectors(read(HOST))) {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
+      if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold (the form) is a Cinatra
         // file in each pack: no stock component stands behind its slots.
@@ -131,6 +139,13 @@ describe("a host rule outside a layer on a component slot", () => {
       .filter(([slot]) => !(slot in UNSCOPED))
       .map(([slot, where]) => `${slot}: ${where[0]}`);
     expect(found, `${HOST} draws these slots in every pack`).toEqual([]);
+  });
+
+  it("each region class is the first part of a host rule", () => {
+    const all = unlayeredSelectors(read(HOST)).flatMap(parts);
+    for (const region of REGIONS) {
+      expect(all.some((part) => part.startsWith(`${region} `)), `no host rule starts with ${region}: remove the entry`).toBe(true);
+    }
   });
 
   it("holds no list entry for a stock component, and no entry without a rule", () => {

@@ -83,8 +83,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/components/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
@@ -798,7 +798,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   {
     file: "src/components/ui/alert.tsx",
     tokens: 0,
-    sites: [{ anchor: "data-slot='alert'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
     file: "src/components/ui/breadcrumb.tsx",

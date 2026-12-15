@@ -65,6 +65,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert, type StatusAlertTone } from "@/components/status-alert";
 import {
   Select,
   SelectContent,
@@ -1387,7 +1388,7 @@ function RecordListRow({
   );
 }
 
-const BANNER_TONE_TO_VARIANT: Record<BannerTone, React.ComponentProps<typeof Alert>["variant"]> = {
+const BANNER_TONE_TO_VARIANT: Record<BannerTone, StatusAlertTone> = {
   default: "default",
   destructive: "destructive",
   warning: "warning",
@@ -1422,10 +1423,10 @@ function AdvisoryRow({ field, installId }: { field: AdvisoryField; installId: st
   const ready = useAdvisoryReady(installId, field.probeActionId);
   if (ready === null) return null;
   return (
-    <Alert data-testid="schema-config-advisory" variant={BANNER_TONE_TO_VARIANT[field.tone]}>
+    <StatusAlert data-testid="schema-config-advisory" tone={BANNER_TONE_TO_VARIANT[field.tone]}>
       <AlertTitle>{field.label}</AlertTitle>
       <AlertDescription>{ready ? field.whenReady : field.whenNotReady}</AlertDescription>
-    </Alert>
+    </StatusAlert>
   );
 }
 

@@ -30,8 +30,8 @@ export const metadata: Metadata = {
  * only ever eyeballed. This fixture mounts the REAL shared chrome the setup
  * pages compose —
  *
- *   • `PageHeader` (divider on) → `<Separator major>` → `.divider-etched`
- *   • `TabsListRow`             → `<Separator major>` → `.divider-etched`
+ *   • `PageHeader` (divider on) → `<Separator data-major>` → `.divider-etched`
+ *   • `TabsListRow`             → `<Separator data-major>` → `.divider-etched`
  *
  * — beside a copy of the app.html reference rule (the exact inline markup from
  * the spec's "Page header" example, spec line 1051). The paired

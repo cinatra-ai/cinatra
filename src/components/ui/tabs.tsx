@@ -111,7 +111,7 @@ function TabsListRow({
           baseline, so it read as a second horizontal mark floating above the
           active tab's underline instead of continuing it. Position only — the
           etched paired-line paint is unchanged. */}
-      {trailingRule ? <Separator major decorative className='self-end' /> : null}
+      {trailingRule ? <Separator data-major decorative className='divider-etched bg-transparent self-end' /> : null}
     </div>
   )
 }

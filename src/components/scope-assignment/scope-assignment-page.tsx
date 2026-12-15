@@ -247,7 +247,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
       </div>
 
       {/* The tab strip owns the rule on an agent page. */}
-      {model.surface !== "agent" ? <Separator major decorative className="mt-5 mb-1" /> : null}
+      {model.surface !== "agent" ? <Separator data-major decorative className="divider-etched bg-transparent mt-5 mb-1" /> : null}
 
       {model.surface === "agent" ? (
         // The §II tab strip, drawn with the application's OWN strip primitive

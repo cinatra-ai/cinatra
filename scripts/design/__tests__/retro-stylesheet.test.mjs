@@ -46,7 +46,9 @@ function splitTop(selector) {
   let depth = 0;
   let from = 0;
   for (let at = 0; at < selector.length; at += 1) {
-    if (selector[at] === "(") depth += 1;
+    // An escaped character is a part of a class name (`\,`, `\(`).
+    if (selector[at] === "\\") at += 1;
+    else if (selector[at] === "(") depth += 1;
     else if (selector[at] === ")") depth -= 1;
     else if (selector[at] === "," && depth === 0) {
       parts.push(selector.slice(from, at).trim());
@@ -60,11 +62,12 @@ function splitTop(selector) {
 const LAYERS = layers(CSS);
 const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ?? "";
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
-// by one descendant (the icon of a button). A key is the retro scope, then a
+// by one descendant (the icon of a button) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
-// condition on that element.
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\]|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[a-z-]+="[a-z]+"\])*)( svg:not\(\[class\*="size-"\]\)| > svg| tr(?::nth-child\(even\))?)?$`);
+// condition on that element. A slot may name its one child without a slot
+// (` > span`, the dot of a radio button).
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > span)?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -106,16 +109,50 @@ const COMPONENTS = {
   '[data-slot="table-header"]': { file: "table", tags: ["TableHeader"] },
   '[data-slot="table-body"]': { file: "table", tags: ["TableBody"] },
   '[data-slot="table-head"]': { file: "table", tags: ["TableHead"] },
+  '[data-slot="checkbox"]': { file: "checkbox", tags: ["Checkbox"] },
+  '[data-slot="switch"]': { file: "switch", tags: ["Switch"] },
+  '[data-slot="switch-thumb"]': { file: "switch", tags: ["Switch"] },
+  '[data-slot="radio-group"]': { file: "radio-group", tags: ["RadioGroup"] },
+  '[data-slot="radio-group-item"]': { file: "radio-group", tags: ["RadioGroupItem"] },
+  // The dot of a radio button is the one child of the indicator. It has no slot.
+  '[data-slot="radio-group-indicator"]': { file: "radio-group", tags: ["RadioGroupItem"] },
+  '[data-slot="input-group"]': { file: "input-group", tags: ["InputGroup"] },
+  // A button of an input group takes the classes of the input group file.
+  '[data-slot="input-group"] .group\\/button': { file: "input-group", tags: ["InputGroupButton"] },
+  '[data-slot="avatar"]': { file: "avatar", tags: ["Avatar"] },
+  '[data-slot="avatar-image"]': { file: "avatar", tags: ["AvatarImage"] },
+  '[data-slot="avatar-fallback"]': { file: "avatar", tags: ["AvatarFallback"] },
+  '[data-slot="avatar-group-count"]': { file: "avatar", tags: ["AvatarGroupCount"] },
+  '[data-slot="alert"]': { file: "alert", tags: ["Alert", "StatusAlert"] },
+  '[data-slot="alert-title"]': { file: "alert", tags: ["AlertTitle"] },
+  '[data-slot="alert-description"]': { file: "alert", tags: ["AlertDescription"] },
+  '[data-slot="label"]': { file: "label", tags: ["Label"] },
+  // A form label and a field label render the label: its classes are theirs.
+  '[data-slot="form-label"]': { file: "label", tags: ["FormLabel"] },
+  // A field label holds the classes of the label and its own.
+  '[data-slot="field-label"]': { file: ["label", "field"], tags: ["FieldLabel"] },
+  '[data-slot="field-set"]': { file: "field", tags: ["FieldSet"] },
+  '[data-slot="field-legend"]': { file: "field", tags: ["FieldLegend"] },
+  '[data-slot="field-group"]': { file: "field", tags: ["FieldGroup"] },
+  '[data-slot="field"]': { file: "field", tags: ["Field"] },
+  '[data-slot="field-content"]': { file: "field", tags: ["FieldContent"] },
+  '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
 };
 
+/** Each quoted text of the stock file, or files, of one target. */
+function classListsOf(target) {
+  return [target.file].flat().flatMap((file) => [...read(`src/components/ui/${file}.tsx`).matchAll(/"([^"]*)"/g)].map((text) => text[1]));
+}
+
 /** The components, sizes and variants that one REMAP rule is for. */
 function targetsOf(keys) {
   return keys.split(/, (?=\[data-theme)/).map((key) => {
-    const name = /\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(\[data-slot="[a-z-]+"\]|\.group\\\/[a-z-]+)/.exec(key)[1];
-    const component = COMPONENTS[name];
+    const [, within = "", name] = /\[data-theme="retro"\] (\[data-slot="[a-z-]+"\] )?(\[data-slot="[a-z-]+"\]|\.group\\\/[a-z-]+)/.exec(key);
+    // A key of two parts may stand for a component of its own (the button of an input group).
+    const component = COMPONENTS[`${within}${name}`] ?? COMPONENTS[name];
     if (!component) throw new Error(`no component is known for the key ${name}`);
     return {
       ...component,
@@ -222,8 +259,7 @@ describe("the retro stylesheet", () => {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
       for (const target of targetsOf(keys)) {
-        const source = read(`src/components/ui/${target.file}.tsx`);
-        const classes = [...source.matchAll(/"([^"]*)"/g)].flatMap((text) => text[1].split(/\s+/));
+        const classes = classListsOf(target).flatMap((list) => list.split(/\s+/));
         expect(classes, `${target.file}.tsx does not hold ${stockClass}`).toContain(stockClass);
       }
     }
@@ -280,7 +316,7 @@ describe("the retro stylesheet", () => {
       const [, keys, escaped] = REMAP.exec(rule.selector);
       const stockClass = escaped.replace(/\\(.)/g, "$1");
       for (const target of targetsOf(keys)) {
-        const lists = [...read(`src/components/ui/${target.file}.tsx`).matchAll(/"([^"]*)"/g)].map((text) => text[1]);
+        const lists = classListsOf(target);
         for (const run of runsOf(keys)) {
           expect(run.split(" "), `${run} does not hold ${stockClass}`).toContain(stockClass);
           expect(run.split(" ").length, `${run} names no neighbour`).toBeGreaterThan(1);
@@ -333,7 +369,9 @@ describe("the retro stylesheet", () => {
     expect(additive.length).toBeGreaterThan(0);
     for (const rule of additive) {
       // The marker class of a component (`group/button`) is a key, not a utility.
-      expect(rule.selector.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
+      // The dark qualifier names the mode of the page, not a utility.
+      const bare = rule.selector.replace(':is(.dark *, [data-mode="dark"] *)', "");
+      expect(bare.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
       expect(rule.selector).not.toContain(":where(");
     }
   });

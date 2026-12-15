@@ -21,6 +21,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import type { ExtensionAccent } from "@/lib/extension-accent";
+import { avatarAccentProps } from "@/lib/user-avatar";
 
 export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) {
   const { isMobile } = useSidebar();
@@ -48,7 +49,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
             >
               <Avatar className="h-8 w-8 rounded-lg">
                 {image && <AvatarImage src={image} alt={name} />}
-                <AvatarFallback accent={accent} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
+                <AvatarFallback {...avatarAccentProps(accent)} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
               </Avatar>
               <div className="grid flex-1 text-start text-sm leading-tight">
                 <span className="truncate font-semibold" suppressHydrationWarning>{name}</span>
@@ -67,7 +68,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
               <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
                 <Avatar className="h-8 w-8 rounded-lg">
                   {image && <AvatarImage src={image} alt={name} />}
-                  <AvatarFallback accent={accent} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
+                  <AvatarFallback {...avatarAccentProps(accent)} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-semibold" suppressHydrationWarning>{name}</span>

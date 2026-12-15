@@ -77,11 +77,16 @@ export function retroRemapOn(key: string, stockClass: string, state = ""): strin
  * of each run, so the rule does not match there.
  */
 export function retroRemapOnRun(slot: string, stockClass: string): { runs: string[]; declarations: string } {
-  const wanted = `))${retroClass(stockClass)}`;
+  const wanted = `)${retroClass(stockClass)}`;
   const opening = `:where([data-theme="retro"] [data-slot="${slot}"]:is(`;
   for (const rule of RULES) {
     if (!rule.selector.startsWith(opening) || !rule.selector.endsWith(wanted)) continue;
-    const terms = rule.selector.slice(opening.length, rule.selector.length - wanted.length).split(", ");
+    // A run holds no parenthesis, so the first one closes the list of runs.
+    // A `:not()` condition may follow it (the avatar: no height or width of a call site).
+    const close = rule.selector.indexOf(")", opening.length);
+    const rest = rule.selector.slice(close + 1, rule.selector.length - wanted.length);
+    if (!/^(?::not\([^()]*\))*$/.test(rest)) continue;
+    const terms = rule.selector.slice(opening.length, close).split(", ");
     const runs = terms.map((term) => /^\[class\*="([^"]+)"\]$/.exec(term)?.[1]);
     if (runs.every((run): run is string => run !== undefined)) return { runs, declarations: rule.declarations };
   }
@@ -112,7 +117,9 @@ export function retroAdditive(slot: string, pseudo = ""): string {
 /** The same for a key that is not a plain slot (BUTTON_KEY). */
 export function retroAdditiveOn(key: string): string {
   const wanted = `[data-theme="retro"] ${key}`;
-  return RULES.filter((rule) => rule.selector.split(/,\s*/).includes(wanted))
+  // A selector list splits at a comma outside each pair of parentheses: the
+  // dark qualifier holds a comma of its own.
+  return RULES.filter((rule) => rule.selector.split(/,\s*(?![^()]*\))/).includes(wanted))
     .map((rule) => rule.declarations)
     .join(" ");
 }

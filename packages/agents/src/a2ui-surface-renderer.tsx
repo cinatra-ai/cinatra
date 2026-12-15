@@ -255,7 +255,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         <div key={node.id} className="flex flex-col gap-3">
           {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
           {/* The design keeps the message in ink; only the icon and the border are red. */}
-          <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
+          <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
             <CircleAlert aria-hidden="true" />
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
               {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}

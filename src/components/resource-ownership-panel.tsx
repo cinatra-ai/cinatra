@@ -26,7 +26,7 @@ import { Loader2, Lock, Trash2 } from "lucide-react";
 
 import { toast } from "@/lib/cinatra-toast";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent, userInitials } from "@/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@/lib/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -409,7 +409,7 @@ export function ResourceOwnershipPanel({
                 >
                   <Avatar className="h-8 w-8">
                     <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                    <AvatarFallback accent={userAvatarAccent({ id: c.userId })}>
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: c.userId }))}>
                       {userInitials(c)}
                     </AvatarFallback>
                   </Avatar>

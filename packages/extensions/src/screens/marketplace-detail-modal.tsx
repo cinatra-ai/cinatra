@@ -391,7 +391,7 @@ function ModalBody({ card, detail }: { card: MarketplaceCardData; detail: Market
               Changelog
             </TabsTrigger>
           </TabsList>
-          <Separator major decorative className="mb-2.75" />
+          <Separator data-major decorative className="divider-etched bg-transparent mb-2.75" />
         </div>
 
         <TabsContent value="details">

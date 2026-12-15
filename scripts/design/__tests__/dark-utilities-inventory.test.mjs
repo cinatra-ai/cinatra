@@ -13,6 +13,7 @@ import {
   countDarkUtilities,
   inventory,
   isExcludedFromInventory,
+  stockComponentFiles,
   stripComments,
 } from "../inventory-dark-utilities.mjs";
 
@@ -62,6 +63,22 @@ describe("the counting method", () => {
     expect(isExcludedFromInventory("src/components/ui/sonner.test.tsx")).toBe(true);
     expect(isExcludedFromInventory("packages/sdk-ui/src/__tests__/fixtures/card.tsx")).toBe(true);
     expect(isExcludedFromInventory("src/components/theme-switch.tsx")).toBe(false);
+  });
+});
+
+describe("the stock component files", () => {
+  it("leaves out a component file that is the registry file, and counts one that differs", () => {
+    const stock = stockComponentFiles({ components: { switch: { state: "same" }, select: { state: "differs" } } });
+    expect([...stock]).toEqual(["src/components/ui/switch.tsx"]);
+    expect(stockComponentFiles(null).size).toBe(0);
+  });
+
+  it("the committed baseline holds no stock component file", () => {
+    const here = fileURLToPath(new URL("../../..", import.meta.url));
+    const stock = stockComponentFiles(JSON.parse(readFileSync(join(here, "scripts/design/baselines/stock-components.json"), "utf8")));
+    expect(stock.size).toBeGreaterThan(0);
+    const baseline = JSON.parse(readFileSync(join(here, BASELINE_REL), "utf8"));
+    expect(Object.keys(baseline.files).filter((file) => stock.has(file))).toEqual([]);
   });
 });
 

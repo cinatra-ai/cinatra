@@ -729,7 +729,7 @@ function TypePickerPanel() {
                       className={
                         "cursor-pointer gap-2.5 rounded-none! border-b border-line px-3 py-2.5 last:border-b-0 " +
                         "in-data-[slot=dialog-content]:rounded-none! " +
-                        "data-selected:bg-transparent data-[selected=true]:bg-primary/5! " +
+                        "data-[selected]:bg-transparent data-[selected=true]:bg-primary/5! " +
                         "[&>svg:last-child]:hidden"
                       }
                     >
