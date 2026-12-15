@@ -36,6 +36,7 @@ import { useRunWindowConversation } from "./use-run-window-conversation";
 import {
   AgentHitlScreenCard,
   AgentHitlScreenSetupContinue,
+  GateSurfaceAwaited,
   GateSurfaceMount,
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
@@ -1573,6 +1574,14 @@ export function AgenticRunPanel({
     publishedGateSurface !== undefined && gateSurfacePause !== undefined && pauseMayCarryStepSurface(gateSurfacePause, publishedGateSurface.kind)
       ? publishedGateSurface
       : undefined;
+  // cinatra#5943: the run recorded with the pause that it publishes the step's
+  // choice surface, and core's ruling admits it, but its frames are not whole
+  // yet: the card holds its Continue and draws nothing that could answer the
+  // step before its list exists.
+  const gateSurfaceAwaited =
+    gateSurface === undefined &&
+    gateSurfacePause?.stepSurface === "choice" &&
+    pauseMayCarryStepSurface(gateSurfacePause, "choice");
   const sendGateSurfaceAnswer = useCallback(
     async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
@@ -3236,6 +3245,8 @@ export function AgenticRunPanel({
               readPendingAttachments={() => pendingAttachmentsRef.current}
               onSend={sendGateSurfaceAnswer}
             />
+          ) : gateSurfaceAwaited ? (
+            <GateSurfaceAwaited />
           ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}

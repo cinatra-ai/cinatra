@@ -277,15 +277,16 @@ describe("cinatra#5666 — a root gate's choice is compiled and published at its
 
   // cinatra#5941: the run's construction site builds the surface adapter with
   // core's ruling, and records the pause's facts in the pause's schema.
-  // red-first-expect: expected 'undefined' to be 'function'
+  // red-first-expect: to deeply equal
   it("the run builds its surface adapter with core's ruling and records the pause's facts in its schema", async () => {
     const policy = await compiledPolicy();
     const args = await pauseAt(policy, gateMessage(listA));
     const built = builtA2UiAdapters.at(-1) as { mayCarryStepSurface?: unknown } | undefined;
     expect(typeof built?.mayCarryStepSurface).toBe("function");
     expect(built?.mayCarryStepSurface).toBe(pauseMayCarryStepSurface);
-    // The facts the run records with the pause, in its schema: an agent's own question.
-    expect((args[0] as Record<string, unknown>)["x-gate-pause-facts"]).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false });
+    // The facts the run records with the pause, in its schema: an agent's own
+    // question, whose declared choice the run publishes as its surface (cinatra#5943).
+    expect((args[0] as Record<string, unknown>)["x-gate-pause-facts"]).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false, stepSurface: "choice" });
   });
 
   it("a root flow with other nested flows and referenced components of other ids compiles; a pause of the tool flow's gate gets no choice", async () => {

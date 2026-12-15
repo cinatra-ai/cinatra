@@ -300,6 +300,12 @@ export type StepSurfacePauseFacts = {
   asksForContext: boolean;
   reviewsArtifact: boolean;
   publishGate: boolean;
+  /**
+   * The step surface the run publishes for this pause, when it publishes one
+   * (cinatra#5943): a declared choice. A reader holds the step's answer while
+   * that surface is expected and not yet drawn.
+   */
+  stepSurface?: "choice";
 };
 
 /**
@@ -324,7 +330,12 @@ export function withStepSurfacePauseFacts(
 ): Record<string, unknown> {
   return {
     ...withoutStepSurfacePauseFacts(schema),
-    [GATE_PAUSE_FACTS]: { asksForContext: facts.asksForContext, reviewsArtifact: facts.reviewsArtifact, publishGate: facts.publishGate },
+    [GATE_PAUSE_FACTS]: {
+      asksForContext: facts.asksForContext,
+      reviewsArtifact: facts.reviewsArtifact,
+      publishGate: facts.publishGate,
+      ...(facts.stepSurface === "choice" ? { stepSurface: "choice" } : {}),
+    },
   };
 }
 
@@ -345,7 +356,14 @@ export function readStepSurfacePause(gate: {
   if (!Object.prototype.hasOwnProperty.call(schema, GATE_PAUSE_FACTS)) return undefined;
   const facts = (schema as Record<string, unknown>)[GATE_PAUSE_FACTS];
   if (facts === null || typeof facts !== "object" || Array.isArray(facts)) return undefined;
-  const { asksForContext, reviewsArtifact, publishGate } = facts as Record<string, unknown>;
+  const { asksForContext, reviewsArtifact, publishGate, stepSurface } = facts as Record<string, unknown>;
   if (typeof asksForContext !== "boolean" || typeof reviewsArtifact !== "boolean" || typeof publishGate !== "boolean") return undefined;
-  return { reviewTaskId: gate.reviewTaskId, xRenderer: gate.xRenderer, asksForContext, reviewsArtifact, publishGate };
+  return {
+    reviewTaskId: gate.reviewTaskId,
+    xRenderer: gate.xRenderer,
+    asksForContext,
+    reviewsArtifact,
+    publishGate,
+    ...(stepSurface === "choice" ? { stepSurface: "choice" as const } : {}),
+  };
 }

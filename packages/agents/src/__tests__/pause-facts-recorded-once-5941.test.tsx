@@ -14,7 +14,7 @@
 // module mocks apply there), and sets up the DOM environment vitest itself
 // uses before it loads the panel and the testing library.
 //
-// red-first-expect: expected undefined to deeply equal
+// red-first-expect: to deeply equal
 import React from "react";
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -270,7 +270,7 @@ describe("a choice step whose renderer's binding is of the context-selector kind
   it("is recorded as an agent's question, published, drawn by the real panel, and answered", async () => {
     const pause = await pauseTheRun(CONTEXT_KIND_RENDERER);
     expect(pause.xRenderer).toBe(CONTEXT_KIND_RENDERER);
-    expect(pause.schema["x-gate-pause-facts"]).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false });
+    expect(pause.schema["x-gate-pause-facts"]).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false, stepSurface: "choice" });
     expect(pause.frames).toHaveLength(3);
 
     await renderPanel(pause);
@@ -297,7 +297,7 @@ describe("a choice step paused before the run recorded facts", () => {
     const pause = await pauseTheRun(undefined);
     expect(pause.frames).toHaveLength(3);
     const { ["x-gate-pause-facts"]: recordedFacts, ...withoutFacts } = pause.schema;
-    expect(recordedFacts).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false });
+    expect(recordedFacts).toEqual({ asksForContext: false, reviewsArtifact: false, publishGate: false, stepSurface: "choice" });
     await renderPanel({ ...pause, schema: withoutFacts });
     await tl.waitFor(() => expect(document.querySelector("[data-run-progress-panel]")).not.toBeNull());
     await new Promise((r) => setTimeout(r, 0));

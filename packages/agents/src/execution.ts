@@ -2532,6 +2532,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       asksForContext: gateAsksForContext,
       reviewsArtifact: typeof wayflowArtifactReviewTargetsInput === "string" && wayflowArtifactReviewTargetsInput.length > 0,
       publishGate: signedPauseNode !== null && signedPauseNode.startsWith(PUBLISH_GATE_NODE_PREFIX),
+      // cinatra#5943: the step declares a choice, so the run publishes its
+      // surface (where core's ruling admits it): a reader holds the step's
+      // answer until that surface is drawn.
+      ...(pauseChoice ? { stepSurface: "choice" as const } : {}),
     });
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
