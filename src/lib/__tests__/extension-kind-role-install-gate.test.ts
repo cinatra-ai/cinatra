@@ -16,7 +16,7 @@ import {
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -123,7 +123,6 @@ describe("install road × kind role rules (cinatra#5304)", () => {
   });
 
   it("the step screen component rule is a kind role rule the install road runs (cinatra#5649)", () => {
-    // red-first-expect: the rule is one of the kind role rules: expected undefined to be 'roles.step-screen-component-declared'
     expect(ROLE_RULES.stepScreenComponent, "the rule is one of the kind role rules").toBe("roles.step-screen-component-declared");
   });
 
@@ -131,7 +130,6 @@ describe("install road × kind role rules (cinatra#5304)", () => {
     it(`refuses a made-up extension that breaks ${c.label ?? c.rule}, before any durable step`, async () => {
       const dir = c.faulty();
       const r = await install(dir, NAME);
-      // red-first-expect: expected null to be an instance of Error
       expect(r.error).toBeInstanceOf(Error);
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
@@ -156,8 +154,42 @@ describe("install road × kind role rules (cinatra#5304)", () => {
     expect(r.begun).toBe(1);
   });
 
-  it("next stage: an agent that declares a tool module is not refused by this gate yet (#5107)", async () => {
-    const dir = madeUpPackage(base(NAME, "agent", { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] }));
+});
+
+// cinatra#3828: the agent role rules at install. Each crossing the rules read, in a made-up agent.
+const AGENT_CASES: { what: string; rule: string; cinatra: Record<string, unknown> }[] = [
+  { what: "a tool module", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] } },
+  { what: "a server entry", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { serverEntry: "./register" } },
+  { what: "a renderer component", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }] } },
+  { what: "chat views", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { views: { abiVersion: 1, entries: [] } } },
+  { what: "a migrations directory", rule: AGENT_ROLE_RULES.migrationsDir, cinatra: { migrationsDir: "./migrations" } },
+];
+
+describe("install road × agent role rules (cinatra#3828)", () => {
+  it("covers every agent role rule CI runs", () => {
+    expect([...new Set(AGENT_CASES.map((c) => c.rule))].sort()).toEqual(Object.values(AGENT_ROLE_RULES).sort());
+  });
+
+  for (const c of AGENT_CASES) {
+    it(`refuses a made-up agent that declares ${c.what}, before any durable step`, async () => {
+      const dir = madeUpPackage(base(NAME, "agent", c.cinatra));
+      const r = await install(dir, NAME);
+      expect(r.error).toBeInstanceOf(Error);
+      expect((r.error as Error).message).toContain(`[${c.rule}]`);
+      expect((r.error as Error).message).toContain(NAME);
+      expect(r.begun).toBe(0);
+      expect(r.gced).toEqual([dir]);
+    });
+  }
+
+  it("installs the made-up agent with its definition and no host-run code", async () => {
+    const r = await install(madeUpPackage(base(NAME, "agent", { fieldRenderers: [{ id: "made-up:pick", kind: "made-up" }] }), { "cinatra/oas.json": "{}\n" }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("the agent rules concern agents: a connector with a server entry, a tool and a migrations directory installs", async () => {
+    const dir = madeUpPackage(base(NAME, "connector", { serverEntry: "./register", tools: [{ name: "made_up", module: "./tools/made-up.mjs" }], migrationsDir: "./migrations" }));
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);

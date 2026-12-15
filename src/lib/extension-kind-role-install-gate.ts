@@ -17,10 +17,23 @@ import "server-only";
 // directory of that name, so only those paths are read. Symlinks are not read
 // (as in CI).
 //
-// Stage: the seven kind role rules have no finding over the pinned extensions
-// today (the step screen component rule reads every kind but agent and artifact). The agent role rule (`checkAgentKindRoles`: an agent declares no
-// host-run code) has findings on pinned agents whose tool modules and renderer
-// components are moving out (#5107), so it is not run here yet.
+// Stage (cinatra#3828): the seven kind role rules and the agent role rules
+// (`checkAgentKindRoles`: an agent declares no host-run code in its manifest,
+// no `cinatra.migrationsDir` either). Both read the manifest; the agent rules
+// read nothing else. A package with a finding is refused, whatever its name: the
+// list of known findings CI keeps (scripts/audit/extension-conformance-known-findings.json)
+// is not read here, so no package is excused at install.
+// Who meets this road: a package installed while the app runs (the registry,
+// a supplied archive or repository, an update). The extensions pinned in the
+// two lock files do not: they are built into the image and activated from the
+// generated manifest at boot, and boot reconciliation re-activates an installed
+// row without this pipeline. So the pinned agents with recorded findings
+// (cinatra#5107) still boot; a runtime install or update of such a version is
+// refused with the rule named.
+// Not run here yet: the UI imports rule needs the TypeScript parser, which the
+// runtime image does not ship (it is a development dependency and the Next
+// standalone trace does not carry it); the program file rule comes with its
+// shared rule.
 //
 // Placement: in the install pipeline's inert window, beside the skill-packaging
 // gate, before `beginInstallOp`; a refusal garbage-collects the just-materialized
@@ -30,7 +43,7 @@ import "server-only";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { checkKindRoles, SETUP_PAGE_FILES } from "../../scripts/extensions/lib/conformance-rules.mjs";
+import { checkAgentKindRoles, checkKindRoles, SETUP_PAGE_FILES } from "../../scripts/extensions/lib/conformance-rules.mjs";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string };
 
@@ -76,7 +89,7 @@ export async function readKindRoleFindingsFromStore(storeDir: string): Promise<K
   const pkg = JSON.parse(raw);
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
-  return checkKindRoles(pkg, published);
+  return [...checkKindRoles(pkg, published), ...checkAgentKindRoles(pkg)];
 }
 
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
