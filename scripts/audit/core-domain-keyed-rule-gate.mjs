@@ -9,7 +9,7 @@
 // The rules that stand on main when the check lands are recorded once, each with its
 // issue, and that record only shrinks.
 //
-// THREE READINGS (the stated scope; see core-domain-keyed-rule-gate.md):
+// FOUR READINGS (the stated scope; see core-domain-keyed-rule-gate.md):
 //   (a) conditions: every function core declares with the type `FieldRendererCondition`
 //       (a `const` annotated with it, or the function returned by a factory whose return
 //       type is it), and every `condition` of a `fieldRendererRegistry.register({...})`
@@ -33,11 +33,16 @@
 //       followed into the values derived from it and one hop into a same-file function it
 //       is passed to, compared with a string literal or looked up in a literal list or an
 //       object-literal table.
+//   (d) kind literals: every string literal (also a template literal without a
+//       substitution) whose text is a kind item of (b), outside the key position of the
+//       tables (b) reads; and every string literal inside a value of such a table (for
+//       example a kind's bare aliases). A literal is keyed by its file, the declaration
+//       or function that holds it, and its text, with the number of times it stands there.
 //
 // DATA (beside this script): core-domain-keyed-rule-gate.recorded.json, sections
 //   `conditions` ({ file, name, readsFieldName, literals, comparisons, issue }),
-//   `kinds` ({ file, table, key, issue }) and `propertyKeyed` ({ file, name, literals,
-//   lookups, issue }).
+//   `kinds` ({ file, table, key, issue }), `propertyKeyed` ({ file, name, literals,
+//   lookups, issue }) and `kindLiterals` ({ file, where, literal, count, issue }).
 //
 // JUDGMENT: an item not on the list fails; a listed item that is gone fails (remove it);
 //   a listed condition or property-keyed rule that reads more (a new literal, more
@@ -45,14 +50,18 @@
 //   until its entry is lowered. Against the base branch (scripts/audit/lib/floor-base-guard.mjs,
 //   CORE_DOMAIN_KEYED_RULE_BASE, else the pull request's base branch) a new entry or a
 //   widened entry fails. A base that holds neither this script nor the list is the change
-//   that introduces the check.
+//   that introduces the check. A section the base list does not hold is introduced by
+//   that change: its entries are not compared on that run (once on the base, it is).
 //
 // NOT READ (stated limits, written into the documentation): a condition declared without
 //   the type and reached other than by a register call; a table without a declared type
 //   naming a contract type, or built by a function; a computed lookup; a wrapper in
 //   another file (more than the one hop); a list imported more than one hop away;
 //   shadowed names; the message-shape rule of the context selector (no structural
-//   reading tells it from a generic message check); deliberate disguise.
+//   reading tells it from a generic message check); a register call's `condition` written
+//   as a shorthand, a method, a ternary, a logical expression or a property-access factory
+//   call; a kind that is not a key of a table (b) reads; a literal built at run time;
+//   deliberate disguise.
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -752,7 +761,10 @@ export function readDrawings(repoRoot, read = makeReader(repoRoot)) {
   return { ok: true, names: [...names].sort() };
 }
 
-/** The drawing tables of one file: [{ table, keys, unreadable }]. */
+/**
+ * The drawing tables of one file: [{ table, keys, unreadable, members }]; `members`
+ * holds each fixed-name member's key, its name node and its value node (for (d)).
+ */
 function collectTables(rel, sf) {
   const out = [];
   for (const st of sf.statements) {
@@ -773,13 +785,17 @@ function collectTables(rel, sf) {
       if (!obj || !ts.isObjectLiteralExpression(obj)) continue;
       const keys = [];
       const unreadable = [];
+      const members = [];
       for (const m of obj.properties) {
         const k = memberName(m);
         if (k === undefined) continue;
         if (k === null) unreadable.push(`line ${sf.getLineAndCharacterOfPosition(m.getStart()).line + 1}`);
-        else keys.push(k);
+        else {
+          keys.push(k);
+          members.push({ key: k, nameNode: m.name ?? null, value: m });
+        }
       }
-      out.push({ table: d.name.text, keys: [...new Set(keys)], unreadable });
+      out.push({ table: d.name.text, keys: [...new Set(keys)], unreadable, members });
     }
   }
   return out;
@@ -965,6 +981,66 @@ function collectPropertyKeyed(rel, sf, resolver, out) {
 }
 
 // ---------------------------------------------------------------------------
+// (d) KIND LITERALS
+
+/**
+ * Where a literal stands: the function that holds it (a callback is named by the
+ * nearest named function around it), else the top-level declaration, else `(module)`.
+ */
+function literalWhere(n) {
+  const fn = enclosingFunction(n);
+  if (fn) return fnName(fn);
+  for (let p = n.parent; p; p = p.parent) {
+    if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return p.name.text;
+    if ((ts.isClassDeclaration(p) || ts.isInterfaceDeclaration(p) || ts.isTypeAliasDeclaration(p) || ts.isEnumDeclaration(p)) && p.name) return p.name.text;
+  }
+  return "(module)";
+}
+
+/**
+ * The kind literals of one file into `out` (a Map keyed `file :: where :: literal`):
+ * a string literal whose text is in `kindKeys`, outside the key position of a drawing
+ * table (`skipNodes`), and every string literal inside a value of a drawing table of
+ * this file (`tables`, keyed `<table>.<key>`). A literal in a table's value is counted
+ * once, there.
+ */
+function collectKindLiterals(rel, sf, kindKeys, tables, out) {
+  const add = (where, literal) => {
+    const key = `${rel} :: ${where} :: ${literal}`;
+    const cur = out.get(key) ?? { file: rel, where, literal, count: 0 };
+    cur.count += 1;
+    out.set(key, cur);
+  };
+  const skip = new Set();
+  for (const t of tables) {
+    for (const m of t.members) {
+      if (m.nameNode) skip.add(m.nameNode);
+      const where = `${t.table}.${m.key}`;
+      const visit = (n) => {
+        if (n === m.nameNode) return;
+        skip.add(n);
+        if (isStr(n)) add(where, n.text);
+        ts.forEachChild(n, visit);
+      };
+      ts.forEachChild(m.value, visit);
+    }
+  }
+  if (!kindKeys.size) return;
+  const visit = (n) => {
+    if (skip.has(n)) return;
+    // A module specifier names a file, not a kind.
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier) {
+      if (n.importClause) visit(n.importClause);
+      if (n.exportClause) visit(n.exportClause);
+      return;
+    }
+    if (isStr(n) && kindKeys.has(n.text)) add(literalWhere(n), n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+}
+
+// ---------------------------------------------------------------------------
 // THE SCAN
 
 /**
@@ -994,18 +1070,31 @@ export function scan(repoRoot, { files } = {}) {
   const keyedMap = new Map();
   let tablesRead = 0;
   let conditionsRead = 0;
+  const tablesOf = new Map();
   for (const rel of list) {
     const r = read(rel);
     if (!r) continue;
     if (r.text.includes(CONDITION_TYPE) || r.text.includes(REGISTRY)) collectConditions(rel, r.sf, resolver, condMap);
     if ([...DRAWING_TYPES].some((t) => r.text.includes(t))) {
-      for (const t of collectTables(rel, r.sf)) {
+      const tables = collectTables(rel, r.sf);
+      if (tables.length) tablesOf.set(rel, tables);
+      for (const t of tables) {
         tablesRead += 1;
         for (const u of t.unreadable) errors.push(`${rel} :: ${t.table}: a member at ${u} has no fixed name (a spread or a computed key)`);
         for (const key of t.keys) if (!catalogueNames.has(key)) kinds.push({ file: rel, table: t.table, key });
       }
     }
     if (r.text.includes("properties")) collectPropertyKeyed(rel, r.sf, resolver, keyedMap);
+  }
+  // (d) The kind items of (b) are the texts read; a catalogue component is not one.
+  const kindKeys = new Set(kinds.map((k) => k.key));
+  const literalMap = new Map();
+  for (const rel of list) {
+    const r = read(rel);
+    if (!r) continue;
+    const tables = tablesOf.get(rel) ?? [];
+    if (!tables.length && ![...kindKeys].some((k) => r.text.includes(k))) continue;
+    collectKindLiterals(rel, r.sf, kindKeys, tables, literalMap);
   }
   const conditions = [];
   for (const c of [...condMap.values()]) {
@@ -1018,10 +1107,12 @@ export function scan(repoRoot, { files } = {}) {
   conditions.sort((a, b) => byKey(condKey(a), condKey(b)));
   kinds.sort((a, b) => byKey(kindKey(a), kindKey(b)));
   propertyKeyed.sort((a, b) => byKey(condKey(a), condKey(b)));
+  const kindLiterals = [...literalMap.values()].sort((a, b) => byKey(literalKey(a), literalKey(b)));
   return {
     conditions,
     kinds,
     propertyKeyed,
+    kindLiterals,
     errors,
     counts: { filesRead: list.length, conditionsRead, tablesRead, catalogue: catalogueNames.size },
   };
@@ -1029,11 +1120,12 @@ export function scan(repoRoot, { files } = {}) {
 
 export const condKey = (e) => `${e.file} :: ${e.name}`;
 export const kindKey = (e) => `${e.file} :: ${e.table} :: ${e.key}`;
+export const literalKey = (e) => `${e.file} :: ${e.where} :: ${e.literal}`;
 
 // ---------------------------------------------------------------------------
 // THE RECORDED LIST
 
-export const SECTIONS = ["conditions", "kinds", "propertyKeyed"];
+export const SECTIONS = ["conditions", "kinds", "propertyKeyed", "kindLiterals"];
 
 /** Shape problems of the recorded list (one line each). */
 export function dataProblems(recorded) {
@@ -1041,6 +1133,18 @@ export function dataProblems(recorded) {
   if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return ["the recorded list is not an object"];
   const isStrList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
   const isCount = (v) => Number.isInteger(v) && v >= 0;
+  const FIELDS = {
+    conditions: "file, name, readsFieldName, literals, comparisons",
+    kinds: "file, table, key",
+    propertyKeyed: "file, name, literals, lookups",
+    kindLiterals: "file, where, literal, count (at least 1)",
+  };
+  const shapeOk = (s, e) => {
+    if (s === "kinds") return typeof e.table === "string" && typeof e.key === "string";
+    if (s === "kindLiterals") return typeof e.where === "string" && typeof e.literal === "string" && isCount(e.count) && e.count > 0;
+    if (typeof e.name !== "string" || !isStrList(e.literals)) return false;
+    return s === "conditions" ? typeof e.readsFieldName === "boolean" && isCount(e.comparisons) : isCount(e.lookups);
+  };
   for (const s of SECTIONS) {
     if (!Array.isArray(recorded[s])) {
       out.push(`"${s}" must be an array`);
@@ -1048,21 +1152,12 @@ export function dataProblems(recorded) {
     }
     const seen = new Set();
     for (const e of recorded[s]) {
-      const ok =
-        e &&
-        typeof e.file === "string" &&
-        typeof e.issue === "string" &&
-        ISSUE_RE.test(e.issue) &&
-        (s === "kinds"
-          ? typeof e.table === "string" && typeof e.key === "string"
-          : typeof e.name === "string" &&
-            isStrList(e.literals) &&
-            (s === "conditions" ? typeof e.readsFieldName === "boolean" && isCount(e.comparisons) : isCount(e.lookups)));
+      const ok = e && typeof e.file === "string" && typeof e.issue === "string" && ISSUE_RE.test(e.issue) && shapeOk(s, e);
       if (!ok) {
-        out.push(`${s}: ${JSON.stringify(e)} needs ${s === "kinds" ? "file, table, key" : s === "conditions" ? "file, name, readsFieldName, literals, comparisons" : "file, name, literals, lookups"} and an issue "cinatra#<n>"`);
+        out.push(`${s}: ${JSON.stringify(e)} needs ${FIELDS[s]} and an issue "cinatra#<n>"`);
         continue;
       }
-      const k = s === "kinds" ? kindKey(e) : condKey(e);
+      const k = s === "kinds" ? kindKey(e) : s === "kindLiterals" ? literalKey(e) : condKey(e);
       if (seen.has(k)) out.push(`${s}: ${k} is recorded twice`);
       seen.add(k);
     }
@@ -1074,6 +1169,12 @@ export function dataProblems(recorded) {
 function compareRule(found, entry, countField) {
   const wider = [];
   const narrower = [];
+  if (countField === "count") {
+    // A kind literal: only the number of times it stands there.
+    if (found.count > entry.count) wider.push(`count ${entry.count} -> ${found.count}`);
+    if (found.count < entry.count) narrower.push(`count ${entry.count} -> ${found.count}`);
+    return { wider, narrower };
+  }
   const recLits = new Set(entry.literals);
   const foundLits = new Set(found.literals);
   for (const l of found.literals) if (!recLits.has(l)) wider.push(`compares with "${l}"`);
@@ -1112,10 +1213,12 @@ export function judge(found, recorded) {
   sectionFor("conditions", condKey, "comparisons");
   sectionFor("kinds", kindKey, null);
   sectionFor("propertyKeyed", condKey, "lookups");
+  sectionFor("kindLiterals", literalKey, "count");
   return v;
 }
 
 function describeRule(f, countField) {
+  if (countField === "count") return `count ${f.count}`;
   const parts = [];
   if (countField === "comparisons" && f.readsFieldName) parts.push("reads the field name");
   if (f.literals.length) parts.push(`compares with ${f.literals.map((l) => `"${l}"`).join(", ")}`);
@@ -1123,11 +1226,17 @@ function describeRule(f, countField) {
   return parts.join("; ");
 }
 
-/** The growth of a recorded list against the base's copy (one line each). */
+/**
+ * The growth of a recorded list against the base's copy (one line each). A section the
+ * base list does not hold (no array of that name) is introduced by this change: its
+ * entries are not compared. Once the section is on the base, even empty, a new or
+ * widened entry is growth.
+ */
 export function recordedGrowth(base, head) {
   const out = [];
   const sec = (l, s) => (l && Array.isArray(l[s]) ? l[s] : []);
   const each = (s, keyOf, countField) => {
+    if (base && typeof base === "object" && !Array.isArray(base[s])) return;
     const b = new Map(sec(base, s).map((e) => [keyOf(e), e]));
     for (const e of sec(head, s)) {
       const k = keyOf(e);
@@ -1145,6 +1254,7 @@ export function recordedGrowth(base, head) {
   each("conditions", condKey, "comparisons");
   each("kinds", kindKey, null);
   each("propertyKeyed", condKey, "lookups");
+  each("kindLiterals", literalKey, "count");
   return out.sort();
 }
 
@@ -1219,12 +1329,14 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     conditions: found.conditions.length,
     kinds: found.kinds.length,
     propertyKeyed: found.propertyKeyed.length,
+    kindLiterals: found.kindLiterals.length,
     recorded: SECTIONS.reduce((n, s) => n + recorded[s].length, 0),
   };
   lines.push(
     `${TAG} ${ok ? "OK" : "FAILED"} — files read ${counts.filesRead}; conditions read ${counts.conditionsRead}, items ${counts.conditions}; ` +
       `drawing tables read ${counts.tablesRead}, kind items ${counts.kinds} (catalogue ${counts.catalogue} components); ` +
-      `property-keyed items ${counts.propertyKeyed}; recorded ${counts.recorded}. See scripts/audit/core-domain-keyed-rule-gate.md (cinatra#5849).`,
+      `property-keyed items ${counts.propertyKeyed}; kind literals ${counts.kindLiterals}; recorded ${counts.recorded}. ` +
+      `See scripts/audit/core-domain-keyed-rule-gate.md (cinatra#5849).`,
   );
   return { ok, lines, counts };
 }
@@ -1240,6 +1352,7 @@ function main() {
       conditions: f.conditions.map((e) => ({ ...e, issue })),
       kinds: f.kinds.map((e) => ({ ...e, issue })),
       propertyKeyed: f.propertyKeyed.map((e) => ({ ...e, issue })),
+      kindLiterals: f.kindLiterals.map((e) => ({ ...e, issue })),
       errors: f.errors,
       counts: f.counts,
     };

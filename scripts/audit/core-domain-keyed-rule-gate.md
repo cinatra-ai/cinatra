@@ -141,13 +141,45 @@ over the schema's properties, with the names of
 Caught: a new enricher that selects properties by name; a new name in a listed
 enricher's list (it widens the entry).
 
+## (d) Kind literals outside the drawing tables
+
+What is read, in the same files:
+
+- every string literal (also a template literal without a substitution) whose
+  text is a kind item of (b): a key of a drawing table that is not a catalogue
+  component. It is read wherever it stands (a `const`, a comparison, a `case`
+  label, a list or `new Set([...])`, a call argument, a property name written
+  as a string, a JSX attribute), except the key position of the tables that (b)
+  reads and a module specifier of an `import` or `export ... from`;
+- every string literal inside a value of a table that (b) reads, whatever its
+  text (on main: the `bareAliases` of the kind table, the unscoped ids a kind
+  also matches).
+
+An item is keyed by its file, `where` it stands (the function that holds it,
+named as in (a); else the top-level declaration; a literal in a table's value
+is at `<table>.<key>`) and its `literal`, and records the `count` of times it
+stands there. The kind texts are read from the tables, not written into the
+check.
+
+On main: the kind constants of three tool handlers
+(`packages/agents/src/mcp/`), the setup form kinds of the field renderer
+registry, the kind whose renderer id the run execution resolves for the context
+step, and the bare aliases of the kind table.
+
+Caught: a core module that names a kind to decide something (a handler that
+filters bindings by a kind, a set of kinds, a renderer id looked up for one
+kind); a new bare alias of a kind, listed or not; a listed literal written once
+more in the same place.
+
 ## The recorded list and how it moves
 
 Sections `conditions` (`file`, `name`, `readsFieldName`, `literals`,
-`comparisons`), `kinds` (`file`, `table`, `key`) and `propertyKeyed` (`file`,
-`name`, `literals`, `lookups`). Every entry names its issue (`cinatra#<n>`);
-today every entry names cinatra#5849. The product work that removes the rules is
-tracked under cinatra#5649.
+`comparisons`), `kinds` (`file`, `table`, `key`), `propertyKeyed` (`file`,
+`name`, `literals`, `lookups`) and `kindLiterals` (`file`, `where`, `literal`,
+`count`). Every entry names its issue (`cinatra#<n>`). The entries of the first
+three sections name cinatra#5849, the issue they are recorded under (the
+product work that removes them is tracked under cinatra#5649). An entry of
+`kindLiterals` names the open issue whose work removes that literal.
 
 - An item that is not on the list fails.
 - A listed item that is gone fails until its entry is removed.
@@ -158,6 +190,9 @@ tracked under cinatra#5649.
   `CORE_DOMAIN_KEYED_RULE_BASE`, else the pull request's base branch), a new
   entry or a widened entry fails. A base that holds neither this script nor the
   list is the change that introduces the check: nothing is compared on that run.
+  A section the base list does not hold (no array of that name) is introduced
+  by the change: its entries are not compared on that run. Once the section is
+  on the base, even empty, a new or widened entry in it fails.
 - A list that does not parse, or an entry without its fields or its issue, or
   recorded twice, fails.
 
@@ -213,4 +248,14 @@ It has no workflow step of its own.
   drawing table that is declared and drawn is not an item), and that the reader
   reads it. A drawing kept outside `A2UI_SURFACE_DRAWERS` is not read: a custom
   component drawn elsewhere fails as undrawn.
+- In (a), a register call's `condition` is read only as a property written
+  `condition: <value>` whose value is a function, an identifier or a call of a
+  named factory. A shorthand `condition`, a method `condition() {}`, a ternary
+  or logical expression, and a factory called through a property are not read.
+  No product code writes a condition in these forms.
+- In (d), a kind that is not a key of a table that (b) reads (for example one
+  that only an extension declares), a literal built at run time or split and
+  joined, and a map keyed by identifier names (`{ madeUp: … }`) are not read.
+  A string that only happens to equal a kind's text is an item; there is none
+  on main.
 - Deliberate disguise.
