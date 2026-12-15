@@ -1296,6 +1296,12 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["a module that exports everything again", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
     ["a module that imports and exports it", { [SHELL]: shell, "src/ui/index.ts": `import { Shell } from "./shell";\nexport { Shell };\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
     ["a relative import of a folder's index", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "../../ui";`) }],
+    ["a relative import of a folder with a trailing slash", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "../../ui/";`) }],
+    ["an @/ import of a folder with a trailing slash", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\n`, [USE]: use(`import { Shell } from "@/ui/";`) }],
+    ["the import \"./\" of the own folder's index", { "src/app/widget/index.tsx": shell, [USE]: use(`import { Shell } from "./";`) }],
+    ["the import \".\" of the own folder's index", { "src/app/widget/index.tsx": shell, [USE]: use(`import { Shell } from ".";`) }],
+    ["the import \"..\" of the parent folder's index", { "src/app/index.tsx": shell, [USE]: use(`import { Shell } from "..";`) }],
+    ["an export * beside an explicit export of another name", { [SHELL]: shell, "src/ui/index.ts": `export * from "./shell";\nexport const Other = 1;\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
   ])("a forwarded prop is read at its use in another module: %s", (_name, files) => {
     const { setup } = scan(files);
     expect(setup).toEqual({ [key(USE)]: 1 });
@@ -1335,6 +1341,10 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     ["Sharing placed by the wrapper beside the SDK element", { [SHELL]: `${columnsHead}export function Shell({ status }) { return <><ConnectorSetupColumns fields={null} aside={null} />{status}</>; }\n`, [USE]: use(`import { Shell } from "@/ui/shell";`) }],
     ["a wrapper that is not exported", { [SHELL]: shell.replace("export ", ""), [USE]: use(`import { Shell } from "@/ui/shell";`) }],
     ["a use in a test file", { [SHELL]: shell, "src/app/widget/__tests__/view.test.tsx": use(`import { Shell } from "@/ui/shell";`) }],
+    ["an export * whose name the module exports itself from another module", { [SHELL]: shell, "src/ui/safe.tsx": `export function Shell({ status }) { return null; }\n`, "src/ui/index.ts": `export * from "./shell";\nexport { Shell } from "./safe";\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module declares and exports itself", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nexport function Shell({ status }) { return null; }\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["an export * whose name the module exports in an export list", { [SHELL]: shell, "src/ui/index.tsx": `export * from "./shell";\nfunction Safe() { return null; }\nexport { Safe as Shell };\n`, [USE]: use(`import { Shell } from "@/ui";`) }],
+    ["a folder path with a trailing slash that names a file, not a folder", { [SHELL]: shell, [USE]: use(`import { Shell } from "@/ui/shell/";`) }],
     ["next stage: a component loaded by a dynamic import", { [SHELL]: shell, [USE]: `import { lazy } from "react";\nconst Shell = lazy(() => import("@/ui/shell"));\nexport const v = <Shell status={<p />} />;\n` }],
     ["next stage: a workspace package", { ...KIT, "packages/kit/src/shell.tsx": shell, [USE]: use(`import { Shell } from "@example-org/kit/shell";`) }],
     ["next stage: a path alias of tsconfig.json other than @/", { [SHELL]: shell, "tsconfig.json": `{ "compilerOptions": { "paths": { "~ui/*": ["./src/ui/*"] } } }`, [USE]: use(`import { Shell } from "~ui/shell";`) }],

@@ -117,10 +117,14 @@
 //     STATIC import (named, aliased, default or through a namespace import),
 //     also through modules that export it again (`export { X } from`,
 //     `export * from`, an import exported again by `export { X }`) and
-//     through a chain of components across modules. A specifier is resolved
-//     only as the `@/` alias or a relative path (`./`, `../`), to a listed
-//     file with or without its extension or as a folder's `index`. The value
-//     is judged in the module of the use.
+//     through a chain of components across modules; an `export *` does not
+//     pass a name the module exports itself (an exported declaration, a name
+//     of an export list, an `export * as`), as in ESM. A specifier is resolved
+//     only as the `@/` alias or a relative path (`.`, `..`, `./`, `../`): a
+//     path that names a folder (a trailing slash, `.` or `..`) to the
+//     folder's `index`; any other to a listed file with or without its
+//     extension, else to a folder's `index`. The value is judged in the
+//     module of the use.
 //     WITHOUT THE SDK'S PAGE COMPONENTS (stage 4), two readings, neither over
 //     the SDK package itself: (a) a JSX element, not bound to an SDK setup
 //     module, that carries one of the setup page's surface ids
@@ -1234,14 +1238,23 @@ const MODULE_SUFFIXES = ["", ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", "
  * else is resolved (next stage).
  */
 function applicationResolver(files) {
-  const fileAt = (path) => {
-    const clean = posix.normalize(path);
+  // A path that names a folder (a trailing slash, `.` or `..`) is looked up as
+  // the folder's `index` only; any other path as a file with or without its
+  // extension, then as a folder's `index`.
+  const fileAt = (path, folder) => {
+    const clean = posix.normalize(path).replace(/\/+$/, "");
+    if (clean === "" || clean === "." || clean.startsWith("../")) return null;
+    const suffixes = folder ? MODULE_SUFFIXES.filter((suffix) => suffix.startsWith("/")) : MODULE_SUFFIXES;
     const typed = clean.replace(/\.([mc]?)js(x?)$/, ".$1ts$2");
-    return [clean, typed, typed.replace(/\.ts$/, ".tsx")].flatMap((p) => MODULE_SUFFIXES.map((suffix) => p + suffix)).find((p) => files.has(p)) ?? null;
+    const bases = folder ? [clean] : [clean, typed, typed.replace(/\.ts$/, ".tsx")];
+    return bases.flatMap((p) => suffixes.map((suffix) => p + suffix)).find((p) => files.has(p)) ?? null;
   };
+  const namesFolder = (specifier) => specifier.endsWith("/") || /(?:^|\/)\.\.?$/.test(specifier);
   return (from, specifier) => {
-    if (specifier.startsWith("@/")) return fileAt(`src/${specifier.slice(2)}`);
-    if (specifier.startsWith("./") || specifier.startsWith("../")) return fileAt(posix.join(posix.dirname(from), specifier));
+    if (specifier.startsWith("@/")) return fileAt(`src/${specifier.slice(2)}`, namesFolder(specifier));
+    if (specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../")) {
+      return fileAt(posix.join(posix.dirname(from), specifier), namesFolder(specifier));
+    }
     return null;
   };
 }
@@ -1255,6 +1268,18 @@ const exportedAs = (statement, name) => {
 /** The names under which a module exports the component `target`; `names` are the (file, export) pairs it already has. */
 function exportNamesOf({ rel, sf, ctx }, target, names, resolve) {
   const out = [];
+  // The names the module exports itself, which no `export *` of it passes (as in ESM):
+  // an exported value declaration, and a name of an export list or an `export * as`.
+  const ownNames = new Set();
+  for (const st of sf.statements) {
+    const exported = ts.canHaveModifiers(st) && (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0;
+    if (exported && (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) ownNames.add(st.name.text);
+    else if (exported && ts.isVariableStatement(st)) for (const decl of st.declarationList.declarations) bindingNames(decl.name, ownNames);
+    else if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause) {
+      if (ts.isNamespaceExport(st.exportClause)) ownNames.add(st.exportClause.name.text);
+      else for (const spec of st.exportClause.elements) if (!spec.isTypeOnly) ownNames.add(spec.name.text);
+    }
+  }
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && target.is(st)) out.push(...exportedAs(st, st.name?.text));
     else if (ts.isVariableStatement(st)) {
@@ -1267,10 +1292,10 @@ function exportNamesOf({ rel, sf, ctx }, target, names, resolve) {
       const from = st.moduleSpecifier ? resolve(rel, st.moduleSpecifier.text) : null;
       if (st.moduleSpecifier && !from) continue;
       if (!st.exportClause) {
-        // `export * from` passes every name but the default.
+        // `export * from` passes every name but the default and the module's own names.
         for (const key of names) {
           const [file, exported] = key.split("\0");
-          if (file === from && exported !== "default") out.push(exported);
+          if (file === from && exported !== "default" && !ownNames.has(exported)) out.push(exported);
         }
       } else if (ts.isNamedExports(st.exportClause)) {
         for (const spec of st.exportClause.elements) {

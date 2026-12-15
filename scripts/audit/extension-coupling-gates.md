@@ -879,10 +879,13 @@ with the TypeScript compiler API and refuses a new occurrence of:
    static import (named, aliased, default or through a namespace import),
    also through modules that export it again (`export { X } from`,
    `export * from`, an import exported again by `export { X }`) and through a
-   chain of components across modules. A specifier is resolved only as the
-   `@/` alias or a relative path (`./`, `../`), to a listed file with or
-   without its extension or as a folder's `index`. The value is judged in the
-   module of the use.
+   chain of components across modules; an `export *` does not pass a name the
+   module exports itself (an exported declaration, a name of an export list,
+   an `export * as`), as in ESM. A specifier is resolved only as the `@/`
+   alias or a relative path (`.`, `..`, `./`, `../`): a path that names a
+   folder (a trailing slash, `.` or `..`) to the folder's `index`; any other
+   to a listed file with or without its extension, else to a folder's
+   `index`. The value is judged in the module of the use.
    **Without the SDK's page components** (stage 4), two readings, neither over
    the SDK package itself:
    - a JSX element, not bound to an SDK setup module, that carries one of the
