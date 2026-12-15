@@ -1236,6 +1236,12 @@ export const lifecycleRepair = cinatraSchema.table("lifecycle_repair", {
   regenerateNodeId:                text("regenerate_node_id"),
   sourceArtifactId:                text("source_artifact_id"),
   sourceRepresentationRevisionId:  text("source_representation_revision_id"),
+  // cinatra#5961 (core__0143): the notice a repair escalated because its run
+  // ended with nothing owes the reviewed run's initiator. 'owed' is written in
+  // the escalation's own commit; 'sent' in the same statement as the
+  // notification row; 'none' when the reviewed run names no one to tell.
+  // NULL: no such notice (every other repair, and every row older than it).
+  endedNotice:                     text("ended_notice"),
 }, (t) => ({
   gateUniq:    uniqueIndex("lifecycle_repair_gate_uniq").on(t.gateId),
   lineageIdx:  index("lifecycle_repair_lineage_idx").on(t.lineageId),
