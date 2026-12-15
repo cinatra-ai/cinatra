@@ -122,7 +122,7 @@ export async function sendEmailThroughSystem(message: EmailSystemMessage, option
   }
 
   if (effectiveMessage.fromEmail && activeConnector.supportsCustomFrom === false) {
-    throw new Error(`${activeConnector.name} does not support sending from a campaign-defined sender email.`);
+    throw new Error(`${activeConnector.name} does not support sending from a custom sender email.`);
   }
 
   const provider = findEmailSendProvider(activeConnector.connectorId);
