@@ -1600,6 +1600,26 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
+- **The adapter is built as the run builds the one that publishes the
+  pause.** The run's mid-run adapter (`execution.ts`, the gate of a flow) is
+  given the host's reader of a gate's form (`readSchemaFieldGateForm` of
+  `packages/agents/src/hitl-gate-submit.ts`, the same function, imported, not
+  copied); setup's two adapters (one field, the grouped form) are not. So for
+  a step of a flow the check gives the adapter that reader, with the step's
+  renderer as the run takes it (a step that names none is drawn by the generic
+  schema form's renderer) and its schema; for a start input it gives none.
+  A plain input step whose generic form asks exactly short text, long text or
+  yes/no fields, and nothing else, is published as a form surface and is not
+  an item. A step that names a renderer of its own, a field that is a number
+  or a whole number, an enum, a default, a bound or any other key the reader
+  refuses, a schema that declares no field, and every start input are still
+  items. The adapter is called with empty run values, so a yes/no field (whose
+  value the reader wants given) and a surface that depends on a run value are
+  not seen: such a step stays an item until a run supplies the value. The
+  check calls the same function the run calls, so it cannot say "compiles"
+  where the run publishes nothing. Whether the run panel draws the surface
+  it publishes is the mount of cinatra#5649, not this check: the issue's test
+  is the compiler's result, "does not compile to a surface".
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step

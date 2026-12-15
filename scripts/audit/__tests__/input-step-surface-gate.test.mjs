@@ -147,6 +147,80 @@ describe("what is an item", () => {
   }, 120_000);
 });
 
+// The check builds the adapter as the run builds the one that publishes a flow's pause: with the host's reader of a
+// gate's form (`readSchemaFieldGateForm`, the same function), so a plain input step the run publishes as a form
+// surface is no item. A step the reader refuses, and every start input, still are.
+describe("a plain input step the run publishes as a form surface", () => {
+  const formGate = (id, properties, required = Object.keys(properties), extra = {}) =>
+    gate(id, { inputMessageSchema: { type: "object", properties, required }, ...extra });
+  const askAgent = (gateNode) => ({ "ask-agent": flow("f", ["ask"], { ask: gateNode }) });
+
+  it("a plain text step, one line or several, is no item", async () => {
+    const short = await check(makeRoot({ packs: askAgent(formGate("ask", { answer: { type: "string", title: "Your answer" } })) }));
+    // red-first-expect: a plain text step: expected [ Array(1) ] to deeply equal []
+    expect(short.found?.steps, "a plain text step").toEqual([]);
+    const long = await check(makeRoot({ packs: askAgent(formGate("ask", { notes: { type: "string", title: "Notes", "x-multiline": true } })) }));
+    expect(long.found?.steps, "a long text step").toEqual([]);
+    expect(short.ok).toBe(true);
+  }, 120_000);
+
+  it("a plain text step of a child flow a root FlowNode embeds is no item either", async () => {
+    const child = flow("child_flow", ["ask"], { ask: formGate("ask", { answer: { type: "string", title: "Your answer" } }) });
+    const r = await check(makeRoot({ packs: { "nest-agent": flow("f", ["child"], { child: flowNode("child", "child_flow"), child_flow: child }) } }));
+    expect(r.found?.steps, "a plain text step of a child flow").toEqual([]);
+  }, 120_000);
+
+  // red-first-pin: a step with a number field is still an item: the reader gives no form for a number
+  it("a step with a number field is still an item: the reader gives no form for a number", async () => {
+    const r = await check(makeRoot({ packs: askAgent(formGate("ask", { count: { type: "number", title: "How many" } })) }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    const mixed = await check(makeRoot({ packs: askAgent(formGate("ask", { answer: { type: "string" }, count: { type: "integer" } })) }));
+    expect(mixed.found?.steps, text(mixed)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+  }, 120_000);
+
+  // red-first-pin: a step with a text field that carries an enum or a default is still an item
+  it("a step with a text field that carries an enum or a default is still an item", async () => {
+    for (const field of [{ type: "string", enum: ["a", "b"] }, { type: "string", default: "x" }]) {
+      const r = await check(makeRoot({ packs: askAgent(formGate("ask", { answer: field })) }));
+      expect(r.found?.steps, JSON.stringify(field)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+    }
+  }, 120_000);
+
+  // red-first-pin: a step that names a renderer of its own is still an item
+  it("a step that names a renderer of its own is still an item", async () => {
+    const own = formGate("ask", { answer: { type: "string" } }, ["answer"], { renderer: "@example-org/made-up:screen" });
+    const r = await check(makeRoot({ packs: askAgent(own) }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+  }, 120_000);
+
+  // red-first-pin: a step with a yes or no field is still an item: the run's value is not given to the reader here
+  it("a step with a yes or no field is still an item: the run's value is not given to the reader here", async () => {
+    const r = await check(makeRoot({ packs: askAgent(formGate("ask", { agree: { type: "boolean", title: "Agree" } })) }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+  }, 120_000);
+
+  // red-first-pin: a step that declares no field is still an item
+  it("a step that declares no field is still an item", async () => {
+    const r = await check(makeRoot({ packs: askAgent(plainGate("ask")) }));
+    expect(r.found?.steps, text(r)).toEqual(["@example-org/ask-agent: cinatra/oas.json ask"]);
+  }, 120_000);
+
+  // red-first-pin: a start input with a plain text field is still an item: setup's adapters take no form reader
+  it("a start input with a plain text field is still an item: setup's adapters take no form reader", async () => {
+    const oas = flow("f", [], {}, { inputs: ["topic"], required: ["topic"] });
+    const r = await check(makeRoot({ packs: { "start-agent": oas } }));
+    expect(r.found?.startInputs, text(r)).toEqual(["@example-org/start-agent: cinatra/oas.json topic"]);
+  }, 120_000);
+
+  it("a plain text step passes with an empty list, and a pinned flow that adds a plain step with a number field fails as a new item", async () => {
+    const ok = await check(makeRoot({ packs: askAgent(formGate("ask", { answer: { type: "string" } })), list: { steps: [], startInputs: [] } }));
+    expect(ok.ok, "a plain text step with an empty list").toBe(true);
+    const bad = await check(makeRoot({ packs: askAgent(formGate("ask", { count: { type: "number" } })), list: { steps: [], startInputs: [] } }));
+    expect(bad.ok, "a step with a number field and an empty list").toBe(false);
+    expect(text(bad)).toContain("+ @example-org/ask-agent: cinatra/oas.json ask");
+  }, 120_000);
+});
+
 describe("the recorded list", () => {
   const packs = { "ask-agent": flow("f", ["ask"], { ask: plainGate("ask") }, { inputs: ["topic"], required: ["topic"] }) };
   const listed = { steps: ["@example-org/ask-agent: cinatra/oas.json ask"], startInputs: ["@example-org/ask-agent: cinatra/oas.json topic"] };

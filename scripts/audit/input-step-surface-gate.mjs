@@ -22,7 +22,23 @@
  *      branch); the adapter publishes a choice surface only for a step with a
  *      choice (a2ui-adapter.ts, the `if (choice)` branch). A start input passes
  *      what setup passes (packages/agents/src/execution.ts, the per-field and
- *      the grouped setup interrupt). The mid-run translator resolver is built
+ *      the grouped setup interrupt).
+ *      THE ADAPTER IS BUILT AS THE RUN BUILDS THE ONE THAT PUBLISHES THE PAUSE.
+ *      The run's mid-run adapter (execution.ts, the gate of a flow) takes the
+ *      host's reader of a gate's form, `readSchemaFieldGateForm`
+ *      (packages/agents/src/hitl-gate-submit.ts); setup's two adapters take
+ *      none. The check imports that same function (no copy of its rule) and
+ *      gives it to the adapter for a step of a flow, with the renderer and the
+ *      schema as the run takes them from the step (`wayflowXRenderer`: a string
+ *      `xRenderer`, else the generic schema form's; `wayflowSchema`: `schema`
+ *      else `inputMessageSchema`); for a start input it gives none. So a plain
+ *      input step whose generic form asks exactly short text, long text or
+ *      yes/no fields (and no number, enum, default, bound or other key, no
+ *      renderer of its own) is published as a form surface and is no item,
+ *      and a start input is still one (a setup question gets no form: the
+ *      reader refuses a setup gate's id, and setup's adapters have none).
+ *      Whether the run panel DRAWS the surface the run publishes is the mount of
+ *      cinatra#5649, not this check: the issue's test is the compiler's result. The mid-run translator resolver is built
  *      the way the host builds it (`buildA2UiMidRunTranslatorResolver`,
  *      packages/agents/src/field-renderer-bindings.server.ts): a binding id of a
  *      pinned pack's `cinatra.fieldRenderers` that names an `a2uiTranslator`
@@ -98,7 +114,8 @@
  * not a Flow (`component_type` "Flow") is not a flow and is not compiled.
  *
  * STATED LIMITS. The adapter is called with empty run values; a surface that
- * appears only for a value the run supplies is not seen. The sibling
+ * appears only for a value the run supplies is not seen (a yes/no field's form
+ * needs its value given, so a step with one stays an item). The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
  * depth-1 checkout at the pinned commit). The schema enrichment setup applies
  * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
@@ -148,15 +165,18 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, gateForm] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-adapter.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
+    // The run's own reader of a gate's form (execution.ts imports it from this same file).
+    import("../../packages/agents/src/hitl-gate-submit.ts"),
   ]);
   return {
+    readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
     compile: compiler.compileOasAgentJson,
     readFlowControlTopology: binding.readFlowControlTopology,
     readArtifactReviewTargetsInput: binding.readArtifactReviewTargetsInput,
@@ -176,15 +196,19 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 /**
  * True when the adapter, called as the run calls it, publishes a surface the
  * surface reader accepts. `choice` is the compiled declaration or undefined.
+ * `gateForm` is true for a step of a flow (the run's mid-run adapter is built
+ * with the form reader, execution.ts) and false for a start input (setup's two
+ * adapters are built without it): the adapter is built the way the run builds
+ * the one that publishes that pause.
  */
-export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice }) {
+export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, gateForm = false }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
   for (const [n, rows] of rowsVariants.entries()) {
     const reviewTaskId = `gate-${n}`;
     const published = [];
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver);
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, gateForm ? product.readSchemaFieldGateForm : undefined);
     adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
@@ -254,7 +278,10 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       out.lifecycle.push(id);
       continue;
     }
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
+    // The renderer and the schema as the run takes them from the step (execution.ts, `wayflowXRenderer` and
+    // `wayflowSchema`): a step that names no renderer is drawn by the generic schema form's.
+    const xRenderer = typeof s.xRenderer === "string" ? s.xRenderer : product.fallbackRendererId;
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.schema ?? s.inputMessageSchema, xRenderer, field: s.inputMessageField, choice: s.choice, gateForm: true });
     if (!ok) out.steps.push(id);
   }
 
@@ -280,7 +307,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       const renderer = (isPlainObject(cin.inputRenderers) ? cin.inputRenderers[field] : undefined) ?? cin.renderer ?? product.fallbackRendererId;
       const declared = cin.inputMessageSchema ?? (Array.isArray(gate.inputs) ? gate.inputs[0]?.schema : undefined);
       const schema = isPlainObject(declared) && Object.keys(declared).length > 0 ? declared : { type: "object" };
-      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined });
+      const ok = await yieldsCatalogueSurface(product, resolver, { schema, xRenderer: renderer, field, choice: undefined, gateForm: true });
       if (!ok) out.steps.push(itemId);
     }
   }
