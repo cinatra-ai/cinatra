@@ -350,7 +350,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      own: it runs a PORT of Node's own steps, `nodePackageExportsResolve` in
      `conformance-rules.mjs`, function for function and in Node's order from
      `lib/internal/modules/esm/resolve.js` of Node v24.20.0 (the copy inside
-     the binary; the same functions are in v22.23.2): the two
+     the binary; the same functions are in Node 22.23.2): the two
      invalid-segment patterns, `resolvePackageTargetString` (the `./` start,
      the forbidden `.`, `..` and `node_modules` segments in any case and in
      their percent-encoded forms, the URL that must stay under the package),
