@@ -92,13 +92,17 @@ export function collectInstalledFieldRendererBindings(): CollectedBinding[] {
       const packageName = typeof pkg.name === "string" ? pkg.name : null;
       const declared = pkg.cinatra?.fieldRenderers;
       if (!packageName || declared === undefined) continue;
-      const { entries, errors } = validateFieldRendererDeclarations(
+      // An installed package's binding of a kind core does not know is kept
+      // (warned), so its step gets the plain schema form (cinatra#5849).
+      const { entries, errors, warnings } = validateFieldRendererDeclarations(
         packageName,
         declared,
-      ) as { entries: CollectedBinding[]; errors: string[] };
+        { keepUnknownKind: true },
+      ) as { entries: CollectedBinding[]; errors: string[]; warnings: string[] };
       for (const err of errors) {
         console.warn(`[field-renderer-bindings] skipped invalid declaration: ${err}`);
       }
+      for (const w of warnings) console.warn(`[field-renderer-bindings] ${w}`);
       all.push(...entries);
     }
   }

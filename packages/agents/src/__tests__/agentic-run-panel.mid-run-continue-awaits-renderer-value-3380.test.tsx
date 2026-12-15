@@ -51,7 +51,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { Button } from "@/components/ui/button";
-import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import type { FieldRendererProps } from "../field-renderer-registry";
 
@@ -698,4 +698,61 @@ describe("AgenticRunPanel — a mid-run Continue waits for the renderer's declar
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
   });
+});
+
+// cinatra#5849: an installed package's binding of a kind core does not know is
+// drawn by the plain schema form, so its step can still be answered. An id with
+// no binding at all keeps the dead end. The names here are made up.
+describe("AgenticRunPanel — a binding whose kind core does not know (cinatra#5849)", () => {
+  const MADE_UP_ID = "@example-org/made-up-agent:made-up-step";
+  const MADE_UP_SCHEMA = { type: "object", properties: { note: { type: "string", title: "Note" } } };
+  const continues = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter((b) => /Continue/.test(b.textContent ?? ""));
+
+  // A mid-run gate also draws the gate's own Continue after the form's, as for
+  // every kind drawn by the plain form today; the last Continue resumes.
+  // Also for a kind named like an inherited property (review 1).
+  it.each([
+    ["made-up-kind", true],
+    ["made-up-kind", false],
+    ["constructor", false],
+    ["__proto__", false],
+    ["toString", false],
+    ["hasOwnProperty", false],
+  ] as const)("draws the plain form and a Continue that resumes the run (kind %s, midRunHitl %s)", async (kind, midRunHitl) => {
+    // red-first-expect: to have a length of
+    registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl }]);
+    await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
+    await waitFor(() => expect(continues()).toHaveLength(midRunHitl ? 2 : 1));
+    expect(document.getElementById("field-note")).not.toBeNull();
+    expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+    fireEvent.click(continues().at(-1)!);
+    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    expect((hitlActions.approveReviewTask.mock.calls[0] as unknown[])[0]).toBe(REVIEW_TASK_ID);
+  });
+
+  it("keeps the dead end for an id with no binding: no form, no Continue", async () => {
+    // red-first-pin: keeps the dead end for an id with no binding
+    await mountGate(MADE_UP_SCHEMA, undefined, {}, "@example-org/made-up-agent:unbound-step");
+    await waitFor(() => expect(document.body.textContent ?? "").toMatch(/no renderer configured/));
+    expect(continues()).toHaveLength(0);
+  });
+
+  // Core no longer keeps these two kinds (cinatra#5849). An older publish pack
+  // installed at runtime still declares one, mid-run as it shipped: its step
+  // is drawn by the plain form as before, and the run resumes.
+  it.each(["linkedin-draft-review", "wordpress-draft-confirm"])(
+    "an older pack's step of the removed kind %s keeps the plain form and resumes",
+    async (kind) => {
+      // red-first-pin: the removed kind linkedin-draft-review keeps the plain form
+      // red-first-pin: the removed kind wordpress-draft-confirm keeps the plain form
+      registerFieldRendererBindings([{ id: MADE_UP_ID, kind, priority: 90, midRunHitl: true }]);
+      await mountGate(MADE_UP_SCHEMA, undefined, {}, MADE_UP_ID);
+      await waitFor(() => expect(continues()).toHaveLength(2));
+      expect(document.getElementById("field-note")).not.toBeNull();
+      expect(document.body.textContent ?? "").not.toMatch(/no renderer configured/);
+      fireEvent.click(continues().at(-1)!);
+      await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    },
+  );
 });
