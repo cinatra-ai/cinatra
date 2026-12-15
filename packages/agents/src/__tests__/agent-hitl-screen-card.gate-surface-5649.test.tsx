@@ -33,6 +33,7 @@ import { fieldRendererRegistry } from "../field-renderer-registry";
 import { buildChatGateSubmitPayload } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
+import * as card from "../agent-hitl-screen-card";
 import * as screen from "../agent-hitl-screen";
 
 const RUN = "run-5649-card";
@@ -216,5 +217,89 @@ describe("keepGateSurfaceFrames", () => {
     const otherStep = asking("step-j", {}, choiceFrames("step-j"), "3-0");
     expect(keep(first, otherStep)).toBe(otherStep);
     expect(keep(null, first)).toBe(first);
+  });
+});
+
+// A STEP'S SURFACE IS NOT FINAL BEFORE IT IS COMPLETE (cinatra#5649). The adapter
+// publishes a choice surface after the pause, one frame after another, so a read
+// can find none yet or only its first frames. The card reads again on bounded
+// waits until the surface is complete, refused, or the waits are spent.
+/** A surface whose components are a form's input: no later frame makes it a choice. */
+const formFrames = (reviewTaskId: string) => [
+  ...otherFrames(reviewTaskId),
+  readA2UiFrame(
+    {
+      version: "v0.9",
+      updateComponents: { surfaceId: surfaceId(reviewTaskId), components: [{ id: "root", component: "TextField" }] },
+    },
+    RUN,
+  ),
+];
+
+describe("the step card reads a step's surface again until it is complete", () => {
+  const readGateSurface = (frames: unknown) =>
+    (card as unknown as { readGateSurface: (a: unknown) => { reading: string } }).readGateSurface({
+      runId: RUN,
+      gate: { reviewTaskId: "step-m", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, fieldName: null },
+      surfaces: frames === undefined ? undefined : { [surfaceId("step-m")]: frames },
+    }).reading;
+
+  // red-first-expect: is not a function
+  it("reads frames published one by one as not yet, until the last one makes the surface", () => {
+    const frames = choiceFrames("step-m");
+    expect(frames.length).toBe(3);
+    expect(readGateSurface(undefined)).toBe("none");
+    expect(readGateSurface(frames.slice(0, 1))).toBe("not-yet");
+    expect(readGateSurface(frames.slice(0, 2))).toBe("not-yet");
+    expect(readGateSurface(frames)).toBe("drawn");
+    expect(readGateSurface(formFrames("step-m"))).toBe("refused");
+  });
+
+  // red-first-expect: expected undefined to be 2
+  it("ends on the surface whose frames arrive one by one, without any other read", async () => {
+    const frames = choiceFrames("card-choice-d");
+    const reads = [frames.slice(0, 1), frames.slice(0, 2), frames];
+    let n = 0;
+    screenStateMock.mockImplementation(async () => {
+      const at = Math.min(n, reads.length - 1);
+      n += 1;
+      return asking("card-choice-d", { type: "object", properties: {} }, reads[at], "11-0");
+    });
+    mount();
+    await waitFor(() => expect(surfaceRegion()?.querySelectorAll('[role="checkbox"]').length).toBe(2), {
+      timeout: 4000,
+    });
+    expect(screenStateMock).toHaveBeenCalledTimes(3);
+  });
+
+  // red-first-expect: to be called 6 times
+  it("keeps today's drawing for a step that never gets a surface, and stops reading again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      screenStateMock.mockResolvedValue(asking("card-form-d", FORM_SCHEMA));
+      mount();
+      for (let i = 0; i < 60; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+      expect(screenStateMock).toHaveBeenCalledTimes(1 + 5);
+      expect(document.querySelector('[data-conformance-id="hitl-screen-fields"]')).not.toBeNull();
+      expect(surfaceRegion()).toBeNull();
+      cleanup();
+      // A surface no later frame can make a choice is not read again at all.
+      screenStateMock.mockReset();
+      screenStateMock.mockResolvedValue(asking("card-form-e", FORM_SCHEMA, formFrames("card-form-e")));
+      mount();
+      for (let i = 0; i < 20; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+      expect(screenStateMock).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-conformance-id="hitl-screen-fields"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

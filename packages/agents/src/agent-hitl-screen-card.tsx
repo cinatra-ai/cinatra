@@ -145,7 +145,7 @@ import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
   choiceSurfaceListStepAnchor,
-  isA2UiChoiceSurface,
+  readA2UiChoiceSurface,
   type A2UiSurfaceAction,
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
@@ -481,8 +481,12 @@ export function useAgentHitlScreenState(params: {
   carried?: AgentHitlScreenState | null;
   /** Where to put every answer this hook lands, so it outlives the move. */
   onResolved?: (state: AgentHitlScreenState) => void;
+  /** Read again while the paused step's surface is not yet complete
+   *  (cinatra#5649), on the bounded waits of `GATE_SURFACE_REREAD_DELAYS_MS`.
+   *  Only where the card draws a surface: the cookie door. */
+  rereadsSurface?: boolean;
 }): AgentHitlScreenState | null {
-  const { runId, wireRef, reloadToken, auth, carried, onResolved } = params;
+  const { runId, wireRef, reloadToken, auth, carried, onResolved, rereadsSurface = false } = params;
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
     () => (runId && carried ? { runId, state: carried } : null),
   );
@@ -491,6 +495,14 @@ export function useAgentHitlScreenState(params: {
   // on it survive the re-read.
   const resolvedRef = useRef(resolved);
   const [focusToken, setFocusToken] = useState(0);
+  // A STEP'S SURFACE IS NOT FINAL BEFORE IT IS COMPLETE (cinatra#5649). The
+  // surface is published after the pause, frame by frame, so a read can find
+  // none yet or only its first frames; the card then keeps its own drawing and
+  // reads again on the waits below, until the surface is drawn, is refused, or
+  // the waits for this creation are spent. Each creation of the surface (and
+  // "none") has its own waits, so a surface created again is read to its end.
+  const [surfaceToken, setSurfaceToken] = useState(0);
+  const surfaceWaitsRef = useRef<{ key: string; reads: number }>({ key: "", reads: 0 });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -526,7 +538,24 @@ export function useAgentHitlScreenState(params: {
     // the host's box, and re-issuing an authorized read because a callback
     // identity changed would be a second request for nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, wireRef, reloadToken, focusToken, auth]);
+  }, [runId, wireRef, reloadToken, focusToken, surfaceToken, auth]);
+
+  useEffect(() => {
+    if (!rereadsSurface || !runId || resolved === null || resolved.runId !== runId) return;
+    const held = resolved.state;
+    if (held.state !== "asking") return;
+    const read = readGateSurface({ runId, gate: held.gate, surfaces: held.gate.a2uiSurfaces });
+    if (read.reading === "drawn" || read.reading === "refused") return;
+    const key = JSON.stringify([hitlGateIdentityKey(held.gate), held.gate.a2uiSurfaceCreation ?? null]);
+    if (surfaceWaitsRef.current.key !== key) surfaceWaitsRef.current = { key, reads: 0 };
+    const reads = surfaceWaitsRef.current.reads;
+    if (reads >= GATE_SURFACE_REREAD_DELAYS_MS.length) return;
+    const timer = setTimeout(() => {
+      surfaceWaitsRef.current = { key, reads: reads + 1 };
+      setSurfaceToken((n) => n + 1);
+    }, GATE_SURFACE_REREAD_DELAYS_MS[reads]);
+    return () => clearTimeout(timer);
+  }, [resolved, runId, rereadsSurface]);
 
   // An answer that belongs to a DIFFERENT run is not this card's answer.
   return resolved && resolved.runId === runId ? resolved.state : null;
@@ -1211,6 +1240,7 @@ export function AgentHitlScreenCard({
     auth,
     carried: carriedRef.current?.state ?? null,
     onResolved: onResolvedState,
+    rereadsSurface: cookieSession && !auth,
   });
 
   const gate = state !== null && state.state === "asking" ? state.gate : null;
@@ -1627,13 +1657,45 @@ export function selectGateSurface(args: {
   gate: GateSurfaceGate | null | undefined;
   surfaces: Readonly<Record<string, unknown>> | undefined;
 }): GateSurface | undefined {
-  const { gate, surfaces } = args;
-  if (!gate || !surfaces) return undefined;
-  const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
-  if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return undefined;
-  const frames = surfaces[surfaceId];
-  return isA2UiChoiceSurface(frames) ? { kind: "choice", frames } : undefined;
+  const read = readGateSurface(args);
+  return read.reading === "drawn" ? read.surface : undefined;
 }
+
+/**
+ * What the paused step's surface is, by the check `selectGateSurface` draws a
+ * surface with (`readA2UiChoiceSurface`): "drawn", the choice surface; "not-yet",
+ * a choice surface whose frames are not all published; "none", no frames for the
+ * step; "refused", frames no later frame can make a choice surface (another
+ * step's surface, or one that cannot be shown).
+ */
+export type GateSurfaceReading =
+  | { reading: "drawn"; surface: GateSurface }
+  | { reading: "not-yet" | "none" | "refused" };
+
+export function readGateSurface(args: {
+  runId: string;
+  gate: GateSurfaceGate | null | undefined;
+  surfaces: Readonly<Record<string, unknown>> | undefined;
+}): GateSurfaceReading {
+  const { gate, surfaces } = args;
+  if (!gate || !surfaces) return { reading: "none" };
+  const surfaceId = a2uiGateSurfaceId(args.runId, gate.reviewTaskId);
+  if (!Object.prototype.hasOwnProperty.call(surfaces, surfaceId)) return { reading: "none" };
+  const frames = surfaces[surfaceId];
+  const choice = readA2UiChoiceSurface(frames);
+  if (choice === "complete") return { reading: "drawn", surface: { kind: "choice", frames } };
+  return { reading: choice === "incomplete" ? "not-yet" : "refused" };
+}
+
+/**
+ * The waits before the step card reads a step's surface again while the step
+ * has none yet or an incomplete one (cinatra#5649): the adapter publishes the
+ * surface after the pause, one frame after another, so the card's first read
+ * can come before its last frame. At most five more reads, about 7.75 s, for
+ * each creation of the surface (and once for "none"); then the step keeps the
+ * drawing it has.
+ */
+export const GATE_SURFACE_REREAD_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
 export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
