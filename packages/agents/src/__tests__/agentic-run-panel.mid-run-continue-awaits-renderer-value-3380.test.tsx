@@ -54,7 +54,6 @@ import { Button } from "@/components/ui/button";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import type { FieldRendererProps } from "../field-renderer-registry";
-import * as protocol from "@cinatra-ai/agent-ui-protocol";
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({
   LoadingSpinner: () => null,
@@ -200,11 +199,6 @@ function streamResultFor(
   xRenderer: string = PICK_RENDERER_ID,
   gate: { reviewTaskId?: string; fieldName?: string } = {},
 ) {
-  // A step's own message that carries a drawing hint: the host also hands the
-  // hint on on its own road, in the schema under GATE_DRAWING_HINT (cinatra#5951).
-  if (values.presentation !== undefined) {
-    schema = { ...schema, [(protocol as Record<string, unknown>).GATE_DRAWING_HINT as string]: values.presentation };
-  }
   return {
     status: "pending_approval",
     error: null,
