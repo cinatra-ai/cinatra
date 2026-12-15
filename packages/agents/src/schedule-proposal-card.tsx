@@ -2213,7 +2213,9 @@ export function dayOfMonthOptions(stated: number): number[] {
  * an unprefixed fill (different modifier), so a pressed half drawn on `outline`
  * lost its fill in the dark palette and on hover and could not be told
  * from the other half. A pressed half is therefore the `default` variant, which
- * has no themed or hover fill of a button's own. Its fill is `indigo-ink`, the
+ * has no themed fill of a button's own. The stock `default` variant has a hover
+ * fill, so the pressed half names its own fill under `hover:` too, and
+ * tailwind-merge drops the hover fill of the variant. Its fill is `indigo-ink`, the
  * colour that marks a choice in both palettes (`primary` moves to near-white in
  * the dark palette). The other half stays `outline` and names the surface under
  * `dark:` and the hover fill under `dark:hover:` too, so tailwind-merge drops
@@ -2224,7 +2226,7 @@ const segmentVariant = (on: boolean): "default" | "outline" => (on ? "default" :
 const segmentClass = (on: boolean) =>
   `rounded-none border-0 px-3 py-1 transition-colors ${
     on
-      ? "bg-indigo-ink text-indigo-ink-foreground"
+      ? "bg-indigo-ink text-indigo-ink-foreground hover:bg-indigo-ink"
       : "bg-surface-strong text-foreground hover:bg-muted dark:bg-surface-strong dark:hover:bg-muted"
   }`;
 
