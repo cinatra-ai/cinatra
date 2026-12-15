@@ -145,9 +145,9 @@
     {
       "packageName": "@cinatra-ai/openai-connector",
       "repo": "cinatra-ai/openai-connector",
-      "resolvedSha": "a895e0a3f0c5ecc6a24ab74dbb367c2e776678e5",
-      "packageVersion": "0.1.10",
-      "treeSha256": "966e177e3321b5133e895a8d1a0aa50b1d32880e80a2536b639cfa2160b666e0"
+      "resolvedSha": "7458586182a3a9587cb5a0bcafcd426b8f661747",
+      "packageVersion": "0.1.11",
+      "treeSha256": "ef20821c91a094a211355d17316c40c1c2cbcbc09a90a904b935aff057fa0a22"
     },
     {
       "packageName": "@cinatra-ai/pdf-artifact",
