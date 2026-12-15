@@ -3,9 +3,9 @@
 import { useState, useEffect } from "react";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
+  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -70,13 +70,16 @@ export function CtaRenderer({ fieldName, schema, value, onChange, disabled, requ
           <SelectTrigger id={fieldName} className="border-line">
             <SelectValue placeholder="Select an appointment schedule" />
           </SelectTrigger>
-          <BoundedSelectContent>
+          {/* The stock list, placed under the trigger. This module is a display of
+              the host that the display floor measures: it takes no new import,
+              so it does not use the bounded list of the host. */}
+          <SelectContent position="popper">
             {schedules.map((s) => (
               <SelectItem key={s.bookingPageUrl} value={s.bookingPageUrl}>
                 {s.title}
               </SelectItem>
             ))}
-          </BoundedSelectContent>
+          </SelectContent>
         </Select>
       ) : (
         <Textarea
