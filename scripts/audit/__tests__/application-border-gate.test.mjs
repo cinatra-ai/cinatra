@@ -29,6 +29,9 @@
 //   T-A11 class 4 stage 2: the result of a same-module function (a direct
 //        call of a function declaration or a const arrow function, its own
 //        returns only).
+//   T-A12 class 4 stage 3 (cinatra#6004): content a module forwards into an
+//        SDK setup element through a parameter of its own function or a
+//        wrapper component used in the same module; one crossing per use site.
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -490,12 +493,13 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     "src/n/factory-call.tsx": columns([`import { renderForm } from "@/components/example-form-factory";`], `renderForm(p.schema)`),
     "src/n/prop.tsx": columns([], `p.label`),
     "src/n/imported-value.tsx": columns([`import { FORM_ELEMENT } from "@/components/example-form-element";`], `FORM_ELEMENT`),
-    // NEXT STAGE (not read): createElement, and content through an application wrapper.
+    // NEXT STAGE (not read): createElement.
     "src/n/create-element.tsx": view(
       [`import { createElement } from "react";`, `import { ConnectorSetupColumns } from "${COLUMNS}";`, form],
       `createElement(ConnectorSetupColumns, { fields: createElement(ExampleSchemaForm), aside: null })`,
     ),
-    "src/n/wrapper.tsx": [
+    // READ (stage 3, cinatra#6004): content through an application wrapper of the module.
+    "src/r/wrapper.tsx": [
       `import { ConnectorSetupColumns } from "${COLUMNS}";`,
       form,
       `function Shell(p: { body: unknown }) { return <ConnectorSetupColumns fields={p.body} aside={null} />; }`,
@@ -558,6 +562,7 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
         columnsKey("namespace"),
         columnsKey("registry"),
         columnsKey("loader-literal"),
+        columnsKey("wrapper"),
       ].sort(),
     );
   });
@@ -569,9 +574,13 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     }
   });
 
-  it("next stage: createElement and content passed through an application wrapper are not read", () => {
+  it("next stage: createElement is not read", () => {
     expect(found[pageKey("page-nested")]).toBe(1);
     expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual([]);
+  });
+
+  it("content passed through an application wrapper of the module is read (stage 3, cinatra#6004)", () => {
+    expect(found[columnsKey("wrapper")]).toBe(1);
   });
 
   it("a loader reached through same-module constants is read like an inline loader", () => {
@@ -1043,6 +1052,197 @@ describe("T-A11 class 4 — the result of a same-module function (cinatra#3968, 
     control();
     const rel = "src/k/limit.tsx";
     expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBeUndefined();
+  });
+});
+
+describe("T-A12 class 4 — content a module forwards into an SDK setup element (cinatra#6004, stage 3)", () => {
+  const PAGE = "@cinatra-ai/sdk-ui/connector-setup-page";
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupPage } from "${PAGE}";`,
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { Library, Tabs, TabsContent } from "example-library";`,
+    `import { memo } from "react";`,
+    `function LocalForm() { return null; }`,
+  ];
+  const columnsKey = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const pageKey = (rel) => `${rel} :: setup :: ConnectorSetupPage`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+  // The control: the same head with the element given in place is a finding, so the scan reads these modules.
+  const control = () => {
+    const rel = "src/w/control.tsx";
+    expect(scanOne(rel, [`export const v = <ConnectorSetupColumns fields={<LocalForm />} aside={null} />;`])[columnsKey(rel)]).toBe(1);
+  };
+
+  it.each([
+    [
+      "a destructured prop of a wrapper component, given at its JSX use",
+      [`function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    [
+      "a property read of the props parameter (p.body), given at its JSX use",
+      [`function Shell(p) { return <ConnectorSetupColumns fields={p.body} aside={null} />; }`, `export const v = <Shell body={<LocalForm />} />;`],
+    ],
+    [
+      "a wrapper held by a const arrow function",
+      [`const Shell = ({ status }) => <ConnectorSetupColumns fields={null} aside={status} />;`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    [
+      "a positional parameter, given by a direct call's argument",
+      [`function columns(body) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
+    ],
+    [
+      "a destructured prop, given by a direct call's object-literal member",
+      [`function columns({ body }) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns({ body: <LocalForm /> });`],
+    ],
+    [
+      "a parameter's own default value",
+      [`export function Shell({ status = <LocalForm /> }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`],
+    ],
+    [
+      "a chain of two wrappers of the module",
+      [
+        `function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`,
+        `function Outer({ card }) { return <Shell status={card} />; }`,
+        `export const v = <Outer card={<LocalForm />} />;`,
+      ],
+    ],
+    [
+      "children nested in the wrapper's use",
+      [`function Shell({ children }) { return <ConnectorSetupColumns fields={children} aside={null} />; }`, `export const v = <Shell><LocalForm /></Shell>;`],
+    ],
+    [
+      "a forwarded parameter inside a conditional and a fragment",
+      [`function Shell(p) { return <ConnectorSetupColumns fields={p.ready ? <>{p.body}</> : null} aside={null} />; }`, `export const v = <Shell ready body={<LocalForm />} />;`],
+    ],
+    [
+      "a callee of the call reading that returns its parameter, given at that call",
+      [`const pass = (x) => x;`, `export const v = <ConnectorSetupColumns fields={pass(<LocalForm />)} aside={null} />;`],
+    ],
+  ])("%s is one crossing", (_name, lines) => {
+    control();
+    const rel = "src/w/forwarded.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(1);
+  });
+
+  it("the page shell's nested children forwarded from a wrapper's children are read", () => {
+    const rel = "src/w/page-children.tsx";
+    const lines = [
+      `function Shell({ children }) { return <ConnectorSetupPage title="t">{children}</ConnectorSetupPage>; }`,
+      `export const v = <Shell><LocalForm /></Shell>;`,
+    ];
+    expect(scanOne(rel, lines)[pageKey(rel)]).toBe(1);
+  });
+
+  it("a second use site that gives application content raises the count, and the check refuses it", () => {
+    const shell = `function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`;
+    const one = "src/w/one-use.tsx";
+    expect(scanOne(one, [shell, `export const a = <Shell status={<LocalForm />} />;`])[columnsKey(one)]).toBe(1);
+    const two = "src/w/two-uses.tsx";
+    const found = scanOne(two, [shell, `export const a = <Shell status={<LocalForm />} />;`, `export const b = <Shell status={<input />} />;`]);
+    expect(found[columnsKey(two)]).toBe(2);
+    expect(diffGrown({ [columnsKey(two)]: 1 }, found)).toContain(`${columnsKey(two)} (1 -> 2)`);
+  });
+
+  it("content in place and a forwarding use site of the same element are two crossings", () => {
+    const rel = "src/w/both.tsx";
+    const lines = [
+      `function Shell({ status }) { return <ConnectorSetupColumns fields={<LocalForm />} aside={status} />; }`,
+      `export const v = <Shell status={<LocalForm />} />;`,
+    ];
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBe(2);
+  });
+
+  it("the call reading binds a parameter to that call only: another call elsewhere in the module adds nothing", () => {
+    const rel = "src/w/call-only.tsx";
+    const lines = [
+      `const pass = (x) => x;`,
+      `export const other = <div>{pass(<LocalForm />)}</div>;`,
+      `export const v = <ConnectorSetupColumns fields={pass(null)} aside={null} />;`,
+    ];
+    control();
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a component that forwards children to an element that is not an SDK setup element",
+      [`function Card({ children }) { return <div>{children}</div>; }`, `export const v = <Card><LocalForm /></Card>;`, `export const c = <ConnectorSetupColumns fields={null} aside={null} />;`],
+    ],
+    [
+      "the connector's own page, loaded at run time, forwarded into the columns",
+      [
+        `function Shell({ page }) { return <ConnectorSetupColumns fields={page} aside={null} />; }`,
+        `export async function View(p) { const mod = await p.load(); const Page = mod.default; return <Shell page={<Page />} />; }`,
+      ],
+    ],
+    [
+      "Sharing placed beside the SDK element, forwarded by a wrapper",
+      [
+        `function Shell({ sharing }) { return <><ConnectorSetupColumns fields={null} aside={null} />{sharing}</>; }`,
+        `export const v = <Shell sharing={<LocalForm />} />;`,
+      ],
+    ],
+    [
+      "Sharing in a tab panel of its own, forwarded by a wrapper",
+      [
+        `function Shell({ sharing }) { return <Tabs><TabsContent value="s">{sharing}</TabsContent><ConnectorSetupColumns fields={null} aside={null} /></Tabs>; }`,
+        `export const v = <Shell sharing={<LocalForm />} />;`,
+      ],
+    ],
+    [
+      "Sharing and a crumb island forwarded into the page shell by a component used in another module",
+      [`export function Shape({ sharing, crumbTrail }) { return <ConnectorSetupPage title="t">{crumbTrail}{sharing}</ConnectorSetupPage>; }`],
+    ],
+    [
+      "a use site that gives no application content (null, a library element)",
+      [
+        `function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`,
+        `export const a = <Shell status={null} />;`,
+        `export const b = <Shell status={<Library />} />;`,
+      ],
+    ],
+    [
+      "a parameter given to a prop the SDK does not render as content",
+      [`function Shell({ label }) { return <ConnectorSetupColumns fields={null} aside={null} errorLabel={label} />; }`, `export const v = <Shell label={<LocalForm />} />;`],
+    ],
+    [
+      "the same prop name at the use of another function",
+      [
+        `function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`,
+        `function Other({ status }) { return status; }`,
+        `export const v = <Other status={<LocalForm />} />;`,
+      ],
+    ],
+  ])("look-alike: %s gives no finding", (_name, lines) => {
+    control();
+    const rel = "src/w/look-alike.tsx";
+    const found = scanOne(rel, lines);
+    expect(found[columnsKey(rel)]).toBeUndefined();
+    expect(found[pageKey(rel)]).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a spread attribute at the use site",
+      [`function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`, `export const v = <Shell {...{ status: <LocalForm /> }} />;`],
+    ],
+    [
+      "a wrapper made by a call (memo)",
+      [`const Shell = memo(({ status }) => <ConnectorSetupColumns fields={null} aside={status} />);`, `export const v = <Shell status={<LocalForm />} />;`],
+    ],
+    [
+      "a parameter after a rest parameter's position (a rest parameter)",
+      [`function columns(...body) { return <ConnectorSetupColumns fields={body} aside={null} />; }`, `export const v = columns(<LocalForm />);`],
+    ],
+    [
+      "a use through an alias of the function",
+      [`function Shell({ status }) { return <ConnectorSetupColumns fields={null} aside={status} />; }`, `const Alias = Shell;`, `export const v = <Alias status={<LocalForm />} />;`],
+    ],
+  ])("stated limit: %s is not read", (_name, lines) => {
+    control();
+    const rel = "src/w/limit.tsx";
+    expect(scanOne(rel, lines)[columnsKey(rel)]).toBeUndefined();
   });
 });
 

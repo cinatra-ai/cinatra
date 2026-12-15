@@ -74,19 +74,48 @@
 //     JavaScript binds it: a name is followed only when it has exactly one
 //     value declaration that is an import, a function or class declaration,
 //     or a `const` with an initializer; a `let` or `var` binding, a
-//     destructured name, a parameter, a catch variable and a global are values
-//     the gate cannot tell, and give no finding. Cycle bookkeeping only stops
-//     a cycle: a binding read as a bare value is still judged as a JSX tag.
+//     destructured name that is not a parameter, a catch variable and a global
+//     are values the gate cannot tell, and give no finding. Cycle bookkeeping
+//     only stops a cycle: a binding read as a bare value is still judged as a
+//     JSX tag.
+//     FORWARDED CONTENT (stage 3, cinatra#6004): a value in any of the positions
+//     above that names a PARAMETER of a function of the module (a function
+//     declaration, or an arrow function or function expression held by a
+//     `const`) is read where the module gives that parameter its value. The
+//     parameter is a whole positional parameter (`body`), a property of a
+//     destructured first-level pattern (`{ aside }`) or a property read of a
+//     plain parameter (`p.body`). What the module gives it: the parameter's own
+//     default (`{ aside = <Card /> }`); at every JSX use of the function in the
+//     module (an application wrapper component: its first parameter is the
+//     props), the attribute of that prop name, and for `children` also the
+//     nested children; at every direct call of the function in the module, the
+//     argument at the parameter's position, or for a prop the member of an
+//     object-literal argument. When the call reading (stage 2) reads the
+//     function, only that call is its use. A value given there that is itself a
+//     parameter of the function around it is followed the same way (a chain of
+//     wrappers inside the module). Each use site, or default, whose value
+//     contains an application element is ONE CROSSING.
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
-//     Key `<file> :: setup :: <SDK export name>`, with its count.
-//     NEXT STAGE (not read): any other value that is not a JSX element
-//     (strings, numbers, calls of imported functions such as a factory,
-//     props and parameters, imported values, string concatenation); an
-//     awaited call; `createElement` calls; content passed through an
-//     application wrapper component or forwarded through a parameter (the
-//     schema-config form's status column).
-//     STATED LIMITS: of a call, only a direct call of a function declaration
+//     Key `<file> :: setup :: <SDK export name>`, with its count: one for each
+//     element given application content in place, plus one for each use site
+//     or default of the module that gives an element application content
+//     through a forwarded parameter (a second ordinary use of a wrapper raises
+//     the count).
+//     NEXT STAGE (not read): a forwarded parameter whose function is used in
+//     ANOTHER module (an exported component; bindings followed across files:
+//     the schema-config form's status column, the generic form's `aside`
+//     given by its setup shape, cinatra#5468); any other value that is not a
+//     JSX element (strings, numbers, calls of imported functions such as a
+//     factory, imported values, string concatenation); an awaited call;
+//     `createElement` calls; a component passed as a prop and drawn as a tag
+//     (`<Body />` where `Body` is a parameter); a setup page drawn without the
+//     SDK modules.
+//     STATED LIMITS: of a forwarded parameter, a rest parameter or a parameter
+//     after one, a nested destructuring pattern, a function wrapped in a call
+//     (`memo(...)`, `forwardRef(...)`), a spread attribute or a spread argument
+//     at a use site, and a use through an alias of the function are not read.
+//     Of a call, only a direct call of a function declaration
 //     or a `const` arrow function of the module is read: a `const` function
 //     expression, a function reached through an alias or held in a property
 //     or a parameter, and an array method (`.map`, `.flatMap`, `[].concat`)
@@ -94,7 +123,7 @@
 //     path (recursion) gives no finding from that edge (a call inside a
 //     returned value is not read: the reading is one level deep); an alias of an SDK
 //     component (`const Page = ConnectorSetupPage`), spread attributes, a dynamic import or require of
-//     the SDK modules, a setup page drawn without the SDK modules, a `let` or
+//     the SDK modules, a setup page drawn without the SDK modules (next stage), a `let` or
 //     `var` binding (not followed, see above), a registry reached through an
 //     alias (a registry base must be a `const` initialized directly to an
 //     object literal), and an SDK module path spelled with an escaped character
@@ -361,18 +390,72 @@ function moduleBindings(sf) {
   const checker = ts.createProgram({ rootNames: [fileName], options, host }).getTypeChecker();
   // One entry object per declaration, so the cycle guard sees the same binding again.
   const entries = new Map();
+  // One forwarded-parameter object per parameter and prop name, for the same reason.
+  const forwards = new Map();
+  const valueDeclarationsOf = (identifier) => {
+    const parent = identifier.parent;
+    const symbol =
+      parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : checker.getSymbolAtLocation(identifier);
+    return (symbol?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+  };
+  const forwardOf = (parameter, propName, initializer) => {
+    const fn = parameter.parent;
+    if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
+    const index = fn.parameters.indexOf(parameter);
+    if (index < 0 || fn.parameters.slice(0, index + 1).some((p) => p.dotDotDotToken)) return null;
+    const key = `${parameter.pos}|${propName ?? ""}`;
+    if (!forwards.has(key)) forwards.set(key, { fn, index, propName, initializer });
+    return forwards.get(key);
+  };
   return {
     get(identifier) {
-      const parent = identifier.parent;
-      const symbol =
-        parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
-          ? checker.getShorthandAssignmentValueSymbol(parent)
-          : checker.getSymbolAtLocation(identifier);
-      const decls = (symbol?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+      const decls = valueDeclarationsOf(identifier);
       if (decls.length !== 1) return [];
       if (!entries.has(decls[0])) entries.set(decls[0], entryOfDeclaration(decls[0]));
       const entry = entries.get(decls[0]);
       return entry ? [entry] : [];
+    },
+    /**
+     * The parameter a content value names, or null (stage 3, the forwarded
+     * reading): a whole parameter (`body`, positional), a property of a
+     * destructured first-level pattern (`{ aside }`, prop `aside`) or a
+     * property read of a plain parameter (`p.body`, prop `body`), of a
+     * function declaration, an arrow function or a function expression.
+     * Returns { fn, index, propName, initializer }: `propName` is null for a
+     * whole parameter; `initializer` is the parameter's own default, read as
+     * content the module gives.
+     */
+    parameterOf(node) {
+      if (ts.isIdentifier(node)) {
+        const decls = valueDeclarationsOf(node);
+        if (decls.length !== 1) return null;
+        const decl = decls[0];
+        if (ts.isParameter(decl) && ts.isIdentifier(decl.name) && !decl.dotDotDotToken) {
+          return forwardOf(decl, null, decl.initializer ?? null);
+        }
+        if (
+          ts.isBindingElement(decl) &&
+          !decl.dotDotDotToken &&
+          ts.isObjectBindingPattern(decl.parent) &&
+          ts.isParameter(decl.parent.parent)
+        ) {
+          const key = decl.propertyName ?? decl.name;
+          if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) return null;
+          return forwardOf(decl.parent.parent, key.text, decl.initializer ?? null);
+        }
+        return null;
+      }
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+        const decls = valueDeclarationsOf(node.expression);
+        if (decls.length !== 1) return null;
+        const decl = decls[0];
+        if (ts.isParameter(decl) && ts.isIdentifier(decl.name) && !decl.dotDotDotToken) {
+          return forwardOf(decl, node.name.text, null);
+        }
+      }
+      return null;
     },
   };
 }
@@ -676,12 +759,112 @@ function callContainsApplicationElement(call, ctx, seen) {
   if (ctx.readingCall) return false;
   const fn = moduleFunctionOfCall(call, ctx);
   if (!fn) return false;
-  ctx.readingCall = true;
+  ctx.readingCall = { fn, call };
   try {
-    return ownReturnedValues(fn).some((value) => containsApplicationElement(value, ctx, seen));
+    return anyContains(ownReturnedValues(fn), ctx, seen);
   } finally {
-    ctx.readingCall = false;
+    ctx.readingCall = null;
   }
+}
+
+/**
+ * Does any of `values` contain an application element? Every value is read
+ * (no short cut), so the forwarded reading records each use site it reaches.
+ */
+function anyContains(values, ctx, seen) {
+  let found = false;
+  for (const value of values) if (containsApplicationElement(value, ctx, seen)) found = true;
+  return found;
+}
+
+/** The JSX elements (opening and self-closing) and calls of one module: the places a function of it is used. */
+function useSitesOfModule(sf) {
+  const sites = [];
+  const visit = (node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) || ts.isCallExpression(node)) sites.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return sites;
+}
+
+/** Does `name` (a JSX tag or a callee) resolve in the module to the function `fn`? */
+function namesFunction(name, fn, ctx) {
+  const expr = unwrapExpression(name);
+  if (!expr || !ts.isIdentifier(expr)) return false;
+  return (ctx.bindings.get(expr) ?? []).some(
+    (entry) =>
+      (entry.kind === "declared" && entry.node === fn) ||
+      (entry.kind === "variable" && unwrapExpression(entry.initializer) === fn),
+  );
+}
+
+/**
+ * The values one use site gives a forwarded parameter: at a JSX use of the
+ * function (its first parameter is the props), the attribute of that prop
+ * name, and for `children` also the nested children; at a direct call, the
+ * argument at the parameter's position, or for a prop the member of an
+ * object-literal argument. A spread argument at or before the position gives
+ * nothing (its position cannot be told).
+ */
+function valuesAtUseSite(site, forward) {
+  if (ts.isCallExpression(site)) {
+    const args = site.arguments.slice(0, forward.index + 1);
+    if (args.length <= forward.index || args.some((a) => ts.isSpreadElement(a))) return [];
+    const arg = args[forward.index];
+    if (forward.propName === null) return [arg];
+    const literal = unwrapExpression(arg);
+    if (!literal || !ts.isObjectLiteralExpression(literal)) return [];
+    const member = objectLiteralMember(literal, forward.propName);
+    return member && !ts.isMethodDeclaration(member) ? [member] : [];
+  }
+  if (forward.index !== 0 || forward.propName === null) return [];
+  const values = [];
+  for (const attribute of site.attributes.properties) {
+    if (ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && attribute.name.text === forward.propName && attribute.initializer) {
+      values.push(attribute.initializer);
+    }
+  }
+  if (forward.propName === "children" && ts.isJsxOpeningElement(site)) values.push(...site.parent.children);
+  return values;
+}
+
+/**
+ * The forwarded reading (stage 3): a content value that names a parameter of
+ * a function of the module is read where the MODULE gives that parameter its
+ * value: the parameter's own default, and every use of the function in the
+ * module (a JSX use or a direct call; valuesAtUseSite). When the function is
+ * the one the call reading is reading, only that call is its use. Each use
+ * site (or default) whose value contains an application element is recorded in
+ * `ctx.sites`, one crossing each; a value that is itself a parameter of the
+ * function around it is followed the same way (a chain of wrappers). The value
+ * of the parameter is never direct content: this returns false.
+ */
+function readForwardedParameter(expr, ctx, seen) {
+  if (!ctx.sites || !ctx.bindings.parameterOf) return false;
+  const forward = ctx.bindings.parameterOf(expr);
+  if (!forward) return false;
+  followOnce(seen, forward, () => {
+    const give = (site, value) => {
+      if (containsApplicationElement(value, ctx, seen)) ctx.sites.add(site);
+    };
+    if (ctx.readingCall && ctx.readingCall.fn === forward.fn) {
+      const call = ctx.readingCall.call;
+      const values = valuesAtUseSite(call, forward);
+      if (values.length) for (const value of values) give(call, value);
+      else if (forward.initializer) give(call, forward.initializer);
+      return false;
+    }
+    if (forward.initializer) give(forward.initializer, forward.initializer);
+    ctx.useSites ??= useSitesOfModule(forward.fn.getSourceFile());
+    for (const site of ctx.useSites) {
+      const name = ts.isCallExpression(site) ? site.expression : site.tagName;
+      if (!namesFunction(name, forward.fn, ctx)) continue;
+      for (const value of valuesAtUseSite(site, forward)) give(site, value);
+    }
+    return false;
+  });
+  return false;
 }
 
 /** Is a JSX tag (i) a lower-case HTML tag or an application component (ii, iii)? */
@@ -710,31 +893,28 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   const expr = unwrapExpression(node);
   if (!expr) return false;
   if (ts.isJsxElement(expr)) {
-    return (
-      tagIsApplication(expr.openingElement.tagName, ctx, seen) ||
-      expr.children.some((c) => containsApplicationElement(c, ctx, seen))
-    );
+    const tag = tagIsApplication(expr.openingElement.tagName, ctx, seen);
+    return anyContains(expr.children, ctx, seen) || tag;
   }
   if (ts.isJsxSelfClosingElement(expr)) return tagIsApplication(expr.tagName, ctx, seen);
-  if (ts.isJsxFragment(expr)) return expr.children.some((c) => containsApplicationElement(c, ctx, seen));
-  if (ts.isConditionalExpression(expr)) {
-    return containsApplicationElement(expr.whenTrue, ctx, seen) || containsApplicationElement(expr.whenFalse, ctx, seen);
-  }
-  if (isLogical(expr)) {
-    return containsApplicationElement(expr.left, ctx, seen) || containsApplicationElement(expr.right, ctx, seen);
-  }
+  if (ts.isJsxFragment(expr)) return anyContains(expr.children, ctx, seen);
+  if (ts.isConditionalExpression(expr)) return anyContains([expr.whenTrue, expr.whenFalse], ctx, seen);
+  if (isLogical(expr)) return anyContains([expr.left, expr.right], ctx, seen);
   if (isComma(expr)) return containsApplicationElement(expr.right, ctx, seen);
-  if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
+  if (ts.isArrayLiteralExpression(expr)) return anyContains(expr.elements, ctx, seen);
   if (ts.isSpreadElement(expr)) return containsApplicationElement(expr.expression, ctx, seen);
   if (ts.isCallExpression(expr)) return callContainsApplicationElement(expr, ctx, seen);
   if (ts.isIdentifier(expr)) {
-    return (ctx.bindings.get(expr) ?? []).some(
+    const entries = ctx.bindings.get(expr) ?? [];
+    if (entries.length === 0) return readForwardedParameter(expr, ctx, seen);
+    return entries.some(
       (entry) =>
         entry.kind === "variable" &&
         Boolean(entry.initializer) &&
         followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
     );
   }
+  if (ts.isPropertyAccessExpression(expr)) return readForwardedParameter(expr, ctx, seen);
   return false;
 }
 
@@ -761,7 +941,7 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
   if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
   const sf = parse(rel, text);
   const bindings = moduleBindings(sf);
-  const ctx = { bindings, workspacePackages, readingCall: false };
+  const ctx = { bindings, workspacePackages, readingCall: null, sites: null, useSites: null };
   const visit = (node) => {
     let opening = null;
     let children = [];
@@ -775,17 +955,19 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
       const exported = setupModuleExportOf(opening.tagName, bindings);
       if (exported) {
         const reads = SETUP_CONTENT_PROPS.get(exported) ?? ANY_SETUP_EXPORT;
-        const fromAttribute = opening.attributes.properties.some(
-          (p) =>
-            ts.isJsxAttribute(p) &&
-            ts.isIdentifier(p.name) &&
-            reads.props.includes(p.name.text) &&
-            Boolean(p.initializer) &&
-            containsApplicationElement(p.initializer, ctx),
-        );
-        const fromChildren = reads.childSyntax && children.some((child) => containsApplicationElement(child, ctx));
-        if (fromAttribute || fromChildren) {
-          found.set(exported, (found.get(exported) ?? 0) + 1);
+        const values = opening.attributes.properties
+          .filter((p) => ts.isJsxAttribute(p) && ts.isIdentifier(p.name) && reads.props.includes(p.name.text) && p.initializer)
+          .map((p) => p.initializer);
+        if (reads.childSyntax) values.push(...children);
+        // One crossing for content the element is given in place, and one for
+        // each use site of the module that gives content through a forwarded
+        // parameter (stage 3).
+        ctx.sites = new Set();
+        const direct = anyContains(values, ctx, new Set());
+        const crossings = (direct ? 1 : 0) + ctx.sites.size;
+        ctx.sites = null;
+        if (crossings > 0) {
+          found.set(exported, (found.get(exported) ?? 0) + crossings);
         }
       }
     }

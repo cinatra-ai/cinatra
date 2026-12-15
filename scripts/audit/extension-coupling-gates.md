@@ -830,24 +830,47 @@ with the TypeScript compiler API and refuses a new occurrence of:
    JavaScript binds it. A name is followed only when its symbol has exactly
    one value declaration (type names and overload signatures do not count)
    and that declaration is an import, a function or class declaration, or a
-   `const` with an initializer; a `let` or `var` binding, a destructured name,
-   a parameter, a catch variable, a global and a value name declared more
-   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
+   `const` with an initializer; a `let` or `var` binding, a destructured name
+   that is not a parameter, a catch variable, a global and a value name
+   declared more than once give no finding, because the gate cannot tell
+   their value. The bookkeeping of followed constants only stops a
    cycle: a binding read as a bare value is still judged as a JSX tag
-   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   (`fields={MaybeForm && <MaybeForm />}`). **Forwarded content** (stage 3,
+   cinatra#6004): a value in any of those positions that names a parameter
+   of a function of the module (a function declaration, or an arrow function
+   or function expression held by a `const`; the parameter whole, a property
+   of a destructured first-level pattern, or `p.name` of a plain parameter)
+   is read where the module gives that parameter its value: its own default,
+   the attribute of that prop name at every JSX use of the function in the
+   module (an application wrapper component; for `children` also the nested
+   children), and the argument at its position, or the member of an
+   object-literal argument, at every direct call in the module (when the
+   call reading reads the function, only that call). A value given there
+   that is itself a parameter of the function around it is followed the same
+   way (a chain of wrappers in the module). Each use site, or default, that
+   gives application content is one crossing. Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
-   Key `file :: setup :: export`, with its count. The floor holds the page shell of the
+   Key `file :: setup :: export`, with its count: one for each element given
+   application content in place, plus one for each forwarding use site or
+   default (a second ordinary use of a wrapper raises it). The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column, and (stage 2) the columns the
-   schema-config form fills with `renderGroup(...)`. **Next stage** (not
-   read): any other value that is not a JSX element (strings, numbers, calls
-   of imported functions such as a factory, props and parameters, imported
-   values, string concatenation), an awaited call, `createElement` calls, and
-   content passed through an application wrapper component or forwarded
-   through a parameter (the status column of
-   `src/components/extensions/schema-config-connector-form.tsx`).
-   **Stated limits:** of a call, only a direct call of a function
+   schema-config form fills with `renderGroup(...)`. Stage 3 records nothing
+   new on main: none of the three recorded modules has a forwarding function
+   with a use in the same module. **Next stage** (not
+   read): a forwarded parameter whose function is used in another module
+   (bindings followed across files: the status column of
+   `src/components/extensions/schema-config-connector-form.tsx`, whose `aside`
+   its setup shape gives, cinatra#5468), any other value that is not a JSX
+   element (strings, numbers, calls of imported functions such as a factory,
+   imported values, string concatenation), an awaited call, `createElement`
+   calls, a component passed as a prop and drawn as a tag, and a setup page
+   drawn without the SDK modules.
+   **Stated limits:** of a forwarded parameter, a rest parameter or one after
+   it, a nested destructuring pattern, a function wrapped in a call
+   (`memo(...)`, `forwardRef(...)`), a spread attribute or argument at a use
+   site, and a use through an alias of the function are not read. Of a call, only a direct call of a function
    declaration or a `const` arrow function of the module is read (a `const`
    function expression, a function reached through an alias or held in a
    property or a parameter, and an array method such as `.map`, `.flatMap`
