@@ -39,9 +39,10 @@ import "server-only";
 // the product will treat it as, not only by the manifest. The store places a
 // package by the caller's expected kind when one is given (a manifest without
 // `cinatra.kind` is accepted then, `extension-package-store.ts`, KIND
-// RESOLUTION), so the rules read the manifest with that kind. A manifest kind
-// that contradicts the expected kind, and a package with neither, are refused
-// here (the store refuses both as well); never judged as "no kind".
+// RESOLUTION), so the rules read the manifest with that kind: the caller's
+// expected kind, else the manifest's. The store has already refused a manifest
+// kind that contradicts the expected kind, and a package with neither, before
+// this gate runs, so the kind read here is the one the store accepted.
 //
 // The refusal deletes the materialized directory exactly as every other refusal
 // of the pipeline does. That a directory shared with another organization can
@@ -101,15 +102,9 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const pkg = JSON.parse(raw);
   const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
   const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
-  if (expectedKind !== undefined && declaredKind !== undefined && declaredKind !== expectedKind) {
-    return [{ rule: "roles.effective-kind", file: "package.json", detail: `the manifest declares the kind ${JSON.stringify(declaredKind)}, but the package is installed as ${JSON.stringify(expectedKind)}; its kind cannot be told.` }];
-  }
+  // The rules read the manifest as the product treats it: with the kind the store accepted.
   const kind = expectedKind ?? declaredKind;
-  if (kind === undefined) {
-    return [{ rule: "roles.effective-kind", file: "package.json", detail: "the manifest declares no cinatra.kind and the install names no kind; the rules cannot tell what the package is." }];
-  }
-  // The rules read the manifest as the product will treat it: with the effective kind.
-  const judged = { ...pkg, cinatra: { ...(block ?? {}), kind } };
+  const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
   return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged)];

@@ -6,7 +6,7 @@
 // role rules, judged by the effective kind.
 
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -39,7 +39,7 @@ function madeUpPackage(manifest: Record<string, unknown>, files: Record<string, 
   return dir;
 }
 
-async function install(storeDir: string, name: string, more: { expectedKind?: string } = {}) {
+async function install(storeDir: string, name: string, more: { expectedKind?: string; deps?: Partial<InstallPipelineDeps> } = {}) {
   const calls = { begun: 0, gced: [] as string[] };
   const deps: InstallPipelineDeps = {
     ...makeTestInstallPipelineDeps(),
@@ -51,6 +51,7 @@ async function install(storeDir: string, name: string, more: { expectedKind?: st
     gcStoreDir: async (dir) => {
       calls.gced.push(dir);
     },
+    ...more.deps,
   };
   let error: unknown = null;
   try {
@@ -196,30 +197,47 @@ describe("install road × agent role rules (cinatra#3828)", () => {
   });
 });
 
-// cinatra#3828: the rules judge the kind the product treats the package as.
+// cinatra#3828: the rules judge the kind the product treats the package as. The
+// materializer stub keeps the store's kind refusals (extension-package-store.ts,
+// KIND RESOLUTION): a manifest kind that contradicts the expected kind, and a
+// package with neither, are refused there, before the gate.
 describe("install road × the effective kind (cinatra#3828)", () => {
   const MIGRATIONS = { migrationsDir: "./migrations" };
+  const storeKinds = (storeDir: string) => ({
+    materialize: async (i: { packageName: string; expectedKind?: string }) => {
+      const declared = (JSON.parse(readFileSync(join(storeDir, "package.json"), "utf8")) as { cinatra?: { kind?: unknown } }).cinatra?.kind;
+      const declaredKind = typeof declared === "string" ? declared : undefined;
+      if (i.expectedKind && declaredKind && declaredKind !== i.expectedKind) {
+        throw new Error(`[package-store] ${i.packageName}: manifest cinatra.kind "${declaredKind}" contradicts the caller's expected kind "${i.expectedKind}"; refusing.`);
+      }
+      if (!(i.expectedKind ?? declaredKind)) throw new Error(`[package-store] ${i.packageName}: no extension kind; refusing.`);
+      return { storeDir, digest: "dgst", integrity: INTEGRITY, contentHash: "ch" };
+    },
+  });
 
   it("an agent whose manifest names no kind, installed as an agent, is judged as an agent and refused", async () => {
     const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
-    const r = await install(dir, NAME, { expectedKind: "agent" });
+    const r = await install(dir, NAME, { expectedKind: "agent", deps: storeKinds(dir) });
     expect(r.error).toBeInstanceOf(Error);
     expect((r.error as Error).message).toContain(`[${AGENT_ROLE_RULES.migrationsDir}]`);
     expect(r.begun).toBe(0);
   });
 
   it("the same manifest installed as a connector installs: the kind is the install's", async () => {
-    const r = await install(madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } }), NAME, { expectedKind: "connector" });
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
+    const r = await install(dir, NAME, { expectedKind: "connector", deps: storeKinds(dir) });
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
   });
 
-  it("a package whose kind cannot be told is refused: no kind anywhere, or a manifest kind that contradicts the install's", async () => {
-    const none = await install(madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} }), NAME);
-    expect((none.error as Error)?.message).toContain("[roles.effective-kind]");
-    expect(none.begun).toBe(0);
-    const both = await install(madeUpPackage(base(NAME, "skill")), NAME, { expectedKind: "agent" });
-    expect((both.error as Error)?.message).toContain("[roles.effective-kind]");
-    expect(both.begun).toBe(0);
+  it("a manifest kind that contradicts the install's, and no kind at all, end as the store's refusal before the gate", async () => {
+    const both = madeUpPackage(base(NAME, "skill", MIGRATIONS));
+    const r1 = await install(both, NAME, { expectedKind: "agent", deps: storeKinds(both) });
+    expect((r1.error as Error)?.message).toMatch(/\[package-store\].*contradicts the caller's expected kind/);
+    expect(r1.begun).toBe(0);
+    const none = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} });
+    const r2 = await install(none, NAME, { deps: storeKinds(none) });
+    expect((r2.error as Error)?.message).toMatch(/\[package-store\].*no extension kind/);
+    expect(r2.begun).toBe(0);
   });
 });

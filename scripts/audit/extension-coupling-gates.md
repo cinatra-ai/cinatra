@@ -358,8 +358,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      skill-packaging verdict. It is a run-time refusal, not a CI job. It also
      runs the agent role rules (`checkAgentKindRoles`, cinatra#3828) and reads
      no list of known findings. It judges the kind the product treats the
-     package as (the install's expected kind, else the manifest's) and refuses
-     a package whose kind cannot be told. Only a package installed while the app runs
+     package as: the install's expected kind, else the manifest's, which the
+     store has accepted (it refuses a contradicting or missing kind first). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
      at boot without it. It does not run the UI imports rule yet (the runtime
      image does not ship the TypeScript parser) or the program file rule.
