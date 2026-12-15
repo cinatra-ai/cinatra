@@ -9,13 +9,18 @@
  * This test loads the entry module itself and reads its run-time exports.
  * The removed lines exported one value, `OrchestratorStepperPanel`, and two
  * types, `StepperStep` and `OrchestratorStepperPanelProps`. Types have no
- * run-time presence, so only the value is asserted here; the type exports are
- * covered by the type check (a consumer that imported them from the entry
- * would no longer compile).
+ * run-time presence: the test asserts the value, and the type check asserts the
+ * two types below. Each of those two lines must be a type error today, so the
+ * type check fails as soon as the entry exports that type again.
  */
 import { describe, expect, it } from "vitest";
 
 import * as entry from "../index";
+
+// @ts-expect-error the entry exports no type `StepperStep`
+export type NoStepperStep = entry.StepperStep;
+// @ts-expect-error the entry exports no type `OrchestratorStepperPanelProps`
+export type NoOrchestratorStepperPanelProps = entry.OrchestratorStepperPanelProps;
 
 // red-first-expect: OrchestratorStepperPanel
 describe("package entry", () => {
