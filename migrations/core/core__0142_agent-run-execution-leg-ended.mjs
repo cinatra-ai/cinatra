@@ -11,8 +11,11 @@
 //     the run's execution). null reads as 0.
 //   - `execution_leg_ended_at` (timestamptz): written on ONE road only, the
 //     worker's first dispatch of a run, once the runtime answered that leg's task
-//     in a final state and the answer was handled with nothing of the leg still
-//     owed, only while `execution_leg` is still that leg's number; cleared by
+//     in a final state and the handling of that answer ended (its produced
+//     work written, its status move decided; work the handler starts without
+//     awaiting it, such as the skill autosave, may still run: see the column
+//     comment in packages/agents/src/schema.ts), only while `execution_leg` is
+//     still that leg's number; cleared by
 //     every edge into `running`. Every other road (every resume, its replays,
 //     the external dispatch, the recovery of an unrecorded hold) never writes
 //     it, so after any resume it stays NULL. It does not mean the run is

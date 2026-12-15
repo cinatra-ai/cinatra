@@ -370,9 +370,11 @@ export async function updateAgentRunStatusConditional(
 }
 
 /**
- * cinatra#5961 — record that leg `leg` of run `runId` has ended: the runtime
- * answered its task in a final state (`taskStateEndsExecutionLeg`) and the leg's
- * handler returned with nothing of the leg still owed. ONE caller only: the
+ * cinatra#5961 — record that the handling of leg `leg` of run `runId` has ended:
+ * the runtime answered its task in a final state (`taskStateEndsExecutionLeg`)
+ * and the leg's handler returned, its produced work written and its status move
+ * decided (work it started without awaiting, such as the skill autosave, is not
+ * covered; see the column comment in ./schema.ts). ONE caller only: the
  * worker's first dispatch (execution.ts); no resume road calls it (see the column
  * comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
  * it never marks a later leg, and cleared again by the next edge into `running`.

@@ -367,7 +367,7 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // of a WayFlow run (execution.ts, the queued -> running dispatch and its one
   // handler call), once the runtime has answered that leg's task in a final
   // state (completed, failed, canceled, rejected, or paused for input) and the
-  // handler RETURNED with nothing of the leg still owed; the write lands only
+  // handler RETURNED (see WHAT "ENDED" MEANS below); the write lands only
   // while `execution_leg` is still that leg's number, so it never marks a later
   // leg. A handler that throws (an unrecordable review hold, a status write
   // that failed) writes nothing, and the recovery of an unrecordable hold
@@ -379,7 +379,22 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // in-chat send to an external agent (whose run never enters `running`). Each
   // resume still raises the counter and clears the record, so after any resume
   // the column stays NULL and the run reads as "may still write".
-  // It means: the run's first leg has ended and its task writes nothing more.
+  // WHAT "ENDED" MEANS HERE, and no more: the HANDLING OF THE LEG'S ANSWER
+  // ended. The runtime answered the leg's task in a final state, and the
+  // handler that took that answer returned: the leg's artifacts and their
+  // produced-work events are written (the runtime's own tool calls before its
+  // answer; the handler's step snapshots, segment receipt, materialization and
+  // default-road pickup before its status move), and its status move is
+  // decided. So, but for the timed-out tool call named below, nothing of this
+  // leg can still write PRODUCED WORK, the rows of `artifact_produced_outbox`
+  // and the segment receipt a repair's completion claims. It does NOT say
+  // that everything the handler started has settled: the skill autosave a
+  // completed run starts (execution.ts) is not awaited and may still save a
+  // personal skill after this record, and the terminal Redis
+  // stream TTL and the AG-UI interrupt frames are fire-and-forget too; none of
+  // them is produced work a repair claims. Nor does it cover a tool call whose
+  // request the runtime gave up on (timed out) before it answered: the host may
+  // still finish that call's write after this record.
   // It does NOT mean the run is terminal (a paused run's first leg has ended
   // too), and it does NOT cover a worker that died or a send that failed or
   // timed out: then no answer was handled and the column stays NULL.

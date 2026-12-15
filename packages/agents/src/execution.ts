@@ -2307,9 +2307,12 @@ export function declaredOutputsResponseText(
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
   await handleWayflowTaskStateInner(args);
-  // cinatra#5961: the end of the first dispatch's leg, recorded only when the handler RETURNED on a final answer:
-  // every return leaves nothing of the leg owed (a terminal or parked status written, a recorded hold, a
-  // compare-and-set lost to another writer). A throw records nothing: an unrecordable hold queued a recovery that
+  // cinatra#5961: the end of the HANDLING of the first dispatch's leg (the column comment in ./schema.ts defines it),
+  // recorded only when the handler RETURNED on a final answer: every return has written the leg's produced work and
+  // decided its status move (a terminal or parked status written, a recorded hold, a compare-and-set lost to another
+  // writer). What the handler started without awaiting it is not covered: the skill autosave of a completed run may
+  // still save a personal skill after this record; it is no produced work a repair claims. A throw records nothing:
+  // an unrecordable hold queued a recovery that
   // still owes the withheld write (and that recovery records nothing either), and any other error leaves a write the
   // caller's catch finishes. Only the first dispatch hands a leg in (see HandleWayflowTaskStateArgs.leg), and the
   // write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
