@@ -131,7 +131,7 @@
     "scroll-area": {
       "source": "436777583f300e9fb0ca9df97ce9d1ca45443b7513273f39d27c6183b99db396",
       "body": "9a9e771493c911f39fbed0470605e23ca8f4f99ccd8f03eeabe664be9fe74535",
-      "state": "differs"
+      "state": "same"
     },
     "select": {
       "source": "bd0017c5bd3f58b54b1e7920b8c4e42cc91855a641f449c8e9e94ca32ff02de6",

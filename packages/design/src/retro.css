@@ -215,6 +215,17 @@
     border: 1px solid var(--line);
   }
 
+  /* Scroll area: the bar fades in when it shows and out when it goes (the
+     enter and exit animation of the theme, 150ms). */
+  [data-theme="retro"] [data-slot="scroll-area-scrollbar"][data-state="visible"] {
+    --tw-enter-opacity: 0;
+    animation: enter 0.15s ease;
+  }
+  [data-theme="retro"] [data-slot="scroll-area-scrollbar"][data-state="hidden"] {
+    --tw-exit-opacity: 0;
+    animation: exit 0.15s ease;
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -966,6 +977,27 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Scroll area: the 6px overlay track on both axes, with no padding and no
+     border, and the opacity in its transition. */
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).p-px {
+    padding: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-horizontal\:h-2\.5:where([data-orientation="horizontal"]) {
+    height: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-vertical\:w-2\.5:where([data-orientation="vertical"]) {
+    width: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-horizontal\:border-t:where([data-orientation="horizontal"]) {
+    border-top-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).data-vertical\:border-l:where([data-orientation="vertical"]) {
+    border-left-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="scroll-area-scrollbar"]).transition-colors {
+    transition-property: opacity, color;
   }
 
   /* Popover: the retro panel (corner, padding, gap, shadow, ring) and the

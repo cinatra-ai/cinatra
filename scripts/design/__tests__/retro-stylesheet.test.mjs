@@ -163,6 +163,7 @@ const COMPONENTS = {
   '[data-slot="popover-content"]': { file: "popover", tags: ["PopoverContent", "BoundedPopoverContent"] },
   '[data-slot="popover-header"]': { file: "popover", tags: ["PopoverHeader"] },
   '[data-slot="popover-title"]': { file: "popover", tags: ["PopoverTitle"] },
+  '[data-slot="scroll-area-scrollbar"]': { file: "scroll-area", tags: ["ScrollBar"] },
   '[data-slot="accordion"]': { file: "accordion", tags: ["Accordion"] },
   '[data-slot="accordion-item"]': { file: "accordion", tags: ["AccordionItem"] },
   '[data-slot="accordion-trigger"]': { file: "accordion", tags: ["AccordionTrigger"] },

@@ -55,7 +55,7 @@ export function SidebarNav({ className, items, ...props }: SidebarNavProps) {
         </Select>
       </div>
 
-      <ScrollArea
+      <ScrollArea type="scroll"
         className="hidden w-full min-w-40 bg-background px-1 py-2 md:block"
       >
         <nav

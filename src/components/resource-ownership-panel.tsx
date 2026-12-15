@@ -390,7 +390,7 @@ export function ResourceOwnershipPanel({
       )}
 
       {allOwners.length > 0 ? (
-        <ScrollArea
+        <ScrollArea type="scroll"
           className={allOwners.length > 6 ? "max-h-[280px]" : undefined}
         >
           <ul className="flex flex-col">

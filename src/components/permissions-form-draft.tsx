@@ -314,7 +314,7 @@ export function PermissionsFormDraft({
         )}
 
         {coOwners.length > 0 && (
-          <ScrollArea className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
+          <ScrollArea type="scroll" className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
             <ul className="flex flex-col">
               {coOwners.map((c) => (
                 <li

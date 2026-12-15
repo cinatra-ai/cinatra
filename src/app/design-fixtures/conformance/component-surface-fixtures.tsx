@@ -379,7 +379,7 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="scroll-area">
-        <ScrollArea className="h-24 w-64">
+        <ScrollArea type="scroll" className="h-24 w-64">
           {SCROLL_ROWS.map((row) => (
             <div key={row}>{row}</div>
           ))}
