@@ -1443,6 +1443,17 @@ describe("the rule floor: a mount of the surface renderer hands it core's Contin
       `floor={({ held }) => <OwnContinue held={held} />}`,
       { imports: `${FLOOR_IMPORTS}function OwnContinue({ held }) {\n  return <button data-action={"submit-hitl-screen"} disabled={held}>Continue</button>;\n}\n` },
     ],
+    "both arms of an if, and a switch with a default": [
+      `floor={({ held, press }) => { if (p.wide) { return ${CONTINUE}; } else { switch (p.size) { case 1: case 2: return <PretendContinueRow held={held} onPress={press} />; default: throw new Error("size"); } } }}`,
+    ],
+    "a const, in the floor and in the control": [
+      `floor={({ held }) => { const row = <div><OwnContinue held={held} /></div>; return row; }}`,
+      { imports: `${FLOOR_IMPORTS}function OwnContinue({ held }) {\n  if (!held) return <p><button data-action="submit-hitl-screen">Continue</button></p>;\n  const control = <button data-action="submit-hitl-screen" disabled>Continue</button>;\n  return control;\n}\n` },
+    ],
+    "a control that is a class": [
+      `floor={() => <OwnContinue />}`,
+      { imports: `import { Component } from "react";\n${FLOOR_IMPORTS}class OwnContinue extends Component {\n  render() {\n    return <button data-action="submit-hitl-screen">Continue</button>;\n  }\n}\n` },
+    ],
     "a read-only replay that draws no control": ["disabled floor={() => null}"],
     "a replay written with true": ["disabled={true} floor={() => null}"],
   };
@@ -1467,10 +1478,35 @@ describe("the rule floor: a mount of the surface renderer hands it core's Contin
     "Continue hidden while it is held": [`floor={({ held, press }) => (held ? null : ${CONTINUE})}`, NO_CONTINUE],
     "Continue behind a condition": [`floor={({ held, press }) => !held && ${CONTINUE}}`, NO_CONTINUE],
     "one return without Continue": [`floor={({ held, press }) => { if (held) return null; return ${CONTINUE}; }}`, NO_CONTINUE],
+    // A path that runs off the function's end draws nothing.
+    "an if with nothing after it": [`floor={({ held, press }) => { if (!held) return ${CONTINUE}; }}`, NO_CONTINUE],
+    "an else that returns nothing": [`floor={({ held, press }) => { if (!held) return ${CONTINUE}; else p.note(); }}`, NO_CONTINUE],
+    "a switch without a default": [`floor={({ held, press }) => { switch (p.size) { case 1: return ${CONTINUE}; } }}`, NO_CONTINUE],
+    "a switch whose last clause breaks": [`floor={({ held, press }) => { switch (p.size) { case 1: return ${CONTINUE}; default: break; } }}`, NO_CONTINUE],
+    "a switch that may break first": [`floor={({ held, press }) => { switch (p.size) { case 1: if (held) break; return ${CONTINUE}; default: return ${CONTINUE}; } }}`, NO_CONTINUE],
+    "a catch that returns nothing": [`floor={({ held, press }) => { try { return ${CONTINUE}; } catch { p.note(); } }}`, NO_CONTINUE],
+    "a loop that may not run": [`floor={({ held, press }) => { for (const one of p.many) return ${CONTINUE}; }}`, NO_CONTINUE],
+    "a floor that answers later": [`floor={async ({ held, press }) => ${CONTINUE}}`, NO_CONTINUE],
+    // A component is core's Continue by what it draws, never by what stands in it.
+    ...Object.fromEntries(
+      Object.entries({
+        "draws it under a condition": `return p.on ? ${"<Anchored />"} : null;`,
+        "draws it behind &&": `return <div>{p.on && ${"<Anchored />"}}</div>;`,
+        "builds it and draws nothing": `const control = ${"<Anchored />"};\n  p.keep(control);\n  return null;`,
+        "builds it in a callback": `const later = () => ${"<Anchored />"};\n  return <i onClick={later} />;`,
+        "draws it on one path only": `if (p.on) return ${"<Anchored />"};`,
+        "hands it on as a prop": `return <Keeper control={${"<Anchored />"}} />;`,
+      }).flatMap(([what, body]) =>
+        ['<button data-action="submit-hitl-screen">Continue</button>', "<PretendContinue />"].map((control, i) => [
+          `a component that ${what} (${i ? "through core's control" : "the control itself"})`,
+          ["floor={() => <Maybe />}", NO_CONTINUE, { imports: `${FLOOR_IMPORTS}function Maybe(p) {\n  ${body.replace("<Anchored />", control)}\n}\n` }],
+        ]),
+      ),
+    ),
   };
-  for (const [name, [attributes, why]] of Object.entries(bad)) {
+  for (const [name, [attributes, why, options]] of Object.entries(bad)) {
     it(`fails: ${name}`, async () => {
-      const found = floorsAt(await gate(), floorScreen(attributes));
+      const found = floorsAt(await gate(), floorScreen(attributes, options));
       expect(found).toHaveLength(1);
       expect(found[0]).toMatch(why);
     });
@@ -1542,7 +1578,7 @@ describe("the rule floor: the surface renderer beside its host's floor", () => {
         expect(html, `${name}: the surface is drawn`).toContain('data-a2ui-surface="drawn"');
         expect(html.split("data-stand-in-floor").length - 1, `${name}: the floor is drawn once`).toBe(1);
         // An option's mark is a button with a role (radio, checkbox); every other button is a control.
-        const controls = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].filter(([, attributes]) => !/\srole="/.test(attributes)).map(([, , body]) => body.replace(/<[^>]*>/g, ""));
+        const controls = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].filter(([, attributes]) => !/\srole="/.test(attributes)).map(([, , body]) => [...`>${body}`.matchAll(/>([^<]*)/g)].map(([, text]) => text).join(""));
         expect(controls, `${name}: the surface draws no send of its own`).toEqual(expected);
       }
     },

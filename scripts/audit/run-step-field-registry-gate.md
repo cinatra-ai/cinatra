@@ -167,13 +167,17 @@ change that.
   (`useCallback(…)`), or a name the file declares exactly once as one of these or as a
   function declaration. Any other value fails: an absent attribute, a `floor` that only a
   spread could carry, `undefined`, a `floor` handed on from a prop.
-- **What it draws.** Every return of that function draws core's Continue: the JSX element
-  itself, or one nested in JSX children, in both branches of a `?:`. A return of `null`, a
-  `held && …` and a `held ? null : …` fail: the design draws Continue unavailable, not absent.
-- **Core's Continue.** A component whose own code draws a JSX element with the literal
-  attribute `data-action="submit-hitl-screen"`, the anchor the anchor contract
-  (`chat-hitl-anchor-contract.json`) holds for that control, directly or through a same-file
-  component. It is declared at the top level of the mounting file, or imported in the forms
+- **What it draws.** Every path of that function draws core's Continue: every return does, and
+  no path runs off the function's end. Read: the JSX element itself, one nested in JSX
+  children, both branches of a `?:`, and a const the file declares once. A return of `null`, a
+  `held && …`, a `held ? null : …`, and an `if` with a return but nothing after it fail: the
+  design draws Continue unavailable, not absent. A path that throws draws nothing and is not
+  judged.
+- **Core's Continue.** A component that itself draws, on every path (the same reading), a JSX
+  element with the literal attribute `data-action="submit-hitl-screen"`, the anchor the anchor
+  contract (`chat-hitl-anchor-contract.json`) holds for that control, directly or through a
+  same-file component; a class is read by its `render`. A component that only builds the
+  control, hands it to a callback, or draws it under a condition is none. It is declared at the top level of the mounting file, or imported in the forms
   `file`, `package` and `re-export`. It is derived, never listed.
 - **A read-only replay.** A mount with a literal `disabled` (or `disabled={true}`) sends
   nothing. It needs a `floor`, so that the surface's own button is not drawn, and the floor
@@ -190,6 +194,7 @@ change that.
 - A date input in the behaviour part: its picker and its Clear are buttons that send nothing.
 - A send control a screen draws beside the mount, outside the surface.
 - A control whose anchor is not a literal attribute (a spread, an expression).
+- A component that does not draw the children it is given: a Continue among them counts.
 
 **Why no required type.** Making `floor` a required property would refuse an absent one at
 compile time, but not a floor that draws nothing or another button. It would also ask to

@@ -128,8 +128,8 @@
 // fills only the body of core's card: the answer is sent by core's Continue,
 // never by a send control of the surface. So every mount of the surface
 // renderer, read in the forms of the rule `mounts`, has a `floor` that is a
-// function and draws core's Continue on every return: a component whose code
-// draws the control with `data-action="submit-hitl-screen"` (derived, never
+// function and draws core's Continue on every path: a component that itself
+// draws, on every path, the control with `data-action="submit-hitl-screen"` (derived, never
 // listed). A mount with a literal `disabled` (a read-only replay) needs the
 // `floor`, but no Continue in it. Nothing is recorded: a finding always fails.
 // That the renderer draws no send of its own beside a floor is held by
@@ -886,28 +886,25 @@ export const CONTINUE_ANCHOR = "submit-hitl-screen";
 const attributeOf = (element, name) => element.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText() === name);
 const attributeValue = (attr) => (attr?.initializer && ts.isJsxExpression(attr.initializer) ? unwrap(attr.initializer.expression) : attr?.initializer);
 
-/** Names of a file's top-level declarations that draw core's Continue: a JSX element with the anchor, or a same-file component that draws it. */
+/** The function a top-level component runs to draw itself: the function, or a class's `render`. */
+function drawingFunction(node) {
+  if (ts.isVariableDeclaration(node)) return node.initializer;
+  if (ts.isFunctionLike(node)) return node;
+  return node.members?.find((m) => ts.isMethodDeclaration(m) && m.name.getText() === "render") ?? null;
+}
+
+/**
+ * Names of a file's top-level components that always draw core's Continue: on
+ * every path, the JSX element with the anchor, or a same-file component that
+ * always draws it.
+ */
 function continueComponents(sf, counts) {
-  const decls = topLevelDeclarations(sf, (name) => counts.get(name) === 1);
+  const decls = [...topLevelDeclarations(sf, (name) => counts.get(name) === 1)];
   const drawing = new Set();
-  const uses = new Map();
-  for (const [name, { node }] of decls) {
-    const used = new Set();
-    const visit = (n) => {
-      if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-        const anchor = attributeValue(attributeOf(n, "data-action"));
-        if (anchor && ts.isStringLiteralLike(anchor) && anchor.text === CONTINUE_ANCHOR) drawing.add(name);
-        if (ts.isIdentifier(n.tagName)) used.add(n.tagName.text);
-      }
-      ts.forEachChild(n, visit);
-    };
-    visit(node);
-    uses.set(name, used);
-  }
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [name, used] of uses) {
-      if (drawing.has(name) || ![...used].some((u) => drawing.has(u))) continue;
+    for (const [name, { node }] of decls) {
+      if (drawing.has(name) || !functionAlwaysDraws(drawingFunction(node), { names: drawing, anchored: true, counts })) continue;
       drawing.add(name);
       grew = true;
     }
@@ -915,27 +912,66 @@ function continueComponents(sf, counts) {
   return drawing;
 }
 
-/** Does the expression draw a component of `names` whichever branch runs? Read: a JSX element or fragment and its children, parentheses, `?:`. */
-function alwaysDraws(expr, names) {
-  const e = expr && unwrap(expr);
-  if (!e) return false;
-  if (ts.isConditionalExpression(e)) return alwaysDraws(e.whenTrue, names) && alwaysDraws(e.whenFalse, names);
-  if (ts.isJsxExpression(e)) return alwaysDraws(e.expression, names);
-  const tag = ts.isJsxElement(e) ? e.openingElement.tagName : ts.isJsxSelfClosingElement(e) ? e.tagName : null;
-  if (tag && ts.isIdentifier(tag) && names.has(tag.text)) return true;
-  return (ts.isJsxElement(e) || ts.isJsxFragment(e)) && e.children.some((c) => alwaysDraws(c, names));
+/** The initializer of the const `name` of this identifier's file, when the file declares the name exactly once; else null. */
+function constInitializer(id, counts) {
+  if (counts.get(id.text) !== 1) return null;
+  let found = null;
+  const visit = (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === id.text && n.initializer && n.parent.flags & ts.NodeFlags.Const) found = n.initializer;
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(id.getSourceFile());
+  return found;
 }
 
-/** Does every return of the function draw a component of `names`? */
-function functionAlwaysDraws(fn, names) {
-  if (!ts.isBlock(fn.body)) return alwaysDraws(fn.body, names);
+/**
+ * Does the expression draw core's Continue whichever branch runs? Read: a JSX
+ * element or fragment and its children, parentheses, `?:`, and a const the file
+ * declares once. What counts: a component of `names` and, with `anchored`
+ * (inside a component), the element with the anchor itself.
+ */
+function alwaysDraws(expr, what) {
+  const e = expr && unwrap(expr);
+  if (!e) return false;
+  if (ts.isConditionalExpression(e)) return alwaysDraws(e.whenTrue, what) && alwaysDraws(e.whenFalse, what);
+  if (ts.isJsxExpression(e)) return alwaysDraws(e.expression, what);
+  if (ts.isIdentifier(e)) {
+    const init = constInitializer(e, what.counts);
+    return Boolean(init) && !ts.isIdentifier(unwrap(init)) && alwaysDraws(init, what);
+  }
+  const opening = ts.isJsxElement(e) ? e.openingElement : ts.isJsxSelfClosingElement(e) ? e : null;
+  if (opening && ts.isIdentifier(opening.tagName) && what.names.has(opening.tagName.text)) return true;
+  const anchor = opening && what.anchored ? attributeValue(attributeOf(opening, "data-action")) : null;
+  if (anchor && ts.isStringLiteralLike(anchor) && anchor.text === CONTINUE_ANCHOR) return true;
+  return (ts.isJsxElement(e) || ts.isJsxFragment(e)) && e.children.some((c) => alwaysDraws(c, what));
+}
+
+/** Does control never run past the statement? A `return` or `throw`, a block that holds such a statement, both arms of an `if`, a `switch` with a `default`, a `try`. */
+function leaves(st) {
+  if (ts.isReturnStatement(st) || ts.isThrowStatement(st)) return true;
+  if (ts.isBlock(st)) return st.statements.some(leaves);
+  if (ts.isIfStatement(st)) return Boolean(st.elseStatement) && leaves(st.thenStatement) && leaves(st.elseStatement);
+  if (ts.isSwitchStatement(st)) {
+    const { clauses } = st.caseBlock;
+    // A `break` of this switch runs on past it; a clause without a statement falls into the next one.
+    const breaks = (n) => ts.isBreakStatement(n) || (!ts.isFunctionLike(n) && !ts.isSwitchStatement(n) && !ts.isIterationStatement(n, false) && Boolean(ts.forEachChild(n, breaks)));
+    return !clauses.some((c) => c.statements.some(breaks)) && clauses.some(ts.isDefaultClause) && clauses.every((c, i) => (c.statements.length ? c.statements.some(leaves) : i < clauses.length - 1));
+  }
+  if (ts.isTryStatement(st)) return Boolean(st.finallyBlock && leaves(st.finallyBlock)) || (leaves(st.tryBlock) && (!st.catchClause || leaves(st.catchClause.block)));
+  return false;
+}
+
+/** Does the function draw core's Continue on every path: every return does, and no path runs off its end? */
+function functionAlwaysDraws(fn, what) {
+  if (!fn?.body || fn.asteriskToken || hasModifier(fn, ts.SyntaxKind.AsyncKeyword)) return false;
+  if (!ts.isBlock(fn.body)) return alwaysDraws(fn.body, what);
   const returns = [];
   const visit = (n) => {
     if (ts.isReturnStatement(n)) returns.push(n.expression);
     else if (!ts.isFunctionLike(n)) ts.forEachChild(n, visit);
   };
   visit(fn.body);
-  return returns.length > 0 && returns.every((r) => alwaysDraws(r, names));
+  return returns.length > 0 && leaves(fn.body) && returns.every((r) => alwaysDraws(r, what));
 }
 
 /**
@@ -973,7 +1009,7 @@ function floorProblem(element, sf, counts, continues) {
   // A surface that is always disabled is a read-only replay: nothing is sent, so it needs no Continue.
   const disabled = attributeOf(element, "disabled");
   if (disabled && (!disabled.initializer || attributeValue(disabled)?.kind === ts.SyntaxKind.TrueKeyword)) return null;
-  return functionAlwaysDraws(fn, continues) ? null : `its ${FLOOR_PROPERTY} does not always draw core's Continue (the control with data-action="${CONTINUE_ANCHOR}")`;
+  return functionAlwaysDraws(fn, { names: continues, counts }) ? null : `its ${FLOOR_PROPERTY} does not always draw core's Continue (the control with data-action="${CONTINUE_ANCHOR}")`;
 }
 
 /** The mounts of the surface renderer and those that break the rule `floor`: `{ mounts, findings }`, lines `<file>: <item>[: <why>]`. */
