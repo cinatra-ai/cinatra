@@ -330,6 +330,13 @@ export const RUN_PUBLISH_DECISION_ATTESTATION_HEADER = "x-cinatra-publish-decisi
  *  Not a credential: the decision id is only what the call is bound to. */
 export const CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__";
 
+/** cinatra#5989: the reserved A2A `message.metadata` key that marks a message as an ANSWER to a run that waits in its
+ *  runtime conversation (every resume road sets it, through `mintResumeRunTokenMetadata`; a first dispatch never
+ *  does). The runtime refuses such a message when it has no conversation for its context, instead of starting the flow
+ *  from its beginning. MUST equal CINATRA_ANSWER_MESSAGE_KEY in docker/wayflow/agent_loader.py (a cross-language ABI with
+ *  no shared import). Not a credential and not authenticated: it only asks the runtime to refuse rather than restart. */
+export const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
+
 const SOURCE_PROOF_KEYS = ["contextId", "stepId", "executionAttemptId", "sourceSha256", "executedSourceSha256",
   "declarationSourceSha256"] as const;
 type SourceProof = Record<(typeof SOURCE_PROOF_KEYS)[number], string>;

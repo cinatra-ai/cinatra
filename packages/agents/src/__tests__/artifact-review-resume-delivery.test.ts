@@ -1296,6 +1296,14 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       expect(stored).not.toContain(String(value));
     });
 
+    // red-first-expect: expected undefined to be true
+    it("cinatra#5989: the delivered answer is marked as an answer, by the real carrier", async () => {
+      const { CINATRA_ANSWER_MESSAGE_KEY } = await import("@/lib/agent-run-token");
+      expect(await deliverArtifactReviewResumeIntent(intent())).toBe("delivered");
+      const sent = sendTaskSpy.mock.calls[0]![0] as { message: { metadata: Record<string, unknown> } };
+      expect(sent.message.metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
+    });
+
     it("T7 the renewal timer renews every third of the lease and is cleared on every exit", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       try {

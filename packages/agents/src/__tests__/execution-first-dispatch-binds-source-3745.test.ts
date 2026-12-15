@@ -230,6 +230,49 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
     expect(storeMock.bindRunStepToolPolicy.mock.invocationCallOrder[0]!).toBeLessThan(sendTask.mock.invocationCallOrder[0]!);
   });
 
+  /** The error the run was failed with, from the one running -> failed move. */
+  const failedWith = (): unknown => {
+    const moves = (storeMock.transitionRunStatus as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .filter((c) => c[1] === "running" && c[2] === "failed");
+    expect(moves).toHaveLength(1);
+    return (moves[0]![3] as { error?: unknown } | undefined)?.error;
+  };
+
+  // red-first-expect: expected 'WayFlow task failed' to be
+  it("cinatra#5989: a task the runtime refused for want of a conversation fails the run with the plain reason", async () => {
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "failed" },
+      history: [
+        { role: "user", parts: [{ kind: "text", text: "the answer" }] },
+        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] },
+      ],
+    }) as never);
+    await run();
+    expect(failedWith()).toBe("The agent was restarted while this run was waiting. Start the run again.");
+  });
+
+  // red-first-pin: cinatra#5989: any other failed task keeps its own reason, and a refusal in the sent message is not read
+  it("cinatra#5989: any other failed task keeps its own reason, and a refusal in the sent message is not read", async () => {
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task",
+      status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
+      history: [{ role: "user", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] }],
+    }) as never);
+    await run();
+    expect(failedWith()).toBe("the step failed");
+  });
+
+  // red-first-pin: cinatra#5989: a first dispatch is no answer: its message is not marked as one
+  it("cinatra#5989: a first dispatch is no answer: its message is not marked as one", async () => {
+    // The key literally (src/lib/agent-run-token.ts CINATRA_ANSWER_MESSAGE_KEY), so the pin holds over a host without it.
+    const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
+    await run();
+    expect(sendTask).toHaveBeenCalledTimes(1);
+    const [sent] = sendTask.mock.calls[0]! as unknown as [{ message: { metadata?: Record<string, unknown>; parts: Array<{ text?: string }> } }];
+    expect(sent.message.metadata ?? {}).not.toHaveProperty(CINATRA_ANSWER_MESSAGE_KEY);
+    expect(JSON.stringify(sent.message.parts)).not.toContain(CINATRA_ANSWER_MESSAGE_KEY);
+  });
+
   it("sends nothing when the loader answers without a binding, or the bind refuses", async () => {
     for (const refuse of [
       () => storeMock.selectWayflowRunStepToolPolicy.mockRejectedValueOnce(new Error("step_tool_loader_binding_missing")),
