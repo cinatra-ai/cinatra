@@ -17,7 +17,7 @@
  *   - no toolboxes (no web_search)
  *   - no skill_source_path (autoDiscoverSkillPath via agent_id)
  *   - EndNode declares the structured blog-post outputs (title/excerpt/content+artifact/sourcesUsed/notes)
- * Plus the StartNode invariant (required + hidden cover all 11 inputs).
+ * Plus the StartNode invariant (required + hidden cover all 9 inputs).
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/blog-draft-writer-agent-validates.test.ts
  */
@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 
 import {
@@ -39,6 +40,29 @@ const oasPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
+
+// The context slots this agent declares, whole and in the order its pauses run (the brand voice
+// pauses first). Every field is written out: `selectionMode` decides whether a person is asked or the
+// run preselects (autonomous preselects, interactive waits), `resolutionMode`, the bounds and the
+// accepted artifact types decide what the screen offers and how many picks it takes.
+const DECLARED_SLOTS = [
+  {
+    slotId: "brandVoice",
+    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "override",
+    minItems: 0,
+    maxItems: 1,
+  },
+  {
+    slotId: "draftContext",
+    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
 
 // The brand-voice read (cinatra#4314). Since blog-draft-writer-agent#56 the flow
 // checks the pick with its own steps and reads the ONE picked brand voice
@@ -88,10 +112,25 @@ const expectBrandVoiceRead = (node: Record<string, unknown>): void => {
 
 describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and StartNode input scans", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
-    // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
-    // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
+    // The OAS declares its context slots only and core's loader injects the context
+    // steps at mount, so the file carries no context wiring. It is fully clean (zero
+    // findings); that the runtime mounts it is the runtime-mount CI job's check, not this test's. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-draft-writer-agent", validateOasAgentJson(oas));
+  });
+
+  // The flow carries no copy of the context step: its declaration is what core's loader reads to
+  // inject the steps at mount, in the order the slots are declared (the brand voice pauses first), so a
+  // pin that drops, empties, reorders or changes it would change the pauses or the screens while every
+  // other check stays green. This test compares the declaration only; that the loader can mount the
+  // flow is exercised by the runtime-mount CI job, not here.
+  // red-first-expect: expected [ …(2) ] to deeply equal [ Array(2) ]
+  it("declares exactly these context slots, field for field", () => {
+    // The flow's own declaration, whole, and the same declaration read through core's reader (a strict
+    // schema that adds no default: an absent optional field stays absent), so neither hides a change.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(declared).toEqual(DECLARED_SLOTS);
+    expect(readAgentContextSlotsFromOas(oas)).toEqual(DECLARED_SLOTS);
   });
 
   it("scanOasForLlmMetadata returns [] (no OAS-LLM-001..004 findings)", () => {
@@ -154,7 +193,7 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
     expect(data.skill_source_path).toBeUndefined();
   });
 
-  it("StartNode required=['idea'] + hidden covers the other 11 inputs including cinatra_run_id, the Regenerate note, context-slot wiring, contextSlotBindings, and projectId; EndNode declares the structured blog-post outputs (title/excerpt/content+artifact/sourcesUsed/notes); 31 DFE + 24 CFE", () => {
+  it("StartNode required=['idea'] + hidden covers the other 8 inputs including cinatra_run_id and the Regenerate note (the context steps' own inputs are added by core's loader, not carried here); EndNode declares the structured blog-post outputs (title/excerpt/content+artifact/sourcesUsed/notes); 26 DFE + 23 CFE", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;
     expect(start).toBeDefined();
@@ -170,9 +209,6 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
       "voice",
       "sources",
       "cinatra_run_id",
-      "draftContextParentPackageName",
-      "draftContextSlotId",
-      "projectId",
       // The hidden revision note a Regenerate of the draft fills (cinatra#4264).
       "note",
     ]);
@@ -203,10 +239,11 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
     const dfc = oas.data_flow_connections as unknown[];
     // blog-draft-writer-agent#56's brand-voice steps (the pick check, its
     // branch, the host's content read, the text check, its branch and the six
-    // plain-language endings) carry 31 data-flow and 24 control-flow
-    // connections, where the tool-module read carried 21 and 4. The Regenerate
+    // plain-language endings) carry 26 data-flow and 23 control-flow
+    // connections (the idea context step is core's, injected at mount, and is
+    // not in this file). The Regenerate
     // note (cinatra#4264) is one of the data edges, from the start to the writer.
-    expect(dfc.length).toBe(31);
+    expect(dfc.length).toBe(26);
     // That edge runs from the flow's start node's `note` output to the writer's
     // declared `note` input; both endpoints are read from this OAS.
     const startRef = (oas.start_node as { $component_ref: string }).$component_ref;
@@ -226,6 +263,6 @@ describe("blog-draft-writer-agent OAS validates against L1, LLM metadata, and St
     expect(writer.url).toBe(BRIDGE_URL);
     expect((writer.inputs as Array<{ title: string }>).map((i) => i.title)).toContain("note");
     const cfc = oas.control_flow_connections as unknown[];
-    expect(cfc.length).toBe(24);
+    expect(cfc.length).toBe(23);
   });
 });

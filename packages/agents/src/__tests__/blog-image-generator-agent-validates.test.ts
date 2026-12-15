@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 
 import {
@@ -84,14 +85,52 @@ const oasPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
+
+// The context slots this agent declares, whole and in the order its pauses run (the brand voice
+// pauses first). Every field is written out: `selectionMode` decides whether a person is asked or the
+// run preselects (autonomous preselects, interactive waits), `resolutionMode`, the bounds and the
+// accepted artifact types decide what the screen offers and how many picks it takes.
+const DECLARED_SLOTS = [
+  {
+    slotId: "brandVoice",
+    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "override",
+    minItems: 0,
+    maxItems: 1,
+  },
+  {
+    slotId: "imagePromptContext",
+    acceptedArtifactExtensions: ["@cinatra-ai/blog-post-artifact"],
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
 const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
 
 describe("blog-image-generator-agent OAS validates against agent schema and metadata scans", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
-    // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
-    // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
+    // The OAS declares its context slots only and core's loader injects the context
+    // steps at mount, so the file carries no context wiring. It is fully clean (zero
+    // findings); that the runtime mounts it is the runtime-mount CI job's check, not this test's. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-image-generator-agent", validateOasAgentJson(oas));
+  });
+
+  // The flow carries no copy of the context step: its declaration is what core's loader reads to
+  // inject the steps at mount, in the order the slots are declared (the brand voice pauses first), so a
+  // pin that drops, empties, reorders or changes it would change the pauses or the screens while every
+  // other check stays green. This test compares the declaration only; that the loader can mount the
+  // flow is exercised by the runtime-mount CI job, not here.
+  // red-first-expect: expected [ { …(6) }, …(1) ] to deeply equal [ Array(2) ]
+  it("declares exactly these context slots, field for field", () => {
+    // The flow's own declaration, whole, and the same declaration read through core's reader (a strict
+    // schema that adds no default: an absent optional field stays absent), so neither hides a change.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(declared).toEqual(DECLARED_SLOTS);
+    expect(readAgentContextSlotsFromOas(oas)).toEqual(DECLARED_SLOTS);
   });
 
   it("scanOasForLlmMetadata returns [] (no LLM metadata findings)", () => {
@@ -167,9 +206,6 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       "placement",
       "postArtifactId",
       "cinatra_run_id",
-      "imagePromptContextParentPackageName",
-      "imagePromptContextSlotId",
-      "projectId",
       // The hidden prompt a Regenerate of the picture fills (cinatra#4264).
       "prompt",
     ]);
@@ -185,7 +221,7 @@ describe("blog-image-generator-agent OAS validates against agent schema and meta
       ...(meta?.hidden as string[]),
     ]);
     expect(union).toEqual(inputTitles);
-    expect(union.size).toBe(8);
+    expect(union.size).toBe(5);
     // The prompt reaches the picture: exactly one data edge runs from the
     // start node's `prompt` output to the generating node's declared `prompt`
     // input; both endpoints are read from this OAS.

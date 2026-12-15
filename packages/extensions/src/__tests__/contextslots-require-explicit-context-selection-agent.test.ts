@@ -698,6 +698,7 @@ describe("every contextSlots agent carries explicit context-resolution wiring", 
         "blog-idea-generator-agent",
         "blog-draft-writer-agent",
         "blog-image-generator-agent",
+        "blog-image-prompt-agent",
       ]),
     );
   });
