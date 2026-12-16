@@ -244,11 +244,6 @@
     },
     {
       "rule": "pack-flow-shape-in-core",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_context_setup",
-      "reason": "The passthrough's objects_save shaper compares this shape value, which only the email outreach agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-flow-shape-in-core",
       "key": "src/app/api/agents/passthrough/route.ts::test_delivery_send",
       "reason": "The passthrough reshapes the test-delivery send result when the flow asks for this shape value, which only the email test delivery agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
     },
@@ -4218,11 +4213,6 @@
     },
     {
       "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::cta",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
       "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
@@ -4240,11 +4230,6 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::send-confirmation",
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::wayflow-setup-form",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it with a generic kind; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "unbounded-port-member",

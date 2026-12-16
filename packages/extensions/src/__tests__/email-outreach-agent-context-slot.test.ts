@@ -105,8 +105,11 @@ describe("email-outreach-agent additive-conversion invariant", () => {
     // never shrink while the strip-when-live path is unimplemented.
     // When that path is implemented, update this to expect(0) and
     // remove the comment block.
+    // The pin of cinatra#5849 (the pack's main, where the flow builds the
+    // campaign context record itself and draws its steps from declared
+    // choices) grows the count from 23 to 30; none is dropped.
     const raw = readFileSync(OAS_PATH, "utf-8");
     const count = (raw.match(/offeringCompanyWebsite/g) ?? []).length;
-    expect(count).toBe(23);
+    expect(count).toBe(30);
   });
 });

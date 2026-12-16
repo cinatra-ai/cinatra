@@ -1,7 +1,8 @@
 /**
- * The REAL generated binding map admits an outreach-owned run through the recipients persist primitive
- * (cinatra#3089, the pin of @cinatra-ai/email-outreach-agent at the commit that adds its
- * campaign-recipients-review field-renderer entry).
+ * The REAL generated binding map and an outreach-owned run through the recipients persist primitive
+ * (cinatra#3089, the pin of @cinatra-ai/email-outreach-agent at the commit that added its
+ * campaign-recipients-review field-renderer entry; since the pin of cinatra#5849 the outreach flow draws
+ * that review from a declared choice, declares no such entry, and is refused).
  *
  * ./recipients-persist-primitive.test.ts mocks ../field-renderer-bindings.server with only the
  * recipient-selection package, so it cannot see whether the outreach agent's own entry reached the host. This file
@@ -251,30 +252,26 @@ const OUTREACH = "@cinatra-ai/email-outreach-agent";
 const OUTREACH_ID = `${OUTREACH}:campaign-recipients-review`;
 const removalInput = { removedRecipients: [{ contactId: "c-1", recipientEmail: "ada@x.com" }] };
 
-describe("the generated binding map carries the outreach agent's recipients-review gate", () => {
-  it("has the outreach entry as a mid-run HITL binding of kind campaign-recipients-review", () => {
-    expect(GENERATED_FIELD_RENDERER_BINDINGS).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true, declaredBy: OUTREACH }),
-    );
+// cinatra#5849 (the outreach pin at its main): the outreach flow draws its
+// recipients review from a declared choice and never calls
+// email_outreach_recipients_update, so it no longer declares the
+// recipients-review binding, and the handler refuses an outreach-owned run.
+describe("the generated binding map no longer carries an outreach recipients-review gate", () => {
+  it("has no outreach entry of kind campaign-recipients-review", () => {
+    expect(GENERATED_FIELD_RENDERER_BINDINGS).not.toContainEqual(expect.objectContaining({ id: OUTREACH_ID }));
   });
-  it("reaches the merged snapshot the handler reads", () => {
-    expect(getMergedFieldRendererBindings()).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true }),
-    );
+  it("and neither does the merged snapshot the handler reads", () => {
+    expect(getMergedFieldRendererBindings()).not.toContainEqual(expect.objectContaining({ id: OUTREACH_ID }));
   });
 });
 
 describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding map", () => {
-  it("admits an outreach-owned run and removes the named recipient", async () => {
+  it("refuses an outreach-owned run, whose flow declares no recipients-review gate", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: OUTREACH, agentAuthPolicy: null });
     objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toBeUndefined();
-    expect(res).toMatchObject({ ok: true, runId: RUN_ID, objectId: "obj-r", matched: 1, removed: 1, reviewedCount: 1 });
-    expect(objectsMock.client.update).toHaveBeenCalledWith({
-      objectId: "obj-r",
-      data: { confirmedRecipients: [STORED_RECIPIENTS[1]], recipientCount: 1 },
-    });
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
+    expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 
   it("still admits a recipient-selection-owned run", async () => {
@@ -287,7 +284,6 @@ describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding ma
   it("still refuses a run whose package declares no recipients-review mid-run gate", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/web-research-agent", agentAuthPolicy: null });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    // red-first-expect: AssertionError: expected 'email_outreach_recipients_update is o…' to match /serves a mid-run HITL recipients revi…/
     expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
     expect(objectsMock.client.update).not.toHaveBeenCalled();
   });

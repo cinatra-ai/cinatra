@@ -308,53 +308,40 @@ describe("acceptance 2 — the delivery agent's consumer edge on the body kind",
     expect(a.producesMirror).toEqual([]);
   });
 
-  it("the delivery agent declares the send confirmation screen", () => {
+  // The send waits on core's publish card, so the delivery agent's flow
+  // declares no screen and no approval step of its own (cinatra#5849 pin).
+  it("the delivery agent declares no pause of its own: the send waits on the publish card", () => {
     const a = agent("email-delivery-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/email-delivery-agent:send-confirmation",
-    ]);
-    expect(a.approvalNodes).toBe(1);
+    expect(a.declaredPauses).toEqual([]);
+    expect(a.approvalNodes).toBe(0);
   });
 
-  // The surface the host serves, read from the host's OWN regenerated map:
-  // the declared id resolves to a renderer, so nothing is advertised that the
-  // host cannot draw.
-  it("the regenerated field-renderer map resolves the send screen under the declared id", () => {
+  // The email artifacts pack still declares the send screen's binding, so the
+  // host's regenerated map keeps drawing it for a run that names that id.
+  it("the regenerated field-renderer map still resolves the send screen the email artifacts pack declares", () => {
     const generated = fs.readFileSync(FIELD_RENDERER_MAP, "utf8");
-    const declared = agent("email-delivery-agent").declaredPauses[0];
-    expect(declared).toBe("@cinatra-ai/email-delivery-agent:send-confirmation");
     const row = generated
       .split("\n")
-      .find((line) => line.includes(`"${declared}":`));
+      .find((line) => line.includes(`"@cinatra-ai/email-delivery-agent:send-confirmation":`));
     expect(row).toBeDefined();
     expect(row).toContain("@cinatra-ai/email-artifacts/src/renderers/send-confirmation");
   });
 });
 
-describe("acceptance 2 — the outreach parent's typed produces and five declared pauses", () => {
-  it("the outreach parent declares the five pauses its flow has, in run order", () => {
+describe("acceptance 2 — the outreach parent's typed produces and declared pause", () => {
+  // The list, the recipients, the drafts and the send are now drawn from the
+  // flow's declared choices and core's review and publish cards; the only
+  // screen the outreach flow still declares is the context selector.
+  it("the outreach parent declares the one pause its flow names a screen for", () => {
     const a = agent("email-outreach-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/email-outreach-agent:list-picker",
-      "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-      "@cinatra-ai/context-selection-agent:context-selector",
-      "@cinatra-ai/email-drafting-agent:email-drafts-review",
-      "@cinatra-ai/email-delivery-agent:send-confirmation",
-    ]);
-    expect(a.declaredPauses).toHaveLength(5);
+    expect(a.declaredPauses).toEqual(["@cinatra-ai/context-selection-agent:context-selector"]);
   });
 
-  // The absence, pinned WITH its reason. The composite's bodies are written
-  // mid-run by its embedded drafting step; no materialization road resolves a
-  // typed entry on the parent today (a subflow end node cannot bind, the
-  // inlined copy carries no binding of its own, and there is no materialize
-  // node), so under the now-blocking gate the entry would refuse this package
-  // at its own republish. The entry travels with the ledgered mid-run write.
-  it("the outreach parent's typed produces is ABSENT, and that absence is the wave's own deferral", () => {
+  // The outreach parent files each drafted body itself, so its manifest now
+  // carries the typed body id on its entry.
+  it("the outreach parent carries the typed body id on its manifest entry", () => {
     const a = agent("email-outreach-agent");
-    expect(a.produces).toEqual([]);
-    expect(a.producesMirror).toEqual([]);
-    expect(a.bindings).toEqual([]);
+    expect(a.produces).toEqual([{ extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE }]);
   });
 });
 

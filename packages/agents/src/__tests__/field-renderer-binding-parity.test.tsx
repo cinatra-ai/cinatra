@@ -95,7 +95,9 @@ const PARITY_TABLE: ReadonlyArray<
   // ExtensionFieldRenderer wrapper at priority 90 (both scoped ids load the SAME
   // pack component). Asserted in the migrated-binding it.each + the bare-alias
   // block below, not in this frozen host-component table.
-  ["@cinatra-ai/email-outreach-agent:setup-form", GroupedSetupFormRenderer as never, 60],
+  // The outreach agent's setup form and call to action bindings left its manifest
+  // (cinatra#5849 pin): the flow asks for them through plain fields and a
+  // declared choice, so no row of this table names them any more.
   // The non-reviewer campaign-recipients-review gate renderer COMPONENT relocated
   // into @cinatra-ai/email-artifacts (cinatra#1960): the agent-namespaced
   // `:campaign-recipients-review` id + the bare `campaign-recipients-review` alias
@@ -140,8 +142,6 @@ const PARITY_TABLE: ReadonlyArray<
   // @cinatra-ai/email-artifacts (cinatra#1958, S8 successor) — now the
   // ExtensionFieldRenderer wrapper at priority 80. Asserted in the migrated-binding
   // it.each below, not in this frozen host-component table.
-  ["@cinatra-ai/email-outreach-agent:cta", CtaRenderer as never, 90],
-  ["cta", CtaRenderer as never, 90],
   // The terminal schema-field-fallback is the TRUE registry-bypass floor
   // (cinatra#1625, codex 2026-07-20): SchemaOnlyFloorRenderer renders the same
   // schema-driven UI as the raw SchemaFieldRenderer but never re-enters the
@@ -234,7 +234,6 @@ describe("resolution parity with the retired hand map", () => {
   // parked on that screen keeps the host's schema floor with its Continue (the
   // runtime-path case below).
   it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind stays", () => {
-    // red-first-expect: expected true to be false
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
     expect(resolveWith(id), id).toBeNull();
@@ -367,6 +366,15 @@ describe("resolution parity with the retired hand map", () => {
   });
 
 
+  // cinatra#5849 pin: the outreach agent no longer declares its setup form and
+  // call to action bindings, so their ids resolve to no custom entry.
+  it("the outreach agent's former setup form and call to action ids resolve to NO custom entry", () => {
+    for (const id of ["@cinatra-ai/email-outreach-agent:setup-form", "@cinatra-ai/email-outreach-agent:cta"]) {
+      expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id), id).toBe(false);
+      expect(resolveWith(id), id).toBeNull();
+    }
+  });
+
   it("an unknown namespaced id resolves to NO custom entry (schema-fallback path)", () => {
     expect(resolveWith("@cinatra-ai/unknown-agent:whatever")).toBeNull();
   });
@@ -449,7 +457,7 @@ describe("mid-run HITL classification parity", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    // red-first-expect: noteFieldRendererBindingKinds) is not a function
+    // red-first-pin: suffix fallbacks are preserved
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
