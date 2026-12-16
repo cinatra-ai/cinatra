@@ -1329,6 +1329,34 @@ describe("T-A13 class 4 stage 4 — setup content that crosses modules (cinatra#
     expect(scan(files).setup).toEqual({ [key(USE)]: 1 });
   });
 
+  describe("one crossing for each use and each SDK element it reaches (cinatra#6004)", () => {
+    const twoElements = `${columnsHead}export function Shell({ status }) { return <><ConnectorSetupColumns fields={null} aside={status} /><ConnectorSetupColumns fields={status} aside={null} /></>; }\n`;
+    it("a wrapper that places the prop into two SDK elements: one use is two crossings", () => {
+      expect(scan({ [SHELL]: twoElements, [USE]: use(`import { Shell } from "@/ui/shell";`) }).setup).toEqual({ [key(USE)]: 2 });
+    });
+    it("a chain across modules to a wrapper with two SDK elements: one use is two crossings", () => {
+      const files = {
+        [SHELL]: twoElements,
+        "src/ui/frame.tsx": `import { Shell } from "./shell";\nexport function Frame({ card }) { return <Shell status={card} />; }\n`,
+        [USE]: `import { Frame } from "@/ui/frame";\nexport const v = <Frame card={<p />} />;\n`,
+      };
+      expect(scan(files).setup).toEqual({ [key(USE)]: 2 });
+    });
+    it("one SDK element the prop reaches twice: one use is one crossing", () => {
+      const twice = `${columnsHead}export function Shell({ status }) { return <ConnectorSetupColumns fields={status} aside={status} />; }\n`;
+      expect(scan({ [SHELL]: twice, [USE]: use(`import { Shell } from "@/ui/shell";`) }).setup).toEqual({ [key(USE)]: 1 });
+    });
+    it("two uses of a wrapper with two SDK elements: four crossings", () => {
+      const files = { [SHELL]: twoElements, [USE]: `import { Shell } from "@/ui/shell";\nexport const v = <><Shell status={<p />} /><Shell status={<i />} /></>;\n` };
+      expect(scan(files).setup).toEqual({ [key(USE)]: 4 });
+    });
+    it("in the module of the wrapper: one use that reaches two SDK elements is two crossings", () => {
+      const rel = "src/w/same-module.tsx";
+      const text = `${twoElements.replace("export function", "function")}export const v = <Shell status={<p />} />;\n`;
+      expect(scanFixture({ [rel]: text }).setup).toEqual({ [key(rel)]: 2 });
+    });
+  });
+
   it("modules that forward to each other end, and each use counts once", () => {
     const files = {
       "src/ui/a.tsx": `${columnsHead}import { B } from "./b";\nexport function A({ status, deep }) { return deep ? <B status={status} /> : <ConnectorSetupColumns fields={null} aside={status} />; }\n`,

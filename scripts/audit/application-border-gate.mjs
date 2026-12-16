@@ -1094,8 +1094,9 @@ function readPlace(values, use, ctx) {
 
 /**
  * Class 4 elements in one module that the application gives setup content, as
- * Map<SDK export, count>. `onForward(export, forward)` is told each prop of a
- * component of the module that reaches such an element.
+ * Map<SDK export, count>. `onForward(export, forward, element)` is told each
+ * prop of a component of the module that reaches such an element, with the
+ * element it reaches.
  */
 function mountsOfModule({ sf, ctx }, onForward = () => {}) {
   const found = new Map();
@@ -1122,7 +1123,7 @@ function mountsOfModule({ sf, ctx }, onForward = () => {}) {
         // a forwarded prop (stage 3).
         const { direct, sites, forwards } = readPlace(values, null, ctx);
         const crossings = (direct ? 1 : 0) + sites.size;
-        for (const forward of forwards) onForward(exported, forward);
+        for (const forward of forwards) onForward(exported, forward, opening);
         if (crossings > 0) {
           found.set(exported, (found.get(exported) ?? 0) + crossings);
         }
@@ -1261,15 +1262,18 @@ function exportNamesOf({ rel, sf, ctx }, target, names, resolve) {
  * followed through re-exporting modules; at each JSX use of it in a module
  * that imports it statically, the prop's value is judged by the content
  * reading of that module, and a value that is again a forwarded prop is
- * followed on. Returns Map<key, Set<place>>: the key names the file of the
- * USE, with one place for each JSX use.
+ * followed on. Each item also names the SDK element it reaches (`element`,
+ * its file and position), kept along a chain. Returns Map<key, Set<place>>:
+ * the key names the file of the USE, with one place for each JSX use and each
+ * SDK element it reaches (a use that reaches two elements is two crossings,
+ * as in the module of the wrapper).
  */
 function crossModuleCrossings(pending, { moduleOf, importersOf, resolve, textOf }) {
   const crossings = new Map();
   const visited = new Set();
   while (pending.length) {
-    const { module, forward, exported } = pending.pop();
-    const id = [module.rel, forward.fn.pos, forward.propName, exported].join("\0");
+    const { module, forward, exported, element } = pending.pop();
+    const id = [module.rel, forward.fn.pos, forward.propName, exported, element].join("\0");
     if (visited.has(id)) continue;
     visited.add(id);
     const names = new Set();
@@ -1298,9 +1302,9 @@ function crossModuleCrossings(pending, { moduleOf, importersOf, resolve, textOf 
         for (const site of sites) {
           const key = `${rel} :: setup :: ${exported}`;
           if (!crossings.has(key)) crossings.set(key, new Set());
-          crossings.get(key).add(site.pos);
+          crossings.get(key).add(`${site.pos}\0${element}`);
         }
-        for (const next of forwards) pending.push({ module: user, forward: next, exported });
+        for (const next of forwards) pending.push({ module: user, forward: next, exported, element });
       }
     }
   }
@@ -1346,7 +1350,9 @@ function scanSetup(repoRoot, rels, workspacePackages) {
     const text = textOf(rel);
     if (CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) {
       const own = moduleOf(rel);
-      const mounts = mountsOfModule(own, (exported, forward) => pending.push({ module: own, forward, exported }));
+      const mounts = mountsOfModule(own, (exported, forward, opening) =>
+        pending.push({ module: own, forward, exported, element: `${rel}:${opening.pos}` }),
+      );
       for (const [name, n] of mounts) add(`${rel} :: setup :: ${name}`, n);
     }
     // The SDK draws its own elements for the connectors.
