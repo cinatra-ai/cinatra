@@ -338,8 +338,8 @@ export type InstallPipelineDeps = {
    * (the default factory wires `rm`).
    */
   gcStoreDir: (storeDir: string) => Promise<void>;
-  /** Whether a live install row of ANY organization names this digest (cinatra#6094). */
-  isStoreDigestInUse?: (packageName: string, digest: string) => Promise<boolean>;
+  /** Whether a live install row of ANY organization uses this directory (cinatra#6094). */
+  isStoreDirInUse?: (input: { packageName: string; orgId: string | null; storeDir: string }) => Promise<boolean>;
   /**
    * Read the materialized manifest's dependency edges (#180) — the DUAL-READ
    * helper over the SRI-verified bytes (`cinatra.dependencies` canonical-wins;

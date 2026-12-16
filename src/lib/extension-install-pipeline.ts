@@ -419,7 +419,7 @@ export async function installExtensionFromSuppliedSnapshot(
   const actualDigest = await deps.computeStoreTreeDigest(mat.storeDir);
   if (actualDigest !== provenance.contentDigest) {
     try {
-      await withOwnStoreDirDisposal(deps, input.packageName, mat).deps.gcStoreDir(mat.storeDir);
+      await withOwnStoreDirDisposal(deps, input, mat).deps.gcStoreDir(mat.storeDir);
     } catch {
       /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
     }
@@ -497,7 +497,7 @@ async function runInstallPipelineCore(
     untrustedInstallPolicy,
   } = acquired;
   // Every `gcStoreDir` below deletes only what this attempt placed (cinatra#6094).
-  const { deps, keptShared } = withOwnStoreDirDisposal(callerDeps, input.packageName, mat);
+  const { deps, keptShared } = withOwnStoreDirDisposal(callerDeps, input, mat);
   // Minted from `input.version` exactly as the single entry minted it — the id is
   // an opaque journal key, and changing how it is spelled would change how a
   // retry resumes.

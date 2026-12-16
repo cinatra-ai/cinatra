@@ -23,7 +23,7 @@ import { makeOwnershipGrantInstallDeps } from "@/lib/extension-capability-owners
 import { readConnectorAccessDeclarationFromStore } from "@/lib/connector-access-config-host";
 import { readAssistantInstallSignalsFromStore } from "@/lib/assistant-declaration-host";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
-import { isStoreDigestInUse } from "@/lib/extension-store-dir-disposal";
+import { isStoreDirInUse } from "@/lib/extension-store-dir-disposal";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
 /**
@@ -255,7 +255,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       await rm(storeDir, { recursive: true, force: true });
       await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
     },
-    isStoreDigestInUse,
+    isStoreDirInUse,
     activateInProcess: async (i) => {
       const { activateInstalledPackageInProcess, summarizeActivation } = await import("@/lib/extension-runtime-activate");
       const results = await activateInstalledPackageInProcess(i.packageName, i.orgId, {

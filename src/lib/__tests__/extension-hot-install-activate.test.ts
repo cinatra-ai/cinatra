@@ -996,7 +996,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
           return newMat;
         },
         readInstallOp: async () => ({ installOpId: "op-old", phase: "finalized", digest: oldMat.digest }) as never,
-        isStoreDigestInUse: async (_pkg: string, digest: string) => orgBUsesIt !== "never" && digest === newMat.digest,
+        isStoreDirInUse: async ({ storeDir }) => orgBUsesIt !== "never" && storeDir === newMat.storeDir,
         gcStoreDir: removeStoreDir,
         activateUpdateWithRollback: async (i) =>
           hotUpdateWithDurableRollback(
