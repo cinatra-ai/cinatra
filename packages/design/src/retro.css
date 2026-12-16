@@ -58,6 +58,12 @@
     --tw-tracking: 0.18em;
     letter-spacing: 0.18em;
   }
+  /* Paginated table: the caption below the rows is mono in the retro pack.
+     The paginated table is a composite of the stock table and the stock
+     pagination; its caption holds stock classes only. */
+  [data-theme="retro"] [data-slot="table-pagination"] {
+    font-family: var(--font-mono);
+  }
   /* Field label as a choice card (a label that holds a field): the retro
      card shows the checked state with a tint of the primary colour on its
      ground and its border. The REMAP rules of the stock state classes give
@@ -786,6 +792,12 @@
   }
   :where([data-theme="retro"] [data-slot="field-description"]).text-sm {
     font-size: 11px;
+  }
+  /* Paginated table: the retro caption is at 11px, with the line height of
+     the text around it. */
+  :where([data-theme="retro"] [data-slot="table-pagination"]).text-xs {
+    font-size: 11px;
+    line-height: var(--tw-leading, inherit);
   }
   /* Form: the helper line and the error line are at 11px, as the description
      of the field is. The stock line height belongs to the stock size, so the

@@ -159,6 +159,8 @@ const COMPONENTS = {
   '[data-slot="field"]': { file: "field", tags: ["Field"] },
   '[data-slot="field-content"]': { file: "field", tags: ["FieldContent"] },
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
+  // The caption of the paginated table: no call site reaches its classes.
+  '[data-slot="table-pagination"]': { file: "paginated-table", tags: [] },
   '[data-slot="form-description"]': { file: "form", tags: ["FormDescription"] },
   '[data-slot="form-message"]': { file: "form", tags: ["FormMessage"] },
   // An item of a toggle group takes the toggle classes too.
