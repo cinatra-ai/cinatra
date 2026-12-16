@@ -40,16 +40,26 @@
 //     line number is never part of the record, so moving unrelated lines does
 //     not change it.
 //
-// HOW IT TELLS AN AGENT'S INPUT FROM CORE'S LIFECYCLE CARDS. The registry draws
-// only fields an agent declares: a gate's field, a start input, a sub-field of
-// the setup form. Core's own lifecycle cards (the artifact review card, the
-// publish and confirmation cards, any other pause core raises itself) are core
-// components that do not resolve through the registry. So the item is the
-// resolution itself; the check names no agent, no kind and no card, and never
-// asks a file to mount the surface renderer. A file that mounts a lifecycle
-// card and resolves nothing has no item. Another registry (the result
-// renderers of artifact views, the UI override registry) is not this export
-// and is not read.
+// THE BORDER (cinatra#5941): AN AGENT'S INPUT AND CORE'S LIFECYCLE CARDS. A
+// surface of step data fills only the body of the agent input card. Every other
+// lifecycle card is core's own: it mounts its component directly, resolves
+// nothing through the registry and is no item, and this list reaches zero
+// without one of them being drawn from step data. The item is the resolution
+// itself, because the answer of `resolve` is not core's: the bindings of the
+// registry are declared by extensions. The check names no agent, no kind and no
+// card, and never asks a file to mount the surface renderer.
+//   - The context step. No call on main is the context step's alone: the calls
+//     of the step card and the run panels resolve whatever renderer the pause
+//     names, an agent's own gate as well as a context ask, so each stays one
+//     item, for the agent's gates. A card of core's own for the context step
+//     mounts the selector component (context-selector-renderer.tsx), which
+//     resolves nothing, and has no item. A new `resolve` call is an item even
+//     when the screen is meant for the context step.
+//   - The start form (grouped-setup-form-renderer.tsx) resolves and is an item;
+//     whether it is the agent's input or a screen of core's is open under
+//     cinatra#5850.
+// Another registry (the result renderers of artifact views, the UI override
+// registry) is not this export and is not read.
 //
 // THE RULE `mounts` (stages 3 and 4). A screen that mounts a component whose
 // own code resolves through the registry draws the input through the registry
