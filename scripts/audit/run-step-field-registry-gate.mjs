@@ -930,8 +930,9 @@ function floorProblem(element, continueName) {
 /**
  * The top-level binding `name` of a parsed module: `{ declared, exported }`.
  * `declared`: a statement of the module's top level declares it, in any form
- * (a function, a class, a const, let or var with any initializer, a name of a
- * destructuring). `exported`: it is declared so and the module exports it by
+ * (a function, a class, a const, let or var with an initializer, whatever it
+ * is, a name of a destructuring; a variable declared without an initializer
+ * and assigned later is none). `exported`: it is declared so and the module exports it by
  * that name, by `export` on the declaration (not `default`) or by
  * `export { name }` / `export { name as name }` without a specifier (not
  * type-only). Only the module's top-level statements are read, and nothing is
@@ -947,7 +948,8 @@ export function moduleBinding(sf, name) {
       if (onDeclaration(st)) exported = true;
     } else if (ts.isVariableStatement(st)) {
       for (const d of st.declarationList.declarations) {
-        if (!bindingNames(d.name).includes(name)) continue;
+        // A variable without an initializer (a split declaration and a later assignment) is no identity.
+        if (!d.initializer || !bindingNames(d.name).includes(name)) continue;
         declared = true;
         if (onDeclaration(st)) exported = true;
       }

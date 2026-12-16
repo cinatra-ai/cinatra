@@ -1539,6 +1539,8 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
     "exported as default only": `export default function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n}\n`,
     "another binding exported under the name": `function Other(p) {\n  return (${RENDER_BODY})(p);\n}\nexport { Other as A2UiSurfaceRenderer };\n`,
     "exported as a type only": `type A2UiSurfaceRenderer = unknown;\nexport type { A2UiSurfaceRenderer };\n`,
+    "an exported let without an initializer, assigned later": `export let A2UiSurfaceRenderer;\nA2UiSurfaceRenderer = ${RENDER_BODY};\n`,
+    "a var without an initializer, assigned later, then exported": `var A2UiSurfaceRenderer;\nA2UiSurfaceRenderer = ${RENDER_BODY};\nexport { A2UiSurfaceRenderer };\n`,
   };
   for (const [form, renderer] of Object.entries(notRenderer)) {
     it(`a renderer module whose binding is ${form} has no renderer: no mount is read`, async () => {
@@ -1572,6 +1574,20 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
       expect(unexported[0]).toMatch(NOT_CONTINUE);
     });
   }
+
+  it("Continue declared as a let or a var without an initializer and assigned later is no Continue, in its module or imported", async () => {
+    const m = await gate();
+    const importer = floorScreen(ONE, { imports: `${FLOOR_IMPORTS}import { HitlContinueControl } from "./agent-hitl-screen-card";\n`, control: "" });
+    for (const keyword of ["let", "var"]) {
+      const split = `${keyword} HitlContinueControl;\nHitlContinueControl = ${CONTROL_BODY};\n`;
+      const own = floorsAt(m, floorScreen(ONE, { control: split }));
+      expect(own, `a split ${keyword} in Continue's module`).toHaveLength(1);
+      expect(own[0]).toMatch(NOT_CONTINUE);
+      const imported = floorsAt(m, importer, FLOOR_IMPORTER, `export ${split}`);
+      expect(imported, `an exported split ${keyword}, imported`).toHaveLength(1);
+      expect(imported[0]).toMatch(NOT_CONTINUE);
+    }
+  });
 
   it("the surface renderer is the export of its one module: a component of that name from another module is no mount", async () => {
     const m = await gate();

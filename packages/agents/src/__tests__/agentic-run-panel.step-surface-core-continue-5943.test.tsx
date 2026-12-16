@@ -119,8 +119,10 @@ const onlyCoreContinue = () => {
  * `continue: <text>`, any other button as its role (`button` when it has none).
  * Sorted, so the reading names the set, not the order.
  */
+/** What the reading takes for a control a person could press: every state reads with this one query. */
+const CONTROL_QUERY = 'button, input[type="submit"], input[type="button"], input[type="reset"], input[type="image"], [role="button"]';
 const everyControl = () =>
-  Array.from(region()?.querySelectorAll<HTMLElement>('button, input[type="submit"], input[type="button"], input[type="reset"], [role="button"]') ?? [])
+  Array.from(region()?.querySelectorAll<HTMLElement>(CONTROL_QUERY) ?? [])
     .map((b) => (b.getAttribute("data-action") === "submit-hitl-screen" ? `continue: ${b.textContent}` : `${b.getAttribute("role") ?? "button"}: ${b.textContent ?? ""}`))
     .sort();
 /**
@@ -287,7 +289,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     await waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
     // While the answer is being sent the card draws no step and no control at all: nothing can send twice.
     expect(region(), "one pick, while the answer is sent: no step is drawn").toBeNull();
-    expect(document.querySelectorAll("button").length, "one pick, while the answer is sent: no control at all").toBe(0);
+    expect(Array.from(document.querySelectorAll(CONTROL_QUERY)), "one pick, while the answer is sent: no control at all").toEqual([]);
     await act(async () => refuse({ ok: false, error: "made-up refusal" }));
     await flush();
     onlyContinueSendsAt("one pick, after a failed send (released)", RADIOS);

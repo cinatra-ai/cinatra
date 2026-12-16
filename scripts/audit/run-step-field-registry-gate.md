@@ -163,7 +163,8 @@ too and writes nothing.
 - **Files.** The files the rule `items` reads (see "What the check reads").
 - **Identity.** The surface renderer and core's Continue are each identified by their one
   module: the module has a top-level declaration of the name in any form (a function, a
-  class, a `const`, `let` or `var` with any initializer, a name of a destructuring) and
+  class, a `const`, `let` or `var` with an initializer, whatever it is, a name of a
+  destructuring; a `let` or `var` declared without an initializer and assigned later is none) and
   exports it by that name in any form (`export` on the declaration, `export { X }` or
   `export { X as X }`; not `default`, not type-only). Only the module's top-level statements
   are read and nothing is counted, so a parameter, a local or a named expression of the same
