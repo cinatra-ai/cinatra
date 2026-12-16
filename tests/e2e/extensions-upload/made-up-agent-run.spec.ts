@@ -39,10 +39,10 @@
  *     (cinatra#5546, decided to stay so). That point belongs to the signed
  *     road (cinatra#5560). The connector is installed through the screen, and
  *     the agent does not call it.
- *   - A stored OBJECT. The agent declares no output binding. For an uploaded,
- *     unpublished agent the object of a bound output is not stored today
- *     (cinatra#5559); what is stored is the end node's outputs with the run,
- *     and that is what point 5 reads.
+ *   - A stored OBJECT. The agent declares no output binding; what is stored is
+ *     the end node's outputs with the run, and that is what point 5 reads. The
+ *     object of a bound output of an uploaded agent is proven in
+ *     src/lib/__tests__/made-up-extension-border-proof.test.ts (cinatra#5559).
  *   - The exact wire shape of the resume message: the stored output is read
  *     as text that contains the typed answers.
  *   - One flow runtime container on one runner; restart, reload after a
