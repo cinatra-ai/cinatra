@@ -347,7 +347,7 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
               <FieldLabel htmlFor="appearance-scope">Applies in</FieldLabel>
               <NativeSelect
                 id="appearance-scope"
-                className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+                className="w-full"
                 value={newScope}
                 onChange={(event) => setNewScope(event.target.value as OverrideScope)}
               >

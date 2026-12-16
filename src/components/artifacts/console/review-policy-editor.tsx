@@ -32,8 +32,8 @@ import type {
   ReviewPolicyActionState,
 } from "@/app/configuration/artifacts/review-policy-actions";
 
-const FIELD =
-  "h-9 w-full rounded-md border border-line bg-surface px-2 text-xs text-foreground";
+// The native select draws its own field. The call site gives the width only.
+const FIELD = "w-full";
 
 function SubmitButton({ children }: { children: React.ReactNode }) {
   const { pending } = useFormStatus();

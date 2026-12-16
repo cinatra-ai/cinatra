@@ -145,8 +145,7 @@ export function AgentExecutionConfigClient({
         </Label>
         <NativeSelect
           id="execution-posture"
-          data-slot="execution-posture"
-          className="h-9 w-full max-w-[280px] rounded-[8px] border border-line bg-surface px-2.5 text-sm text-foreground"
+          className="w-full max-w-[280px]"
           value={posture}
           disabled={!editable || pending}
           onChange={(e) => {

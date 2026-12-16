@@ -287,6 +287,12 @@
     font-family: var(--font-display);
   }
 
+  /* Native select: retro keeps the arrow of the system, so the stock chevron
+     does not show. */
+  [data-theme="retro"] [data-slot="native-select-icon"] {
+    display: none;
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1044,6 +1050,38 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Native select: the retro field of the forms (the control corner, the line
+     border, the surface ground, the wider padding, no stated height) with the
+     arrow of the system. The class of a call site is on the wrapper, so each
+     rule matches the stock class alone. */
+  :where([data-theme="retro"] [data-slot="native-select"]).rounded-2xl {
+    border-radius: var(--radius-control);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).border-transparent {
+    border-color: var(--line);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).bg-input\/50 {
+    background-color: var(--surface);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).h-8 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).py-1 {
+    padding-block: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).pr-8 {
+    padding-right: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).pl-2\.5 {
+    padding-left: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).appearance-none {
+    appearance: auto;
+  }
+  :where([data-theme="retro"] [data-slot="native-select"]).focus-visible\:ring-ring\/30:focus-visible {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
   }
 
   /* Tabs: underline tabs from the stock pill tabs. The list has no ground,

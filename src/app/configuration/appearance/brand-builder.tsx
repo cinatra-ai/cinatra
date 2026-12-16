@@ -155,7 +155,7 @@ export function BrandBuilder({ onApply, pack }: Props) {
             <FieldLabel htmlFor="brand-radius">Corners</FieldLabel>
             <NativeSelect
               id="brand-radius"
-              className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+              className="w-full"
               value={radiusStep}
               onChange={(event) => setRadiusStep(event.target.value)}
             >

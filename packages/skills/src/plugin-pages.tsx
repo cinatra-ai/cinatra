@@ -576,7 +576,7 @@ export async function NewSkillPage() {
                 name="agentId"
                 required
                 defaultValue=""
-                className="rounded-control border border-line bg-surface-strong px-4 py-3 text-sm font-normal text-foreground outline-none transition focus:border-primary"
+                className="w-full font-normal"
               >
                 <option value="" disabled>
                   Select an agent
@@ -680,7 +680,7 @@ export async function EditSkillPage({ params }: EditSkillPageProps) {
                 name="agentId"
                 required
                 defaultValue={currentAgentIsAttachable ? (skill.agentId ?? "") : ""}
-                className="rounded-control border border-line bg-surface-strong px-4 py-3 text-sm font-normal text-foreground outline-none transition focus:border-primary"
+                className="w-full font-normal"
               >
                 {currentAgentIsAttachable ? null : (
                   <option value="" disabled>

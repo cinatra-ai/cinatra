@@ -1281,7 +1281,6 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
                           name="provider"
                           defaultValue={checkedProvider ?? configuredProviders[0] ?? ""}
                           disabled={!settings.publicBaseUrl}
-                          className="rounded-full border border-line bg-surface-strong px-3 py-2 text-sm text-foreground disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           {configuredProviders.map((p) => (
                             <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>

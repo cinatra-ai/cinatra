@@ -55,7 +55,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
         <div>
           <Label htmlFor="lc-costType" className="text-xs font-medium text-muted-foreground">Cost type</Label>
           <NativeSelect id="lc-costType" name="costType" defaultValue="legacy"
-            className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+            className="mt-1 w-36">
             <option value="legacy">One-time</option>
             <option value="subscription">Subscription</option>
           </NativeSelect>
@@ -63,7 +63,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
         <div>
           <Label htmlFor="lc-provider" className="text-xs font-medium text-muted-foreground">Provider</Label>
           <NativeSelect id="lc-provider" name="provider" required
-            className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+            className="mt-1 w-36">
             <option value="">Select...</option>
             {connectedProviders.map((p) => (
               <option key={p.value} value={p.value}>{p.label}</option>
@@ -83,7 +83,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
         <div>
           <Label htmlFor="lc-frequency" className="text-xs font-medium text-muted-foreground">Frequency</Label>
           <NativeSelect id="lc-frequency" name="frequency" defaultValue="once"
-            className="mt-1 block w-28 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+            className="mt-1 w-28">
             <option value="once">Once</option>
             <option value="monthly">Monthly</option>
             <option value="yearly">Yearly</option>
@@ -125,7 +125,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                     <div>
                       <Label className="text-xs font-medium text-muted-foreground">Cost type</Label>
                       <NativeSelect name="costType" defaultValue={entry.costType}
-                        className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+                        className="mt-1 w-36">
                         <option value="legacy">One-time</option>
                         <option value="subscription">Subscription</option>
                       </NativeSelect>
@@ -133,7 +133,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                     <div>
                       <Label className="text-xs font-medium text-muted-foreground">Provider</Label>
                       <NativeSelect name="provider" required defaultValue={entry.provider}
-                        className="mt-1 block w-36 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+                        className="mt-1 w-36">
                         <option value="">Select...</option>
                         {connectedProviders.map((p) => (
                           <option key={p.value} value={p.value}>{p.label}</option>
@@ -153,7 +153,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                     <div>
                       <Label className="text-xs font-medium text-muted-foreground">Frequency</Label>
                       <NativeSelect name="frequency" defaultValue={entry.frequency}
-                        className="mt-1 block w-28 rounded-control border border-line bg-surface px-3 py-1.5 text-sm text-foreground">
+                        className="mt-1 w-28">
                         <option value="once">Once</option>
                         <option value="monthly">Monthly</option>
                         <option value="yearly">Yearly</option>
