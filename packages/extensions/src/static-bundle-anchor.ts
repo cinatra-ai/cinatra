@@ -65,6 +65,26 @@ export function isStaticBundleAnchorSource(
 }
 
 /**
+ * Does this row's provenance point INTO the development extension tree
+ * (`<root>/extensions/<vendor>/<slug>`, the tree the development boot scans)?
+ *
+ * Such a package's bytes live in the checkout, so an `uninstall` removes no
+ * bytes: like a bundled package it can only mean "do not activate". The
+ * lifecycle primitive therefore leaves an ARCHIVED row for it (see
+ * lifecycle-primitive.ts) and the development boot repair, which only writes a
+ * record where none exists, never turns an operator's uninstall back on
+ * (cinatra#5197). The decision reads the PATH, not a marker in the source: the
+ * development version record rewrites a local row's source on every scan, but
+ * keeps the path.
+ */
+export function isInTreeSource(source: ExtensionSource | null | undefined): boolean {
+  if (!source || source.type !== "local") return false;
+  const p = (source as { path?: unknown }).path;
+  if (typeof p !== "string") return false;
+  return /(?:^|[\\/])extensions[\\/][^\\/]+[\\/][^\\/]+[\\/]?$/.test(p);
+}
+
+/**
  * The bundled version recorded on an anchor row, or null when the source is
  * not an anchor (or carries no version — fail closed: the required-in-prod
  * verifier then treats it as a mismatch, never a silent pass).

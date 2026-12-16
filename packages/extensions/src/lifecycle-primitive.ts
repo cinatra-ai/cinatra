@@ -26,7 +26,7 @@ import {
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
+import { isInTreeSource, isStaticBundleAnchorSource } from "./static-bundle-anchor";
 import {
   isWorkspaceAnchoredRow,
   isWorkspaceRowAnchor,
@@ -320,7 +320,17 @@ export async function transitionExtensionLifecycle(
     // hard-delete semantics as the admin-grade factory reset: removing the
     // anchor row erases the lifecycle memory, so the next boot re-seeds the
     // package as live.
-    if (op === "uninstall" && isStaticBundleAnchorSource(ext.source)) {
+    //
+    // The same holds for a package whose source is the development extension
+    // tree (cinatra#5197): the folder under extensions/ survives the uninstall,
+    // and the development boot repairs a package that has NO record. A deleted
+    // row would be indistinguishable from "never recorded" and the next boot
+    // would write a live record again, so the uninstall leaves the archived row
+    // (the repair refuses it, restore stays an explicit lifecycle op).
+    if (
+      op === "uninstall" &&
+      (isStaticBundleAnchorSource(ext.source) || isInTreeSource(ext.source))
+    ) {
       if (ext.status === "archived") return ext; // idempotent re-uninstall
       return _internalUpdateInstalledExtensionStatus(id, "archived");
     }

@@ -101,6 +101,12 @@ const ALLOWED_FILES = [
   // mid-supersession and the compensation observed. The supersession itself
   // goes through `transitionExtensionLifecycle`; this file never writes.
   "packages/extensions/src/__tests__/workspace-supersession.test.ts",
+  // Development install-record repair test (cinatra#5197) — the same fixture
+  // class as the made-up-extension proof above: it holds the rows in memory
+  // behind the canonical store's read and write functions (vi.mock), so the
+  // real repair, the real development-version record and the real lifecycle
+  // primitive (`uninstall`) run above an in-memory table. Never a real write.
+  "src/lib/__tests__/extensions-dev-watcher-skill-install-record.test.ts",
 ];
 
 function findFilesWithPattern(pattern: RegExp): string[] {

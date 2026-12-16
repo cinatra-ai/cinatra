@@ -268,7 +268,8 @@ export async function healArtifactInstallRecordForLoadedPackage(
 // record the way the artifact heal above does: the SAME repair
 // (`healMissingInstallRecord`), so the same trust source (the on-disk
 // `package.json` must prove the name and kind), and the same refusals — a
-// non-live (archived/uninstalled) row is never re-activated, an
+// non-live (archived) row is never re-activated (an uninstall of a package in
+// this tree leaves an archived row, so it counts), an
 // organization-only install is never broadened, and the existing
 // `CINATRA_DISABLE_INSTALL_RECORD_HEAL` kill switch applies. A skill has no
 // claims to converge, so the record is the whole repair.
