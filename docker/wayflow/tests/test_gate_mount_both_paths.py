@@ -113,7 +113,7 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # every declared input from the flow itself.
 _STANDALONE_GATE_AGENTS: Dict[str, Tuple[str, str]] = {
     "email-drafting-agent": ("approval_gate", "draftBodyArtifacts"),
-    "email-recipient-selection-agent": ("approval_gate", "confirmedRecipients"),
+    "email-recipient-selection-agent": ("approval_gate", "rows"),
 }
 _ORCHESTRATOR = "email-outreach-agent"
 #: The orchestrator's INLINED copies of the same two gates, mapped to the gate
@@ -230,9 +230,10 @@ def test_standalone_authored_form_is_rejected_without_the_shim(slug: str) -> Non
     """Pins the pinned-runtime half of the contract: the authored declared-input
     gate is REJECTED by a bare load. This is the failure cinatra#2140 reported —
     it is what a mount path that skips the container's pre-load pipeline sees,
-    and it is expected, not a defect in the OAS. The message names one of the
-    gate's declared inputs; which one follows the process's string-hash order
-    when the gate declares several."""
+    and it is expected, not a defect in the OAS. The message names one declared
+    input of the first such gate the load reads (a flow may hold several);
+    which one follows the process's string-hash order when that gate declares
+    several."""
     doc = json.loads(_require(slug).read_text(encoding="utf-8"))
     gate_id, pinned_input = _STANDALONE_GATE_AGENTS[slug]
     declared = _declared_gate_inputs(doc, gate_id)
@@ -247,7 +248,13 @@ def test_standalone_authored_form_is_rejected_without_the_shim(slug: str) -> Non
         AgentSpecLoader().load_json(_bare(doc))
     message = str(excinfo.value)
     assert "did not expect any properties" in message, message
-    assert any(title in message for title in declared), message
+    titles = [
+        entry["title"]
+        for gate in _iter_gates(doc)
+        for entry in gate.get("inputs") or []
+        if isinstance(entry, dict) and "title" in entry
+    ]
+    assert any(f"`{title}`" in message for title in titles), message
 
 
 # --------------------------------------------------------------------------

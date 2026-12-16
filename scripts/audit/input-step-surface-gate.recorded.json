@@ -10,8 +10,6 @@
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json recipients_flow/recipients-review_gate",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json recipients_flow/recipients-scope_gate",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json sender_flow/sender-approval_gate",
-    "@cinatra-ai/email-recipient-selection-agent: cinatra/oas.json approval_gate",
-    "@cinatra-ai/email-recipient-selection-agent: cinatra/oas.json scope_gate",
     "@cinatra-ai/email-test-delivery-agent: cinatra/oas.json test_form_gate",
     "@cinatra-ai/list-curator-agent: cinatra/oas.json list_gate",
     "@cinatra-ai/list-curator-agent: cinatra/oas.json schema_gate"
