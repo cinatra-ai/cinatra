@@ -43,8 +43,9 @@ export type SuppliedInstallBefore = {
 
 /**
  * - `undone`      nothing of this install is left in use;
- * - `undone-shared`  as `undone`, and another installation of the package stays;
- *                 the files the two share are the ones this install wrote;
+ * - `undone-shared`  as `undone`, and what was there of the package before stays
+ *                 (an installation, live or archived, or a registered agent);
+ *                 its files may be the ones this install wrote;
  * - `files-left`  the install is gone, but the agent's runtime files are not;
  * - `archived`    the removal failed; the row is archived, so nobody can use it;
  * - `replaced-left`  the install is out of use, but an installation it had
@@ -58,6 +59,24 @@ export type SuppliedInstallUndoOutcome =
   | "archived"
   | "replaced-left"
   | "still-live";
+
+/** What the person is told when an undo left something behind: what it is. */
+export function incompleteUndoMessage(
+  undo: Exclude<SuppliedInstallUndoOutcome, "undone">,
+): string {
+  switch (undo) {
+    case "undone-shared":
+      return "The install was rolled back. What was there of this package before the upload stays, but its files may be those of the version you uploaded.";
+    case "files-left":
+      return "The install was rolled back, but the agent's files could not be deleted from the flow runtime's folder on the server. An administrator of the server has to delete them.";
+    case "archived":
+      return "The install could not be removed completely, so it was taken out of use. Files of the version you uploaded may still be on the server. If the package is on the archived extensions list, uninstall it there before retrying.";
+    case "replaced-left":
+      return "The install was taken out of use, but an installation it had replaced is still archived. Restore it from the archived extensions list. Files of the version you uploaded may still be on the server.";
+    case "still-live":
+      return "The install could not be rolled back, so the package may still be installed with its default access — this needs recovery. Archive or uninstall it on the installed-extensions list before retrying.";
+  }
+}
 
 const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";
 
@@ -103,9 +122,9 @@ export async function undoSuppliedInstall(input: {
       await takeBack(row);
       const after = await readOwnRow();
       if (after && isLive(after)) throw new Error("the row is still live after the undo");
-      if (otherRows(row).some(isLive)) {
+      if (sharedBacking(row) || wasThereBefore(row)) {
         outcome = "undone-shared";
-      } else if (row.kind === "agent" && !sharedBacking(row) && !wasThereBefore(row)) {
+      } else if (row.kind === "agent") {
         const { extensionDirPresent } = await import("./extension-handler-rollback");
         if (extensionDirPresent(packageName)) outcome = "files-left";
       }

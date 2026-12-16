@@ -39,6 +39,8 @@ const db = vi.hoisted(() => ({
   template: null as { id: string; packageName: string } | null,
   mountRoot: "",
   deleteTemplateFails: false,
+  removeFilesFails: false,
+  activateFailsFor: null as string | null,
 }));
 
 const auth = vi.hoisted(() => ({ role: "admin", admitted: true, targetAllowed: true }));
@@ -87,6 +89,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
     return { deleted: true, boundDependents: [] };
   }),
   _internalUpdateInstalledExtensionStatus: vi.fn(async (id: string, status: string) => {
+    if (status === "active" && db.activateFailsFor === id) throw new Error("row table is down");
     const row = db.rows.find((r) => r.id === id)!;
     row.status = status;
     return { ...row };
@@ -143,6 +146,16 @@ vi.mock("../materialize-agent-package", () => ({
 vi.mock("../agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => db.mountRoot,
 }));
+vi.mock("../extension-handler-rollback", async (original) => {
+  const real = await original<typeof import("../extension-handler-rollback")>();
+  return {
+    ...real,
+    rmDirForRolledBackInstall: async (name: string) => {
+      if (db.removeFilesFails) throw new Error("permission denied");
+      await real.rmDirForRolledBackInstall(name);
+    },
+  };
+});
 const reload = vi.hoisted(() => vi.fn(async () => ({ ok: true, report: { failed: [] } })));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: reload }));
 
@@ -160,6 +173,11 @@ import { extensionRegistry } from "@cinatra-ai/extensions";
 import { supersedeOrganizationRowsForWorkspaceInstall } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { createAgentExtensionHandler } from "../extension-handler";
 import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import {
+  incompleteUndoMessage,
+  readBeforeSuppliedInstall,
+  undoSuppliedInstall,
+} from "../supplied-install-undo";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const ORGANIZATION = { level: "organization", id: "org-1" } as const;
@@ -201,6 +219,8 @@ beforeEach(() => {
   db.rows = [];
   db.template = null;
   db.deleteTemplateFails = false;
+  db.removeFilesFails = false;
+  db.activateFailsFor = null;
   db.mountRoot = mkdtempSync(path.join(tmpdir(), "supplied-undo-"));
   Object.assign(auth, { role: "admin", admitted: true, targetAllowed: true });
   extensionRegistry._resetForTesting();
@@ -258,7 +278,7 @@ describe("the undo never removes what another installation uses", () => {
     const result = await install(ORGANIZATION);
 
     expect(result).toMatchObject({ ok: false, stage: "access" });
-    expect(!result.ok && result.error).toContain("Another installation of this package");
+    expect(!result.ok && result.error).toContain("What was there of this package before");
     expect(db.rows).toEqual([expect.objectContaining({ id: "iext-other", status: "active" })]);
     expect(db.template).toEqual({ id: "tpl-other", packageName: PACK });
     expect(existsSync(agentDir())).toBe(true);
@@ -268,8 +288,10 @@ describe("the undo never removes what another installation uses", () => {
     db.rows = [row("iext-other", "org-2", { status: "archived" })];
     db.template = { id: "tpl-other", packageName: PACK };
 
-    await install(ORGANIZATION);
+    const result = await install(ORGANIZATION);
 
+    expect(!result.ok && result.error).not.toContain("Nothing was left installed");
+    expect(!result.ok && result.error).toContain("files may be those of the version you uploaded");
     expect(db.rows).toEqual([expect.objectContaining({ id: "iext-other", status: "archived" })]);
     expect(db.template).not.toBeNull();
     expect(existsSync(agentDir())).toBe(true);
@@ -316,12 +338,12 @@ describe("an undo that fails", () => {
     const result = await install(ORGANIZATION);
 
     expect(result).toMatchObject({ ok: false, stage: "access-partial" });
-    expect(!result.ok && result.error).toContain("the package was archived: nobody can use it");
-    expect(!result.ok && result.error).toContain("Its files");
+    expect(!result.ok && result.error).toContain("it was taken out of use");
+    expect(!result.ok && result.error).toContain("may still be on the server");
     expect(db.rows).toEqual([expect.objectContaining({ id: "iext-new", status: "archived" })]);
   });
 
-  it("says that the package is still installed when its row is locked", async () => {
+  it("says that the package may still be installed when its row is locked", async () => {
     road.installSuppliedCandidate.mockImplementationOnce(async () => {
       db.rows.push(row("iext-new", "org-1", { status: "locked" }));
       db.template = { id: "tpl-1", packageName: PACK };
@@ -330,7 +352,7 @@ describe("an undo that fails", () => {
     const result = await install(ORGANIZATION);
 
     expect(result).toMatchObject({ ok: false, stage: "access-partial" });
-    expect(!result.ok && result.error).toContain("still installed with its default access");
+    expect(!result.ok && result.error).toContain("may still be installed with its default access");
   });
 });
 
@@ -386,6 +408,123 @@ describe("the undo gives nobody more than the install they may make", () => {
     expect(result).toMatchObject({ ok: false, stage: "access-partial" });
     expect(db.rows).toEqual([expect.objectContaining({ id: "iext-new", status: "archived" })]);
     expect(db.template).not.toBeNull();
+  });
+});
+
+describe("the undo module: each way an undo can end, and what it says is left", () => {
+  const identity = (organizationId: string | null) => ({
+    organizationId,
+    ownerLevel: organizationId === null ? "workspace" : "organization",
+    ownerId: organizationId,
+    packageName: PACK,
+  });
+
+  /** Install at the scope, undo it through the module, and answer how it ended. */
+  async function installAndUndo(organizationId: string | null) {
+    const before = await readBeforeSuppliedInstall({ kind: "agent", packageName: PACK });
+    await road.installSuppliedCandidate({ rowOwnership: identity(organizationId) });
+    return undoSuppliedInstall({
+      identity: identity(organizationId),
+      version: "0.2.0",
+      provenance: PROVENANCE,
+      actor: {
+        actorType: "human",
+        source: "ui",
+        userId: "u1",
+        orgId: "org-1",
+        platformRole: "platform_admin",
+      },
+      before,
+    });
+  }
+
+  const statuses = () => Object.fromEntries(db.rows.map((r) => [r.id, r.status]));
+
+  it("undone: nothing is left, so there is nothing to tell", async () => {
+    expect(await installAndUndo("org-1")).toBe("undone");
+    expect(db.rows).toEqual([]);
+    expect(db.template).toBeNull();
+    expect(existsSync(agentDir())).toBe(false);
+  });
+
+  it.each<[string, () => void, Record<string, string>]>([
+    [
+      "another live installation",
+      () => db.rows.push(row("iext-other", "org-2")),
+      { "iext-other": "active" },
+    ],
+    [
+      "another archived installation",
+      () => db.rows.push(row("iext-other", "org-2", { status: "archived" })),
+      { "iext-other": "archived" },
+    ],
+    [
+      "an own archived installation",
+      () => db.rows.push(row("iext-mine", "org-1", { status: "archived" })),
+      { "iext-mine": "archived" },
+    ],
+    ["a registered agent without an installation", () => undefined, {}],
+  ])("undone-shared: %s stays, with the uploaded files", async (_name, arrange, left) => {
+    arrange();
+    db.template = { id: "tpl-before", packageName: PACK };
+
+    expect(await installAndUndo("org-1")).toBe("undone-shared");
+    expect(statuses()).toEqual(left);
+    expect(db.template).toEqual({ id: "tpl-before", packageName: PACK });
+    expect(existsSync(agentDir())).toBe(true);
+    expect(incompleteUndoMessage("undone-shared")).toBe(
+      "The install was rolled back. What was there of this package before the upload stays, but its files may be those of the version you uploaded.",
+    );
+  });
+
+  it("files-left: the entry and the agent are gone, the runtime files are not", async () => {
+    db.removeFilesFails = true;
+
+    expect(await installAndUndo("org-1")).toBe("files-left");
+    expect(db.rows).toEqual([]);
+    expect(db.template).toBeNull();
+    expect(existsSync(agentDir())).toBe(true);
+    expect(incompleteUndoMessage("files-left")).toBe(
+      "The install was rolled back, but the agent's files could not be deleted from the flow runtime's folder on the server. An administrator of the server has to delete them.",
+    );
+  });
+
+  it("archived: the entry is archived, the agent and its files are still there", async () => {
+    db.deleteTemplateFails = true;
+
+    expect(await installAndUndo("org-1")).toBe("archived");
+    expect(statuses()).toEqual({ "iext-new": "archived" });
+    expect(db.template).not.toBeNull();
+    expect(existsSync(agentDir())).toBe(true);
+    expect(incompleteUndoMessage("archived")).toBe(
+      "The install could not be removed completely, so it was taken out of use. Files of the version you uploaded may still be on the server. If the package is on the archived extensions list, uninstall it there before retrying.",
+    );
+  });
+
+  it("replaced-left: the install is gone, the installation it replaced is still archived", async () => {
+    db.rows = [row("iext-org", "org-1")];
+    db.template = { id: "tpl-org", packageName: PACK };
+    db.activateFailsFor = "iext-org";
+
+    expect(await installAndUndo(null)).toBe("replaced-left");
+    expect(statuses()).toEqual({ "iext-org": "archived" });
+    expect(existsSync(agentDir())).toBe(true);
+    expect(incompleteUndoMessage("replaced-left")).toBe(
+      "The install was taken out of use, but an installation it had replaced is still archived. Restore it from the archived extensions list. Files of the version you uploaded may still be on the server.",
+    );
+  });
+
+  it("still-live: a locked entry can be neither removed nor archived", async () => {
+    road.installSuppliedCandidate.mockImplementationOnce(async () => {
+      db.rows.push(row("iext-new", "org-1", { status: "locked" }));
+      placeFiles();
+    });
+
+    expect(await installAndUndo("org-1")).toBe("still-live");
+    expect(statuses()).toEqual({ "iext-new": "locked" });
+    expect(incompleteUndoMessage("still-live")).toBe(
+      "The install could not be rolled back, so the package may still be installed with its default access — this needs recovery. Archive or uninstall it on the installed-extensions list before retrying.",
+    );
   });
 });
 

@@ -46,7 +46,6 @@ import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
-import type { SuppliedInstallUndoOutcome } from "./supplied-install-undo";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -637,7 +636,7 @@ async function installAtScope(
     const hadLiveRowBefore =
       preRow != null && (preRow.status === "active" || preRow.status === "locked");
     // What stood before, so an undo takes back this install and nothing else.
-    const { readBeforeSuppliedInstall, undoSuppliedInstall } = await import(
+    const { incompleteUndoMessage, readBeforeSuppliedInstall, undoSuppliedInstall } = await import(
       "./supplied-install-undo"
     );
     const before = await readBeforeSuppliedInstall(candidate);
@@ -1036,22 +1035,6 @@ async function notServedReason(
  */
 function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
-}
-
-/** What the person is told when an undo left something behind: what it is. */
-function incompleteUndoMessage(undo: Exclude<SuppliedInstallUndoOutcome, "undone">): string {
-  switch (undo) {
-    case "undone-shared":
-      return "The install was rolled back. Another installation of this package was there before and stays; the files it uses may be those of the version you uploaded.";
-    case "files-left":
-      return "The install was rolled back, but the agent's files could not be deleted from the flow runtime's folder on the server. An administrator of the server has to delete them.";
-    case "archived":
-      return "The install could not be removed completely, so the package was archived: nobody can use it. Its files and its entry on the archived extensions list are still on the server; uninstall it there before retrying.";
-    case "replaced-left":
-      return "The install was taken out of use, but the installation it had replaced is still archived. Restore it from the archived extensions list.";
-    case "still-live":
-      return "The install could not be rolled back, so the package is still installed with its default access — this needs recovery. Archive or uninstall it on the installed-extensions list before retrying.";
-  }
 }
 
 /** The typed `REQUIRES_REBUILD` state a connector handler raises. */
