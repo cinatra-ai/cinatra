@@ -143,13 +143,24 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
 
 ## Agent inputs and core's lifecycle cards
 
-The check tells the two apart by the road, not by a name. The field renderer registry draws
-only fields that an agent declares: the field of a gate, a start input, a sub-field of the
-setup form. Core's own lifecycle cards (the artifact review card, the publish and
-confirmation cards, and any other pause that core raises itself) are core components. They
-do not resolve through the registry, and they are not asked to mount the surface renderer.
-So a file that mounts a lifecycle card and resolves nothing has no item. The check names no
-agent, no kind and no card.
+The border (cinatra#5941): a surface of step data fills only the body of the agent input
+card. Every other lifecycle card (the review, the publish decision, the context step, the
+skill recommendation, the schedule, the verification) is core's own. It mounts its component
+directly, resolves nothing through the registry and is no item, and the list reaches zero
+without one of them being drawn from step data.
+
+The check tells the two apart by the road, not by a name: it names no agent, no kind and no
+card. The item is the call of `resolve`, because what it answers is not core's: the bindings
+of the registry are declared by extensions.
+
+- **The context step.** No call on main is the context step's alone. The calls of the step
+  card and the run panels resolve whatever renderer the pause names, an agent's own gate as
+  well as a context ask, so each stays one item, for the agent's gates. A card of core's own
+  for the context step mounts the selector component
+  (`packages/agents/src/context-selector-renderer.tsx`), which resolves nothing, and has no
+  item. A new `resolve` call is an item even when the screen is meant for the context step.
+- **The start form** (`packages/agents/src/grouped-setup-form-renderer.tsx`) resolves and is
+  an item. Whether it is the agent's input or a screen of core's is open under cinatra#5850.
 
 Other registries are not this export and are not read: the result renderers of the artifact
 views and the UI override registry, for example.
