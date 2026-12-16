@@ -2,9 +2,6 @@
   "note": "The rules on main when the check landed (cinatra#5849) that draw an agent input by the field's name, a literal or a domain kind, found by structure (see core-domain-keyed-rule-gate.md). This list only shrinks: an item not on it fails, a listed item that is gone or reads less must be removed or lowered, and against the base branch a new or widened entry fails. Each entry of conditions, kinds and propertyKeyed names the issue it is recorded under; the product work that removes those rules is tracked under cinatra#5649. Each entry of kindLiterals (recorded when that section was introduced) names the open issue whose work removes that literal.",
   "conditions": [],
   "kinds": [
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "drafts-output", "issue": "cinatra#5849" },
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "recipients-output", "issue": "cinatra#5849" },
-    { "file": "packages/agent-ui-protocol/src/a2ui-adapter.ts", "table": "A2UI_MID_RUN_TRANSLATOR_KINDS", "key": "send-output", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "blog-idea-selection", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "campaign-recipients-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },

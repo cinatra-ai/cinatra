@@ -3,7 +3,7 @@
 // workflow). Each rule reads ONE package: its manifest and its files.
 // Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -370,9 +370,9 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
 
 // ---------------------------------------------------------------------------
 // cinatra#5331: an agent, a skill or a workflow imports no UI package. The
-// shared check reads the imports with the TypeScript parser, through the one
-// reading core's own check (scripts/audit/agent-extension-ui-imports-gate.mjs)
-// uses, so both give the same items for the same package.
+// shared check reads the imports with the TypeScript parser. It is the one
+// check of the rule: core runs it over the pinned packs in its conformance
+// workflow, and each extension repository runs it on itself.
 // ---------------------------------------------------------------------------
 
 const UI_IMPORT = "roles.ui-import-in-agent-skill-or-workflow";
@@ -439,22 +439,24 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
   });
   it("the reading is core's one copy: core's checks import it from the shared rules, and the UI package names are typed once, there", async () => {
     const rules = await import("../lib/conformance-rules.mjs");
-    const uiGate = await import("../../audit/agent-extension-ui-imports-gate.mjs");
     const codeGate = await import("../../audit/agent-extension-code-gate.mjs");
     for (const name of ["uiImportSpecifiers", "isUiImportFile", "isUiSpecifier"]) {
       expect(rules[name], name).toBeTypeOf("function");
-      expect(uiGate[name], name).toBe(rules[name]);
     }
     expect(codeGate.UI_PACKAGES).toBe(rules.UI_PACKAGES);
     expect(codeGate.isRolePack).toBe(rules.isRolePack);
     expect(codeGate.isTestFile).toBe(rules.isTestFile);
     expect(codeGate.ScannerError).toBe(rules.ScannerError);
     const rulesSource = readFileSync(join(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
-    const others = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
+    const others = ["scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
     for (const name of rules.UI_PACKAGES) {
       expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
       for (const s of others) expect(s.includes(`"${name}"`), name).toBe(false);
     }
+  });
+  it("this rule is the one check of the UI imports: core keeps no copy of it, its list or its test (cinatra#3828)", () => {
+    const copy = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-ui-imports-gate.baseline.json", "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs"];
+    expect(copy.filter((p) => existsSync(join(REPO_ROOT, p))), "a copy of the UI imports check in core").toEqual([]);
   });
 });
 
