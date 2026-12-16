@@ -211,6 +211,8 @@ import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard 
 import {
   AGENT_DEFINITION_PATHS,
   CONTENT,
+  EXTENSION_TOOL,
+  HITL_FREE_KINDS,
   holdsPath as holds,
   isAgentPack,
   isContent,
@@ -221,7 +223,7 @@ import {
   UI_PACKAGES,
 } from "../extensions/lib/conformance-rules.mjs";
 
-export { AGENT_DEFINITION_PATHS, CONTENT, isAgentPack, isContent, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
+export { AGENT_DEFINITION_PATHS, CONTENT, EXTENSION_TOOL, HITL_FREE_KINDS, isAgentPack, isContent, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
@@ -235,7 +237,6 @@ export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "h
 export const LINES_CLASS = "nonContentFileLines";
 /** The class whose items are `<file>: sha256:<hex>`, with optional `reasons` per entry: compared per file (`digestDiffWithList`, `listGrowth`). */
 export const DIGEST_CLASS = "nonContentFileDigests";
-export const EXTENSION_TOOL = "extension_tool";
 
 /**
  * THE AGENT RULE. A pinned pack is an agent when its manifest says kind
@@ -359,7 +360,6 @@ export function rendererComponentItems(packageJson, label = "package.json") {
  * `fieldRendererEntries`; the caller reads them for EVERY pinned pack, so a
  * shape the product does not read fails closed wherever it stands.
  */
-export const HITL_FREE_KINDS = Object.freeze(["skill", "workflow", "connector"]);
 export function isHitlFreePack(kind, entries) {
   return HITL_FREE_KINDS.includes(kind) && !isAgentPack(kind, entries);
 }

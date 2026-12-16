@@ -1362,6 +1362,177 @@ export function programFileInAgentFindings(pkg, shipped) {
 }
 
 // ---------------------------------------------------------------------------
+// Four more role rules (cinatra#3828, the core-only copies): what core's own
+// check scripts/audit/agent-extension-code-gate.mjs reads over the pinned packs,
+// now in the shared rules, so an extension's own repository meets the same.
+// Each reads one package: its manifest, or the names of its files, or its
+// `cinatra/*.json` flow files. A form the rule does not read is a finding,
+// never a pass. No rule names an extension.
+//   - roles.extension-tool-step: a flow step of a package of any kind calls
+//     the host's `extension_tool` (a module of the calling package the host
+//     runs). The reading is core's `flowSteps`: every object of a
+//     `cinatra/<file>.json` with a `data` whose `tool` is `extension_tool`;
+//     an API step whose `data` or `tool` cannot be read is a finding too, and
+//     so is a `cinatra/oas.json` that does not parse (another JSON file there
+//     that does not parse is left to the rules that read it).
+//   - roles.ui-dependency-in-agent-skill-or-workflow: an agent, a skill or a
+//     workflow declares no dependency on a UI package (`UI_PACKAGES`) in
+//     `dependencies`, `peerDependencies`, `optionalDependencies`,
+//     `devDependencies` (an `npm:` or `workspace:` alias included) or a bundle
+//     field.
+//   - roles.hitl-declaration-outside-agent: a skill, a workflow or a connector
+//     that holds no agent definition declares no `cinatra.fieldRenderers`
+//     entry, with or without a component.
+//   - roles.primitive-copy-in-agent-skill-or-workflow: an agent, a skill or a
+//     workflow keeps no file under `src/components/ui/` (its own copies of the
+//     product's design primitives); a test file by its base name is left out.
+// ---------------------------------------------------------------------------
+
+export const MORE_ROLE_RULES = Object.freeze({
+  extensionToolStep: "roles.extension-tool-step",
+  uiDependency: "roles.ui-dependency-in-agent-skill-or-workflow",
+  hitlDeclaration: "roles.hitl-declaration-outside-agent",
+  primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
+});
+
+/** The host tool that runs a module of the calling package. */
+export const EXTENSION_TOOL = "extension_tool";
+/** A flow file of a package: `cinatra/<name>.json` at the package root. */
+export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
+
+/** The steps of one parsed flow that call `extension_tool`, and the API steps whose call cannot be read, each as `{ id, what }`. */
+export function extensionToolSteps(flow) {
+  const steps = [];
+  const unreadable = [];
+  const seen = new WeakSet();
+  const walk = (v) => {
+    if (!v || typeof v !== "object" || seen.has(v)) return;
+    seen.add(v);
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (Object.prototype.hasOwnProperty.call(v, "data")) {
+      const id = typeof v.id === "string" && v.id ? v.id : typeof v.name === "string" && v.name ? v.name : "(no id)";
+      const apiShape = Object.prototype.hasOwnProperty.call(v, "url") || Object.prototype.hasOwnProperty.call(v, "http_method") || v.component_type === "ApiNode";
+      let data = v.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          data = undefined;
+          if (apiShape) unreadable.push({ id, what: "its data is a string that does not parse as JSON" });
+        }
+      }
+      if (isPlainObject(data) && Object.prototype.hasOwnProperty.call(data, "tool")) {
+        if (typeof data.tool !== "string" || data.tool.includes("{{")) {
+          if (apiShape) unreadable.push({ id, what: "its data.tool is not a plain name" });
+        } else if (data.tool === EXTENSION_TOOL) {
+          steps.push({ id, what: `it calls ${EXTENSION_TOOL}${isPlainObject(data.input) && typeof data.input.name === "string" ? ` with the module ${JSON.stringify(data.input.name)}` : ""}` });
+        }
+      }
+    }
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(flow);
+  return { steps, unreadable };
+}
+
+/** RULE: no flow step calls `extension_tool`. `files` are the package's regular files, `readText(rel)` reads one. */
+export function extensionToolStepFindings(pkg, files, readText) {
+  const out = [];
+  for (const rel of files.filter((f) => FLOW_FILE_RE.test(f)).sort()) {
+    let flow;
+    try {
+      flow = JSON.parse(readText(rel));
+    } catch {
+      // The agent definition the product reads must parse; another JSON file that does not parse
+      // holds no flow the product runs, and the rules that read that file judge it.
+      if (AGENT_DEFINITION_PATHS.includes(rel)) {
+        out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `${rel} does not parse as JSON, so its steps cannot be read (a form not read yet, never a pass).`, "json"));
+      }
+      continue;
+    }
+    const { steps, unreadable } = extensionToolSteps(flow);
+    for (const s of steps) {
+      out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)} of a package of kind ${kindLabel(pkg)}: ${s.what}. The host runs no module of an extension in a flow: such a step uses a generic host step, a connector tool or an agent.`, `steps[${JSON.stringify(s.id)}]`));
+    }
+    for (const s of unreadable) {
+      out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)}: ${s.what}, so the rule cannot tell whether it calls ${EXTENSION_TOOL} (a form not read yet, never a pass).`, `steps[${JSON.stringify(s.id)}]`));
+    }
+  }
+  return out;
+}
+
+const DEPENDENCY_FIELDS = Object.freeze(["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]);
+const BUNDLE_FIELDS = Object.freeze(["bundledDependencies", "bundleDependencies"]);
+const ALIAS_RE = /^(?:npm:((?:@[^/@\s]+\/)?[^/@\s]+)(?:@.*)?|workspace:((?:@[^/@\s]+\/)?[a-z0-9][^/@\s]*)@.*)$/;
+
+/** RULE: an agent, a skill or a workflow declares no dependency on a UI package. `files` decide only whether the package is an agent. */
+export function uiDependencyFindings(pkg, files) {
+  if (!isRolePack(kindOf(pkg), files.map((rel) => ({ rel })))) return [];
+  const rule = MORE_ROLE_RULES.uiDependency;
+  const out = [];
+  const say = (field, what, item) => out.push(finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} ${what} in ${field}. An agent, a skill or a workflow ships no screen, so it depends on no UI package.`, item));
+  for (const field of DEPENDENCY_FIELDS) {
+    const deps = pkg?.[field];
+    if (deps === undefined || deps === null) continue;
+    if (!isPlainObject(deps)) {
+      out.push(finding(rule, "package.json", `${field} of a package of kind ${kindLabel(pkg)} is not an object (a form not read yet, never a pass).`, field));
+      continue;
+    }
+    for (const [key, spec] of Object.entries(deps)) {
+      const m = typeof spec === "string" ? ALIAS_RE.exec(spec.trim()) : null;
+      const alias = m ? (m[1] ?? m[2]) : undefined;
+      if (UI_PACKAGES.includes(key)) say(field, `declares the UI package ${JSON.stringify(key)}`, `${field}[${JSON.stringify(key)}]`);
+      else if (alias && UI_PACKAGES.includes(alias)) say(field, `declares ${JSON.stringify(key)}, an alias of the UI package ${JSON.stringify(alias)},`, `${field}[${JSON.stringify(key)}]`);
+    }
+  }
+  for (const field of BUNDLE_FIELDS) {
+    const names = pkg?.[field];
+    if (names === undefined || names === null || typeof names === "boolean") continue;
+    if (!Array.isArray(names) || names.some((n) => typeof n !== "string")) {
+      out.push(finding(rule, "package.json", `${field} of a package of kind ${kindLabel(pkg)} is not a list of names (a form not read yet, never a pass).`, field));
+      continue;
+    }
+    for (const n of names) if (UI_PACKAGES.includes(n)) say(field, `bundles the UI package ${JSON.stringify(n)}`, `${field}[${JSON.stringify(n)}]`);
+  }
+  return out;
+}
+
+/** The kinds that declare no HITL step at all, unless the package holds an agent definition. */
+export const HITL_FREE_KINDS = Object.freeze(["skill", "workflow", "connector"]);
+
+/** RULE: a skill, a workflow or a connector that is no agent declares no `cinatra.fieldRenderers` entry. */
+export function hitlDeclarationFindings(pkg, files) {
+  const kind = kindOf(pkg);
+  if (!HITL_FREE_KINDS.includes(kind) || isAgentPack(kind, files.map((rel) => ({ rel })))) return [];
+  const block = isPlainObject(pkg?.cinatra) ? pkg.cinatra : {};
+  const declared = Object.prototype.hasOwnProperty.call(block, "fieldRenderers") ? block.fieldRenderers : null;
+  if (declared === undefined || declared === null) return [];
+  const rule = MORE_ROLE_RULES.hitlDeclaration;
+  if (!Array.isArray(declared)) return [finding(rule, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass).`, "cinatra.fieldRenderers")];
+  return declared.map((e) => {
+    const name = isPlainObject(e) && typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e);
+    return finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} declares the HITL step ${name} in cinatra.fieldRenderers. A HITL step belongs to an agent.`, `cinatra.fieldRenderers[${name}]`);
+  });
+}
+
+/** The folder a pack keeps its own copies of the product's design primitives in. */
+export const PRIMITIVE_COPY_DIR = "src/components/ui/";
+
+/** RULE: an agent, a skill or a workflow keeps no file under `src/components/ui/` (a test file by its base name left out). */
+export function primitiveCopyFindings(pkg, files) {
+  if (!isRolePack(kindOf(pkg), files.map((rel) => ({ rel })))) return [];
+  return files
+    .filter((rel) => rel.startsWith(PRIMITIVE_COPY_DIR) && rel.length > PRIMITIVE_COPY_DIR.length && !isTestFile(rel))
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.primitiveCopy, rel, `a package of kind ${kindLabel(pkg)} keeps ${rel}, a copy of a design primitive. The product draws an agent's steps with its own primitives.`));
+}
+
+/** The four rules over one package: its manifest, its regular files and their text. */
+export function checkMoreRoleRules(pkg, files, readText) {
+  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files)];
+}
+
+// ---------------------------------------------------------------------------
 // cinatra#3968: an extension package does not import the sharing panels.
 //
 // The application draws a connector's Sharing tab; a package of any kind draws
