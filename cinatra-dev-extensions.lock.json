@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "1afddbaa75b5f1e77081c5713fe49933039894a3"
+      "resolvedSha": "d7b87845316350c3df1d963939e2db7e1a36a7f2"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",
