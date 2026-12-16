@@ -159,6 +159,8 @@ const COMPONENTS = {
   '[data-slot="field"]': { file: "field", tags: ["Field"] },
   '[data-slot="field-content"]': { file: "field", tags: ["FieldContent"] },
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
+  '[data-slot="form-description"]': { file: "form", tags: ["FormDescription"] },
+  '[data-slot="form-message"]': { file: "form", tags: ["FormMessage"] },
   // An item of a toggle group takes the toggle classes too.
   ".group\\/toggle": { file: "toggle", tags: ["Toggle", "ToggleGroupItem"] },
   '[data-slot="popover-content"]': { file: "popover", tags: ["PopoverContent", "BoundedPopoverContent"] },

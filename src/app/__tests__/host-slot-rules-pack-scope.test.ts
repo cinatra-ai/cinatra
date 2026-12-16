@@ -79,6 +79,15 @@ const HEADER_BAND = [
  */
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
 
+/**
+ * The placement rules of the host: the sign-in form of the auth library
+ * renders the link "Forgot your password?" in the label row, and the host
+ * places the link below the field before the script moves it. Each rule
+ * selects the link by its host class and holds `display` or `order` and
+ * nothing more. That is the order of one screen, so it holds in each pack.
+ */
+const PLACED = "a.cinatra-forgot-password-link";
+
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
 /** Each rule outside a cascade layer and outside an at-rule: its selector list. */
@@ -156,10 +165,11 @@ describe("a host rule outside a layer on a component slot", () => {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
       if (part === BANNER) continue;
+      if (part.includes(PLACED)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
-        // A ui file that the registry does not hold (the form) is a Cinatra
-        // file in each pack: no stock component stands behind its slots.
+        // A ui file that the registry does not hold is a Cinatra file in
+        // each pack: no stock component stands behind its slots.
         const owner = owners.get(slot[1]);
         if (!owner || !(owner in stock.components)) continue;
         unscoped.set(slot[1], [...(unscoped.get(slot[1]) ?? []), part]);
@@ -212,6 +222,15 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(body).toBe(
       "top: var(--banner-height, 0px) !important; height: calc(100svh - var(--banner-height, 0px)) !important;",
     );
+  });
+
+  it("a placement rule of the host holds the display or the order, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => rule[1].includes(PLACED) && rule[1].includes("[data-slot="));
+    expect(rules.length, `${HOST} holds no placement rule: remove the exception`).toBeGreaterThan(0);
+    for (const rule of rules) {
+      expect(rule[2].trim(), rule[1].trim().replace(/\s+/g, " ")).toMatch(/^(display: contents|order: \d+);$/);
+    }
   });
 
   it("a layer rule of the host holds a z-index and nothing more", () => {

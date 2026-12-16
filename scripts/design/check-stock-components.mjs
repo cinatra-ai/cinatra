@@ -37,6 +37,7 @@
 //
 // <dir> holds the registry sources as <name>.tsx (the `content` of
 // https://ui.shadcn.com/r/styles/<style>/<name>.json). They are read as text.
+// A component of the list STYLE_OF comes from the style that the list names.
 //
 // Exit codes: 0 pass, 1 findings, 2 internal error.
 
@@ -62,6 +63,17 @@ export const STYLE = "radix-rhea";
 export const OWN = {
   calendar: "built on the registry popover and button; the registry calendar needs react-day-picker",
   combobox: "built on the registry popover and command; the registry combobox needs @base-ui/react",
+};
+
+/**
+ * The components that the registry holds in another style only. The style
+ * Rhea lists `form` with no file: the registry replaced the form component
+ * with `field` and does not develop it further. The application still has
+ * callers of the form component, so its file is the registry file of the
+ * last style that holds one.
+ */
+export const STYLE_OF = {
+  form: "new-york-v4",
 };
 
 const ICON_LIBRARY_PROPS = /\s+(tabler|hugeicons|phosphor|remixicon)=("[^"]*"|\{[^}]*\})/g;
@@ -139,8 +151,10 @@ export function summaryOf(baseline) {
   const own = entries.filter(([, c]) => c.state === "own").map(([name]) => name).sort();
   const same = entries.filter(([, c]) => c.state === "same").length;
   const taken = entries.length - own.length;
+  const other = entries.filter(([, c]) => c.style && c.style !== baseline.style).map(([name, c]) => `${name} of ${c.style}`).sort();
+  const from = other.length > 0 ? ` (${other.join(", ")})` : "";
   const tail = own.length > 0 ? `; ${own.length} own components have a registry name: ${own.join(", ")}` : "";
-  return `${same} of ${taken} components are the registry components of ${baseline.style}${tail}`;
+  return `${same} of ${taken} components are the registry components of ${baseline.style}${from}${tail}`;
 }
 
 const readApp = (name) => {
@@ -171,10 +185,15 @@ function main(argv) {
       const name = file.slice(0, -4);
       const source = readFileSync(join(dir, file), "utf8");
       const body = sha256(bodyOf(transformStock(source)));
-      components[name] = { source: sha256(source), body, state: recordedStateOf(name, readApp(name), body) };
+      components[name] = {
+        source: sha256(source),
+        body,
+        state: recordedStateOf(name, readApp(name), body),
+        ...(Object.hasOwn(STYLE_OF, name) ? { style: STYLE_OF[name] } : {}),
+      };
     }
     const baseline = {
-      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style: the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
+      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
       style: STYLE,
       registry: `https://ui.shadcn.com/r/styles/${STYLE}/<name>.json`,
       components,
