@@ -1244,7 +1244,7 @@
     },
     "combobox": {
       "manifest": "app-components",
-      "selector": "[data-surface-id=\"combobox\"] on the conformance harness mounts the shipped Combobox, closed, whose trigger the driver presses to read the open content on the page before Escape closes it; the driver reads the primitive's own [data-slot=\"combobox-trigger\"], [data-slot=\"combobox-content\"] inside the mount.",
+      "selector": "[data-surface-id=\"combobox\"] on the conformance harness mounts the shipped Combobox, closed, whose trigger the driver presses to read the open content on the page before Escape closes it; the driver reads the primitive's own [data-slot=\"input-group-control\"], [data-slot=\"input-group-button\"] and [data-slot=\"combobox-content\"]. The open button is the input group button of the registry combobox.",
       "requires": [
         {
           "file": "src/app/design-fixtures/conformance/component-surface-fixtures.tsx",
@@ -1252,7 +1252,7 @@
         },
         {
           "file": "src/components/ui/combobox.tsx",
-          "literals": ["data-slot=\"combobox-trigger\"", "data-slot=\"combobox-content\""]
+          "literals": ["data-slot=\"input-group-button\"", "data-slot=\"combobox-content\""]
         }
       ]
     },

@@ -253,6 +253,6 @@ describe("the baseline in the working tree", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     const open = Object.entries(baseline.components).filter(([, entry]) => entry.state === "differs").map(([name]) => name);
     expect(open).toEqual([]);
-    expect(summaryOf(baseline)).toBe("40 of 40 components are the standard components: 38 of radix-rhea, dropzone of the community source janglad/shadcn-dropzone, form of new-york-v4; 2 own components have a registry name: calendar, combobox");
+    expect(summaryOf(baseline)).toBe("42 of 42 components are the standard components: 40 of radix-rhea, dropzone of the community source janglad/shadcn-dropzone, form of new-york-v4");
   });
 });

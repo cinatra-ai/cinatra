@@ -9,7 +9,7 @@ import { z } from "zod";
 import { ArrowRight, CalendarClock, Repeat, Zap } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { DatePicker } from "@/components/ui/calendar";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";

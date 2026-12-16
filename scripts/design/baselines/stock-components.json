@@ -41,7 +41,7 @@
     "calendar": {
       "source": "9fc6c0d12f36b70a6103599d4a98ef5fe3f9ae2646b3155b4d18f0d152a66d7e",
       "body": "0bdd8cf838f0a50cfe86c06a1e87cab36727c3b23ffe4753e9d420f24f7ed39a",
-      "state": "own"
+      "state": "same"
     },
     "card": {
       "source": "e2ccbedbce03b11f75a34c37b29330624c79810a3a26cb55ff67e16082b76e80",
@@ -61,7 +61,7 @@
     "combobox": {
       "source": "780a702382d00b809e0b2a23e92728eb4ded9a544c67cdb5ed6dc54ca6525b88",
       "body": "70ecb5cdb0d71ba62dd429c1b579fe2055c455badffaa36e41eb8aa213e4ffa4",
-      "state": "own"
+      "state": "same"
     },
     "command": {
       "source": "8f330fd54c87e210b1cd1b9e44dbf1d0ddf15fe5ba3bbc7eaaf435b9ad14a344",

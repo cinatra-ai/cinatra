@@ -113,7 +113,10 @@ beforeAll(async () => {
     },
   });
   const css = compiled.build(["rounded-md", "rounded-[4px]", "rounded-none", "rounded-lg"]);
-  radiusRules = [...css.matchAll(/(\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
+  // A rule counts only when the utility class starts its selector. A retro
+  // rule that ends in the class (a slot selector, then `.rounded-lg`) is a
+  // rule for another component, and the skeleton does not match it.
+  radiusRules = [...css.matchAll(/^\s*(\.rounded[^{}]+)\{([^{}]+)\}/gm)].map((rule) => {
     const value = rule[2].match(/border-radius:\s*([^;]+);/)?.[1];
     if (!value) throw new Error(`Missing compiled radius for ${rule[1]}`);
     return { selector: rule[1].trim(), value };
