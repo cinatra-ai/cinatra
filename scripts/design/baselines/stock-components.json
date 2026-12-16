@@ -1,5 +1,5 @@
 {
-  "_doc": "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
+  "_doc": "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script; `origin` on an entry: the component is a community file, see the list COMMUNITY): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
   "style": "radix-rhea",
   "registry": "https://ui.shadcn.com/r/styles/radix-rhea/<name>.json",
   "components": {
@@ -77,6 +77,12 @@
       "source": "c38c746c16e948fa60bd92ab9cc3f2be276905b1865e5eeb3d003292d47d707d",
       "body": "cf3ef0446afdc8efdb9b7be564cebb48bb588a966d600b85eb503f44c0474d5b",
       "state": "same"
+    },
+    "dropzone": {
+      "source": "eb199212923431dc7337d67f80e5ed1943e99df238cdfe06fabde69a89e91a7f",
+      "body": "89383d64bc641a152504949428b894e7efd8909ded4b2952dfce278263ccda0c",
+      "state": "same",
+      "origin": "https://github.com/janglad/shadcn-dropzone/blob/e920219ab54bd537d59a3fb00be0382f567d27b4/components/dropzone.tsx"
     },
     "empty": {
       "source": "df3711e509e2d0916c6f8f1f94b83a1d8c2718cdf22deab77624a662cc357964",

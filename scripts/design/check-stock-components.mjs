@@ -89,7 +89,6 @@ export const STYLE_OF = {
  * component comes from a registry, or it is a composite outside the directory.
  */
 export const NOT_REGISTRY = {
-  dropzone: "the community component janglad/shadcn-dropzone with changed class lines",
   "status-pill": "a status label of the application; the registry component is the badge",
   toolbar: "a control bar of the application; the registry holds no toolbar",
 };
@@ -174,12 +173,37 @@ export function configFindings(config, style = STYLE) {
   return config?.style === style ? [] : [`${CONFIG_REL}: the style is ${config?.style ?? "absent"}, the components are the files of ${style}; a component added with that configuration comes from another style`];
 }
 
+/**
+ * The components of a community source. The registry holds no such component
+ * (the registry attachment draws a file, not a drop area), so the file is the
+ * community file. `origin` names the file at one commit. `adapt` holds the
+ * text that the application's form changes: the stock button exports no type
+ * for its props.
+ */
+export const COMMUNITY = {
+  dropzone: {
+    origin: "https://github.com/janglad/shadcn-dropzone/blob/e920219ab54bd537d59a3fb00be0382f567d27b4/components/dropzone.tsx",
+    name: "janglad/shadcn-dropzone",
+    adapt: [
+      [
+        'import { Button, ButtonProps } from "./ui/button";',
+        'import { Button } from "@/components/ui/button";\n\ntype ButtonProps = React.ComponentProps<typeof Button>;',
+      ],
+    ],
+  },
+};
+
 const ICON_LIBRARY_PROPS = /\s+(tabler|hugeicons|phosphor|remixicon)=("[^"]*"|\{[^}]*\})/g;
 
 /** A registry source in the application's form. */
-export function transformStock(source) {
+export function transformStock(source, name = "") {
   const icons = new Set();
-  let out = source
+  let adapted = source;
+  for (const [from, to] of COMMUNITY[name]?.adapt ?? []) {
+    if (!adapted.includes(from)) throw new Error(`${name}: the community source does not hold the text to adapt`);
+    adapted = adapted.replace(from, to);
+  }
+  let out = adapted
     .replace(/from\s+(["'])cn\1/g, 'from "@/lib/utils"')
     .replace(/@\/registry\/[a-z0-9-]+\/ui\//g, "@/components/ui/")
     .replace(/^import\s*\{\s*IconPlaceholder\s*\}\s*from\s*["'][^"']+["'];?[ \t]*\n/m, "")
@@ -249,10 +273,13 @@ export function summaryOf(baseline) {
   const own = entries.filter(([, c]) => c.state === "own").map(([name]) => name).sort();
   const same = entries.filter(([, c]) => c.state === "same").length;
   const taken = entries.length - own.length;
-  const other = entries.filter(([, c]) => c.style && c.style !== baseline.style).map(([name, c]) => `${name} of ${c.style}`).sort();
-  const from = other.length > 0 ? ` (${other.join(", ")})` : "";
+  const other = [
+    ...entries.filter(([, c]) => c.style && c.style !== baseline.style).map(([name, c]) => `${name} of ${c.style}`),
+    ...entries.filter(([, c]) => c.origin).map(([name]) => `${name} of the community source ${COMMUNITY[name]?.name ?? "unknown"}`),
+  ].sort();
+  const from = other.length > 0 ? `: ${taken - other.length} of ${baseline.style}, ${other.join(", ")}` : ` of ${baseline.style}`;
   const tail = own.length > 0 ? `; ${own.length} own components have a registry name: ${own.join(", ")}` : "";
-  return `${same} of ${taken} components are the registry components of ${baseline.style}${from}${tail}`;
+  return `${same} of ${taken} components are the standard components${from}${tail}`;
 }
 
 const readApp = (name) => {
@@ -273,7 +300,7 @@ function stockDir(argv) {
 function main(argv) {
   if (argv.includes("--emit")) {
     const name = argv[argv.indexOf("--emit") + 1];
-    process.stdout.write(transformStock(readFileSync(join(stockDir(argv), `${name}.tsx`), "utf8")));
+    process.stdout.write(transformStock(readFileSync(join(stockDir(argv), `${name}.tsx`), "utf8"), name));
     return;
   }
   if (argv.includes("--write")) {
@@ -282,16 +309,17 @@ function main(argv) {
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".tsx")).sort()) {
       const name = file.slice(0, -4);
       const source = readFileSync(join(dir, file), "utf8");
-      const body = sha256(bodyOf(transformStock(source)));
+      const body = sha256(bodyOf(transformStock(source, name)));
       components[name] = {
         source: sha256(source),
         body,
         state: recordedStateOf(name, readApp(name), body),
         ...(Object.hasOwn(STYLE_OF, name) ? { style: STYLE_OF[name] } : {}),
+        ...(Object.hasOwn(COMMUNITY, name) ? { origin: COMMUNITY[name].origin } : {}),
       };
     }
     const baseline = {
-      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
+      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style (`style` on an entry: the component comes from that style, see the list STYLE_OF in the script; `origin` on an entry: the component is a community file, see the list COMMUNITY): the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
       style: STYLE,
       registry: `https://ui.shadcn.com/r/styles/${STYLE}/<name>.json`,
       components,
