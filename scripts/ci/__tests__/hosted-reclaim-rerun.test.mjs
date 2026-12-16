@@ -7,21 +7,26 @@
 // re-runs exactly one job, and every negative case the issue names returns a
 // specific reason code and NO re-run.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ALLOWLIST,
   LEDGER_NAME_PREFIX,
+  MAIN_HANG,
+  MAIN_HANG_REASON,
   RECLAIM_MARKER,
   RERUN_REASON,
   SKIP_REASONS,
   decide,
+  decideMainHang,
   ledgerArtifactName,
   ledgerRecord,
   parseLedgerArtifactName,
+  run as runWatcher,
 } from "../hosted-reclaim-rerun.mjs";
 
 const FIXTURES = path.resolve(
@@ -372,5 +377,134 @@ describe("hosted-reclaim-rerun: the record a re-run leaves behind", () => {
       parseLedgerArtifactName("reclaim-record.design-visual-verify.abc.1.ubuntu-latest"),
     ).toBeNull();
     expect(parseLedgerArtifactName(undefined)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A hung build on the default branch (cinatra#6011). The shape is the one the
+// platform gave for the hung attempts of 2026-12-15: the job cancelled 39
+// minutes after its start, its build step still "in_progress" with no
+// conclusion, every other job green or skipped.
+// ---------------------------------------------------------------------------
+
+describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
+  const HEAD = "1".repeat(40);
+  const hung = () => ({
+    run: {
+      id: 9920000001,
+      name: "Build and publish image",
+      event: "push",
+      head_branch: "main",
+      head_sha: HEAD,
+      status: "completed",
+      conclusion: "cancelled",
+      run_attempt: 1,
+      repository: { full_name: "cinatra-ai/cinatra" },
+      html_url: "https://example.org/run",
+    },
+    jobs: [
+      { id: 1, name: "image", conclusion: "success", steps: [] },
+      { id: 2, name: "Publish image (release)", conclusion: "skipped", steps: [] },
+      {
+        id: 3,
+        name: MAIN_HANG.job,
+        conclusion: "cancelled",
+        started_at: "2026-12-15T22:35:43Z",
+        completed_at: "2026-12-15T23:14:43Z",
+        steps: [
+          { number: 12, name: "Degradation suites", status: "completed", conclusion: "success" },
+          { number: 13, name: "Add CI build swap (default-runner only)", status: "completed", conclusion: "skipped" },
+          { number: 14, name: MAIN_HANG.buildStep, status: "in_progress", conclusion: null },
+          { number: 26, name: "Post Set up Node.js", status: "pending", conclusion: null },
+        ],
+      },
+    ],
+    mainHead: HEAD,
+  });
+
+  it("re-runs the one hung job", () => {
+    expect(decideMainHang(hung())).toEqual({ rerun: 3, reason: MAIN_HANG_REASON });
+  });
+
+  it.each([
+    ["another repository", (i) => (i.run.repository.full_name = "someone-else/cinatra")],
+    ["a pull request run", (i) => (i.run.event = "pull_request")],
+    ["a push to another branch", (i) => (i.run.head_branch = "v1")],
+    ["another workflow", (i) => (i.run.name = "dashboard-live-verify")],
+    ["a run that failed", (i) => (i.run.conclusion = "failure")],
+    ["a second attempt", (i) => (i.run.run_attempt = 2)],
+    ["a newer commit on main", (i) => (i.mainHead = "2".repeat(40))],
+    ["a head of main that cannot be read", (i) => (i.mainHead = null)],
+    ["no jobs", (i) => (i.jobs = [])],
+    ["another job that failed too", (i) => (i.jobs[0].conclusion = "failure")],
+    ["another job that was cancelled too", (i) => (i.jobs[0].conclusion = "cancelled")],
+    ["another job that did not conclude", (i) => (i.jobs[0].conclusion = null)],
+    ["another job cancelled alone", (i) => (i.jobs[2].name = "image")],
+    ["a hung job that concluded failure", (i) => (i.jobs[2].conclusion = "failure")],
+    ["a build step that a cancel ended", (i) => Object.assign(i.jobs[2].steps[2], { status: "completed", conclusion: "cancelled" })],
+    ["a build step that never started", (i) => (i.jobs[2].steps[2].status = "pending")],
+    ["no build step", (i) => i.jobs[2].steps.splice(2, 1)],
+    ["an earlier step that failed", (i) => (i.jobs[2].steps[0].conclusion = "failure")],
+    ["a cancel before the job's limit", (i) => (i.jobs[2].completed_at = "2026-12-15T23:08:00Z")],
+    ["a job without times", (i) => (i.jobs[2].completed_at = null)],
+  ])("does not re-run for %s", (_why, change) => {
+    const input = hung();
+    change(input);
+    const out = decideMainHang(input);
+    expect(out.rerun).toBeUndefined();
+    expect(out.skip).toBe(true);
+  });
+
+  it("names the job, the step and the limit as build-image.yml has them", () => {
+    const text = fs.readFileSync(
+      path.resolve(FIXTURES, "../../../../../.github/workflows/build-image.yml"),
+      "utf8",
+    );
+    const job = text.slice(text.indexOf("\n  presence-degraded-build:\n"));
+    expect(text).toContain(`\nname: ${MAIN_HANG.workflow}\n`);
+    expect(job.match(/^ {4}name: (.+)$/m)[1]).toBe(MAIN_HANG.job);
+    expect(Number(job.match(/^ {4}timeout-minutes: (\d+)$/m)[1])).toBe(MAIN_HANG.limitMinutes);
+    expect(job.slice(0, job.indexOf("\n  presence-degraded-root-suite-1:\n"))).toContain(
+      `- name: ${MAIN_HANG.buildStep}\n`,
+    );
+  });
+
+  describe("the watcher itself", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "main-hang-"));
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    const watch = async (total) => {
+      const { run, jobs, mainHead } = hung();
+      const posts = [];
+      fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ workflow_run: run }));
+      fs.writeFileSync(path.join(dir, "output"), "");
+      vi.stubEnv("GITHUB_TOKEN", "fixture");
+      vi.stubEnv("GITHUB_EVENT_PATH", path.join(dir, "event.json"));
+      vi.stubEnv("GITHUB_OUTPUT", path.join(dir, "output"));
+      vi.stubEnv("GITHUB_STEP_SUMMARY", "");
+      vi.stubGlobal("fetch", async (url, options = {}) => {
+        if (options.method === "POST") {
+          posts.push(new URL(url).pathname);
+          return new Response("{}", { status: 201 });
+        }
+        if (url.includes("/jobs?")) return Response.json({ total_count: total, jobs });
+        if (url.endsWith("/branches/main")) return Response.json({ commit: { sha: mainHead } });
+        return Response.json(run);
+      });
+      await runWatcher();
+      return posts;
+    };
+
+    it("asks for one re-run of that job and leaves no reclaim record", async () => {
+      expect(await watch(3)).toEqual(["/repos/cinatra-ai/cinatra/actions/jobs/3/rerun"]);
+      expect(fs.readFileSync(path.join(dir, "output"), "utf8")).toBe("");
+    });
+
+    it("asks for nothing when the job listing is not whole", async () => {
+      expect(await watch(101)).toEqual([]);
+    });
   });
 });
