@@ -136,6 +136,7 @@
     "tailwind-merge": "library",
     "tar": "library",
     "tw-animate-css": "library",
+    "typescript": "library",
     "undici": "library",
     "yaml": "library",
     "zod": "library"

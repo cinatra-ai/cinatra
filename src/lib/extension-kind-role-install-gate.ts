@@ -39,10 +39,9 @@ import "server-only";
 // (cinatra#5107) still boot; a runtime install or update of such a version is
 // refused with the rule named.
 // The UI imports rule and the program file rule run here too (cinatra#3828). The
-// UI imports rule needs the TypeScript parser: a runtime dependency, external in
-// next.config.ts, imported by name below so the build traces its one copy. It
-// is loaded on the first install of an agent, a skill or a workflow, never at
-// boot.
+// UI imports rule needs the TypeScript parser. The application already runs it
+// (extension-package-store-core.ts imports it, and the generated build config
+// keeps it external); this gate hands the same module to the shared rules.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -63,6 +62,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -127,19 +127,14 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
   // cinatra#3828: the UI imports rule and the program file rule read every file
   // of the package. The store directory is the unpacked tarball, so each regular
-  // file in it is a published file. The UI imports rule loads the TypeScript
-  // parser on first use only (a runtime dependency the standalone build copies),
-  // and only for an agent, a skill or a workflow; a missing parser or a file that
-  // does not parse is an error, so the install is refused, never passed.
+  // file in it is a published file. The UI imports rule reads code only for an
+  // agent, a skill or a workflow; a file that does not parse is an error, so the
+  // install is refused, never passed.
   // As in CI, the UI imports rule leaves out a `node_modules` folder; the program
   // file rule reads it (bundled code in an agent is program code).
   const files = (await regularFilesUnder(storeDir, "")).sort();
-  // The parser is imported by its name, so the build traces it, and only for a
-  // package the UI imports rule reads; the shared rules then use this copy.
-  if (isRolePack(kind, files.map((rel) => ({ rel })))) {
-    const ts = await import("typescript");
-    loadTypeScriptParser(() => ("createSourceFile" in ts ? ts : (ts as { default: typeof ts }).default));
-  }
+  // The shared rules use the application's own copy of the parser.
+  if (isRolePack(kind, files.map((rel) => ({ rel })))) loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
   const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
   return [

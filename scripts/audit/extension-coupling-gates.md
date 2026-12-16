@@ -364,9 +364,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
      at boot without it. It also runs the UI imports rule and the program file
-     rule over every file of the package; the TypeScript parser the UI imports
-     rule needs is a runtime dependency that the standalone build copies, loaded
-     on the first install of an agent, a skill or a workflow.
+     rule over every file of the package, with the TypeScript parser the
+     application already runs (now a runtime dependency). The files a declared
+     tool module or renderer component names are left out of the program file
+     rule only.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
