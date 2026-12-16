@@ -151,6 +151,18 @@ describe("the reading", () => {
     expect(m.itemsOfSource("c.tsx", LIFECYCLE_SCREEN)).toEqual([]);
   });
 
+  // red-first-pin: core's context selector resolves nothing, so a context card of core's own that mounts it has no item (cinatra#5941)
+  it("core's context selector resolves nothing, so a context card of core's own that mounts it has no item (cinatra#5941)", async () => {
+    const m = await gate();
+    const rel = "packages/agents/src/context-selector-renderer.tsx";
+    const text = readFileSync(join(m.REPO_ROOT, rel), "utf8");
+    expect(text).toContain("export function ContextSelectorRenderer(");
+    expect(m.itemsOfSource(rel, text)).toEqual([]);
+    expect([...m.derivedComponents(rel, text)]).toEqual([]);
+    const card = `import { ContextSelectorRenderer } from "./context-selector-renderer";\nexport function PretendContextCard({ ask }) { return <ContextSelectorRenderer {...ask} />; }`;
+    expect(m.itemsOfSource("packages/agents/src/pretend-context-card.tsx", card)).toEqual([]);
+  });
+
   it("reads every form of reaching the registry the product can write", async () => {
     const m = await gate();
     const forms = {
