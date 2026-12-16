@@ -3632,10 +3632,14 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     // interrupt arrives, so replay can coexist with pending_approval status.
     const entry = liveSubmissionMap.get(replayStepIndex);
     const stepperEntry = stepperSteps.find((s) => s.index === replayStepIndex);
+    // A question the run drew with another renderer than its step names says so
+    // in its stored schema (cinatra#5988, `asOrdinaryQuestion`); the step's
+    // policy entry still names the one the agent asked for.
+    const drawnWith = entry?.schemaSnapshot?.["x-renderer"];
     rightColumn = (
       <ReadOnlyHitlReplay
         submittedValues={entry?.submittedValues ?? null}
-        xRenderer={stepperEntry?.xRenderer}
+        xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
         isLoading={replayLoading && !liveSubmissionMap.has(replayStepIndex)}
         error={replayError}
