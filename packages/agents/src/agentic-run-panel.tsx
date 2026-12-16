@@ -95,9 +95,11 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
+  carryGateAnswer,
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
+  gateSubmitFailureText,
   hasUsableListPick,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -107,6 +109,7 @@ import {
   isSetupGateTaskId,
   liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
+  readApproveOutcome,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
@@ -1344,11 +1347,20 @@ export function AgenticRunPanel({
           }),
         );
       }
+      // The person's answer is put into the text the run resumes with
+      // (cinatra#5649), for every road into this submit; an answer put into
+      // words here takes the pending attachments with it.
+      const asking = latestHitlContextRef.current;
+      const sent = carryGateAnswer({
+        reviewTaskId: args.reviewTaskId,
+        xRenderer: args.xRenderer,
+        schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
+        payload: args.payload,
+        attachments: pendingAttachmentsRef.current,
+      });
       try {
-        const outcome = await approveReviewTask(
-          args.reviewTaskId,
-          args.payload,
-          args.payloadFieldName,
+        const outcome = readApproveOutcome(
+          await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a
@@ -1362,13 +1374,13 @@ export function AgenticRunPanel({
           setGateBlocked(outcome.blocked);
           return;
         }
-        if (args.clearAttachmentsOnSuccess) pendingAttachmentsRef.current = [];
+        if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
       } catch (err) {
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
           releaseOwnSuppression();
           if (args.errorMode === "rethrow") throw err;
-          toast.error("Could not continue this run.");
+          toast.error(gateSubmitFailureText(err));
         }
       } finally {
         if (args.trackApproving) setIsApproving(false);
@@ -2381,6 +2393,14 @@ export function AgenticRunPanel({
           const approvalNoteLift = drawsMidRunListStep
             ? liftRendererApprovalNote(effectiveHitlContext.xRenderer, bufferedHitlValue)
             : null;
+          // cinatra#5649: the fields' answer goes in before the attachments are
+          // wrapped around the text, or they would be wrapped around the marker.
+          nextBuffered = carryGateAnswer({
+            reviewTaskId: effectiveHitlContext.reviewTaskId,
+            xRenderer: effectiveHitlContext.xRenderer,
+            schema: effectiveHitlContext.inputSchema,
+            payload: nextBuffered,
+          }) as Record<string, unknown>;
           nextBuffered = applyRendererApprovalNote(
             effectiveHitlContext.xRenderer,
             nextBuffered,
