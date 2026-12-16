@@ -63,6 +63,8 @@ export async function resolveInstalledAgentManifest(
   packageName: string,
   orgId: string,
 ): Promise<InstalledAgentManifest | null> {
+  // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+  // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
   let payload = await resolveFinalizedStorePayload({
     packageName,
     expectedKind: "agent",
