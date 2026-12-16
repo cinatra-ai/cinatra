@@ -23,6 +23,14 @@ import "server-only";
 // read nothing else. A package with a finding is refused, whatever its name: the
 // list of known findings CI keeps (scripts/audit/extension-conformance-known-findings.json)
 // is not read here, so no package is excused at install.
+// NOT YET AT INSTALL: the agent rule's crossings for a tool module
+// (`cinatra.tools`) and for a renderer component (`cinatra.fieldRenderers[].component`).
+// The product still runs both for an agent (the extension tool dispatch, the
+// agent's own gate component); the generic host steps (cinatra#5571) and the
+// A2UI step drawing (cinatra#5290) replace them, and core's own check
+// (src/lib/__tests__/made-up-extension-border-proof.test.ts) proves today that a
+// made-up agent using both installs and runs. CI records the pinned ones
+// (cinatra#5107). They join this road with those issues.
 // Who meets this road: a package installed while the app runs (the registry,
 // a supplied archive or repository, an update). The extensions pinned in the
 // two lock files do not: they are built into the image and activated from the
@@ -58,7 +66,7 @@ import path from "node:path";
 
 import { checkAgentKindRoles, checkKindRoles, SETUP_PAGE_FILES } from "../../scripts/extensions/lib/conformance-rules.mjs";
 
-export type KindRoleFinding = { rule: string; file: string; detail: string };
+export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
 /** Refusal raised when a package breaks a kind role rule. */
 export class KindRoleRuleError extends Error {
@@ -107,8 +115,11 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
-  return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged)];
+  return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? ""))];
 }
+
+/** The agent rule's items not refused at install yet (see NOT YET AT INSTALL above). */
+const NOT_YET_AT_INSTALL = /^cinatra\.(?:tools|fieldRenderers)(?:\[|$)/;
 
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(

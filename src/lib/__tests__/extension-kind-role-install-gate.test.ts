@@ -159,9 +159,7 @@ describe("install road × kind role rules (cinatra#5304)", () => {
 
 // cinatra#3828: the agent role rules at install. Each crossing the rules read, in a made-up agent.
 const AGENT_CASES: { what: string; rule: string; cinatra: Record<string, unknown> }[] = [
-  { what: "a tool module", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] } },
   { what: "a server entry", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { serverEntry: "./register" } },
-  { what: "a renderer component", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }] } },
   { what: "chat views", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { views: { abiVersion: 1, entries: [] } } },
   { what: "a migrations directory", rule: AGENT_ROLE_RULES.migrationsDir, cinatra: { migrationsDir: "./migrations" } },
 ];
@@ -182,6 +180,16 @@ describe("install road × agent role rules (cinatra#3828)", () => {
       expect(r.gced).toEqual([dir]);
     });
   }
+
+  it("not yet at install: an agent's tool module and its renderer component install, as the product still runs both (cinatra#5571, cinatra#5290)", async () => {
+    const cinatra = {
+      tools: [{ name: "made_up", module: "./tools/made-up.mjs" }],
+      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }],
+    };
+    const r = await install(madeUpPackage(base(NAME, "agent", cinatra)), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
 
   it("installs the made-up agent with its definition and no host-run code", async () => {
     const r = await install(madeUpPackage(base(NAME, "agent", { fieldRenderers: [{ id: "made-up:pick", kind: "made-up" }] }), { "cinatra/oas.json": "{}\n" }), NAME);
