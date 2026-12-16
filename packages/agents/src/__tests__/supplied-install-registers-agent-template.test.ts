@@ -36,6 +36,7 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 vi.mock("@/lib/auth-session", () => authState);
@@ -92,6 +93,7 @@ const canonical = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     canonical.readInstalledExtensionByIdentity(...(a as [])),
 }));
@@ -206,6 +208,8 @@ afterEach(() => {
 /** The row is absent when the road first looks, and present once registered. */
 function templateAppearsAfterRegistration() {
   store.readAgentTemplateByPackageName
+    // what stood before the install, then the registration step's own read
+    .mockResolvedValueOnce(null as never)
     .mockResolvedValueOnce(null as never)
     .mockResolvedValue({ id: "tpl-curator" } as never);
 }
@@ -337,9 +341,10 @@ describe("the loader's refusals and failures are compensated and readable", () =
   });
 
   it("compensates a template READ that fails after the package is already installed", async () => {
-    store.readAgentTemplateByPackageName.mockRejectedValue(
-      new Error("the agent template store is unreachable") as never,
-    );
+    store.readAgentTemplateByPackageName
+      // before the install the store still answered
+      .mockResolvedValueOnce(null as never)
+      .mockRejectedValue(new Error("the agent template store is unreachable") as never);
     canonical.readInstalledExtensionByIdentity
       .mockResolvedValueOnce(null as never)
       .mockResolvedValueOnce({ id: "iext-1", kind: "agent", status: "active" } as never)
