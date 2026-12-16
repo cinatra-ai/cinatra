@@ -66,8 +66,10 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button), or the child of that child
-// (` > div > div`, the caret of an OTP slot).
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button)){0,2}|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+// (` > div > div`, the caret of an OTP slot). A slot may also name a cell of
+// its grid (` td`, ` th`): the day picker library draws the cells of the
+// calendar, and they have no slot.
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?:(?: > (?:span|div|button)){0,2}| t[dh])|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
 const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| :is\(svg:not\(\[class\*="text-"\]\), svg:not\(\[class\*="text-"\]\) \*\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?| \[cmdk-group-heading\])?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
@@ -247,6 +249,11 @@ const COMPONENTS = {
   '[data-slot="accordion-content"] > div': { file: "accordion", tags: ["AccordionContent"] },
   '[data-slot="toggle-group"]': { file: "toggle-group", tags: ["ToggleGroup", "SegmentedToggleGroup"] },
   '[data-slot="toggle-group-item"]': { file: "toggle-group", tags: ["ToggleGroupItem"] },
+  '[data-slot="combobox-content"]': { file: "combobox", tags: ["ComboboxContent"] },
+  '[data-slot="combobox-item"]': { file: "combobox", tags: ["ComboboxItem"] },
+  '[data-slot="calendar"]': { file: "calendar", tags: ["Calendar"] },
+  // A day of the calendar is a button: it holds the classes of both files.
+  '[data-slot="calendar"] .group\\/button': { file: ["button", "calendar"], tags: [] },
 };
 
 /** Each quoted text of the stock file, or files, of one target. */
