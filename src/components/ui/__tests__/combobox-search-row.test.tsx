@@ -27,6 +27,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react"
 
 import { Combobox } from "@/components/ui/combobox"
 import { Command, CommandInput } from "@/components/ui/command"
+import { retroRemapOn } from "./retro-stylesheet-rules"
 
 // jsdom omits the layout APIs the popover primitive calls.
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
@@ -102,14 +103,14 @@ function open(searchPlaceholder?: string) {
 describe("the open list's type-to-filter row", () => {
   it("is built from the drawing's flat chrome, not the palette's field pill", () => {
     const content = open()
-    const row = content.querySelector('[data-slot="command-input-wrapper"]')
+    const row = content.querySelector('[data-slot="combobox-search"]')
     expect(row, "the open list draws no search row at all").not.toBeNull()
     expect(
-      row!.getAttribute("data-chrome"),
+      content.querySelector('[data-slot="command-input-wrapper"]'),
       "the search row is built from the shared field chrome — a bordered, " +
         "separately-filled pill — where the drawing draws a flat row ruled off " +
         "from the options beneath it",
-    ).toBe("flush")
+    ).toBeNull()
   })
 
   it("drops the bordered field pill the shared chrome wraps the input in", () => {
@@ -124,7 +125,7 @@ describe("the open list's type-to-filter row", () => {
   it("draws the search glyph beside the input, inside the row", () => {
     const content = open()
     const row = content.querySelector(
-      '[data-slot="command-input-wrapper"]',
+      '[data-slot="combobox-search"]',
     ) as HTMLElement
     const glyph = row.querySelector('[data-slot="command-input-icon"]')
     const input = row.querySelector('[data-slot="command-input"]')
@@ -281,6 +282,8 @@ describe("the trigger keeps its seam while the closing list is still standing", 
 
 
 describe("existing CommandInput callers retain their field chrome", () => {
+  // The command input is the stock file. Its field is the stock input group,
+  // and the retro stylesheet gives that field the weak border and ground.
   it("keeps the bordered InputGroup and search addon without opting in", () => {
     const { container } = render(<Command><CommandInput placeholder="Search commands" /></Command>)
     const wrapper = container.querySelector('[data-slot="command-input-wrapper"]')!
@@ -288,8 +291,11 @@ describe("existing CommandInput callers retain their field chrome", () => {
     expect(wrapper.getAttribute("data-chrome")).toBeNull()
     const group = wrapper.querySelector('[data-slot="input-group"]')!
     expect(group).not.toBeNull()
-    expect(group.className).toContain("border-input/30")
-    expect(group.className).toContain("bg-input-fill/30")
+    expect(group.className).toContain("border-transparent")
+    expect(group.className).toContain("bg-input/50")
+    const field = '[data-slot="command-input-wrapper"] [data-slot="input-group"]'
+    expect(retroRemapOn(field, "border-transparent")).toBe("border-color: color-mix(in oklab, var(--input) 30%, transparent);")
+    expect(retroRemapOn(field, "bg-input/50")).toBe("background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);")
     expect(group.querySelector('[data-slot="input-group-addon"] svg')).not.toBeNull()
     expect(group.querySelector('input')?.placeholder).toBe("Search commands")
   })
@@ -298,7 +304,7 @@ describe("existing CommandInput callers retain their field chrome", () => {
 
 it("keeps the focused list's prompt in the muted ink while ordinary fields still hide theirs", () => {
   const css = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8")
-  const flush = css.match(/\[data-slot="command-input-wrapper"\]\[data-chrome="flush"\] input:focus::placeholder\s*\{([^}]+)\}/)
+  const flush = css.match(/\[data-slot="combobox-search"\] input:focus::placeholder\s*\{([^}]+)\}/)
   expect(flush, "the automatically focused list must keep its search prompt").not.toBeNull()
   expect(flush?.[1]).toContain("color: var(--muted-foreground)")
   expect(css).toMatch(/input:focus::placeholder,\s*textarea:focus::placeholder\s*\{\s*color: transparent;/)

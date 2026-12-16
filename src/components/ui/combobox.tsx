@@ -1,14 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDownIcon } from "lucide-react"
+import { Command as CommandPrimitive } from "cmdk"
+import { ChevronDownIcon, SearchIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { overlayCollisionPadding } from "@/lib/overlay-collision"
 import {
   Command,
   CommandEmpty,
-  CommandInput,
   CommandItem,
   CommandList,
 } from "@/components/ui/command"
@@ -272,7 +272,23 @@ function Combobox({
           // above them.
           className="rounded-none! bg-transparent p-0"
         >
-          <CommandInput chrome="flush" placeholder={searchPlaceholder} />
+          {/* The search row of the combobox. The stock command input draws a
+              field of its own; this row is flush with the popover, so the
+              combobox draws it here. */}
+          <div
+            data-slot="combobox-search"
+            className="flex items-center gap-2 border-b border-line px-3 py-[9px]"
+          >
+            <SearchIcon
+              data-slot="command-input-icon"
+              className="size-[13px] shrink-0 text-muted-foreground"
+            />
+            <CommandPrimitive.Input
+              data-slot="command-input"
+              className="w-full bg-transparent text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              placeholder={searchPlaceholder}
+            />
+          </div>
           <CommandList className="p-[5px]">
             <CommandEmpty>{emptyText}</CommandEmpty>
             {options.map((option) => {
