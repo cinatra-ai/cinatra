@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, OWN, bodyOf, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, OWN, STYLE_OF, bodyOf, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -147,12 +147,14 @@ describe("an own component", () => {
 });
 
 describe("the baseline in the working tree", () => {
-  it("holds the 40 components of the style, each with two hashes and a state", () => {
+  it("holds the 41 components of the registry, each with two hashes and a state", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     expect(baseline.style).toBe("radix-rhea");
     const entries = Object.entries(baseline.components);
-    expect(entries.length).toBe(40);
+    expect(entries.length).toBe(41);
     for (const [name, entry] of entries) {
+      // A component of another style names that style; each other entry names none.
+      expect(entry.style, name).toBe(STYLE_OF[name]);
       expect(entry.source, name).toMatch(/^[0-9a-f]{64}$/);
       expect(entry.body, name).toMatch(/^[0-9a-f]{64}$/);
       expect(["same", "differs", "own"], name).toContain(entry.state);
@@ -164,6 +166,6 @@ describe("the baseline in the working tree", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     const open = Object.entries(baseline.components).filter(([, entry]) => entry.state === "differs").map(([name]) => name);
     expect(open).toEqual([]);
-    expect(summaryOf(baseline)).toBe("38 of 38 components are the registry components of radix-rhea; 2 own components have a registry name: calendar, combobox");
+    expect(summaryOf(baseline)).toBe("39 of 39 components are the registry components of radix-rhea (form of new-york-v4); 2 own components have a registry name: calendar, combobox");
   });
 });

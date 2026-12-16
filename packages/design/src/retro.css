@@ -787,6 +787,17 @@
   :where([data-theme="retro"] [data-slot="field-description"]).text-sm {
     font-size: 11px;
   }
+  /* Form: the helper line and the error line are at 11px, as the description
+     of the field is. The stock line height belongs to the stock size, so the
+     retro line keeps the normal one. No call site sets this stock class. */
+  :where([data-theme="retro"] [data-slot="form-description"]).text-sm {
+    font-size: 11px;
+    line-height: var(--tw-leading, var(--leading-normal));
+  }
+  :where([data-theme="retro"] [data-slot="form-message"]).text-sm {
+    font-size: 11px;
+    line-height: var(--tw-leading, var(--leading-normal));
+  }
   /* The choice card. The retro card has the large corner and a tighter
      field. The retro pack does not draw the stock states (the ground of the
      checked card, the hover ground, the focus border and ring): each of those
