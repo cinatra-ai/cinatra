@@ -53,8 +53,8 @@ import "server-only";
 // this gate runs, so the kind read here is the one the store accepted.
 //
 // The refusal deletes the materialized directory exactly as every other refusal
-// of the pipeline does. That a directory shared with another organization can
-// be deleted this way is cinatra#6094.
+// of the pipeline does: only when this attempt placed it and no other
+// installation uses it (`withOwnStoreDirDisposal`, cinatra#6094).
 //
 // Placement: in the install pipeline's inert window, beside the skill-packaging
 // gate, before `beginInstallOp`; a refusal garbage-collects the just-materialized
