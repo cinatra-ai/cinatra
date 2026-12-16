@@ -285,11 +285,15 @@ export function decide({
 // person re-runs it. This re-runs that ONE job, once.
 // ---------------------------------------------------------------------------
 
-/** The job, its build step, and the job's own limit in build-image.yml. */
+/**
+ * The job, its build step, and the job's own limit in build-image.yml. The step
+ * is named as the platform reports it: its `name:` there is not quoted, and YAML
+ * ends such a value at " #", so the rest of that line is a comment.
+ */
 export const MAIN_HANG = Object.freeze({
   workflow: "Build and publish image",
   job: "Presence-degraded build (required-only universe)",
-  buildStep: "Build against the shrunk maps (the #109 class is a build error)",
+  buildStep: "Build against the shrunk maps (the",
   limitMinutes: 34,
 });
 

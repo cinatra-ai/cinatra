@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import {
   ALLOWLIST,
@@ -381,49 +382,33 @@ describe("hosted-reclaim-rerun: the record a re-run leaves behind", () => {
 });
 
 // ---------------------------------------------------------------------------
-// A hung build on the default branch (cinatra#6011). The shape is the one the
-// platform gave for the hung attempts of 2026-12-15: the job cancelled 39
-// minutes after its start, its build step still "in_progress" with no
-// conclusion, every other job green or skipped.
+// A hung build on the default branch (cinatra#6011). The fixture is the
+// platform's own answer for a hung run of 2026-12-15: every name, state and time
+// as reported, the ids replaced. No name here is taken from the script.
 // ---------------------------------------------------------------------------
 
 describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
   const HEAD = "1".repeat(40);
+  const ANSWER = readJson("hung-main-build.json");
   const hung = () => ({
     run: {
+      ...clone(ANSWER.run),
       id: 9920000001,
-      name: "Build and publish image",
-      event: "push",
-      head_branch: "main",
       head_sha: HEAD,
-      status: "completed",
-      conclusion: "cancelled",
-      run_attempt: 1,
       repository: { full_name: "cinatra-ai/cinatra" },
       html_url: "https://example.org/run",
     },
-    jobs: [
-      { id: 1, name: "image", conclusion: "success", steps: [] },
-      { id: 2, name: "Publish image (release)", conclusion: "skipped", steps: [] },
-      {
-        id: 3,
-        name: MAIN_HANG.job,
-        conclusion: "cancelled",
-        started_at: "2026-12-15T22:35:43Z",
-        completed_at: "2026-12-15T23:14:43Z",
-        steps: [
-          { number: 12, name: "Degradation suites", status: "completed", conclusion: "success" },
-          { number: 13, name: "Add CI build swap (default-runner only)", status: "completed", conclusion: "skipped" },
-          { number: 14, name: MAIN_HANG.buildStep, status: "in_progress", conclusion: null },
-          { number: 26, name: "Post Set up Node.js", status: "pending", conclusion: null },
-        ],
-      },
-    ],
+    jobs: clone(ANSWER.jobs),
     mainHead: HEAD,
   });
+  const hungJob = (i) =>
+    i.jobs.find((j) => j.name === "Presence-degraded build (required-only universe)");
+  const buildStep = (i) => stepOf(hungJob(i), "Build against the shrunk maps (the");
+  const otherJob = (i) => i.jobs.find((j) => j.name === "image");
+  const HUNG_ID = hungJob(hung()).id;
 
   it("re-runs the one hung job", () => {
-    expect(decideMainHang(hung())).toEqual({ rerun: 3, reason: MAIN_HANG_REASON });
+    expect(decideMainHang(hung())).toEqual({ rerun: HUNG_ID, reason: MAIN_HANG_REASON });
   });
 
   it.each([
@@ -436,17 +421,18 @@ describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
     ["a newer commit on main", (i) => (i.mainHead = "2".repeat(40))],
     ["a head of main that cannot be read", (i) => (i.mainHead = null)],
     ["no jobs", (i) => (i.jobs = [])],
-    ["another job that failed too", (i) => (i.jobs[0].conclusion = "failure")],
-    ["another job that was cancelled too", (i) => (i.jobs[0].conclusion = "cancelled")],
-    ["another job that did not conclude", (i) => (i.jobs[0].conclusion = null)],
-    ["another job cancelled alone", (i) => (i.jobs[2].name = "image")],
-    ["a hung job that concluded failure", (i) => (i.jobs[2].conclusion = "failure")],
-    ["a build step that a cancel ended", (i) => Object.assign(i.jobs[2].steps[2], { status: "completed", conclusion: "cancelled" })],
-    ["a build step that never started", (i) => (i.jobs[2].steps[2].status = "pending")],
-    ["no build step", (i) => i.jobs[2].steps.splice(2, 1)],
-    ["an earlier step that failed", (i) => (i.jobs[2].steps[0].conclusion = "failure")],
-    ["a cancel before the job's limit", (i) => (i.jobs[2].completed_at = "2026-12-15T23:08:00Z")],
-    ["a job without times", (i) => (i.jobs[2].completed_at = null)],
+    ["another job that failed too", (i) => (otherJob(i).conclusion = "failure")],
+    ["another job that was cancelled too", (i) => (otherJob(i).conclusion = "cancelled")],
+    ["another job that did not conclude", (i) => (otherJob(i).conclusion = null)],
+    ["another job cancelled alone", (i) => (hungJob(i).name = "another job")],
+    ["a hung job that concluded failure", (i) => (hungJob(i).conclusion = "failure")],
+    ["a build step that a cancel ended", (i) => Object.assign(buildStep(i), { status: "completed", conclusion: "cancelled" })],
+    ["a build step that never started", (i) => (buildStep(i).status = "pending")],
+    ["a job without a step list", (i) => (hungJob(i).steps = [])],
+    ["no build step", (i) => (buildStep(i).name = "another step")],
+    ["an earlier step that failed", (i) => (hungJob(i).steps[0].conclusion = "failure")],
+    ["a cancel before the job's limit", (i) => (hungJob(i).completed_at = "2026-12-15T23:08:00Z")],
+    ["a job without times", (i) => (hungJob(i).completed_at = null)],
   ])("does not re-run for %s", (_why, change) => {
     const input = hung();
     change(input);
@@ -455,18 +441,18 @@ describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
     expect(out.skip).toBe(true);
   });
 
-  it("names the job, the step and the limit as build-image.yml has them", () => {
-    const text = fs.readFileSync(
-      path.resolve(FIXTURES, "../../../../../.github/workflows/build-image.yml"),
-      "utf8",
+  it("names the workflow, the job, the step and the limit as YAML reads build-image.yml", () => {
+    const workflow = parseYaml(
+      fs.readFileSync(
+        path.resolve(FIXTURES, "../../../../../.github/workflows/build-image.yml"),
+        "utf8",
+      ),
     );
-    const job = text.slice(text.indexOf("\n  presence-degraded-build:\n"));
-    expect(text).toContain(`\nname: ${MAIN_HANG.workflow}\n`);
-    expect(job.match(/^ {4}name: (.+)$/m)[1]).toBe(MAIN_HANG.job);
-    expect(Number(job.match(/^ {4}timeout-minutes: (\d+)$/m)[1])).toBe(MAIN_HANG.limitMinutes);
-    expect(job.slice(0, job.indexOf("\n  presence-degraded-root-suite-1:\n"))).toContain(
-      `- name: ${MAIN_HANG.buildStep}\n`,
-    );
+    const job = workflow.jobs["presence-degraded-build"];
+    expect(workflow.name).toBe(MAIN_HANG.workflow);
+    expect(job.name).toBe(MAIN_HANG.job);
+    expect(job["timeout-minutes"]).toBe(MAIN_HANG.limitMinutes);
+    expect(job.steps.filter((s) => s.name === MAIN_HANG.buildStep)).toHaveLength(1);
   });
 
   describe("the watcher itself", () => {
@@ -499,7 +485,9 @@ describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
     };
 
     it("asks for one re-run of that job and leaves no reclaim record", async () => {
-      expect(await watch(3)).toEqual(["/repos/cinatra-ai/cinatra/actions/jobs/3/rerun"]);
+      expect(await watch(ANSWER.total_count)).toEqual([
+        `/repos/cinatra-ai/cinatra/actions/jobs/${HUNG_ID}/rerun`,
+      ]);
       expect(fs.readFileSync(path.join(dir, "output"), "utf8")).toBe("");
     });
 
