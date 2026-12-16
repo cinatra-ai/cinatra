@@ -85,6 +85,11 @@ the same rule with their own exact forms (`_HOST_ROUTE_WRITTEN_URLS` in
 `docker/wayflow/agent_loader.py`); any other call to the base host keeps the
 bridge token unless its path resolves to one of those routes.
 
+When a person answers a question, the flow service builds the waiting flow again
+from its stored text. A step of that flow keeps the `url` its mounted flow wrote
+for the same step, and only while its own `url` is still that address; a `url`
+that comes from the stored text or from an answer counts for nothing.
+
 `agent_run_hitl_prompts_list` and `agent_run_hitl_prompts_exclude` are on the
 route's deterministic-dispatch allowlist.
 
