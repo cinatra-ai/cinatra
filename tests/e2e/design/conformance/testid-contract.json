@@ -1070,7 +1070,7 @@
         },
         {
           "file": "src/components/ui/form.tsx",
-          "literals": ["data-slot='form-item'", "data-slot='form-label'", "data-slot='form-control'"]
+          "literals": ["data-slot=\"form-item\"", "data-slot=\"form-label\"", "data-slot=\"form-control\""]
         }
       ]
     },
