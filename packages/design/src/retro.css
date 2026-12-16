@@ -315,6 +315,30 @@
     color: var(--muted-foreground);
   }
 
+  /* Combobox: the list is the retro list of a select, with a border on the
+     panel. The check of the chosen row has the action colour. */
+  [data-theme="retro"] [data-slot="combobox-content"] {
+    border: 1px solid var(--border);
+  }
+  [data-theme="retro"] [data-slot="combobox-item"] > span:is([class*="absolute right-2"]) {
+    color: var(--primary);
+  }
+
+  /* Calendar: a day and the trigger of a date picker have the body face, not
+     the display face of a button. The head of a weekday is a mono kicker.
+     Today has a ring of the action colour; a chosen day has no ring. */
+  [data-theme="retro"] [data-slot="calendar"] .group\/button,
+  [data-theme="retro"] [data-slot="date-picker-trigger"]:is(button) {
+    font-family: var(--font-sans);
+  }
+  [data-theme="retro"] [data-slot="calendar"] th {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
+  [data-theme="retro"] [data-slot="calendar"] td:is([data-today="true"]):not([data-selected="true"]) {
+    box-shadow: inset 0 0 0 1px var(--primary);
+  }
+
   /* Tabs: the retro tabs are underline tabs. The list has a hairline under
      it and a wide gap; a tab is set in the display font. */
   [data-theme="retro"] [data-slot="tabs-list"] {
@@ -2138,6 +2162,60 @@
   }
   :where([data-theme="retro"] [data-slot="toolbar-count"]).text-primary-foreground {
     color: var(--primary);
+  }
+
+  /* Combobox: the retro panel and the compact row of a select. The
+     highlighted row has the tint of an active command row, and its check
+     keeps the action colour (the stock row gives each descendant the accent text
+     colour). */
+  :where([data-theme="retro"] [data-slot="combobox-content"]).rounded-2xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-content"]).shadow-lg {
+    --tw-shadow: var(--shadow-md);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-content"]).ring-1 {
+    --tw-ring-shadow: 0 0 0 0 transparent;
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).data-highlighted\:bg-accent:is([data-highlighted]) {
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="combobox-item"]).not-data-\[variant\=destructive\]\:data-highlighted\:\*\*\:text-accent-foreground:not([data-variant="destructive"]):is([data-highlighted]) :is(svg:not([class*="text-"]), svg:not([class*="text-"]) *) {
+    color: var(--primary);
+  }
+
+  /* Calendar: the retro day is a small round cell with small text. The head
+     of a weekday has the size of a kicker. Today has no ground (it has a
+     ring), and the chosen day is semibold. The library draws the cells of
+     the grid without a slot, so a rule names the cell (`td`, `th`). */
+  :where([data-theme="retro"] [data-slot="calendar"]).\[--cell-radius\:var\(--radius-2xl\)\] {
+    --cell-radius: calc(infinity * 1px);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"]).\[--cell-size\:--spacing\(8\)\] {
+    --cell-size: calc(var(--spacing) * 7);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).rounded-2xl {
+    border-radius: var(--cell-radius);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).text-sm {
+    font-size: var(--text-xs);
+    line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] .group\/button:is([data-day])).font-normal:is([data-selected-single="true"]) {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] th).text-\[0\.8rem\] {
+    font-size: 10px;
+  }
+  :where([data-theme="retro"] [data-slot="calendar"] td:is([data-today="true"])).bg-muted {
+    background-color: transparent;
   }
 
   /* STATE rules. They come after each REMAP rule. */
