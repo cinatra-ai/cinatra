@@ -259,6 +259,58 @@ export async function healArtifactInstallRecordForLoadedPackage(
   }
 }
 
+// INSTALL-RECORD HEAL for a loaded `kind:"skill"` package (cinatra#5197).
+//
+// A skill package that LOADS from the in-tree extension tree (for example one
+// pinned only in the dev lock) but has NO canonical `installed_extension` row
+// is loaded into the catalog yet not install-active, so an agent that requires
+// it is refused at start ("requires ... which is not installed"). Repair the
+// record the way the artifact heal above does: the SAME repair
+// (`healMissingInstallRecord`), so the same trust source (the on-disk
+// `package.json` must prove the name and kind), and the same refusals — a
+// non-live (archived/uninstalled) row is never re-activated, an
+// organization-only install is never broadened, and the existing
+// `CINATRA_DISABLE_INSTALL_RECORD_HEAL` kill switch applies. A skill has no
+// claims to converge, so the record is the whole repair.
+//
+// DEVELOPMENT ONLY: it does nothing unless `CINATRA_RUNTIME_MODE` is
+// `development`, whatever the caller asks. Idempotent and FAIL-SOFT: a heal
+// failure must never break a boot scan or a hot reload.
+export async function healSkillInstallRecordForLoadedPackage(
+  res: { kind: string; packageName?: string | null; packageVersion?: string | null },
+  pkgDir: string,
+): Promise<void> {
+  if (process.env.CINATRA_RUNTIME_MODE !== "development") return;
+  if (res.kind !== "skill" || !res.packageName) return;
+  try {
+    const { healMissingInstallRecord } = await import("@/lib/extension-install-anchor");
+    const outcome = await healMissingInstallRecord({
+      packageName: res.packageName,
+      kind: "skill",
+      packageDir: pkgDir,
+      version: res.packageVersion ?? undefined,
+    });
+    if (outcome.outcome === "already-live") return; // healthy — stay quiet
+    if (outcome.outcome === "repaired") {
+      console.info(
+        `[cinatra:extensions:skill] ${res.packageName} — REPAIRED a missing installed_extension ` +
+          `record (row ${outcome.rowId}) (cinatra#5197)`,
+      );
+      return;
+    }
+    console.warn(
+      `[cinatra:extensions:skill] ${res.packageName} loads but is NOT install-active — ` +
+        `${outcome.reason ?? outcome.outcome}. An agent that requires it will refuse to start ` +
+        `until the install record is restored (cinatra#5197).`,
+    );
+  } catch (err) {
+    console.warn(
+      `[cinatra:extensions:skill] install-record heal skipped (${res.packageName}):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 async function loadOnePackage(
   pkgDir: string,
   opts?: { skipAgents?: boolean },
@@ -532,7 +584,8 @@ export async function loadAllExtensionPackages(
     skipAgents?: boolean;
     /**
      * Repair a loaded artifact package's MISSING canonical install record (+
-     * converge its artifact-type claims) — cinatra#2536. Opt-IN so only the
+     * converge its artifact-type claims) — cinatra#2536 — and a loaded skill
+     * package's (cinatra#5197). Opt-IN so only the
      * real boot scan / watcher rescan touch the canonical store; the
      * fixture-driven loader tests keep their pure filesystem behaviour.
      */
@@ -578,6 +631,8 @@ export async function loadAllExtensionPackages(
       // materializable on this boot (fail-soft, idempotent — see helper).
       if (opts?.healInstallRecords) {
         await healArtifactInstallRecordForLoadedPackage(res, pkgDir);
+        // The same repair for a loaded skill package (cinatra#5197).
+        await healSkillInstallRecordForLoadedPackage(res, pkgDir);
       }
       // Emit one per-package line for skill + connector kinds,
       // at visual parity with the per-agent
@@ -765,6 +820,9 @@ export function startDevExtensionsWatcher(extensionsRoot: string): void {
             console.info(
               `[cinatra:extensions:skill] reloaded ${vendorSlug} (skill — ${res.skillsRegistered} SKILL.md re-registered)`,
             );
+            // A newly-added skill package still needs a live install record
+            // (cinatra#5197). Idempotent, dev-only.
+            await healSkillInstallRecordForLoadedPackage(res, pkgDir);
           } else if (res.kind === "connector") {
             console.info(
               `[cinatra:extensions:connector] ${vendorSlug} changed (connector — workspace-compiled; ` +
