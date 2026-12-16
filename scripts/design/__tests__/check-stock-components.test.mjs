@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, COMPOSITES, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, COMMUNITY, COMPOSITES, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -141,8 +141,24 @@ describe("an own component", () => {
 
   it("leaves the own components out of the count and names them", () => {
     const two = { style: "radix-rhea", components: { a: { state: "same" }, b: { state: "differs" }, c: { state: "own" } } };
-    expect(summaryOf(two)).toBe("1 of 2 components are the registry components of radix-rhea; 1 own components have a registry name: c");
-    expect(summaryOf({ style: "radix-rhea", components: { a: { state: "same" } } })).toBe("1 of 1 components are the registry components of radix-rhea");
+    expect(summaryOf(two)).toBe("1 of 2 components are the standard components of radix-rhea; 1 own components have a registry name: c");
+    expect(summaryOf({ style: "radix-rhea", components: { a: { state: "same" } } })).toBe("1 of 1 components are the standard components of radix-rhea");
+  });
+});
+
+describe("a community component", () => {
+  it("adapts the text that the list names, and fails when the source does not hold it", () => {
+    const source = 'import { Button, ButtonProps } from "./ui/button";\nexport const x = 1;\n';
+    expect(transformStock(source, "dropzone")).toBe(
+      'import { Button } from "@/components/ui/button";\n\ntype ButtonProps = React.ComponentProps<typeof Button>;\nexport const x = 1;\n',
+    );
+    expect(() => transformStock("export const x = 1;\n", "dropzone")).toThrow("dropzone: the community source does not hold the text to adapt");
+    expect(transformStock(source)).toBe(source);
+  });
+
+  it("names its source in the summary", () => {
+    const one = { style: "radix-rhea", components: { a: { state: "same" }, dropzone: { state: "same", origin: COMMUNITY.dropzone.origin } } };
+    expect(summaryOf(one)).toBe("2 of 2 components are the standard components: 1 of radix-rhea, dropzone of the community source janglad/shadcn-dropzone");
   });
 });
 
@@ -204,14 +220,16 @@ describe("the directory of the components", () => {
 });
 
 describe("the baseline in the working tree", () => {
-  it("holds the 41 components of the registry, each with two hashes and a state", () => {
+  it("holds the 42 standard components, each with two hashes and a state", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     expect(baseline.style).toBe("radix-rhea");
     const entries = Object.entries(baseline.components);
-    expect(entries.length).toBe(41);
+    expect(entries.length).toBe(42);
     for (const [name, entry] of entries) {
       // A component of another style names that style; each other entry names none.
       expect(entry.style, name).toBe(STYLE_OF[name]);
+      // A community component names its file at one commit.
+      expect(entry.origin, name).toBe(COMMUNITY[name]?.origin);
       expect(entry.source, name).toMatch(/^[0-9a-f]{64}$/);
       expect(entry.body, name).toMatch(/^[0-9a-f]{64}$/);
       expect(["same", "differs", "own"], name).toContain(entry.state);
@@ -224,7 +242,7 @@ describe("the baseline in the working tree", () => {
     const files = uiFiles(readdirSync(join(REPO_ROOT, UI_DIR_REL)));
     expect(directoryFindings(baseline, files)).toEqual([]);
     // The list can only become shorter.
-    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["dropzone", "status-pill", "toolbar"]);
+    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["status-pill", "toolbar"]);
     for (const name of Object.keys(COMPOSITES)) {
       expect(compositeFindings(name, readFileSync(join(REPO_ROOT, UI_DIR_REL, `${name}.tsx`), "utf8")), name).toEqual([]);
     }
@@ -235,6 +253,6 @@ describe("the baseline in the working tree", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
     const open = Object.entries(baseline.components).filter(([, entry]) => entry.state === "differs").map(([name]) => name);
     expect(open).toEqual([]);
-    expect(summaryOf(baseline)).toBe("39 of 39 components are the registry components of radix-rhea (form of new-york-v4); 2 own components have a registry name: calendar, combobox");
+    expect(summaryOf(baseline)).toBe("40 of 40 components are the standard components: 38 of radix-rhea, dropzone of the community source janglad/shadcn-dropzone, form of new-york-v4; 2 own components have a registry name: calendar, combobox");
   });
 });
