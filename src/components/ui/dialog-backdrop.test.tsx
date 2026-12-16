@@ -21,21 +21,21 @@ import path from "node:path";
 const DIALOG_SRC = readFileSync(path.join(__dirname, "dialog.tsx"), "utf8");
 const ALERT_SRC = readFileSync(path.join(__dirname, "alert-dialog.tsx"), "utf8");
 
+// The dialog is the stock shadcn file (cinatra#5902). It renders the overlay
+// in each dialog and has no switch that drops it, so the contract of
+// cinatra#1500 holds without an opt-out prop.
 describe("DialogContent — backdrop by default (cinatra#1500)", () => {
   it("renders DialogOverlay inside the portal by default", () => {
-    expect(DIALOG_SRC).toMatch(/\{showOverlay && <DialogOverlay \/>\}/);
+    expect(DIALOG_SRC).toMatch(/<DialogPortal>\s*<DialogOverlay \/>/);
   });
 
-  it("defaults showOverlay to true", () => {
-    expect(DIALOG_SRC).toMatch(/showOverlay = true/);
-  });
-
-  it("exposes showOverlay as a typed opt-out prop", () => {
-    expect(DIALOG_SRC).toMatch(/showOverlay\?:\s*boolean/);
+  it("holds no switch that drops the overlay", () => {
+    expect(DIALOG_SRC).not.toMatch(/showOverlay/);
+    expect(DIALOG_SRC).not.toMatch(/&& <DialogOverlay/);
   });
 
   it("renders the overlay before the content element (correct stacking order)", () => {
-    const overlayAt = DIALOG_SRC.indexOf("{showOverlay && <DialogOverlay />}");
+    const overlayAt = DIALOG_SRC.indexOf("<DialogOverlay />");
     const contentAt = DIALOG_SRC.indexOf("<DialogPrimitive.Content");
     expect(overlayAt).toBeGreaterThan(-1);
     expect(contentAt).toBeGreaterThan(-1);

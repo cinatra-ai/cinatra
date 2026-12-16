@@ -71,7 +71,7 @@
     "dialog": {
       "source": "05de3a797caf669b1807dfaaf2ce8c8aa15cddf47f7b3c7a39bdd9a6dd5d1c3c",
       "body": "63ed290cb3cbbb132d5b5acc2ee1cb5e3051a733f18dea5cfca1420d95b7a515",
-      "state": "differs"
+      "state": "same"
     },
     "dropdown-menu": {
       "source": "c38c746c16e948fa60bd92ab9cc3f2be276905b1865e5eeb3d003292d47d707d",

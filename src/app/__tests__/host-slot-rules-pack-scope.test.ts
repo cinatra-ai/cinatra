@@ -28,7 +28,6 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 /** Slots that a host rule still selects in every pack, with the component file. */
 const UNSCOPED: Record<string, string> = {
   "combobox-search": "combobox",
-  "dialog-overlay": "dialog",
 };
 
 /**
@@ -52,6 +51,8 @@ const LAYERS = [
   '[data-slot="dropdown-menu-sub-content"]:not([class*="z-["])',
   '[data-slot="select-content"]:not([class*="z-["])',
   '[data-slot="sidebar-container"]',
+  '[data-slot="dialog-overlay"]',
+  '[data-slot="dialog-content"]',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
 ];
@@ -61,6 +62,7 @@ const LAYERS = [
  * app header. That is geometry of the application, so it holds in each pack.
  */
 const HEADER_BAND = [
+  '[data-slot="dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
 ];

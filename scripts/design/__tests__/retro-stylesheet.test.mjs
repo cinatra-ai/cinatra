@@ -191,7 +191,14 @@ const COMPONENTS = {
   '[data-slot="tabs-content"]': { file: "tabs", tags: ["TabsContent"] },
   '[data-slot="command"]': { file: "command", tags: ["Command"] },
   // The dialog of a command menu takes its corner class from the command file.
-  '[data-slot="dialog-content"]': { file: "command", tags: ["CommandDialog"] },
+  '[data-slot="dialog-content"]': { file: ["dialog", "command"], tags: ["DialogContent", "CommandDialog"] },
+  '[data-slot="dialog-overlay"]': { file: "dialog", tags: ["DialogOverlay"] },
+  '[data-slot="dialog-header"]': { file: "dialog", tags: ["DialogHeader"] },
+  '[data-slot="dialog-title"]': { file: "dialog", tags: ["DialogTitle"] },
+  '[data-slot="dialog-description"]': { file: "dialog", tags: ["DialogDescription"] },
+  // The close button of a dialog is a button: it takes classes of both files.
+  // A call site cannot set a class on it.
+  '[data-slot="dialog-close"]': { file: ["dialog", "button"], tags: [] },
   // The search field of a command menu is an input group.
   '[data-slot="command-input-wrapper"] [data-slot="input-group"]': { file: "input-group", tags: ["InputGroup"] },
   '[data-slot="command-group"]': { file: "command", tags: ["CommandGroup"] },
