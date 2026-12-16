@@ -301,7 +301,8 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
 // their names, kinds, labels, descriptions, requiredness and start values, in
 // the order the generic form draws them (FormStep). This file reads no schema.
 // From that list it builds one form surface: per field a TextField (short
-// text or long text) or a CheckBox, and one submit button. It enforces
+// text or long text), a CheckBox or a label over a text (a read-only fact;
+// Lifecycle cards V.1), and one submit button. It enforces
 // only the surface reader's rules: every id, drawn text and data string within
 // the reader's bounds, every check answerable, every start value one its input
 // holds. A list outside them gives no surface, and the step keeps the generic
@@ -330,7 +331,7 @@ const FORM_ID_MAX = 128;
 /** The message of a required field's check. */
 const FORM_REQUIRED_TEXT = "Required";
 
-const FORM_KINDS: readonly string[] = ["shortText", "longText", "boolean"];
+const FORM_KINDS: readonly string[] = ["shortText", "longText", "boolean", "fact"];
 
 /**
  * One field of a step's form, as the host decided it.
@@ -349,11 +350,21 @@ export type FormStepField = {
   seed: string | boolean | null;
 };
 
-/** A step's form: its heading and description (null: none drawn) and its fields in the order they are drawn. */
+/**
+ * A read-only fact (Lifecycle cards V.1): its label over the text `seed`,
+ * which the person reads and does not change. It is never required and never
+ * answered.
+ */
+export type FormStepFact = Omit<FormStepField, "kind" | "seed"> & { kind: "fact"; seed: string };
+
+/** One entry of a step's form, in the order it is drawn: a field or a fact. */
+export type FormStepEntry = FormStepField | FormStepFact;
+
+/** A step's form: its heading and description (null: none drawn) and its entries in the order they are drawn. */
 export type FormStep = {
   heading: string | null;
   description: string | null;
-  fields: readonly FormStepField[];
+  fields: readonly FormStepEntry[];
 };
 
 /**
@@ -380,8 +391,15 @@ function holdsUnshownCharacter(s: string, long: boolean): boolean {
   return false;
 }
 
-/** The value a field's input starts with (a text, or a boolean for a yes/no field), or null when its seed is not one its input holds. */
-function startValue(field: FormStepField): string | boolean | null {
+/**
+ * The value a field's input starts with (a text, or a boolean for a yes/no
+ * field; the text of a fact), or null when its seed is not one its input holds.
+ */
+function startValue(field: FormStepEntry): string | boolean | null {
+  if (field.kind === "fact") {
+    const text: unknown = field.seed;
+    return field.required === false && isTextWithin(text, FORM_TEXT_MAX) && !holdsUnshownCharacter(text, true) ? text : null;
+  }
   const seed = field.seed;
   if (field.kind === "boolean") return typeof seed === "boolean" ? seed : null;
   if (seed === null) return "";
@@ -401,9 +419,11 @@ function formStartValues(step: FormStep): (string | boolean)[] | null {
   if (!isOptionalText(step.heading) || !isOptionalText(step.description)) return null;
   const fields = step.fields;
   if (!Array.isArray(fields) || fields.length === 0 || fields.length > FORM_MAX_FIELDS) return null;
+  // A form of facts alone asks nothing.
+  if ((fields as readonly FormStepEntry[]).every((f) => f.kind === "fact")) return null;
   const names = new Set<string>();
   const out: (string | boolean)[] = [];
-  for (const field of fields as readonly FormStepField[]) {
+  for (const field of fields as readonly FormStepEntry[]) {
     if (!isTextWithin(field.name, FORM_TEXT_MAX) || names.has(field.name)) return null;
     names.add(field.name);
     if (!FORM_KINDS.includes(field.kind) || typeof field.required !== "boolean") return null;
@@ -416,8 +436,9 @@ function formStartValues(step: FormStep): (string | boolean)[] | null {
 }
 
 /** The checks of an input: `required` on a required text field, none otherwise. */
-function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
-  if (field.kind === "boolean" || !field.required) return [];
+function formChecks(field: FormStepEntry, path: string): A2UiCheckRule[] {
+  if (field.kind !== "shortText" && field.kind !== "longText") return [];
+  if (!field.required) return [];
   return [{ condition: { call: "required", args: { value: { path } } }, message: FORM_REQUIRED_TEXT }];
 }
 
@@ -451,7 +472,15 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
   fields.forEach((field, i) => {
     const id = `field-${i}`;
     const path = formValuePath(i);
-    if (field.kind === "boolean") {
+    if (field.kind === "fact") {
+      // Its declared label over its value as text, with no box (Lifecycle cards V.1,
+      // read-only facts). A fact the step gives no text for draws nothing.
+      if ((field.seed as string).trim() === "") return;
+      components.push({ id, component: "Text", text: field.label, variant: "caption" });
+      components.push({ id: `${id}-value`, component: "Text", text: field.seed as string, variant: "body" });
+      rootChildren.push(id, `${id}-value`);
+      return;
+    } else if (field.kind === "boolean") {
       const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
       components.push(box);
     } else {
@@ -488,7 +517,7 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
  * of a required field (the empty text, and also one that is blank once
  * trimmed).
  */
-function formValueProblem(field: FormStepField, raw: unknown): string | null {
+function formValueProblem(field: FormStepEntry, raw: unknown): string | null {
   const what = `the value of "${field.label}"`;
   if (field.kind === "boolean") return typeof raw === "boolean" ? null : `${what} is not a yes or no`;
   if (typeof raw !== "string") return `${what} is not a text`;
@@ -522,17 +551,20 @@ export function readFormStepAnswer(
     return { ok: false, reason: "the action names other fields than the form" };
   }
   const given = new Map<string, unknown>();
-  const paths = fields.map((_, i) => formValuePath(i));
+  // A fact binds no input: its path takes no value.
+  const inputs = fields.map((f, i) => (f.kind === "fact" ? null : formValuePath(i)));
   for (const f of action.fields) {
-    if (!paths.includes(f.path)) return { ok: false, reason: "a value is given for a path the form does not bind" };
+    if (!inputs.includes(f.path)) return { ok: false, reason: "a value is given for a path the form does not bind" };
     if (given.has(f.path)) return { ok: false, reason: "a value is given twice" };
     given.set(f.path, f.value);
   }
   const answer = Object.create(null) as Record<string, unknown>;
   for (const [i, field] of fields.entries()) {
     const set = (v: unknown) => Object.defineProperty(answer, field.name, { value: v, enumerable: true, writable: true, configurable: true });
-    if (!given.has(paths[i]!)) return { ok: false, reason: `the value of "${field.label}" is missing` };
-    const raw = given.get(paths[i]!);
+    // A fact is read, never answered.
+    if (field.kind === "fact") continue;
+    if (!given.has(inputs[i]!)) return { ok: false, reason: `the value of "${field.label}" is missing` };
+    const raw = given.get(inputs[i]!);
     const problem = formValueProblem(field, raw);
     if (problem !== null) return { ok: false, reason: problem };
     if (field.kind === "boolean") set(raw);
