@@ -374,17 +374,27 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      agent rule uses, and reports each as a finding keyed by the renderer's id
      (`cinatra.fieldRenderers["<id>"]`); a `cinatra.fieldRenderers` that is
      present and is not an array is a form not read yet, a finding. It reads a
-     package of every kind but two: kind `agent`, whose own rule
-     (`roles.host-run-code-declared-in-agent`) reads the same entries with
-     findings and keys unchanged, and kind `artifact`, NOT READ YET. Of the 118
-     pinned packages on 2026-12-15, 12 entries with a component exist: 3 in two
-     packages of kind agent and 9 in one package of kind artifact; no connector
-     or skill package holds one (no workflow package is pinned). The shared
-     rules have no mode that holds a package that keeps findings of a rule the
-     base already has (the list of known findings takes entries of a new rule
-     once, in the change that brings the rule), so the artifact kind joins when those components
-     are gone (the A2UI work, cinatra#5290 and cinatra#5291) by deleting the
-     line that skips the kind. It does not read `cinatra.artifact.ui` (the
+     package of every kind. Kind `agent` keeps its own rule
+     (`roles.host-run-code-declared-in-agent`), which reads the same entries
+     with findings and keys unchanged; this rule gives no second finding for
+     it. Kind `artifact` (second stage) reports under a rule id of its own,
+     `roles.step-screen-component-in-artifact`: the list of known findings
+     takes entries of a new rule once, in the change that brings the rule, and
+     only shrinks for a rule the base already names, so the artifact
+     components that exist today are recorded there with that rule. Of the 118
+     pinned packages on 2026-12-16, 12 entries with a component exist: 3 in two
+     packages of kind agent (recorded under the agent rule) and 9 in one
+     package of kind artifact (recorded under the artifact rule, removed by the
+     A2UI work, cinatra#5290 and cinatra#5291); no connector or skill package
+     holds one (no workflow package is pinned). Where each reading blocks: core's
+     run over the pinned packs reads the list, so a recorded entry is known and
+     anything else fails; an extension repository's own run reads no list, so
+     there a finding blocks where its caller sets `enforce: true` and is
+     reported where it does not (the shared rules' only report mode); the
+     install road reads no list and refuses every finding, so a run-time
+     install or update of an artifact package version that still declares
+     such a component is refused (the pinned one is built into the image and
+     is not met there). It does not read `cinatra.artifact.ui` (the
      views of an artifact), a flow's reference to a component, or a file. Core's
      own rule of cinatra#5289 (`stepRendererComponents` in
      `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
