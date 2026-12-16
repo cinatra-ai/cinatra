@@ -13,6 +13,7 @@ import {
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
+import { isStoreDirInUse } from "@/lib/extension-install-pipeline-deps";
 import { applyExtensionMigrationsFromStore } from "@/lib/extension-migration-host";
 
 const REGISTRY = "https://registry.cinatra.ai";
@@ -382,6 +383,18 @@ function trustAnchorFor(name: string, mat: MaterializedPackage) {
         }
       : null;
 }
+
+// cinatra#6094: the live install rows, for the tests that run the real
+// `isStoreDirInUse`. null = the real reader, as for every other test.
+const installRows = vi.hoisted(() => ({ current: null as unknown[] | null }));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
+  return {
+    ...actual,
+    readInstalledExtensionsByPackageName: async (pkg: string) =>
+      installRows.current ?? actual.readInstalledExtensionsByPackageName(pkg),
+  };
+});
 
 // Replace the DB-backed default anchor resolver with the DI fake; keep
 // pickSingleActiveRow real (the activate path uses it too).
@@ -975,6 +988,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
 
   // cinatra#6094: org A updates OLD → NEW through the pipeline, and NEW fails its
   // live activation. `orgBUsesIt` says how org B came to use the same directory.
+  // The real `isStoreDirInUse` reads the rows, so org A's own row counts too: it
+  // names NEW until the old version is restored, and OLD after that.
   async function failedUpdateOfOrgA(store: string, orgBUsesIt: "before" | "meanwhile" | "never") {
     const storeRoot = path.join(workDir, store);
     const oldMat = await materialize(storeRoot, "v1", "old-bytes");
@@ -982,6 +997,17 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     currentAnchorResolver = oldAnchor as never;
     await activateInstalledPackageInProcess(PKG, "org-a", { currentStoreDir: oldMat.storeDir, storeRoot });
 
+    const row = (organizationId: string, digest: string) => ({
+      packageName: PKG,
+      kind: "connector",
+      status: "active",
+      organizationId,
+      source: { activeDigest: digest },
+    });
+    const rowsWithOrgAOn = (digest: string) => [
+      row("org-a", digest),
+      ...(orgBUsesIt === "never" ? [] : [row("org-b", newMat.digest)]),
+    ];
     const place = () => materializeWithRegister(storeRoot, "v2", store, NEW_LIVE_THROWS);
     if (orgBUsesIt === "before") expect((await place()).reused, "org B placed the directory").toBe(false);
     let newMat!: MaterializedPackage;
@@ -996,7 +1022,10 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
           return newMat;
         },
         readInstallOp: async () => ({ installOpId: "op-old", phase: "finalized", digest: oldMat.digest }) as never,
-        isStoreDirInUse: async ({ storeDir }) => orgBUsesIt !== "never" && storeDir === newMat.storeDir,
+        recordProvenance: async (p) => {
+          installRows.current = rowsWithOrgAOn(p.digest!);
+        },
+        isStoreDirInUse,
         gcStoreDir: removeStoreDir,
         activateUpdateWithRollback: async (i) =>
           hotUpdateWithDurableRollback(
@@ -1006,6 +1035,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
             {
               restoreDurableAnchor: async () => {
                 currentAnchorResolver = oldAnchor as never;
+                expect(await isStoreDirInUse({ ...i, storeDir: newMat.storeDir }), "org A's own row still names NEW").toBe(true);
+                installRows.current = rowsWithOrgAOn(oldMat.digest);
                 return { complete: true };
               },
               discardNewStoreDir: i.discardNewStoreDir,
@@ -1014,6 +1045,7 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
           ),
       },
     );
+    installRows.current = null;
     expect(result).toMatchObject({ activated: false, rolledBack: true, rollbackComplete: true });
     expect(newMat.reused).toBe(orgBUsesIt === "before");
     // In every case OLD serves again and the failed version is not loaded.

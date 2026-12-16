@@ -333,7 +333,7 @@ export type InstallPipelineDeps = {
    * as well as an update), so failed bytes never linger on disk to trip the boot
    * duplicate-name gate against an intact previous install. Never called when the
    * materialized dir IS the live install's dir. The pipeline wraps it
-   * (`extension-store-dir-disposal.ts`, cinatra#6094), so it also never runs for
+   * (`withOwnStoreDirDisposal`, cinatra#6094), so it also never runs for
    * a dir this attempt reused or another live install uses. Best-effort. Optional
    * (the default factory wires `rm`).
    */

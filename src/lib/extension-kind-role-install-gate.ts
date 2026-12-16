@@ -54,7 +54,7 @@ import "server-only";
 //
 // The refusal deletes the materialized directory exactly as every other refusal
 // of the pipeline does: only when this attempt placed it and no other
-// installation uses it (extension-store-dir-disposal.ts, cinatra#6094).
+// installation uses it (`withOwnStoreDirDisposal`, cinatra#6094).
 //
 // Placement: in the install pipeline's inert window, beside the skill-packaging
 // gate, before `beginInstallOp`; a refusal garbage-collects the just-materialized

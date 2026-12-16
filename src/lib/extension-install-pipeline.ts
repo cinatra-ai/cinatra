@@ -16,7 +16,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 
 import { capturePriorOwnershipGrants, recordAndAutoApproveOwnershipGrants, unwindOwnershipGrants } from "@/lib/extension-capability-ownership-grants";
 import { classifyExtensionTrust, UntrustedInstallRefusedError } from "@/lib/extension-trust";
-import { withOwnStoreDirDisposal } from "@/lib/extension-store-dir-disposal";
+import { withOwnStoreDirDisposal } from "@/lib/extension-install-pipeline-deps";
 import {
   readAccessDeclarationInertly,
   persistAccessDeclarationAtFinalize,
