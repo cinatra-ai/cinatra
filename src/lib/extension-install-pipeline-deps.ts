@@ -23,6 +23,7 @@ import { makeOwnershipGrantInstallDeps } from "@/lib/extension-capability-owners
 import { readConnectorAccessDeclarationFromStore } from "@/lib/connector-access-config-host";
 import { readAssistantInstallSignalsFromStore } from "@/lib/assistant-declaration-host";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
+import { isStoreDigestInUse } from "@/lib/extension-store-dir-disposal";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
 /**
@@ -139,7 +140,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
         },
         fetchTarball ? { fetchTarball } : {},
       );
-      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash };
+      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash, reused: mat.reused };
     },
     readRequestedPorts: (storeDir) => readRequestedHostPortsFromStore(storeDir),
     // HOST-COMPAT GATE basis: the materialized manifest's `cinatra.sdkAbiRange`
@@ -254,6 +255,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       await rm(storeDir, { recursive: true, force: true });
       await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
     },
+    isStoreDigestInUse,
     activateInProcess: async (i) => {
       const { activateInstalledPackageInProcess, summarizeActivation } = await import("@/lib/extension-runtime-activate");
       const results = await activateInstalledPackageInProcess(i.packageName, i.orgId, {
@@ -272,7 +274,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     activateUpdateWithRollback: async (i) => {
       const { hotUpdateWithDurableRollback } = await import("@/lib/extension-runtime-activate");
       return hotUpdateWithDurableRollback(i.packageName, i.orgId, i.storeDir,
-        { restoreDurableAnchor: i.restoreDurableAnchor },
+        { restoreDurableAnchor: i.restoreDurableAnchor, discardNewStoreDir: i.discardNewStoreDir },
         { ...(i.storeRoot ? { storeRoot: i.storeRoot } : {}), priorDigest: i.priorDigest ?? null });
     },
     // cinatra#158 (d): the structured operational-event sink. No central event bus
@@ -466,6 +468,7 @@ export async function makeDefaultSuppliedInstallPipelineDeps(): Promise<Supplied
         digest: mat.digest,
         integrity: mat.integrity,
         contentHash: mat.contentHash,
+        reused: mat.reused,
       };
     },
     computeStoreTreeDigest: (storeDir) => computeSuppliedContentDigestForStoreDir(storeDir),
