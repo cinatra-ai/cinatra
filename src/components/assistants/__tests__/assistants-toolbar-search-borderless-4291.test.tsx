@@ -133,7 +133,7 @@ describe("cinatra#4291 — /assistants: the toolbar search is the borderless too
     const clear = screen.getByRole("button", { name: "Clear search" });
     const pill = pillOf(field);
     expect(pill.contains(clear)).toBe(false);
-    expect(pill.parentElement?.contains(clear)).toBe(true);
+    expect(pill.parentElement?.parentElement?.contains(clear)).toBe(true);
     fireEvent.click(clear);
     expect(field.value).toBe("");
     expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
