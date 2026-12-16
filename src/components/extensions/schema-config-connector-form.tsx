@@ -61,7 +61,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/status-badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -789,8 +789,8 @@ function NamedActionRow({
             <AlertDialogFooter>
               <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
               <AlertDialogAction
+                variant="default"
                 data-testid="named-action-confirm"
-                className={buttonVariants({ variant: "default" })}
                 disabled={pending}
                 aria-busy={pending}
                 onClick={(e) => {
@@ -955,7 +955,7 @@ function DisconnectButton({
           beside the red confirm, whose border is the red at 24% and whose
           unplug is 14px (the shared Button's own unsized-icon rule, set to
           size-3.5, so the glyph stays the same bare one the trigger draws). */}
-      <AlertDialogContent className="max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] sm:max-w-[400px]">
+      <AlertDialogContent className="data-[size=default]:max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] data-[size=default]:sm:max-w-[400px]">
         <div>
           {/* The drawing's 15px title and 13px text (cinatra#4123) are the
               named --text-confirm-title and --text-confirm-body roles. Each
@@ -981,15 +981,21 @@ function DisconnectButton({
           </div>
         </div>
         <AlertDialogFooter className="flex-row justify-end gap-2.5">
-          <AlertDialogCancel
-            disabled={pending}
-            className="border-line-strong bg-surface text-foreground dark:border-line-strong dark:bg-surface"
-          >
-            Cancel
+          {/* Each button holds the classes of this call site: a class on the
+              cancel or the action itself does not replace a class of the
+              variant. */}
+          <AlertDialogCancel asChild disabled={pending}>
+            <Button
+              variant="outline"
+              className="border-line-strong bg-surface text-foreground dark:border-line-strong dark:bg-surface"
+            >
+              Cancel
+            </Button>
           </AlertDialogCancel>
           <AlertDialogAction
+            asChild
+            variant="destructive"
             data-testid="connector-disconnect-confirm"
-            className="border-destructive/24 [&_svg:not([class*='size-'])]:size-3.5"
             disabled={pending}
             onClick={(e) => {
               // Keep the dialog mounted through the async action; we close it
@@ -998,8 +1004,13 @@ function DisconnectButton({
               void confirm();
             }}
           >
-            <Unplug />
-            {field.label}
+            <Button
+              variant="destructive"
+              className="border-destructive/24 [&_svg:not([class*='size-'])]:size-3.5"
+            >
+              <Unplug />
+              {field.label}
+            </Button>
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1371,6 +1382,7 @@ function RecordListRow({
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
               <AlertDialogAction
+                variant="destructive"
                 data-testid="record-list-delete-confirm"
                 onClick={(e) => {
                   // Close it ourselves once the id is read (see confirmDelete).

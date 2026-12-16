@@ -305,6 +305,7 @@ export function TeamMembersSection({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const target = removalTarget;
                 if (!target) return;

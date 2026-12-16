@@ -705,6 +705,9 @@ textarea:focus::placeholder {
 [data-slot="dialog-overlay"]:where([data-state]) {
   top: 4rem;
 }
+[data-slot="alert-dialog-overlay"]:where([data-state]) {
+  top: 4rem;
+}
 
 /* Sidebar rail: the rail collapses and expands on a click and does not drag,
    so the retro pack shows the pointer cursor. The stock file shows resize
@@ -1170,6 +1173,12 @@ textarea:focus::placeholder {
   z-index: 145;
 }
 [data-slot="dialog-content"] {
+  z-index: 150;
+}
+[data-slot="alert-dialog-overlay"] {
+  z-index: 145;
+}
+[data-slot="alert-dialog-content"] {
   z-index: 150;
 }
 [data-slot="sheet-overlay"] {

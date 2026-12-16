@@ -486,6 +486,7 @@ export function ResourceOwnershipPanel({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const target = selfRemovalTarget;
                 if (!target) return;

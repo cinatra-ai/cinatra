@@ -99,6 +99,7 @@ const MODALS = [
     file: "alert-dialog.tsx",
     overlay: "alert-dialog-overlay",
     content: "alert-dialog-content",
+    host: true,
   },
   // The sheet is the stock shadcn file (cinatra#5902): the host stylesheet
   // holds its layers and its start below the app header (`host: true`).
