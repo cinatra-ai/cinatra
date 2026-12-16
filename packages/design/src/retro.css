@@ -58,6 +58,14 @@
     --tw-tracking: 0.18em;
     letter-spacing: 0.18em;
   }
+  /* Toolbar: a control has the muted ink at rest, and the count is in the
+     mono face. */
+  [data-theme="retro"] [data-slot="toolbar-button"] {
+    color: var(--muted-foreground);
+  }
+  [data-theme="retro"] [data-slot="toolbar-count"] {
+    font-family: var(--font-mono);
+  }
   /* Status pill: the retro pill is in the display face. Its icons have the
      heavier strokes of the retro drawing, and two of them are filled. */
   [data-theme="retro"] [data-slot="status-pill"] {
@@ -1985,6 +1993,153 @@
     padding-bottom: calc(var(--spacing) * 2.5);
   }
 
+  /* Toolbar: the retro toolbar is a ground with no border. It is 48px high,
+     and its controls sit 7px from its edge. */
+  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-10 {
+    min-height: calc(var(--spacing) * 12);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).rounded-lg {
+    border-radius: var(--radius-chip);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).bg-background {
+    background-color: var(--toolbar);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar"]).p-1 {
+    padding: 7px;
+  }
+  /* Child toolbar: each level is lower, and its ground is nearer to the page
+     ground. */
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).rounded-lg {
+    border-radius: var(--radius-chip);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]).border {
+    border-width: 0;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).min-h-9 {
+    min-height: 42px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).bg-background {
+    background-color: var(--toolbar-l2);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="2"])).p-1 {
+    padding: 6px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).min-h-9 {
+    min-height: calc(var(--spacing) * 10);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).bg-background {
+    background-color: var(--toolbar-l3);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-child"]:is([data-level="3"])).p-1 {
+    padding: 5px;
+  }
+  /* Toolbar separator: 7px from each neighbour, the strong line at a fifth
+     in light mode and the line in dark mode. */
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).mx-2 {
+    margin-inline: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border {
+    background-color: color-mix(in oklab, var(--line-strong) 20%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-separator"]).bg-border:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--line);
+  }
+  /* Toolbar button: 34px high (30px in a child toolbar) with a 7px corner
+     and 12.5px text on the line height of the face. Hover and the selected
+     state change the ground only: the ink stays. */
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).rounded-2xl {
+    border-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).h-8 {
+    height: 34px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).h-7 {
+    height: 30px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 3);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).gap-1 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).text-sm {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:bg-muted:hover {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).dark\:hover\:bg-muted\/50:is(.dark *, [data-mode="dark"] *):hover {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:text-foreground:hover {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).bg-secondary {
+    background-color: color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).text-secondary-foreground {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-button"]).hover\:bg-\[color-mix\(in_oklch\,var\(--secondary\)\,var\(--foreground\)_5\%\)\]:hover:not([aria-expanded="true"]) {
+    background-color: color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  /* Toolbar search: the one light field of the toolbar. It has no border,
+     the height of a toolbar control and 12.5px text. */
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).border-transparent {
+    border-color: transparent;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).h-8 {
+    height: 34px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group"]).h-7 {
+    height: 30px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group-control"]).text-base {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-search"] [data-slot="input-group-control"]).md\:text-sm {
+    font-size: 12.5px;
+    line-height: normal;
+  }
+  /* Toolbar count: a small mono figure on a faint ground; the count of the
+     selected control takes the primary colour. */
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).rounded-2xl {
+    border-radius: 4px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).h-5 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).px-2 {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).py-0\.5 {
+    padding-block: 1px;
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-xs {
+    font-size: 10px;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).bg-secondary {
+    background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-secondary-foreground {
+    color: var(--muted-foreground);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).bg-primary {
+    background-color: color-mix(in oklab, var(--primary) 15%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="toolbar-count"]).text-primary-foreground {
+    color: var(--primary);
+  }
+
   /* STATE rules. They come after each REMAP rule. */
 
   /* Card with a footer: the footer band closes the card. */
@@ -2072,5 +2227,9 @@
      card keeps its band. */
   :where([data-theme="retro"]) [data-slot="table"]:where(:is(.dark *, [data-mode="dark"] *)) {
     background-color: var(--background);
+  }
+  /* Toolbar search: the light ground holds in dark mode. */
+  :where([data-theme="retro"]) [data-slot="input-group"]:where([data-slot="toolbar-search"] *):where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: var(--surface-strong);
   }
 }

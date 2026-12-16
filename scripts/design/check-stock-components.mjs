@@ -85,12 +85,11 @@ export const STYLE_OF = {
  * (cinatra#5902). The goal: each file of that directory is a registry
  * component, so that a theme reaches every component through the stock
  * classes. A file leaves this list when a registry component, or a component
- * of a community registry, replaces it. No file enters the list: a new
- * component comes from a registry, or it is a composite outside the directory.
+ * of a community registry, replaces it, or when it becomes a composite of
+ * registry components. No file enters the list: a new component comes from a
+ * registry, or it is a composite. The list is empty since the toolbar step.
  */
-export const NOT_REGISTRY = {
-  toolbar: "a control bar of the application; the registry holds no toolbar",
-};
+export const NOT_REGISTRY = {};
 
 /**
  * The composites of the directory: a component that joins registry components
@@ -102,6 +101,7 @@ export const NOT_REGISTRY = {
 export const COMPOSITES = {
   "paginated-table": "the registry table and the registry pagination, with the page logic",
   "status-pill": "the registry badge with a lucide icon, one stock variant for each state",
+  toolbar: "the registry button, separator, input group and badge in one control bar; the registry holds no toolbar",
 };
 
 /** The colours of stock shadcn, and the colour words of Tailwind that name no palette. */
