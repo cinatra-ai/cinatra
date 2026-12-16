@@ -93,7 +93,7 @@ export function EntityDashboardNameDialog({
         if (!busy) onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-[28rem]">
         <form onSubmit={handleSubmit} noValidate>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>

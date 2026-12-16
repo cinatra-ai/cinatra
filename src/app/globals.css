@@ -702,7 +702,7 @@ textarea:focus::placeholder {
 }
 
 /* All dialog overlays (including better-auth-ui) start below the sticky navbar */
-[data-slot="dialog-overlay"] {
+[data-slot="dialog-overlay"]:where([data-state]) {
   top: 4rem;
 }
 
@@ -1165,6 +1165,12 @@ textarea:focus::placeholder {
 }
 [data-slot="sidebar-container"] {
   z-index: 70;
+}
+[data-slot="dialog-overlay"] {
+  z-index: 145;
+}
+[data-slot="dialog-content"] {
+  z-index: 150;
 }
 [data-slot="sheet-overlay"] {
   z-index: 75;

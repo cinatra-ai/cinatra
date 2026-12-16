@@ -68,8 +68,8 @@ describe("tooltip stacking (#2546)", () => {
 
   it("outranks every other surface that can host a tooltip trigger", () => {
     const layers: Array<[string, number]> = [
-      ["dialog overlay", zIndexNear(read("src/components/ui/dialog.tsx"), "fixed inset-x-0 bottom-0 top-16")],
-      ["dialog content", zIndexNear(read("src/components/ui/dialog.tsx"), "fixed top-1/2 left-1/2")],
+      ["dialog overlay", hostLayer("dialog-overlay")],
+      ["dialog content", hostLayer("dialog-content")],
       ["popover content", hostLayer("popover-content")],
       ["dropdown content", hostLayer("dropdown-menu-content")],
       ["select content", hostLayer("select-content")],

@@ -92,7 +92,8 @@ function withHostRules(classes: string, slot: string): string {
 }
 
 const MODALS = [
-  { name: "Dialog", file: "dialog.tsx", overlay: "dialog-overlay", content: "dialog-content" },
+  // The dialog is the stock shadcn file too (`host: true`).
+  { name: "Dialog", file: "dialog.tsx", overlay: "dialog-overlay", content: "dialog-content", host: true },
   {
     name: "AlertDialog",
     file: "alert-dialog.tsx",
