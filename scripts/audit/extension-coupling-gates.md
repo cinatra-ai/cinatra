@@ -322,8 +322,14 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (discovery gate shard)". It reads each pinned extension's own workflow
      files at its pinned commit and counts the pinned extensions that have no
      calling job and, for the best caller of each, those whose caller does not
-     enforce and those whose caller pins a commit more than 30 days older than
-     core's HEAD. A caller job whose job-level `if:` can keep it from running
+     enforce and those whose caller is too old: the shared rules at the commit
+     it pins lack a rule that core has had for more than 30 days. The age of the
+     pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
+     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
+     readable day fails, and so does a pinned commit whose rules cannot be read.
+     Not caught here: a correction inside a rule the pinned commit already has,
+     and a changed list in the SDK. Core's own run over the pinned extensions
+     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
      for a pull request or a push to the default branch does not enforce. The
      `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
      the expression; never runs), and a comparison of `github.event_name`
