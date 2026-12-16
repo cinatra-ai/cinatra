@@ -1,7 +1,7 @@
 "use client";
 
 import { createElement, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { CircleAlert, Copy } from "lucide-react";
 import { toast as sonnerToast, type ExternalToast } from "sonner";
 
 /**
@@ -196,31 +196,19 @@ export function buildOptions(
 }
 
 /**
- * The default toast's glyph, as the components drawing draws it (Toast /
- * Sonner, the first example): a muted circled alert, 14px, stroke 2.2. With no
- * caller icon, the library draws an icon only for a typed toast, so the wrapper hands the
- * untyped toast (the bare call and `.message`) this one (cinatra#3189).
+ * The default toast's glyph: a muted circled alert. With no caller icon, the
+ * library draws an icon only for a typed toast, so the wrapper hands the
+ * untyped toast (the bare call and `.message`) this one (cinatra#3189). It is
+ * the icon set's own `CircleAlert` at the size of the stock toaster's typed
+ * icons (`size-4`), so the mark sits in its circle with the same gap as the
+ * `i` of the info icon.
  */
 function defaultToastIcon() {
-  return createElement(
-    "svg",
-    {
-      viewBox: "0 0 24 24",
-      width: 14,
-      height: 14,
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: 2.2,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      className: "text-muted-foreground",
-      "aria-hidden": "true",
-      "data-toast-glyph": "",
-    },
-    createElement("circle", { cx: 12, cy: 12, r: 9 }),
-    createElement("path", { d: "M12 8v4" }),
-    createElement("path", { d: "M12 16h.01" }),
-  );
+  return createElement(CircleAlert, {
+    className: "size-4 text-muted-foreground",
+    "aria-hidden": "true",
+    "data-toast-glyph": "",
+  });
 }
 
 function untypedOptions(message: ToastMessage, options?: CinatraToastOptions): ExternalToast {

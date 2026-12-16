@@ -619,6 +619,7 @@ body {
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-content] {
   flex: 1 1 auto;
   min-width: 0;
+  width: 100%;
 }
 
 /* The ground of selected text is a pack value (cinatra#5613 item 2): the
