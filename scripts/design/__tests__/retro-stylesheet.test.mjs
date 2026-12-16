@@ -159,6 +159,9 @@ const COMPONENTS = {
   '[data-slot="field"]': { file: "field", tags: ["Field"] },
   '[data-slot="field-content"]': { file: "field", tags: ["FieldContent"] },
   '[data-slot="field-description"]': { file: "field", tags: ["FieldDescription"] },
+  // The status pill is a composite of the badge: its classes are the badge's.
+  '[data-slot="status-pill"]': { file: ["badge", "status-pill"], tags: ["StatusPill"] },
+  '[data-slot="status-pill-dot"]': { file: "status-pill", tags: [] },
   // The caption of the paginated table: no call site reaches its classes.
   '[data-slot="table-pagination"]': { file: "paginated-table", tags: [] },
   '[data-slot="form-description"]': { file: "form", tags: ["FormDescription"] },

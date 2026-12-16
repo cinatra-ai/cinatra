@@ -58,6 +58,30 @@
     --tw-tracking: 0.18em;
     letter-spacing: 0.18em;
   }
+  /* Status pill: the retro pill is in the display face. Its icons have the
+     heavier strokes of the retro drawing, and two of them are filled. */
+  [data-theme="retro"] [data-slot="status-pill"] {
+    font-family: var(--font-display);
+  }
+  [data-theme="retro"] [data-slot="status-pill"] > svg {
+    stroke-width: 2.4;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="approved"] > svg {
+    stroke-width: 3.2;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="needs-review"] > svg {
+    stroke-width: 2.2;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="declined"] > svg {
+    stroke-width: 2.8;
+  }
+  [data-theme="retro"] [data-slot="status-pill"][data-status="failed"] > svg {
+    stroke-width: 3;
+  }
+  [data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"], [data-status="hold"]) > svg {
+    fill: currentColor;
+    stroke: none;
+  }
   /* Paginated table: the caption below the rows is mono in the retro pack.
      The paginated table is a composite of the stock table and the stock
      pagination; its caption holds stock classes only. */
@@ -1171,6 +1195,99 @@
      keeps it. */
   :where([data-theme="retro"] [data-slot="badge"]:not([class*="rounded-chip"])).rounded-2xl {
     border-radius: var(--radius-4xl);
+  }
+
+  /* Status pill: the retro pill on the classes of the stock badge. The
+     geometry first: no fixed height, the full corner, the wider padding and
+     gap, the 11.5px size in semibold, and the 10px icon. */
+  :where([data-theme="retro"] [data-slot="status-pill"]).h-5 {
+    height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).rounded-2xl {
+    border-radius: var(--radius-4xl);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).px-2 {
+    padding-inline: calc(var(--spacing) * 2.5);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).gap-1 {
+    gap: calc(var(--spacing) * 1.5);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).text-xs {
+    font-size: 11.5px;
+    line-height: var(--tw-leading, inherit);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).font-medium {
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]).\[\&\>svg\]\:size-3\! > svg {
+    width: calc(var(--spacing) * 2.5) !important;
+    height: calc(var(--spacing) * 2.5) !important;
+  }
+  :where([data-theme="retro"] [data-slot="status-pill-dot"]).size-1\.5 {
+    width: 7px;
+    height: 7px;
+  }
+  /* The colours of each state: a tint of the status colour, its border and
+     its ink. The states at rest keep the muted ink of the component. */
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).bg-primary {
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).text-primary-foreground {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="approved"])).bg-secondary {
+    border-color: color-mix(in oklab, var(--success) 30%, transparent);
+    background-color: color-mix(in oklab, var(--success) 10%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="approved"])).text-secondary-foreground {
+    color: var(--success);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="hold"])).border-border {
+    border-color: color-mix(in oklab, var(--warning) 42%, transparent);
+    background-color: color-mix(in oklab, var(--warning) 16%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="hold"])).text-foreground {
+    color: var(--mustard-ink);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="needs-review"])).border-border {
+    border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+    background-color: color-mix(in oklab, var(--warning) 15%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="needs-review"])).text-foreground {
+    color: var(--warning);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="scheduled"])).border-border {
+    border-color: color-mix(in oklab, var(--success) 30%, transparent);
+    background-color: color-mix(in oklab, var(--success) 6%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="scheduled"])).text-foreground {
+    color: var(--success);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="queued"])).border-border {
+    border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="queued"])).text-foreground {
+    color: var(--primary);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="idle"], [data-status="archived"], [data-status="withdrawn"], [data-status="reset"])).border-border {
+    border-color: var(--line-strong);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).bg-destructive\/10 {
+    border-color: var(--destructive);
+    background-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).dark\:bg-destructive\/20:is(.dark *, [data-mode="dark"] *) {
+    background-color: var(--destructive);
+  }
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="failed"], [data-status="declined"])).text-destructive {
+    color: var(--destructive-foreground);
+  }
+  /* The dot of the hold pill is the mustard, not the mustard ink of its label. */
+  :where([data-theme="retro"] [data-slot="status-pill-dot"]:is([data-status="hold"] *)).bg-current {
+    background-color: var(--warning);
   }
 
   /* Tooltip: the 6px corner and the retro padding. */
