@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Combobox } from "@/components/ui/combobox";
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import {
   Command,
   CommandEmpty,
@@ -77,6 +77,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
 import { Toolbar, ToolbarButton, ToolbarChild, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+
+/** Fixed local days: the calendar surface draws the same month on each run. */
+const CALENDAR_SELECTED = new Date(2026, 2, 12);
+const CALENDAR_TODAY = new Date(2026, 2, 9);
 
 const COMBOBOX_OPTIONS = [
   { value: "research", label: "Research" },
@@ -372,11 +376,23 @@ export function ComponentSurfaceConformanceFixtures() {
       </div>
 
       <div data-surface-id="calendar">
-        <Calendar value="2026-03-12" today="2026-03-09" />
+        <Calendar mode="single" selected={CALENDAR_SELECTED} defaultMonth={CALENDAR_SELECTED} today={CALENDAR_TODAY} />
       </div>
 
       <div data-surface-id="combobox">
-        <Combobox aria-label="Team" options={COMBOBOX_OPTIONS} placeholder="Choose a team" />
+        <Combobox items={COMBOBOX_OPTIONS}>
+          <ComboboxInput aria-label="Team" placeholder="Choose a team" />
+          <ComboboxContent>
+            <ComboboxEmpty>No team matches that search.</ComboboxEmpty>
+            <ComboboxList>
+              {(option: (typeof COMBOBOX_OPTIONS)[number]) => (
+                <ComboboxItem key={option.value} value={option}>
+                  {option.label}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       </div>
 
       <div data-surface-id="scroll-area">

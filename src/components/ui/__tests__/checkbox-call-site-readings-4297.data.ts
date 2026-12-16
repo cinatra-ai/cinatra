@@ -631,6 +631,30 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [{ anchor: 'data-slot="sidebar-input"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
+    file: "src/components/ui/combobox.tsx",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "render={<InputGroupInput disabled={disabled} />}",
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role through the input group control",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+      {
+        anchor: 'data-slot="combobox-chip-input"',
+        tag: "ComboboxPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the search field of the chips variant of the registry combobox: Base UI's Combobox.Input, which renders a text input with the combobox role",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Combobox as ComboboxPrimitive } from "@base-ui/react"'],
+      },
+    ],
+  },
+  {
     file: "src/components/ui/command.tsx",
     tokens: 0,
     sites: [

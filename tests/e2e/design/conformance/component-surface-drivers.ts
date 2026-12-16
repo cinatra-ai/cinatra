@@ -104,8 +104,8 @@ export const SEPARATOR_SURFACE_DRIVER: SurfaceDriver = {
 };
 export const TOGGLE_SURFACE_DRIVER = componentSurfaceDriver("toggle", ["toggle"]);
 export const CALENDAR_SURFACE_DRIVER = componentSurfaceDriver("calendar", ["calendar"]);
-export const COMBOBOX_SURFACE_DRIVER = componentSurfaceDriver("combobox", ["combobox-trigger"], {
-  trigger: "combobox-trigger",
+export const COMBOBOX_SURFACE_DRIVER = componentSurfaceDriver("combobox", ["input-group-control", "input-group-button"], {
+  trigger: "input-group-button",
   content: "combobox-content",
   open: "press",
 });

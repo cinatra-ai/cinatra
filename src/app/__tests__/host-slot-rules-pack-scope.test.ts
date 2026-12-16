@@ -28,9 +28,7 @@ const UI = "src/components/ui";
 const STOCK = "scripts/design/baselines/stock-components.json";
 
 /** Slots that a host rule still selects in every pack, with the component file. */
-const UNSCOPED: Record<string, string> = {
-  "combobox-search": "combobox",
-};
+const UNSCOPED: Record<string, string> = {};
 
 /**
  * A region class of the host. A rule below it gives one region of one screen

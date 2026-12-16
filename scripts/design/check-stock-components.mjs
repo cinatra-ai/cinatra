@@ -56,18 +56,13 @@ export const UI_DIR_REL = "src/components/ui";
 export const STYLE = "radix-rhea";
 
 /**
- * The components that have a registry name and stay the application's own
- * (decided on 2026-12-16, cinatra#5902). The registry component of the same
- * name needs a library that the application does not have, and it has a
- * different API. Each own component is built on registry components, and it
- * draws its own parts (the trigger, the day grid) with the application's
- * tokens and with fixed corner sizes. So it is not a stock component: a pack
- * reaches its own parts through the tokens only.
+ * The components that have a registry name and stay the application's own.
+ * The list is empty since the combobox and calendar step (decided on
+ * 2026-12-16, cinatra#5902): the two components are the registry files, with
+ * the libraries `@base-ui/react` and `react-day-picker`. No component enters
+ * the list without an owner decision.
  */
-export const OWN = {
-  calendar: "built on the registry popover and button; the registry calendar needs react-day-picker",
-  combobox: "built on the registry popover and command; the registry combobox needs @base-ui/react",
-};
+export const OWN = {};
 
 /**
  * The components that the registry holds in another style only. The style
@@ -99,6 +94,7 @@ export const NOT_REGISTRY = {};
  * composite as it reaches a registry component.
  */
 export const COMPOSITES = {
+  "date-picker": "the registry calendar in the registry popover, opened from the registry button; the registry holds no date picker",
   "paginated-table": "the registry table and the registry pagination, with the page logic",
   "status-pill": "the registry badge with a lucide icon, one stock variant for each state",
   toolbar: "the registry button, separator, input group and badge in one control bar; the registry holds no toolbar",

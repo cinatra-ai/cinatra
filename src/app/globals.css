@@ -686,11 +686,6 @@ input:focus::placeholder,
 textarea:focus::placeholder {
   color: transparent;
 }
-/* The open list auto-focuses its search row; keep its drawn prompt visible.
-   Ordinary fields retain their existing focus behavior. */
-[data-slot="combobox-search"] input:focus::placeholder {
-  color: var(--muted-foreground);
-}
 
 /* Chat fenced code blocks — shiki injects its own <pre> without layout classes;
    this rule normalises both the sync cache-hit and the async-hydrated paths. */
