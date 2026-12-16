@@ -111,7 +111,7 @@
     "native-select": {
       "source": "a294de971ec2f7546bc4e17d8aa51069f33de7db2e00e01d4c546cd9ba9d37fb",
       "body": "eceb2b70896b2a9a6d84c188358e30d5d4cb9cf12b3b07043e7adc01bcb10a3d",
-      "state": "differs"
+      "state": "same"
     },
     "pagination": {
       "source": "a2356c30020e1716a8ce607139dc15e08b3daa038371719944a3dd1bb19feb28",
