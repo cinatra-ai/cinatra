@@ -65,8 +65,9 @@ const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ??
 // by one descendant (the icon of a button) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
-// (` > span`, the dot of a radio button).
-const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button))?|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
+// (` > span`, the dot of a radio button), or the child of that child
+// (` > div > div`, the caret of an OTP slot).
+const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button)){0,2}|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
 const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| :is\(svg:not\(\[class\*="text-"\]\), svg:not\(\[class\*="text-"\]\) \*\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
@@ -188,6 +189,9 @@ const COMPONENTS = {
   '[data-slot="tabs-list"]': { file: "tabs", tags: ["TabsList", "TabsListRow"] },
   '[data-slot="tabs-trigger"]': { file: "tabs", tags: ["TabsTrigger"] },
   '[data-slot="tabs-content"]': { file: "tabs", tags: ["TabsContent"] },
+  '[data-slot="input-otp-slot"]': { file: "input-otp", tags: ["InputOTPSlot"] },
+  '[data-slot="input-otp-group"]': { file: "input-otp", tags: ["InputOTPGroup"] },
+  '[data-slot="input-otp-separator"]': { file: "input-otp", tags: ["InputOTPSeparator"] },
   '[data-slot="native-select"]': { file: "native-select", tags: ["NativeSelect"] },
   '[data-slot="native-select-icon"]': { file: "native-select", tags: ["NativeSelect"] },
   '[data-slot="accordion"]': { file: "accordion", tags: ["Accordion"] },

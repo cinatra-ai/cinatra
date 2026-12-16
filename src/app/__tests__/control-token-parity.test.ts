@@ -99,7 +99,6 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
 
 describe("no control ground is still tinted from the boundary token", () => {
   const FILL_CALLERS = [
-    "src/components/ui/input-otp.tsx",
     "src/components/ui/command.tsx",
     "packages/sdk-ui/src/ui/input.tsx",
     "packages/sdk-ui/src/ui/checkbox.tsx",
@@ -121,6 +120,13 @@ describe("no control ground is still tinted from the boundary token", () => {
     expect(read("src/components/ui/select.tsx")).toContain("bg-input/50");
     const retro = read("packages/design/src/retro.css");
     const dark = String.raw`:where\(\[data-theme="retro"\]\) \[data-slot="select-trigger"\]:where\(:is\(\.dark \*, \[data-mode="dark"\] \*\)\) \{([^}]*)\}`;
+    expect(new RegExp(dark).exec(retro)?.[1]).toContain("var(--input-fill) 30%");
+  });
+
+  it("src/components/ui/input-otp.tsx is stock, and the retro stylesheet tints the dark slot from --input-fill", () => {
+    expect(read("src/components/ui/input-otp.tsx")).toContain("bg-input/50");
+    const retro = read("packages/design/src/retro.css");
+    const dark = String.raw`:where\(\[data-theme="retro"\]\) \[data-slot="input-otp-slot"\]:where\(:is\(\.dark \*, \[data-mode="dark"\] \*\)\) \{([^}]*)\}`;
     expect(new RegExp(dark).exec(retro)?.[1]).toContain("var(--input-fill) 30%");
   });
 
