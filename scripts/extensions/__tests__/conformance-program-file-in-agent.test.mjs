@@ -7,7 +7,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { agentFilesShippedFromTree, programFileInAgentFindings } from "../lib/conformance-rules.mjs";
+import * as conformanceRules from "../lib/conformance-rules.mjs";
+
+const { programFileInAgentFindings } = conformanceRules;
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const RULE = "roles.program-file-in-agent";
@@ -148,7 +150,8 @@ describe("the shipped files read from a whole tree without npm", () => {
     const root = packageOf({ ...options, tree });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     const all = ["package.json", "README.md", "cinatra/oas.json", ...Object.keys(tree)];
-    const shipped = agentFilesShippedFromTree(pkg, all, (rel) => readFileSync(join(root, rel), "utf8"));
+    expect(conformanceRules.agentFilesShippedFromTree, "the rules read the shipped files of a tree").toBeTypeOf("function");
+    const shipped = conformanceRules.agentFilesShippedFromTree(pkg, all, (rel) => readFileSync(join(root, rel), "utf8"));
     const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
     return {
       ci: result.blocking.filter((f) => f.rule === RULE).map((f) => f.file).sort(),
