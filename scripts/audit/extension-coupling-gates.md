@@ -355,8 +355,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      claim, dashboard contribution, setup surface, setup page files, setup page
      exports, step screen component). A store directory without `package.json`
      is left to the
-     skill-packaging verdict. It is a run-time refusal, not a CI job. It does
-     not run the agent role rule or the UI imports rule yet.
+     skill-packaging verdict. It is a run-time refusal, not a CI job. It also
+     runs the agent role rules (`checkAgentKindRoles`, cinatra#3828) and reads
+     no list of known findings. It judges the kind the product treats the
+     package as: the install's expected kind, else the manifest's, which the
+     store has accepted (it refuses a contradicting or missing kind first).
+     Not yet at install: an agent's tool module and its renderer component,
+     which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
+     meets it; the pinned extensions are built into the image and activated
+     at boot without it. It does not run the UI imports rule yet (the runtime
+     image does not ship the TypeScript parser) or the program file rule.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
