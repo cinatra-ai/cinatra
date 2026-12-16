@@ -659,13 +659,13 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: "data-slot='input-otp'",
+        anchor: 'data-slot="input-otp"',
         tag: "OTPInput",
         drawn: "no checkbox",
         effect: "none",
         reading: "the one-time-code field: input-otp's OTPInput, which renders one text input for the code",
         tagIncludes: ["{...props}"],
-        fileIncludes: ["import { OTPInput, OTPInputContext } from 'input-otp'"],
+        fileIncludes: ['import { OTPInput, OTPInputContext } from "input-otp"'],
       },
       {
         anchor: "inputOTPContext?.slots[index] ?? {}",
@@ -676,7 +676,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         tagIncludes: [],
         fileIncludes: ["const { char, hasFakeCaret, isActive } = inputOTPContext?.slots[index] ?? {}"],
       },
-      { anchor: "data-slot='input-otp-separator'", tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="input-otp-separator"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
   {

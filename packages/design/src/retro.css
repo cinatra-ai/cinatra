@@ -293,6 +293,18 @@
     display: none;
   }
 
+  /* Input OTP: the mono digit and the soft shadow of a retro field, the
+     space on each side of the separator and the faint ink of its dash. */
+  [data-theme="retro"] [data-slot="input-otp-slot"] {
+    font-family: var(--font-mono);
+    --tw-shadow: var(--shadow-xs);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  [data-theme="retro"] [data-slot="input-otp-separator"] {
+    margin-inline: calc(var(--spacing) * 2);
+    color: color-mix(in oklab, var(--foreground) 40%, transparent);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1052,6 +1064,41 @@
     height: calc(var(--spacing) * 8);
   }
 
+  /* Input OTP: the retro slot is 40px by 44px on the raised ground, with an
+     18px digit, a 7px corner at each end of a group, a ring at half strength
+     and a 20px caret. */
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).size-8 {
+    width: calc(var(--spacing) * 10);
+    height: calc(var(--spacing) * 11);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).bg-input\/50 {
+    background-color: var(--surface-strong);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).text-sm {
+    font-size: 18px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).first\:rounded-l-2xl:first-child {
+    border-top-left-radius: 7px;
+    border-bottom-left-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).last\:rounded-r-2xl:last-child {
+    border-top-right-radius: 7px;
+    border-bottom-right-radius: 7px;
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"]).data-\[active\=true\]\:ring-ring\/30[data-active="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-slot"] > div > div).h-4 {
+    height: calc(var(--spacing) * 5);
+  }
+  :where([data-theme="retro"] [data-slot="input-otp-group"]).rounded-2xl {
+    border-radius: 7px;
+  }
+
   /* Native select: the retro field of the forms (the control corner, the line
      border, the surface ground, the wider padding, no stated height) with the
      arrow of the system. The class of a call site is on the wrapper, so each
@@ -1468,6 +1515,10 @@
      is the ring colour, as on a filled button. */
   :where([data-theme="retro"]) [data-slot="pagination-link"]:focus-visible:where(.dark\:bg-transparent):where(:is(.dark *, [data-mode="dark"] *)) {
     border-color: var(--ring);
+  }
+  /* Input OTP: the ground of a slot in dark mode. */
+  :where([data-theme="retro"]) [data-slot="input-otp-slot"]:where(:is(.dark *, [data-mode="dark"] *)) {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
   }
   /* The table lays the page ground under its rows in dark mode: the band of
      the even rows is the surface colour there, and a table on a surface

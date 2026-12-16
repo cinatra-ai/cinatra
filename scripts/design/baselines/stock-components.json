@@ -96,7 +96,7 @@
     "input-otp": {
       "source": "9ac5e42adbc70f97761f6e06f8b19267b0d88eceb92c6f3d85dadd92cf3b3da3",
       "body": "ca44bc8a48607886ea754f2af9327a5ac5ce833310eb5c2c5b802abd64e22259",
-      "state": "differs"
+      "state": "same"
     },
     "input": {
       "source": "81e7f0a93fa8543cc21699ffa0b4c48b8d640c2ba9b0fa4380fcf97c7baec132",

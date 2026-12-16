@@ -1280,7 +1280,7 @@
         },
         {
           "file": "src/components/ui/input-otp.tsx",
-          "literals": ["data-slot='input-otp'", "data-slot='input-otp-slot'"]
+          "literals": ["data-slot=\"input-otp\"", "data-slot=\"input-otp-slot\""]
         }
       ]
     },
