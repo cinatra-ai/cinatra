@@ -111,9 +111,8 @@ type Props = {
    * set, this renderer does NOT re-enter `fieldRendererRegistry` — it renders the
    * schema-driven fallback directly. This is the ONLY safe way to use
    * SchemaFieldRenderer AS A FLOOR: the registry-first path (below) re-resolves
-   * `fieldName`+`schema`, and a HEURISTIC condition (e.g. the gmail-sender
-   * sender-name whitelist) matches on the FIELD NAME, so it survives x-renderer
-   * stripping and would re-resolve THIS renderer (or the extension wrapper that
+   * `fieldName`+`schema`, and a condition that matches on the FIELD NAME
+   * survives x-renderer stripping and would re-resolve THIS renderer (or the extension wrapper that
    * degrades to it) forever. Stripping `x-renderer` only defeats STRICT-ID
    * conditions; the bypass defeats both. Use `SchemaOnlyFloorRenderer` (below) or
    * pass this flag wherever the floor is rendered (the ExtensionFieldRenderer
@@ -1867,7 +1866,7 @@ function JsonObjectField(props: ObjectFieldProps) {
  * The canonical TRUE registry-bypass floor (cinatra#1625, codex convergence
  * 2026-07-20). `SchemaFieldRenderer` with `bypassRegistry` forced on: it renders
  * the schema-driven fallback WITHOUT re-entering `fieldRendererRegistry`, so no
- * condition — strict-id OR the sender-name HEURISTIC — can re-resolve the binding
+ * condition — strict-id OR one on the field's name — can re-resolve the binding
  * whose degrade produced this floor. Register THIS (never the raw
  * `SchemaFieldRenderer`) as a migrated host KIND-table floor, and render it as
  * the ExtensionFieldRenderer wrapper's degrade fallback. Behaviour-preserving vs
