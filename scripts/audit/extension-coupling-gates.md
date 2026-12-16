@@ -1757,8 +1757,8 @@ start input name>`).
   review gate (the run may read it as a context ask); it joins the list with
   its own recording step. Today it would add one gate:
   `blog-pipeline-agent: draft_review_gate`. Next
-  stage: read context asks through the compiler's own context marker
-  (cinatra#5996).
+  stage: read context asks through the one reader of the context marker that
+  core now has (cinatra#5996, landed in #6108).
 - **The border (cinatra#5941).** A surface of step data fills only the body of
   the agent input card; every other lifecycle card is core's own, and the list
   reaches zero without one being drawn from step data. A root gate whose

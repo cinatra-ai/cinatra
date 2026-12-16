@@ -75,7 +75,8 @@
  *     OutputMessageNode leads to by a control edge of the flow that lists both;
  *     it counts whatever its schema (fail closed), except a root gate with a
  *     readable artifact review, which is core's review card. Next stage: read
- *     it through the compiler's own context marker (cinatra#5996). Next stage:
+ *     it through the one reader of the context marker that core now has
+ *     (cinatra#5996, landed in #6108). Next stage:
  *     an output step that leads to a review gate (the run may read it as a
  *     context ask); it joins the list with its own recording step. Today it
  *     would add one gate: `blog-pipeline-agent: draft_review_gate`.

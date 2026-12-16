@@ -15,6 +15,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { GATE_REL, LIST_REL, REPO_ROOT, loadProduct, runCheck } from "../input-step-surface-gate.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 import { KNOWN_FIELD_RENDERER_KINDS } from "../../extensions/agent-binding-kinds.mjs";
+import { A2UI_DEFAULT_CATALOG_ID } from "../../../packages/agent-ui-protocol/src/a2ui-translator.ts";
 
 const MODEL_BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const choice = { rowsFrom: "candidates", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Use it", emptyText: "None.", errorText: "Unreadable." };
@@ -139,18 +140,22 @@ describe("what is an item", () => {
   }, 120_000);
 
   it("a gate of a child flow is no item when the run draws it by the sole renderer step and that step's manifest-bound translator publishes a readable surface", async () => {
-    // A made-up translator kind the host would resolve like any other; its surface holds catalogue components only.
-    const shipped = Object.keys(product.translatorKinds)[0];
-    const catalogId = product.translatorKinds[shipped]("s", {}, {}, "t")[0].createSurface.catalogId;
-    const readable = (surfaceId) => [
-      { version: "v0.9", createSurface: { surfaceId, catalogId, sendDataModel: true } },
-      { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", component: "Text", text: "Zorbel" }] } },
+    // Two made-up translator kinds, registered for this test only, so that it does not depend on what core ships:
+    // one whose surface holds catalogue components only, one whose surface holds a component outside the catalogue.
+    const surfaceOf = (component) => (surfaceId) => [
+      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
+      { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Column", children: ["t"] }, { id: "t", ...component }] } },
       { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
     ];
-    const withKind = { ...product, translatorKinds: { ...product.translatorKinds, "made-up-kind": readable } };
+    const withKind = {
+      ...product,
+      translatorKinds: {
+        "made-up-kind": surfaceOf({ component: "Text", text: "Zorbel" }),
+        "made-up-refused-kind": surfaceOf({ component: "Slider", value: 1 }),
+      },
+    };
     const screen = (dir) => `@example-org/${dir}:screen`;
-    // A binding as the host's manifest check accepts it (id, kind, priority); only its translator kind is made up,
-    // because every shipped translator's surface holds components outside the catalogue today.
+    // A binding as the host's manifest check accepts it (id, kind, priority); only its translator kind is made up.
     const bound = (dir, kind = "made-up-kind") => ({ fieldRenderers: [{ id: screen(dir), kind: KNOWN_FIELD_RENDERER_KINDS[0], priority: 50, a2uiTranslator: kind }] });
     const say = { component_type: "OutputMessageNode", id: "say", name: "say", inputs: [], message: "Pick one." };
     const drawn = (dir, child, more = [], moreRefs = {}) => {
@@ -167,7 +172,7 @@ describe("what is an item", () => {
           "said-agent": drawn("said-agent", flow("child_flow", ["say", "ask"], { say, ask: plainGate("ask") })),
           "two-agent": drawn("two-agent", ask(), ["other"], { other: gate("other", { renderer: screen("two-agent"), choice, surfaceGateInputs: true }, ["candidates"]) }),
         },
-        manifests: { "bound-agent": bound("bound-agent"), "refused-agent": bound("refused-agent", shipped), "said-agent": bound("said-agent"), "two-agent": bound("two-agent") },
+        manifests: { "bound-agent": bound("bound-agent"), "refused-agent": bound("refused-agent", "made-up-refused-kind"), "said-agent": bound("said-agent"), "two-agent": bound("two-agent") },
       }),
       env: envWithoutBase(),
       product: withKind,
@@ -244,7 +249,7 @@ describe("a step of a flow inside an embedded flow is read at any depth, as the 
 
 describe("the border: a lifecycle pause is no input step, and no step takes a card's place (cinatra#5941)", () => {
   // A context ask is told by the run from the values its pause carries at run time; the check does not
-  // reproduce that, so such a gate counts and is recorded (next stage: the compiler's context marker, cinatra#5996).
+  // reproduce that, so such a gate counts and is recorded (next stage: core's one reader of the context marker, cinatra#5996, landed in #6108).
   // red-first-pin: a gate sent the context message counts as an item, in the root flow and in a child flow
   it("a gate sent the context message counts as an item, in the root flow and in a child flow", async () => {
     const inputs = [["candidates", "array"], ["slotMeta", "object"], ["selectedRefs", "array"]];
