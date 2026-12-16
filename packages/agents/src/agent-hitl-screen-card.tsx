@@ -139,6 +139,7 @@ import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
+import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
@@ -151,6 +152,9 @@ import { ReviewGateBlocked } from "./review-gate-states";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
+  carryGateAnswer,
+  GateAnswerMissingError,
+  readApproveOutcome,
   choiceGateAnswerFromAction,
   gateAwaitsRendererValue,
   hitlGateIdentityKey,
@@ -1286,13 +1290,21 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (payload: unknown, payloadFieldName: string | undefined) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      // The person's answer is put into the text the run resumes with
+      // (cinatra#5649), for every road into this submit and on both doors.
+      const payload = carryGateAnswer({
+        reviewTaskId: gate.reviewTaskId,
+        xRenderer: gate.xRenderer,
+        schema: gate.inputSchema,
+        payload: handedOver,
+      });
       setSubmitting(true);
       // THE RUN PANEL BESIDE THIS CARD IS TOLD AT THE PRESS (cinatra#4375,
       // cinatra#4011). Inside a conversation this card owns the question
@@ -1333,10 +1345,8 @@ export function AgentHitlScreenCard({
         // THE COOKIE DOOR, unchanged.
         landed = true;
         try {
-          const outcome = await approveReviewTask(
-            gate.reviewTaskId,
-            payload,
-            payloadFieldName,
+          const outcome = readApproveOutcome(
+            await approveReviewTask(gate.reviewTaskId, payload, payloadFieldName),
           );
           // cinatra#3219 — a gate that is no longer pending arrives as a typed
           // outcome now, not a throw. It settles the same way "already
@@ -1346,6 +1356,7 @@ export function AgentHitlScreenCard({
           landed = outcome.ok || outcome.blocked === "no-longer-pending";
           accepted = outcome.ok === true;
         } catch (error) {
+          if (error instanceof GateAnswerMissingError) toast.error(error.message);
           // "already resolved" is the expected race (a double press, the same
           // gate answered on another surface). Every other failure leaves the
           // screen exactly as it was, with the answer still in hand.

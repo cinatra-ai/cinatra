@@ -128,6 +128,9 @@ import {
   applyRendererApprovalNote,
   createGateValidityStore,
   buildSchemaFieldGatePayload,
+  carryGateAnswer,
+  gateSubmitFailureText,
+  readApproveOutcome,
   gateAwaitsRendererValue,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -855,7 +858,19 @@ function HitlApprovalCard({
   // fallback "[Approved by operator]" mirrors the server default. Returns the
   // possibly modified payload; passes through primitive/array payloads unchanged
   // because those paths emit no userResponse.
-  const withAttachmentEnvelope = (payload: unknown): unknown => {
+  // The person's answer goes into the text the run resumes with first
+  // (cinatra#5649), so the envelope is wrapped around it and not the marker.
+  const withAnswer = (payload: unknown): unknown =>
+    interruptContext
+      ? carryGateAnswer({
+          reviewTaskId: interruptContext.reviewTaskId,
+          xRenderer: interruptContext.xRenderer,
+          schema: interruptContext.schema,
+          payload,
+        })
+      : payload;
+  const withAttachmentEnvelope = (handedOver: unknown): unknown => {
+    const payload = withAnswer(handedOver);
     if (pendingAttachmentsRef.current.length === 0) return payload;
     if (!interruptContext) return payload;
     if (isSetupGateTaskId(interruptContext.reviewTaskId)) return payload;
@@ -1074,6 +1089,7 @@ function HitlApprovalCard({
       approved: true,
       approvedAt: new Date().toISOString(),
     };
+    nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
     // Renderer-specific approvalNote lifts (list-picker / setup-form /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
@@ -1126,7 +1142,7 @@ function HitlApprovalCard({
     }
     let didApprove = false;
     try {
-      const outcome = await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined);
+      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined));
       if (!outcome.ok) {
         // The run moved on before the click landed. Draw the blocked state and
         // stop: the submitted values were never recorded, so nothing is
@@ -1154,7 +1170,7 @@ function HitlApprovalCard({
         onApprovalSubmitted?.(nextBuffered, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
       } else {
         onApproveRejected?.();
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       setIsApproving(false);
@@ -1301,11 +1317,13 @@ function HitlApprovalCard({
     // pending chat-prompt attachment.
     const wrappedPayload = withAttachmentEnvelope(payload);
     try {
-      const outcome = await approveReviewTask(
-        interruptContext.reviewTaskId,
-        wrappedPayload,
-        payloadFieldName,
-        interruptContext.schema as Record<string, unknown> | undefined,
+      const outcome = readApproveOutcome(
+        await approveReviewTask(
+          interruptContext.reviewTaskId,
+          wrappedPayload,
+          payloadFieldName,
+          interruptContext.schema as Record<string, unknown> | undefined,
+        ),
       );
       if (!outcome.ok) {
         // The setup loop had already moved past this field.
@@ -1349,8 +1367,8 @@ function HitlApprovalCard({
       let gatePayload: Record<string, unknown>;
       try {
         gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
-      } catch {
-        toast.error("Could not continue this run.");
+      } catch (err) {
+        toast.error(gateSubmitFailureText(err));
         return;
       }
       if (!(await checkRunName())) return;
@@ -1358,9 +1376,9 @@ function HitlApprovalCard({
       try {
         const outcome = await submitSetupFieldPayload(gatePayload, undefined);
         if (outcome === "blocked") onApproveRejected?.();
-      } catch {
+      } catch (err) {
         onApproveRejected?.();
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       if (schemaGateSendRef.current === gateKey) schemaGateSendRef.current = null;
@@ -1447,7 +1465,7 @@ function HitlApprovalCard({
             value: recorded,
           });
         }
-      } catch {
+      } catch (err) {
         // The next press asks the field for its value again, so a correction a
         // buffering renderer never handed over is the one that gets sent.
         setupRetryRef.current = key;
@@ -1455,7 +1473,7 @@ function HitlApprovalCard({
         // own input, so the next press must be able to send it rather than
         // making them retype. It belongs to this gate alone — the key check
         // above is what keeps it off the next one.
-        toast.error("Could not continue this run.");
+        toast.error(gateSubmitFailureText(err));
       }
     } finally {
       setupPressRef.current = false;
@@ -1581,6 +1599,7 @@ function HitlApprovalCard({
                           interruptContext.xRenderer,
                           nextBuffered,
                         );
+                        approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
                         }
@@ -1591,7 +1610,7 @@ function HitlApprovalCard({
                         // chat-prompt attachment could otherwise be dropped.
                         const wrappedApprovalPayload =
                           withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
-                        const outcome = await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined);
+                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
                         if (!outcome.ok) {
                           // Same rollback as handleContinue: this path called
                           // `onApproved?.()` above, so the card is unmounted
