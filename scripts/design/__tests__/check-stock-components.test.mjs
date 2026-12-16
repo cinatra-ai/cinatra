@@ -242,7 +242,7 @@ describe("the baseline in the working tree", () => {
     const files = uiFiles(readdirSync(join(REPO_ROOT, UI_DIR_REL)));
     expect(directoryFindings(baseline, files)).toEqual([]);
     // The list can only become shorter.
-    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["toolbar"]);
+    expect(Object.keys(NOT_REGISTRY).sort()).toEqual([]);
     for (const name of Object.keys(COMPOSITES)) {
       expect(compositeFindings(name, readFileSync(join(REPO_ROOT, UI_DIR_REL, `${name}.tsx`), "utf8")), name).toEqual([]);
     }

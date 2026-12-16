@@ -765,7 +765,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [
       { anchor: 'data-slot="toolbar"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
       { anchor: 'data-slot="toolbar-child"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: 'data-slot="toolbar-search-input"', tag: "input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'type="search"', tag: "InputGroupInput", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
     ],
   },
 

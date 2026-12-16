@@ -164,6 +164,13 @@ const COMPONENTS = {
   '[data-slot="status-pill-dot"]': { file: "status-pill", tags: [] },
   // The caption of the paginated table: no call site reaches its classes.
   '[data-slot="table-pagination"]': { file: "paginated-table", tags: [] },
+  '[data-slot="toolbar"]': { file: "toolbar", tags: ["Toolbar"] },
+  '[data-slot="toolbar-child"]': { file: "toolbar", tags: ["ToolbarChild"] },
+  '[data-slot="toolbar-separator"]': { file: ["separator", "toolbar"], tags: ["ToolbarSeparator"] },
+  '[data-slot="toolbar-button"]': { file: ["button", "toolbar"], tags: ["ToolbarButton"] },
+  '[data-slot="toolbar-search"] [data-slot="input-group"]': { file: ["input-group", "toolbar"], tags: [] },
+  '[data-slot="toolbar-search"] [data-slot="input-group-control"]': { file: ["input", "input-group"], tags: ["ToolbarSearchInput"] },
+  '[data-slot="toolbar-count"]': { file: ["badge", "toolbar"], tags: ["ToolbarCount"] },
   '[data-slot="form-description"]': { file: "form", tags: ["FormDescription"] },
   '[data-slot="form-message"]': { file: "form", tags: ["FormMessage"] },
   // An item of a toggle group takes the toggle classes too.
