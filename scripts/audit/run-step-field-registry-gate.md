@@ -141,6 +141,103 @@ it. Each form left out is listed under "Not read by the rule `mounts`" below.
   specifier. On main every file that reaches the registry imports it plainly by a relative
   path: no registry form of stage 4 occurs there.
 
+## The rule `floor`: core's Continue below a step's surface
+
+cinatra#5943, check 5 of cinatra#5941. A step's surface fills only the body of core's card.
+The answer is sent by core's Continue, which stands below the surface; the surface draws no
+send control of its own. Two ordinary changes would break that, and each has its check:
+
+1. A screen mounts the surface renderer without core's Continue as its `floor`. The renderer
+   then draws the surface's own button, or nothing. Read from the code in one written form,
+   below.
+2. The renderer draws a send control although it has a `floor`. Held by behaviour: the test
+   file draws the product's renderer with a stand-in floor, over the frames the product's own
+   translators publish, and lists every button it draws: the option marks and, for a failed
+   read with a retry, its retry are the only ones.
+
+Nothing is recorded for this rule: a finding always fails, and `--write-baseline` fails on it
+too and writes nothing.
+
+### Scope
+
+- **Files.** The files the rule `items` reads (see "What the check reads").
+- **Identity.** The surface renderer and core's Continue are each identified by their one
+  module: the module has a top-level declaration of the name in any form (a function, a
+  class, a `const`, `let` or `var` with an initializer, whatever it is, a name of a
+  destructuring; a `let` or `var` declared without an initializer and assigned later is none) and
+  exports it by that name in any form (`export` on the declaration, `export { X }` or
+  `export { X as X }`; not `default`, not type-only). Only the module's top-level statements
+  are read and nothing is counted, so a parameter, a local or a named expression of the same
+  name elsewhere in a file changes nothing. One helper reads both. A declaration of that name
+  in another module, an unexported one, a default export and another binding exported under
+  the name are none.
+- **The mount.** A JSX element of the surface renderer, `A2UiSurfaceRenderer` of
+  `packages/agents/src/a2ui-surface-renderer.tsx`, reached in the four forms of the rule
+  `mounts` (`file`, `package`, `re-export`, `alias`) with its file-wide rule.
+- **The one form.** The rule admits exactly one written form of a mount, the one every mount
+  on main is written in:
+
+  ```tsx
+  <A2UiSurfaceRenderer
+    …
+    disabled={submitting}
+    floor={({ held, press }) => (
+      <HitlContinueControl … />
+    )}
+  />
+  ```
+
+  That is: no spread attribute on the mount; `disabled={…}` written on the mount with an
+  expression; `floor={…}` whose value is an arrow function written in place (not `async`),
+  whose body, inside any parentheses, is one JSX element whose tag is core's Continue
+  component. The floor's parameters and the element's attributes and children are not read.
+- **Core's Continue.** `HitlContinueControl` of `packages/agents/src/agent-hitl-screen-card.tsx`:
+  in that module, its binding as declared (exported or not, as on main); in another file, an
+  import of it by that name (no rename), plainly, in the forms `file`, `package` and
+  `re-export`, when the module exports it by that name. It is recognised by that identity only;
+  how the module writes the declaration and what a component's body draws are never read.
+- **Every other form fails,** each with the message `<what is wrong>; write floor={({ held,
+  press }) => <HitlContinueControl … />} written in place on the mount, with disabled={…}
+  written on it and no spread`. What is wrong is one of: a spread on the mount; no
+  `disabled={…}` written on the mount (absent, bare, a string); no `floor`; a floor that is no
+  arrow function written in place (`undefined`, a prop, a named function, a wrapper call, a
+  hook, a function expression, a cast, `async`); a floor whose body is not Continue's element
+  itself (a block, `null`, a condition, `&&`, a wrapping element or fragment, another
+  component, Continue's name from another module, renamed or declared twice).
+- **The renderer's behaviour.** One pick, several picks, an empty list, a failed read without
+  and with a retry, a form (short text, long text, yes/no), and a surface with two sends. Every
+  button the renderer draws is listed with its role and text, and each reading names all of
+  them.
+
+### Next stage of the rule `floor`
+
+- Stated limit: a local binding that shadows Continue's name at a mount (a parameter, a local
+  or a named expression of `HitlContinueControl` that encloses the mount) is not read; the
+  element is still taken for core's Continue. It needs a deliberate collision with core's
+  name. A mounting file is read for mounts of the renderer by the rule `mounts`, with its
+  file-wide rule: a file that declares the renderer's local name more than once has no mount
+  read (the rule `mounts` states this limit).
+
+- Other floor forms: a named floor, a floor built by a call, a hook or a wrapper, a floor
+  with a block or a condition, a read-only replay whose floor draws nothing, a Continue
+  component other than core's. Each would need a reading of its own; today each fails.
+- The other forms of a mount, as listed for the rule `mounts`: `createElement`, a renamed,
+  default or namespace import, a lazy import, a wrapper expression.
+- Whether the floor hands `held` and `press` to Continue, and what Continue's own body draws.
+  The tests of the run panel hold both for the mounts on main.
+- A date input in the behaviour part: its picker and its Clear are buttons that send nothing.
+- A send control a screen draws beside the mount, outside the surface.
+
+Not read because TypeScript already refuses it: the same attribute written twice on a mount.
+
+**Why no required type.** Making `floor` a required property would refuse an absent one at
+compile time, but not a floor that draws nothing or another button. It would also ask to
+remove the renderer's drawing without a floor, with the tests that use it: a larger change to
+a drawn file than this rule.
+
+On main there is one mount, the shared one: `GateSurfaceMount` in
+`packages/agents/src/agent-hitl-screen-card.tsx`.
+
 ## Agent inputs and core's lifecycle cards
 
 The border (cinatra#5941): a surface of step data fills only the body of the agent input

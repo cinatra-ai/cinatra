@@ -20,9 +20,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import {
   translateChoiceGateToA2Ui,
   translateChoiceStepToA2Ui,
+  translateFormStepToA2Ui,
   type ChoiceStepDeclaration,
 } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
+import { Button } from "@/components/ui/button";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
@@ -111,6 +113,27 @@ const onlyCoreContinue = () => {
   expect(controls()).toEqual([c]);
   expect(c.textContent).toBe("Continue");
   return c;
+};
+/**
+ * Every control of the region a person could press, as `<role>: <text>`:
+ * each `button` and each `input` of a button kind, core's Continue as
+ * `continue: <text>`, any other button as its role (`button` when it has none).
+ * Sorted, so the reading names the set, not the order.
+ */
+/** What the reading takes for a control a person could press: every state reads with this one query. */
+const CONTROL_QUERY = 'button, input[type="submit"], input[type="button"], input[type="reset"], input[type="image"], [role="button"]';
+const everyControl = () =>
+  Array.from(region()?.querySelectorAll<HTMLElement>(CONTROL_QUERY) ?? [])
+    .map((b) => (b.getAttribute("data-action") === "submit-hitl-screen" ? `continue: ${b.textContent}` : `${b.getAttribute("role") ?? "button"}: ${b.textContent ?? ""}`))
+    .sort();
+/**
+ * At the state a person reached (`state`), the region's controls are exactly
+ * the row marks `marks` and the controls `others` (a failed read's retry), and
+ * core's Continue, one, reading "Continue": no other control sends.
+ */
+const onlyContinueSendsAt = (state: string, marks: string[], others: string[] = []) => {
+  expect(everyControl(), `${state}: every control of the step`).toEqual([...marks, ...others, "continue: Continue"].sort());
+  return coreContinue();
 };
 const pick = (title: string) => {
   const label = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent === title);
@@ -243,6 +266,120 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     fireEvent.click(c);
     await flush();
     expect(gateSend.approveReviewTask).not.toHaveBeenCalled();
+  });
+
+  // After every change a person can make, the controls are read again: a
+  // surface that drew its own send only after a pick or an edit would show here.
+  const RADIOS = ["radio: ", "radio: ", "radio: "];
+  const BOXES = ["checkbox: ", "checkbox: ", "checkbox: "];
+
+  // red-first-pin: one pick, at each state: before a pick, after a valid pick, after another pick, while the answer is sent, after a failed send
+  it("one pick, at each state: before a pick, after a valid pick, after another pick, while the answer is sent, after a failed send", async () => {
+    await mountPanel(stepFrames(ROWS));
+    await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));
+    expect(onlyContinueSendsAt("one pick, before a pick (held)", RADIOS).disabled).toBe(true);
+    pick("Second entry");
+    await waitFor(() => expect(coreContinue().disabled).toBe(false));
+    onlyContinueSendsAt("one pick, after a valid pick (released)", RADIOS);
+    pick("Third entry");
+    await flush();
+    onlyContinueSendsAt("one pick, after another pick", RADIOS);
+    let refuse!: (v: { ok: boolean; error?: string }) => void;
+    gateSend.approveReviewTask.mockImplementationOnce(() => new Promise<{ ok: boolean; error?: string }>((r) => { refuse = r; }));
+    fireEvent.click(coreContinue());
+    await waitFor(() => expect(gateSend.approveReviewTask).toHaveBeenCalledTimes(1));
+    // While the answer is being sent the card draws no step and no control at all: nothing can send twice.
+    expect(region(), "one pick, while the answer is sent: no step is drawn").toBeNull();
+    expect(Array.from(document.querySelectorAll(CONTROL_QUERY)), "one pick, while the answer is sent: no control at all").toEqual([]);
+    await act(async () => refuse({ ok: false, error: "made-up refusal" }));
+    await flush();
+    onlyContinueSendsAt("one pick, after a failed send (released)", RADIOS);
+  });
+
+  // red-first-pin: several picks, at each state: before a pick, after one valid pick, after two, after taking one back
+  it("several picks, at each state: before a pick, after one valid pick, after two, after taking one back", async () => {
+    await mountPanel(stepFrames(ROWS, { ...CHOICE, selection: "several" }));
+    await waitFor(() => expect(region()?.querySelectorAll('[role="checkbox"]').length ?? 0).toBe(3));
+    expect(onlyContinueSendsAt("several picks, before a pick (held)", BOXES).disabled).toBe(true);
+    pick("Third entry");
+    await waitFor(() => expect(coreContinue().disabled).toBe(false));
+    onlyContinueSendsAt("several picks, after one valid pick (released)", BOXES);
+    pick("First entry");
+    await flush();
+    onlyContinueSendsAt("several picks, after two picks", BOXES);
+    pick("Third entry");
+    await flush();
+    onlyContinueSendsAt("several picks, after taking one back", BOXES);
+  });
+
+  // The panel draws a step surface of the choice kind only (GateSurface). The
+  // renderer also draws a form; it is read here directly, under a stand-in for
+  // core's Continue as its floor, after each field a person writes.
+  // red-first-pin: a form, at each state, under the renderer's floor: as drawn, after a written short text, a written long text and a ticked yes/no
+  it("a form, at each state, under the renderer's floor: as drawn, after a written short text, a written long text and a ticked yes/no", async () => {
+    const { A2UiSurfaceRenderer } = await import("../a2ui-surface-renderer");
+    const frames = translateFormStepToA2Ui(SURFACE_ID, {
+      heading: "Made-up form",
+      description: null,
+      fields: [
+        { name: "name", kind: "shortText", label: "Name", description: null, required: false, seed: null },
+        { name: "note", kind: "longText", label: "Note", description: null, required: false, seed: null },
+        { name: "keep", kind: "boolean", label: "Keep", description: null, required: false, seed: false },
+      ],
+    })!.map((m) => readA2UiFrame(m, RUN));
+    const { container } = render(
+      <div data-a2ui-gate-surface="">
+        <A2UiSurfaceRenderer frames={frames} onAction={() => {}} disabled={false} floor={({ held }) => <Button type="button" data-action="submit-hitl-screen" disabled={held}>Continue</Button>} />
+      </div>,
+    );
+    await flush();
+    expect(container.querySelector("textarea"), "the form is drawn").not.toBeNull();
+    const BOX = ["checkbox: "];
+    onlyContinueSendsAt("a form, as drawn", BOX);
+    fireEvent.change(container.querySelector("input:not([type]), input[type='text']")!, { target: { value: "A written name" } });
+    await flush();
+    onlyContinueSendsAt("a form, after a written short text", BOX);
+    fireEvent.change(container.querySelector("textarea")!, { target: { value: "A written note" } });
+    await flush();
+    onlyContinueSendsAt("a form, after a written long text", BOX);
+    fireEvent.click(container.querySelector('[role="checkbox"]')!);
+    await flush();
+    onlyContinueSendsAt("a form, after a ticked yes/no", BOX);
+  });
+
+  // red-first-pin: every other surface kind, read as drawn and after a pick where it has rows: an empty list, a failed read, a failed read with a retry, two sends
+  it("every other surface kind, read as drawn and after a pick where it has rows: an empty list, a failed read, a failed read with a retry, two sends", async () => {
+    await mountPanel(stepFrames([]));
+    await waitFor(() => expect(region()?.textContent ?? "").toContain("Nothing to pick yet."));
+    onlyContinueSendsAt("an empty list", []);
+    cleanup();
+    const failed = (retry: boolean) =>
+      translateChoiceGateToA2Ui({
+        surfaceId: SURFACE_ID, question: "Which entries?", rows: [], selection: "one", minSelected: 1,
+        emptyText: "Nothing to pick yet.", errorText: "This list could not be read.", read: "failed",
+        submitAction: { name: "submit", label: "Use these" }, ...(retry ? { retryAction: { name: "retry", label: "Try again" } } : {}),
+      }).map((m) => readA2UiFrame(m, RUN));
+    await mountPanel(failed(false));
+    await waitFor(() => expect(region()?.querySelector('[role="alert"]') ?? null).not.toBeNull());
+    onlyContinueSendsAt("a failed read", []);
+    cleanup();
+    await mountPanel(failed(true));
+    await waitFor(() => expect(region()?.querySelector('[role="alert"]') ?? null).not.toBeNull());
+    onlyContinueSendsAt("a failed read with a retry", [], ["button: Try again"]);
+    cleanup();
+    const messages = structuredClone(translateChoiceStepToA2Ui(SURFACE_ID, { declaration: CHOICE, rows: ROWS })) as unknown as Array<Record<string, unknown>>;
+    const update = messages.find((m) => "updateComponents" in m) as { updateComponents: { components: Array<Record<string, unknown>> } };
+    (update.updateComponents.components.find((c) => c.id === "root") as { children: string[] }).children.push("other-send");
+    update.updateComponents.components.push(
+      { id: "other-send-label", component: "Text", text: "Another send" },
+      { id: "other-send", component: "Button", child: "other-send-label", variant: "primary", action: { event: { name: "another", context: { selected: { path: "/selected" } } } } },
+    );
+    await mountPanel((messages as unknown as A2UiMessage[]).map((m) => readA2UiFrame(m, RUN)));
+    await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));
+    onlyContinueSendsAt("two sends, as drawn", RADIOS);
+    pick("Second entry");
+    await flush();
+    onlyContinueSendsAt("two sends, after a pick", RADIOS);
   });
 
   // red-first-pin: a row draws its detail line under its title
