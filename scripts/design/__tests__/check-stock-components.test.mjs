@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, bodyOf, findings, sha256, stateOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, OWN, bodyOf, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -110,6 +110,42 @@ describe("the two-way ratchet", () => {
   });
 });
 
+describe("an own component", () => {
+  const body = sha256(bodyOf(transformStock(STOCK)));
+  const baseline = (state) => ({ style: "radix-rhea", components: { close: { source: "x", body, state } } });
+  const own = { close: "the application builds it" };
+  const different = () => APP.replace("rounded-4xl", "rounded-control");
+
+  it("records a file that differs as own when the list names it", () => {
+    expect(recordedStateOf("close", different(), body, own)).toBe("own");
+    expect(recordedStateOf("close", different(), body, {})).toBe("differs");
+    expect(findings(baseline("own"), different, own)).toEqual([]);
+  });
+
+  it("names a component that the list names and the baseline does not", () => {
+    expect(findings(baseline("differs"), different, own)).toEqual([
+      "close: the list OWN names the component, the baseline says differs; record it with --write",
+    ]);
+  });
+
+  it("names a component that the baseline holds as own and the list does not name", () => {
+    expect(findings(baseline("own"), different, {})).toEqual([
+      "close: the baseline says own, the file is different from the registry component",
+    ]);
+  });
+
+  it("names an own component that became the registry component, and one that is absent", () => {
+    expect(findings(baseline("own"), () => APP, own)).toEqual(["close: the file is the registry component now; record it with --write"]);
+    expect(findings(baseline("own"), () => null, own)).toEqual(["close: the baseline says own, the file is absent"]);
+  });
+
+  it("leaves the own components out of the count and names them", () => {
+    const two = { style: "radix-rhea", components: { a: { state: "same" }, b: { state: "differs" }, c: { state: "own" } } };
+    expect(summaryOf(two)).toBe("1 of 2 components are the registry components of radix-rhea; 1 own components have a registry name: c");
+    expect(summaryOf({ style: "radix-rhea", components: { a: { state: "same" } } })).toBe("1 of 1 components are the registry components of radix-rhea");
+  });
+});
+
 describe("the baseline in the working tree", () => {
   it("holds the 40 components of the style, each with two hashes and a state", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
@@ -119,7 +155,15 @@ describe("the baseline in the working tree", () => {
     for (const [name, entry] of entries) {
       expect(entry.source, name).toMatch(/^[0-9a-f]{64}$/);
       expect(entry.body, name).toMatch(/^[0-9a-f]{64}$/);
-      expect(["same", "differs"], name).toContain(entry.state);
+      expect(["same", "differs", "own"], name).toContain(entry.state);
+      expect(entry.state === "own", name).toBe(Object.hasOwn(OWN, name));
     }
+  });
+
+  it("holds each component that the application takes from the registry as the registry component", () => {
+    const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
+    const open = Object.entries(baseline.components).filter(([, entry]) => entry.state === "differs").map(([name]) => name);
+    expect(open).toEqual([]);
+    expect(summaryOf(baseline)).toBe("38 of 38 components are the registry components of radix-rhea; 2 own components have a registry name: calendar, combobox");
   });
 });
