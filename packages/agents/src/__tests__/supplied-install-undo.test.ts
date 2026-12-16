@@ -173,11 +173,6 @@ import { extensionRegistry } from "@cinatra-ai/extensions";
 import { supersedeOrganizationRowsForWorkspaceInstall } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { createAgentExtensionHandler } from "../extension-handler";
 import { installSuppliedArchiveAction } from "../supplied-install-actions";
-import {
-  incompleteUndoMessage,
-  readBeforeSuppliedInstall,
-  undoSuppliedInstall,
-} from "../supplied-install-undo";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const ORGANIZATION = { level: "organization", id: "org-1" } as const;
@@ -412,6 +407,15 @@ describe("the undo gives nobody more than the install they may make", () => {
 });
 
 describe("the undo module: each way an undo can end, and what it says is left", () => {
+  // Loaded here, not at the top, so that this file still loads where the module
+  // does not exist yet; each test below then fails by this assertion.
+  let undoModule: typeof import("../supplied-install-undo");
+  beforeEach(async () => {
+    const loaded = await import("../supplied-install-undo").catch((err: unknown) => String(err));
+    expect(loaded, "the undo module loads").toBeTypeOf("object");
+    undoModule = loaded as typeof undoModule;
+  });
+
   const identity = (organizationId: string | null) => ({
     organizationId,
     ownerLevel: organizationId === null ? "workspace" : "organization",
@@ -421,9 +425,9 @@ describe("the undo module: each way an undo can end, and what it says is left", 
 
   /** Install at the scope, undo it through the module, and answer how it ended. */
   async function installAndUndo(organizationId: string | null) {
-    const before = await readBeforeSuppliedInstall({ kind: "agent", packageName: PACK });
+    const before = await undoModule.readBeforeSuppliedInstall({ kind: "agent", packageName: PACK });
     await road.installSuppliedCandidate({ rowOwnership: identity(organizationId) });
-    return undoSuppliedInstall({
+    return undoModule.undoSuppliedInstall({
       identity: identity(organizationId),
       version: "0.2.0",
       provenance: PROVENANCE,
@@ -472,7 +476,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(statuses()).toEqual(left);
     expect(db.template).toEqual({ id: "tpl-before", packageName: PACK });
     expect(existsSync(agentDir())).toBe(true);
-    expect(incompleteUndoMessage("undone-shared")).toBe(
+    expect(undoModule.incompleteUndoMessage("undone-shared")).toBe(
       "The install was rolled back. What was there of this package before the upload stays, but its files may be those of the version you uploaded.",
     );
   });
@@ -484,7 +488,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(db.rows).toEqual([]);
     expect(db.template).toBeNull();
     expect(existsSync(agentDir())).toBe(true);
-    expect(incompleteUndoMessage("files-left")).toBe(
+    expect(undoModule.incompleteUndoMessage("files-left")).toBe(
       "The install was rolled back, but the agent's files could not be deleted from the flow runtime's folder on the server. An administrator of the server has to delete them.",
     );
   });
@@ -496,7 +500,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(statuses()).toEqual({ "iext-new": "archived" });
     expect(db.template).not.toBeNull();
     expect(existsSync(agentDir())).toBe(true);
-    expect(incompleteUndoMessage("archived")).toBe(
+    expect(undoModule.incompleteUndoMessage("archived")).toBe(
       "The install could not be removed completely, so it was taken out of use. Files of the version you uploaded may still be on the server. If the package is on the archived extensions list, uninstall it there before retrying.",
     );
   });
@@ -509,7 +513,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
     expect(await installAndUndo(null)).toBe("replaced-left");
     expect(statuses()).toEqual({ "iext-org": "archived" });
     expect(existsSync(agentDir())).toBe(true);
-    expect(incompleteUndoMessage("replaced-left")).toBe(
+    expect(undoModule.incompleteUndoMessage("replaced-left")).toBe(
       "The install was taken out of use, but an installation it had replaced is still archived. Restore it from the archived extensions list. Files of the version you uploaded may still be on the server.",
     );
   });
@@ -522,7 +526,7 @@ describe("the undo module: each way an undo can end, and what it says is left", 
 
     expect(await installAndUndo("org-1")).toBe("still-live");
     expect(statuses()).toEqual({ "iext-new": "locked" });
-    expect(incompleteUndoMessage("still-live")).toBe(
+    expect(undoModule.incompleteUndoMessage("still-live")).toBe(
       "The install could not be rolled back, so the package may still be installed with its default access — this needs recovery. Archive or uninstall it on the installed-extensions list before retrying.",
     );
   });
