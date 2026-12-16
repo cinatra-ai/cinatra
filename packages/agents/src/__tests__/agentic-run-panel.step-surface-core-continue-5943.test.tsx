@@ -24,6 +24,7 @@ import {
   type ChoiceStepDeclaration,
 } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame, type A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
+import { Button } from "@/components/ui/button";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
@@ -328,7 +329,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
     })!.map((m) => readA2UiFrame(m, RUN));
     const { container } = render(
       <div data-a2ui-gate-surface="">
-        <A2UiSurfaceRenderer frames={frames} onAction={() => {}} disabled={false} floor={({ held }) => <button type="button" data-action="submit-hitl-screen" disabled={held}>Continue</button>} />
+        <A2UiSurfaceRenderer frames={frames} onAction={() => {}} disabled={false} floor={({ held }) => <Button type="button" data-action="submit-hitl-screen" disabled={held}>Continue</Button>} />
       </div>,
     );
     await flush();
