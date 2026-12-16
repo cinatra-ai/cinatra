@@ -18,9 +18,6 @@ import {
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
-  translateRecipientsOutputToA2Ui,
-  translateDraftsOutputToA2Ui,
-  translateSendOutputToA2Ui,
 } from "./a2ui-translator";
 
 // ---------------------------------------------------------------------------
@@ -42,13 +39,14 @@ const SCHEMA_FIELD_FALLBACK_RENDERER_ID = "@cinatra-ai/agent-builder:schema-fiel
 // constructor (packages/agents/src/field-renderer-bindings.server.ts).
 // Each translator produces 3 A2UI messages
 // (createSurface + updateComponents + updateDataModel).
+//
+// THE TABLE IS EMPTY (cinatra#5849): core holds no component tree written for
+// one family's step. A step that asks a person is drawn from its own schema, its
+// declared choice or the presentation it emits. A binding may still carry an
+// `a2uiTranslator`; a name with no entry here publishes nothing.
 // ---------------------------------------------------------------------------
 
-export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {
-  "recipients-output": translateRecipientsOutputToA2Ui,
-  "drafts-output": translateDraftsOutputToA2Ui,
-  "send-output": translateSendOutputToA2Ui,
-};
+export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {};
 
 /** Resolver the host injects: full xRenderer ID -> mid-run translator. */
 export type MidRunTranslatorResolver = (

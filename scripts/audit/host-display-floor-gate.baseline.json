@@ -113,17 +113,7 @@
   },
   "mimeConstructions": {},
   "hostMounts": {},
-  "translators": {
-    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: drafts-output": {
-      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
-    },
-    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: recipients-output": {
-      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
-    },
-    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: send-output": {
-      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
-    }
-  },
+  "translators": {},
   "specialCases": {
     "host-renderer-count :: packages/agents/src/register-default-renderers.ts #1": {
       "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"

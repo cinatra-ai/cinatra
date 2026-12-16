@@ -232,10 +232,37 @@ async function acquireAgentPackagePayload(
       err instanceof Error ? err.message : err,
     );
   }
-  return extractAgentPackage(
+  const extracted = await extractAgentPackage(
     { packageName: input.packageName, packageVersion: input.packageVersion },
     resolvedConfig,
   );
+  // cinatra#3828: the registry extract places an agent without the install
+  // pipeline (a transitive member of the full-tree installer, the re-install
+  // after a publish), so it runs the pipeline's role rules here, judged as the
+  // kind this road installs. The extract is this road's own temporary copy, so
+  // a refusal removes it; no store directory is touched. The finalized store
+  // payload above was judged by the pipeline when it was installed.
+  const { readKindRoleFindingsFromStore, KindRoleRuleError } = await import("@/lib/extension-kind-role-install-gate");
+  // No store stands before this road, so it refuses a manifest kind other than
+  // "agent" itself, as the store does for a contradicting kind.
+  const declaredKind = (extracted.manifest as { cinatra?: { kind?: unknown } } | undefined)?.cinatra?.kind;
+  if (typeof declaredKind === "string" && declaredKind !== "agent") {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    throw new Error(`[installAgentFromPackage] ${input.packageName}: manifest cinatra.kind ${JSON.stringify(declaredKind)} contradicts the agent this road installs; refusing.`);
+  }
+  let findings: Awaited<ReturnType<typeof readKindRoleFindingsFromStore>>;
+  try {
+    findings = await readKindRoleFindingsFromStore(extracted.tempDir, "agent");
+  } catch (err) {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    throw err;
+  }
+  if (findings.length > 0) {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
+    throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
+  }
+  return extracted;
 }
 
 async function _installAgentFromPackageImpl(

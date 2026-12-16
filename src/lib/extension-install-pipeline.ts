@@ -708,6 +708,8 @@ async function runInstallPipelineCore(
     storeDir: mat.storeDir,
     packageName: input.packageName,
     isLiveDigest: materializedDirIsLive,
+    // cinatra#3828: judged by the kind the product treats the package as.
+    ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
   });
 
   // Classify the in-process import trust tier (vendor-agnostic). The host
