@@ -357,6 +357,25 @@
   [data-theme="retro"] [data-slot="dialog-close"].group\/button {
     opacity: 0.7;
   }
+  /* Alert dialog: the hairline border of the panel and the etched divider
+     under the header. */
+  [data-theme="retro"] [data-slot="alert-dialog-content"] {
+    border: 1px solid var(--line);
+  }
+  [data-theme="retro"] [data-slot="alert-dialog-header"]::after {
+    content: "";
+    display: block;
+    height: 7px;
+    margin-top: 1rem;
+    background:
+      linear-gradient(to bottom,
+        var(--line-strong) 0,
+        var(--line-strong) 1px,
+        transparent 1px,
+        transparent 6px,
+        var(--line-strong) 6px,
+        var(--line-strong) 7px);
+  }
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1116,6 +1135,73 @@
     height: calc(var(--spacing) * 8);
   }
 
+  /* Alert dialog: the scrim at half strength with no blur, the panel on the
+     page ground with the retro corner, the smaller shadow and the retro
+     width, the header with full-width rows and the title of the retro drawing, and a description
+     with the plain wrap and no line under a link. */
+  :where([data-theme="retro"] [data-slot="alert-dialog-overlay"]).bg-black\/30 {
+    background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-overlay"]).supports-backdrop-filter\:backdrop-blur-sm {
+    --tw-backdrop-blur: initial;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).gap-6 {
+    gap: calc(var(--spacing) * 4);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).rounded-\[min\(var\(--radius-4xl\)\,24px\)\] {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).bg-popover {
+    background-color: var(--background);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).text-popover-foreground {
+    color: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).shadow-xl {
+    --tw-shadow: var(--shadow-lg);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).ring-1 {
+    --tw-ring-shadow: initial;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).duration-100 {
+    transition-duration: 200ms;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-content"]).data-\[size\=default\]\:max-w-xs[data-size="default"] {
+    max-width: calc(100% - 2rem);
+  }
+  @media (width >= 40rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-content"]).data-\[size\=default\]\:sm\:max-w-md[data-size="default"] {
+      max-width: var(--container-lg);
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-header"]).gap-1\.5 {
+    gap: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-header"]).place-items-center {
+    place-items: stretch;
+  }
+  @media (width >= 40rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-header"]).sm\:group-data-\[size\=default\]\/alert-dialog-content\:place-items-start:is(:where(.group\/alert-dialog-content)[data-size="default"] *) {
+      place-items: stretch;
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-title"]).font-medium {
+    font-weight: 600;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).text-balance {
+    text-wrap: wrap;
+  }
+  @media (width >= 48rem) {
+    :where([data-theme="retro"] [data-slot="alert-dialog-description"]).md\:text-pretty {
+      text-wrap: wrap;
+    }
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:underline a {
+    text-decoration-line: none;
+  }
+  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:hover\:text-foreground a:hover {
+    color: inherit;
+  }
   /* Dialog: the scrim at half strength with no blur, the panel on the page
      ground with the 8px corner and the smaller shadow, the header and the
      title of the retro drawing, a link of the description with no line, and

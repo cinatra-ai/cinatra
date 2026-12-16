@@ -189,6 +189,11 @@ const COMPONENTS = {
   '[data-slot="tabs-list"]': { file: "tabs", tags: ["TabsList", "TabsListRow"] },
   '[data-slot="tabs-trigger"]': { file: "tabs", tags: ["TabsTrigger"] },
   '[data-slot="tabs-content"]': { file: "tabs", tags: ["TabsContent"] },
+  '[data-slot="alert-dialog-overlay"]': { file: "alert-dialog", tags: ["AlertDialogOverlay"] },
+  '[data-slot="alert-dialog-content"]': { file: "alert-dialog", tags: ["AlertDialogContent"] },
+  '[data-slot="alert-dialog-header"]': { file: "alert-dialog", tags: ["AlertDialogHeader"] },
+  '[data-slot="alert-dialog-title"]': { file: "alert-dialog", tags: ["AlertDialogTitle"] },
+  '[data-slot="alert-dialog-description"]': { file: "alert-dialog", tags: ["AlertDialogDescription"] },
   '[data-slot="command"]': { file: "command", tags: ["Command"] },
   // The dialog of a command menu takes its corner class from the command file.
   '[data-slot="dialog-content"]': { file: ["dialog", "command"], tags: ["DialogContent", "CommandDialog"] },

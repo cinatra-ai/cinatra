@@ -177,7 +177,9 @@ beforeAll(async () => {
     },
   });
   const css = compiled.build(["rounded-lg", "rounded-[8px]", "rounded-none", "rounded-md"]);
-  radiusRules = [...css.matchAll(/(\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
+  // The whole selector is kept: a rule of the retro stylesheet names the slot
+  // that it draws, and two slots can hold the same stock corner class.
+  radiusRules = [...css.matchAll(/([^{}]*\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
     const value = rule[2].match(/border-radius:\s*([^;]+);/)?.[1];
     if (!value) throw new Error(`Missing compiled radius for ${rule[1]}`);
     return { selector: rule[1].trim(), value };
@@ -192,7 +194,11 @@ beforeAll(async () => {
 });
 
 function radiusPx(element: HTMLElement, palette: "cinatra" | "dark") {
-  const matching = radiusRules.filter((rule) => element.matches(rule.selector));
+  const matching = radiusRules.filter((rule) => {
+    const slot = /\[data-slot="([a-z-]+)"\]/.exec(rule.selector)?.[1];
+    if (slot && element.getAttribute("data-slot") !== slot) return false;
+    return element.matches(rule.selector.slice(rule.selector.lastIndexOf(".rounded")));
+  });
   expect(matching).toHaveLength(1);
   // The theme holds a stock term and a retro term for each step
   // (cinatra#5927); the palettes of this file are the retro palettes.

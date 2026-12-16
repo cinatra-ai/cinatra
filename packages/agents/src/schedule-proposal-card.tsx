@@ -1436,7 +1436,7 @@ function SettledPhase({
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel data-action="keep-schedule">Keep schedule</AlertDialogCancel>
-              <AlertDialogAction data-action="cancel-schedule" onClick={() => void act("cancel")}>
+              <AlertDialogAction variant="destructive" data-action="cancel-schedule" onClick={() => void act("cancel")}>
                 Cancel schedule
               </AlertDialogAction>
             </AlertDialogFooter>

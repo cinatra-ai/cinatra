@@ -11,7 +11,7 @@
     "alert-dialog": {
       "source": "9691219f285bcb490b89a5372cafa8acfec513db364978e1489d2163fcb57c86",
       "body": "3a679f313ba03fb2b28d6179fd5c46bc5329c745100d5417a2a8343d56a673ed",
-      "state": "differs"
+      "state": "same"
     },
     "alert": {
       "source": "7714c2755858297a65dbadc91e3ab3a425b6ec1c34fdfa590a46d40f91a72e50",

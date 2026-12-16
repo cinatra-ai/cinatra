@@ -44,11 +44,13 @@ describe("DialogContent — backdrop by default (cinatra#1500)", () => {
 });
 
 describe("AlertDialogContent — backdrop by default (cinatra#1500)", () => {
+  // The alert dialog is the stock shadcn file too: the overlay is in each
+  // alert dialog, with no switch.
   it("renders AlertDialogOverlay inside the portal by default", () => {
-    expect(ALERT_SRC).toMatch(/\{showOverlay && <AlertDialogOverlay \/>\}/);
+    expect(ALERT_SRC).toMatch(/<AlertDialogPortal>\s*<AlertDialogOverlay \/>/);
   });
 
-  it("defaults showOverlay to true", () => {
-    expect(ALERT_SRC).toMatch(/showOverlay = true/);
+  it("holds no switch that drops the overlay", () => {
+    expect(ALERT_SRC).not.toMatch(/showOverlay/);
   });
 });
