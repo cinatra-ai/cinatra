@@ -5,7 +5,7 @@
 // fact is its label over its value as text, with no input, and is never part
 // of the answer. The surface reader reads every surface built. Made-up fields.
 //
-// red-first-expect: a decision's label is drawn above its answers
+// red-first-expect: a decision is one pick of its answers
 import { describe, expect, it } from "vitest";
 import { readA2UiFrame } from "../a2ui-messages";
 import { readA2UiSurface, resolveA2UiAction, type A2UiSurfaceModel, type A2UiSurfaceNode } from "../a2ui-surface-reader";

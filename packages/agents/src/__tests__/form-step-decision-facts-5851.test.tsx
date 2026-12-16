@@ -9,7 +9,6 @@
 // text above the fields. It answers as the generic form does. Made-up steps only.
 //
 // red-first-expect: the gate's decision and facts are read
-// red-first-expect: an enum is no decision
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
