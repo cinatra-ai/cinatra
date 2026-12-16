@@ -26,9 +26,9 @@ import {
 } from "../register-default-renderers";
 import {
   KNOWN_FIELD_RENDERER_KINDS,
-  KNOWN_A2UI_TRANSLATOR_KINDS,
   validateFieldRendererDeclarations,
 } from "../../../../scripts/extensions/agent-binding-kinds.mjs";
+import * as bindingKinds from "../../../../scripts/extensions/agent-binding-kinds.mjs";
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
@@ -487,12 +487,8 @@ describe("kind vocabulary cannot drift", () => {
     }
   });
 
-  it("every generated a2uiTranslator kind is a known translator kind", () => {
-    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
-      if (b.a2uiTranslator !== undefined) {
-        expect(KNOWN_A2UI_TRANSLATOR_KINDS, b.id).toContain(b.a2uiTranslator);
-      }
-    }
+  it("the binding validator lists no translator names (cinatra#5849)", () => {
+    expect(Object.keys(bindingKinds).filter((name) => /TRANSLATOR/.test(name))).toEqual([]);
   });
 
   it("the a2ui translator parity: the three email :output gates carry their kinds", () => {
