@@ -1752,7 +1752,11 @@ start input name>`).
   pause carries at run time, which no reading of the flow file reproduces. So a
   gate whose pause may be a context ask counts as an item and is recorded: a
   gate that an OutputMessageNode leads to by a control edge, whatever its
-  schema (fail closed). Next
+  schema (fail closed), except a root gate with a readable artifact review,
+  which is core's review card. Next stage: an output step that leads to a
+  review gate (the run may read it as a context ask); it joins the list with
+  its own recording step. Today it would add one gate:
+  `blog-pipeline-agent: draft_review_gate`. Next
   stage: read context asks through the compiler's own context marker
   (cinatra#5996).
 - **The border (cinatra#5941).** A surface of step data fills only the body of

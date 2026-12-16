@@ -262,6 +262,15 @@ describe("the border: a lifecycle pause is no input step, and no step takes a ca
     expect(r.found?.steps, text(r)).toEqual(["@example-org/said-agent: cinatra/oas.json ask"]);
   }, 120_000);
 
+  // red-first-pin: a stated limit: a root review gate that an output step leads to stays core's review card and is no item
+  it("a stated limit: a root review gate that an output step leads to stays core's review card and is no item", async () => {
+    // The run may read its pause as a context ask; it joins the list with its own recording step (next stage).
+    const say = { component_type: "OutputMessageNode", id: "say", name: "say", inputs: [], message: "Pick one." };
+    const r = await check(makeRoot({ packs: { "said-review-agent": flow("f", ["say", "ask"], { say, ask: reviewGate("ask") }, { inputs: ["reviewTargets"] }) } }));
+    expect(r.found?.steps, text(r)).toEqual([]);
+    expect(r.counts.lifecyclePauses).toBe(1);
+  }, 120_000);
+
   it("a root step that declares a review core cannot read fails: its form would stand where core's review card belongs (cinatra#5941)", async () => {
     const form = { inputMessageSchema: { type: "object", properties: { answer: { type: "string" } } } };
     for (const artifactReview of [{ targetsInput: "" }, { targetsInput: 42 }, {}, null]) {

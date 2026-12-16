@@ -73,8 +73,12 @@
  *     reproduces. The check does not try: a gate whose pause may be a context
  *     ask counts as an item, and is recorded. Such a gate is one that an
  *     OutputMessageNode leads to by a control edge of the flow that lists both;
- *     it counts whatever its schema (fail closed). Next stage: read it through
- *     the compiler's own context marker (cinatra#5996).
+ *     it counts whatever its schema (fail closed), except a root gate with a
+ *     readable artifact review, which is core's review card. Next stage: read
+ *     it through the compiler's own context marker (cinatra#5996). Next stage:
+ *     an output step that leads to a review gate (the run may read it as a
+ *     context ask); it joins the list with its own recording step. Today it
+ *     would add one gate: `blog-pipeline-agent: draft_review_gate`.
  *
  * THE BORDER (cinatra#5941). A surface of step data fills only the body of the
  * agent input card. Every other lifecycle card (the review, the publish
@@ -378,6 +382,8 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
     const s = gateSteps[i];
     out.read.add(refs[id]);
     if (reviewIsUnreadable(product, refs[id])) out.unreadableReviews.push(id);
+    // Core's review card; read before the output-step rule below (a stated
+    // limit, see the context ask in the header).
     if (typeof s.artifactReviewTargetsInput === "string" && s.artifactReviewTargetsInput.length > 0) {
       out.lifecycle.push(id);
       continue;
