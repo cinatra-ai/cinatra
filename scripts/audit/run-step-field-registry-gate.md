@@ -161,10 +161,16 @@ too and writes nothing.
 ### Scope
 
 - **Files.** The files the rule `items` reads (see "What the check reads").
-- **The mount.** A JSX element of the surface renderer: the export `A2UiSurfaceRenderer` of
-  its one module, `packages/agents/src/a2ui-surface-renderer.tsx`, reached in the four forms
-  of the rule `mounts` (`file`, `package`, `re-export`, `alias`) with its file-wide rule. A
-  component of that name from another module is no mount.
+- **Identity.** The surface renderer and core's Continue are each a top-level binding of their
+  name in their one module, declared there exactly once in any form (a function, a class, a
+  `const`, `let` or `var` with any initializer, a name of a destructuring), that the module
+  exports by that name in any form (`export` on the declaration, `export { X }` or
+  `export { X as X }`; not `default`, not type-only). One helper reads both. A binding of that
+  name in another module, an unexported one, a default export and another binding exported
+  under the name are none.
+- **The mount.** A JSX element of the surface renderer, `A2UiSurfaceRenderer` of
+  `packages/agents/src/a2ui-surface-renderer.tsx`, reached in the four forms of the rule
+  `mounts` (`file`, `package`, `re-export`, `alias`) with its file-wide rule.
 - **The one form.** The rule admits exactly one written form of a mount, the one every mount
   on main is written in:
 
@@ -182,13 +188,11 @@ too and writes nothing.
   expression; `floor={…}` whose value is an arrow function written in place (not `async`),
   whose body, inside any parentheses, is one JSX element whose tag is core's Continue
   component. The floor's parameters and the element's attributes and children are not read.
-- **Core's Continue.** The component `HitlContinueControl` of its one module,
-  `packages/agents/src/agent-hitl-screen-card.tsx`: declared once at the top level of that
-  module when the mount is in it (a function declaration, or a const whose value is an arrow
-  function or a function expression, with or without `export`), or imported from it by that name
-  (no rename), plainly, in the forms `file`, `package` and `re-export`. It is recognised by that
-  name and module only; how the module writes it and what a component's body draws are never
-  read.
+- **Core's Continue.** `HitlContinueControl` of `packages/agents/src/agent-hitl-screen-card.tsx`:
+  in that module, its binding as declared (exported or not, as on main); in another file, an
+  import of it by that name (no rename), plainly, in the forms `file`, `package` and
+  `re-export`, when the module exports it by that name. It is recognised by that identity only;
+  how the module writes the declaration and what a component's body draws are never read.
 - **Every other form fails,** each with the message `<what is wrong>; write floor={({ held,
   press }) => <HitlContinueControl … />} written in place on the mount, with disabled={…}
   written on it and no spread`. What is wrong is one of: a spread on the mount; no

@@ -927,6 +927,36 @@ function floorProblem(element, continueName) {
   return null;
 }
 
+/**
+ * The top-level binding `name` of a parsed module: `{ declared, exported }`.
+ * `declared`: the module declares it at its top level exactly once, in any
+ * form (a function, a class, a const, let or var with any initializer, a name
+ * of a destructuring). `exported`: it is declared so and the module exports it
+ * by that name, by `export` on the declaration (not `default`) or by
+ * `export { name }` / `export { name as name }` without a specifier (not
+ * type-only). One reading for the surface renderer and core's Continue.
+ */
+export function moduleBinding(sf, name) {
+  let declared = 0;
+  let exported = false;
+  const onDeclaration = (st) => hasModifier(st, ts.SyntaxKind.ExportKeyword) && !hasModifier(st, ts.SyntaxKind.DefaultKeyword);
+  for (const st of sf.statements) {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) {
+      declared += 1;
+      if (onDeclaration(st)) exported = true;
+    } else if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        if (!bindingNames(d.name).includes(name)) continue;
+        declared += 1;
+        if (onDeclaration(st)) exported = true;
+      }
+    } else if (ts.isExportDeclaration(st) && !st.moduleSpecifier && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      for (const el of st.exportClause.elements) if (!el.isTypeOnly && el.name.text === name && (el.propertyName ?? el.name).text === name) exported = true;
+    }
+  }
+  return { declared: declared === 1, exported: declared === 1 && exported };
+}
+
 /** The mounts of the surface renderer and those that break the rule `floor`: `{ mounts, findings }`, lines `<file>: <item>[: <why>]`. */
 function scanFloors(files, texts, shared) {
   const parsed = new Map();
@@ -937,17 +967,22 @@ function scanFloors(files, texts, shared) {
     }
     return parsed.get(rel);
   };
-  // The surface renderer is the export of its one module; a component of that name elsewhere is no renderer.
+  /** The binding `name` of the module `rel` (moduleBinding), or none when the file is not read. */
+  const bindingIn = (rel, name) => {
+    if (!texts.has(rel)) return { declared: false, exported: false };
+    const { sf, counts } = parse(rel);
+    return counts.get(name) === 1 ? moduleBinding(sf, name) : { declared: false, exported: false };
+  };
+  // The surface renderer is the binding of its one module that the module exports by its name; a component of that name elsewhere is no renderer.
   const renderers = new Map();
-  if (texts.has(SURFACE_RENDERER_MODULE)) {
-    const { sf, counts } = parse(SURFACE_RENDERER_MODULE);
-    if (topLevelDeclarations(sf, (n) => counts.get(n) === 1).get(SURFACE_RENDERER_EXPORT)?.exported) renderers.set(SURFACE_RENDERER_MODULE, new Set([SURFACE_RENDERER_EXPORT]));
-  }
-  const control = new Map([[CONTINUE_MODULE, new Set([CONTINUE_COMPONENT])]]);
-  /** The local name of core's Continue in a file: declared once at the top level of its one module, or imported plainly by its name from that module. */
+  if (bindingIn(SURFACE_RENDERER_MODULE, SURFACE_RENDERER_EXPORT).exported) renderers.set(SURFACE_RENDERER_MODULE, new Set([SURFACE_RENDERER_EXPORT]));
+  // Core's Continue is the binding of its one module: used in that module as declared, and elsewhere only as the module exports it by its name.
+  const continueBinding = bindingIn(CONTINUE_MODULE, CONTINUE_COMPONENT);
+  const control = new Map(continueBinding.exported ? [[CONTINUE_MODULE, new Set([CONTINUE_COMPONENT])]] : []);
+  /** The local name of core's Continue in a file: its own binding in its one module, or imported plainly by its name from that module. */
   const continueNameOf = (rel, sf, counts) => {
     if (counts.get(CONTINUE_COMPONENT) !== 1) return null;
-    if (rel === CONTINUE_MODULE) return topLevelDeclarations(sf, (n) => n === CONTINUE_COMPONENT).has(CONTINUE_COMPONENT) ? CONTINUE_COMPONENT : null;
+    if (rel === CONTINUE_MODULE) return continueBinding.declared ? CONTINUE_COMPONENT : null;
     const imported = plainImports(sf).find((i) => i.name === CONTINUE_COMPONENT);
     return imported && componentAt(rel, imported.spec, CONTINUE_COMPONENT, { ...shared, components: control }) ? CONTINUE_COMPONENT : null;
   };

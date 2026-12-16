@@ -1410,8 +1410,8 @@ const FLOOR_CONTROL = `function HitlContinueControl({ held, onPress }) {\n  retu
 const floorScreen = (attributes, { imports = FLOOR_IMPORTS, control = FLOOR_CONTROL, before = "", tag = "A2UiSurfaceRenderer" } = {}) =>
   `${imports}${control}export function Case(p) {\n${before}\n  return <${tag} frames={p.frames} onAction={p.send} ${attributes} />;\n}\n`;
 /** The findings of the rule at the made-up screen written at `file` (Continue's module by default), each without its file and item. */
-function floorsAt(m, text, file = FLOOR_MODULE) {
-  const extra = file === FLOOR_MODULE ? {} : { [FLOOR_MODULE]: `export ${FLOOR_CONTROL}` };
+function floorsAt(m, text, file = FLOOR_MODULE, moduleText = `export ${FLOOR_CONTROL}`) {
+  const extra = file === FLOOR_MODULE ? {} : { [FLOOR_MODULE]: moduleText };
   const scan = m.scanRunStepRegistry(makeRoot({ ...FLOOR_FILES, ...extra, [file]: text }));
   const item = `${file}: Case:A2UiSurfaceRenderer#1`;
   expect(scan.floors?.mounts, "the rule floor reads the mount").toEqual([item]);
@@ -1498,6 +1498,65 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
   it("fails: a mount through a same-file alias without a floor", async () => {
     expect(floorsAt(await gate(), floorScreen(DISABLED, { tag: "Surface", before: "  const Surface = A2UiSurfaceRenderer;" }))[0]).toMatch(NO_FLOOR);
   });
+
+  // Identity is a top-level binding of the name in the one module, in any
+  // declaration form, that the module exports by that name in any form.
+  const RENDER_BODY = "({ frames, floor }) => <div>{frames.length}{floor ? floor({ held: true, press: () => {} }) : null}</div>";
+  const RENDERER_FILE = `${FLOOR_SRC}/a2ui-surface-renderer.tsx`;
+  const rendererForms = {
+    "export on a function": `export function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n}\n`,
+    "a function, then export { A2UiSurfaceRenderer }": `function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n}\nexport { A2UiSurfaceRenderer };\n`,
+    "a const of a call, then export { A2UiSurfaceRenderer as A2UiSurfaceRenderer }": `import { memo } from "react";\nconst A2UiSurfaceRenderer = memo(${RENDER_BODY});\nexport { A2UiSurfaceRenderer as A2UiSurfaceRenderer };\n`,
+    "export on a const": `export const A2UiSurfaceRenderer = ${RENDER_BODY};\n`,
+    "export on a let": `export let A2UiSurfaceRenderer = ${RENDER_BODY};\n`,
+    "export on a var": `export var A2UiSurfaceRenderer = ${RENDER_BODY};\n`,
+    "export on a class": `import { Component } from "react";\nexport class A2UiSurfaceRenderer extends Component {\n  render() {\n    return <div />;\n  }\n}\n`,
+  };
+  const SCREEN_WITHOUT_FLOOR = `import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";\nexport function Case(p) {\n  return <A2UiSurfaceRenderer frames={p.frames} disabled={p.busy} />;\n}\n`;
+  for (const [form, renderer] of Object.entries(rendererForms)) {
+    it(`the renderer declared as ${form} is the renderer: a mount of it without a floor fails`, async () => {
+      const m = await gate();
+      const scan = m.scanRunStepRegistry(makeRoot({ ...FLOOR_FILES, [RENDERER_FILE]: renderer, [FLOOR_IMPORTER]: SCREEN_WITHOUT_FLOOR }));
+      expect(scan.floors.mounts, `${form}: the mount is read`).toEqual([`${FLOOR_IMPORTER}: Case:A2UiSurfaceRenderer#1`]);
+      expect(scan.floors.findings, `${form}: the mount fails`).toHaveLength(1);
+      expect(scan.floors.findings[0]).toMatch(/: no floor: /);
+    });
+  }
+  const notRenderer = {
+    "not exported": `function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n}\nexport const other = 1;\n`,
+    "exported as default only": `export default function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n}\n`,
+    "another binding exported under the name": `function Other(p) {\n  return (${RENDER_BODY})(p);\n}\nexport { Other as A2UiSurfaceRenderer };\n`,
+    "exported as a type only": `type A2UiSurfaceRenderer = unknown;\nexport type { A2UiSurfaceRenderer };\n`,
+  };
+  for (const [form, renderer] of Object.entries(notRenderer)) {
+    it(`a renderer module whose binding is ${form} has no renderer: no mount is read`, async () => {
+      const m = await gate();
+      const scan = m.scanRunStepRegistry(makeRoot({ ...FLOOR_FILES, [RENDERER_FILE]: renderer, [FLOOR_IMPORTER]: SCREEN_WITHOUT_FLOOR }));
+      expect(scan.floors, `${form}: no renderer`).toEqual({ mounts: [], findings: [] });
+    });
+  }
+  const CONTROL_BODY = "({ held, onPress }) => <button disabled={held} onClick={onPress}>Continue</button>";
+  // [the imports a form needs, the declaration]
+  const continueForms = {
+    "a function": ["", `function HitlContinueControl(p) {\n  return (${CONTROL_BODY})(p);\n}\n`],
+    "a const of memo(…)": ['import { memo } from "react";\n', `const HitlContinueControl = memo(${CONTROL_BODY});\n`],
+    "a let": ["", `let HitlContinueControl = ${CONTROL_BODY};\n`],
+    "a var": ["", `var HitlContinueControl = ${CONTROL_BODY};\n`],
+    "a class": ['import { Component } from "react";\n', "class HitlContinueControl extends Component {\n  render() {\n    return <button>Continue</button>;\n  }\n}\n"],
+  };
+  for (const [form, [needs, decl]] of Object.entries(continueForms)) {
+    it(`Continue declared as ${form} is Continue in its own module, and imported where the module exports it by name`, async () => {
+      const m = await gate();
+      expect(floorsAt(m, floorScreen(ONE, { control: `${needs}${decl}` })), `${form}, in its own module`).toEqual([]);
+      const importer = floorScreen(ONE, { imports: `${FLOOR_IMPORTS}import { HitlContinueControl } from "./agent-hitl-screen-card";\n`, control: "" });
+      for (const exporting of [`${needs}export ${decl}`, `${needs}${decl}export { HitlContinueControl };\n`, `${needs}${decl}export { HitlContinueControl as HitlContinueControl };\n`]) {
+        expect(floorsAt(m, importer, FLOOR_IMPORTER, exporting), `${form}, exported: ${exporting}`).toEqual([]);
+      }
+      const unexported = floorsAt(m, importer, FLOOR_IMPORTER, `${needs}${decl}export const other = 1;\n`);
+      expect(unexported, `${form}, not exported: an import of it is no Continue`).toHaveLength(1);
+      expect(unexported[0]).toMatch(NOT_CONTINUE);
+    });
+  }
 
   it("the surface renderer is the export of its one module: a component of that name from another module is no mount", async () => {
     const m = await gate();
