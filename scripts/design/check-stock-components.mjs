@@ -43,6 +43,10 @@
 // file of src/components/ui is a registry component or an entry of the list
 // NOT_REGISTRY, and components.json names the style of the baseline.
 //
+// The check reads a second directory too: the package `@cinatra-ai/sdk-ui`
+// holds its own files of some components (see COPY_DIR_REL). Each of them is
+// the registry component with relative import paths.
+//
 // Exit codes: 0 pass, 1 findings, 2 internal error.
 
 import { createHash } from "node:crypto";
@@ -99,6 +103,52 @@ export const COMPOSITES = {
   "status-pill": "the registry badge with a lucide icon, one stock variant for each state",
   toolbar: "the registry button, separator, input group and badge in one control bar; the registry holds no toolbar",
 };
+
+/**
+ * The second directory of component files. An extension that brings its own
+ * React cannot import a host file, so the package `@cinatra-ai/sdk-ui` holds
+ * its own files of the components it draws with. Each file there with the
+ * name of a registry component is that registry component: the body is the
+ * body of the baseline, and the import paths are relative.
+ */
+export const COPY_DIR_REL = "packages/sdk-ui/src/ui";
+
+/** The files of the second directory that are not registry components. */
+export const COPY_NOT_REGISTRY = {
+  "download-link": "a link that downloads a file; the registry holds no such component",
+};
+
+/**
+ * The findings on the second directory: a file with a registry name that is
+ * not the registry component, a file that is neither a registry component nor
+ * an entry of the list, and a list entry that names no file.
+ */
+export function copyFindings(baseline, files, readCopy, notRegistry = COPY_NOT_REGISTRY) {
+  const out = [];
+  const known = baseline.components ?? {};
+  for (const name of files) {
+    if (Object.hasOwn(notRegistry, name)) {
+      if (Object.hasOwn(known, name)) out.push(`${name}: the list COPY_NOT_REGISTRY names a registry component; remove the entry`);
+      continue;
+    }
+    if (!Object.hasOwn(known, name)) {
+      out.push(`${name}: ${COPY_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`);
+      continue;
+    }
+    if (stateOf(readCopy(name), known[name].body) !== "same") {
+      out.push(`${name}: the file of ${COPY_DIR_REL} is different from the registry component`);
+    }
+  }
+  for (const name of Object.keys(notRegistry)) {
+    if (!files.includes(name)) out.push(`${name}: the list COPY_NOT_REGISTRY names a file that ${COPY_DIR_REL} does not hold; remove the entry`);
+  }
+  return out;
+}
+
+/** The registry components of the second directory, as repository paths. */
+export function stockCopyPaths(files, notRegistry = COPY_NOT_REGISTRY) {
+  return files.filter((name) => !Object.hasOwn(notRegistry, name)).map((name) => `${COPY_DIR_REL}/${name}.tsx`);
+}
 
 /** The colours of stock shadcn, and the colour words of Tailwind that name no palette. */
 const STOCK_COLOURS = /^(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|border|input|ring|sidebar(-[a-z-]+)?|chart-[1-5]|transparent|current|inherit|white|black)$/;
@@ -278,6 +328,11 @@ export function summaryOf(baseline) {
   return `${same} of ${taken} components are the standard components${from}${tail}`;
 }
 
+const readCopy = (name) => {
+  const file = join(ROOT, COPY_DIR_REL, `${name}.tsx`);
+  return existsSync(file) ? readFileSync(file, "utf8") : null;
+};
+
 const readApp = (name) => {
   const file = join(ROOT, UI_DIR_REL, `${name}.tsx`);
   return existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -331,8 +386,10 @@ function main(argv) {
     console.error(`check-stock-components: cannot read ${BASELINE_REL}: ${error.message}`);
     process.exit(2);
   }
+  const copies = uiFiles(readdirSync(join(ROOT, COPY_DIR_REL)));
   const found = [
     ...findings(baseline, readApp),
+    ...copyFindings(baseline, copies, readCopy),
     ...directoryFindings(baseline, uiFiles(readdirSync(join(ROOT, UI_DIR_REL)))),
     ...configFindings(JSON.parse(readFileSync(join(ROOT, CONFIG_REL), "utf8"))),
     ...Object.keys(COMPOSITES).flatMap((name) => compositeFindings(name, readApp(name) ?? "")),
@@ -343,7 +400,8 @@ function main(argv) {
   }
   const open = Object.keys(NOT_REGISTRY).sort();
   const rest = open.length > 0 ? `; ${open.length} files of ${UI_DIR_REL} are not registry components yet: ${open.join(", ")}` : "";
-  console.log(`check-stock-components: PASS (${summaryOf(baseline)}${rest})`);
+  const copied = `; the ${stockCopyPaths(copies).length} component files of ${COPY_DIR_REL} are standard components too`;
+  console.log(`check-stock-components: PASS (${summaryOf(baseline)}${rest}${copied})`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2));

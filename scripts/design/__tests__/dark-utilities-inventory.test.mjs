@@ -69,7 +69,7 @@ describe("the counting method", () => {
 describe("the stock component files", () => {
   it("leaves out a component file that is the registry file, and counts one that differs", () => {
     const stock = stockComponentFiles({ components: { switch: { state: "same" }, select: { state: "differs" } } });
-    expect([...stock]).toEqual(["src/components/ui/switch.tsx"]);
+    expect([...stock]).toEqual(["src/components/ui/switch.tsx", "packages/sdk-ui/src/ui/switch.tsx"]);
     expect(stockComponentFiles(null).size).toBe(0);
   });
 

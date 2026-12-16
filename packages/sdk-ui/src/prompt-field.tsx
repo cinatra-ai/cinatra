@@ -16,9 +16,10 @@ import {
 } from "./ui/dropdown-menu";
 import { Label } from "./ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
-import { Switch } from "./ui/checkbox";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
+import { Switch } from "./ui/switch";
 import { cn } from "./lib/utils";
-import { userAvatarAccent, userInitials } from "./lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "./lib/user-avatar";
 import { LoadingSpinner } from "./loading-spinner";
 
 // ---------------------------------------------------------------------------
@@ -362,7 +363,14 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent side="top" align="start" alignOffset={-8} sideOffset={12} className="w-56">
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        alignOffset={-8}
+        sideOffset={12}
+        collisionPadding={overlayCollisionPadding()}
+        className="w-56"
+      >
         <DropdownMenuGroup>
           {onUploadClick && (
             <DropdownMenuItem onSelect={() => onUploadClick()} disabled={uploadDisabled}>
@@ -757,6 +765,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         </PopoverTrigger>
         <PopoverContent
           side="top"
+          collisionPadding={overlayCollisionPadding()}
           align="start"
           sideOffset={8}
           className="w-64 max-w-[calc(100vw-2rem)] rounded-control border border-line bg-surface-strong p-1 shadow-xl"
@@ -782,7 +791,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
                 <Avatar data-size="sm" className="shrink-0">
                   {m.image && <AvatarImage src={m.image} alt={m.displayName} />}
                   {m.type === "user" ? (
-                    <AvatarFallback accent={userAvatarAccent({ id: m.id, accentColor: m.accentColor })}>
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: m.id, accentColor: m.accentColor }))}>
                       {/* A row carries no e-mail; its handle ("ada_lovelace") reads
                           like an e-mail's local part, so it stands in for one. */}
                       {userInitials({ name: m.name || m.displayName, email: m.handle })}

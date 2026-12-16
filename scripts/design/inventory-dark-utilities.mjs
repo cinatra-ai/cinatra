@@ -156,19 +156,23 @@ export function listProductionTsx(repoRoot = ROOT) {
 }
 
 export const STOCK_BASELINE_REL = "scripts/design/baselines/stock-components.json";
+/** The second directory of stock component files (`check-stock-components`, COPY_DIR_REL). */
+export const STOCK_COPY_DIR_REL = "packages/sdk-ui/src/ui";
 
 /**
  * The component files that are the registry files of the stock style
  * (cinatra#5902): `check-stock-components` holds them equal to the registry.
  * Their `dark:` utilities are the text of the registry, not a choice of this
- * repository, so the inventory does not count them. `baseline` is the parsed
+ * repository, so the inventory does not count them. The package
+ * `@cinatra-ai/sdk-ui` holds its own files of some of these components, and
+ * the same check holds them equal to the registry. `baseline` is the parsed
  * stock baseline.
  */
 export function stockComponentFiles(baseline) {
   return new Set(
     Object.entries(baseline?.components ?? {})
       .filter(([, entry]) => entry?.state === "same")
-      .map(([name]) => `src/components/ui/${name}.tsx`),
+      .flatMap(([name]) => [`src/components/ui/${name}.tsx`, `${STOCK_COPY_DIR_REL}/${name}.tsx`]),
   );
 }
 

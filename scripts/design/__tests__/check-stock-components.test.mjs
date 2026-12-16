@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, COMMUNITY, COMPOSITES, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, COMMUNITY, COMPOSITES, CONFIG_REL, COPY_DIR_REL, COPY_NOT_REGISTRY, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, copyFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, stockCopyPaths, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -216,6 +216,42 @@ describe("the directory of the components", () => {
     expect(configFindings({ style: "radix-nova" })).toEqual([
       `${CONFIG_REL}: the style is radix-nova, the components are the files of ${STYLE}; a component added with that configuration comes from another style`,
     ]);
+  });
+});
+
+describe("the second directory of component files", () => {
+  const body = `function Button() { return <button className="rounded-2xl" /> }`;
+  const baseline = { components: { button: { state: "same", body: sha256(bodyOf(body)) } } };
+  const copy = `import { cn } from "../lib/utils"\n\n${body}\n`;
+
+  it("passes a registry component with relative import paths, and an entry of the list", () => {
+    expect(copyFindings(baseline, ["button", "link"], () => copy, { link: "x" })).toEqual([]);
+  });
+
+  it("finds a file with a registry name that is not the registry component", () => {
+    expect(copyFindings(baseline, ["button"], () => copy.replace("rounded-2xl", "rounded-lg"), {})).toEqual([
+      `button: the file of ${COPY_DIR_REL} is different from the registry component`,
+    ]);
+  });
+
+  it("finds a file that is neither, a list entry with no file, and one that names a registry component", () => {
+    expect(copyFindings(baseline, ["button", "gauge"], () => copy, { button: "x", link: "y" })).toEqual([
+      "button: the list COPY_NOT_REGISTRY names a registry component; remove the entry",
+      `gauge: ${COPY_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`,
+      `link: the list COPY_NOT_REGISTRY names a file that ${COPY_DIR_REL} does not hold; remove the entry`,
+    ]);
+  });
+
+  it("names the registry components of the directory as repository paths", () => {
+    expect(stockCopyPaths(["button", "link"], { link: "x" })).toEqual([`${COPY_DIR_REL}/button.tsx`]);
+  });
+
+  it("holds registry components only in the working tree, apart from the list", () => {
+    const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
+    const files = uiFiles(readdirSync(join(REPO_ROOT, COPY_DIR_REL)));
+    expect(copyFindings(baseline, files, (name) => readFileSync(join(REPO_ROOT, COPY_DIR_REL, `${name}.tsx`), "utf8"))).toEqual([]);
+    // The list can only become shorter.
+    expect(Object.keys(COPY_NOT_REGISTRY).sort()).toEqual(["download-link"]);
   });
 });
 

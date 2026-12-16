@@ -52,7 +52,7 @@ const ROOT = join(__dirname, "..", "..", "..", "..");
 // The tab row is a composition of the application: it lives in the host file,
 // and `ui/tabs` is the stock shadcn file (cinatra#5902).
 const HOST_SRC = join(ROOT, "src", "components", "tabs-list-row.tsx");
-const SDK_SRC = join(ROOT, "packages", "sdk-ui", "src", "ui", "tabs.tsx");
+const SDK_SRC = join(ROOT, "packages", "sdk-ui", "src", "tabs.tsx");
 
 function rowClassNameFromSource(file: string): string {
   const src = readFileSync(file, "utf8");

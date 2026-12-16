@@ -67,7 +67,7 @@ describe("TabsListRow — the trailing rule gives way to a toolbar (cinatra#3228
     // The tab row is a composition of the application: it lives in the host
     // file, and `ui/tabs` is the stock shadcn file (cinatra#5902).
     const host = readFileSync(join(root, "src", "components", "tabs-list-row.tsx"), "utf8");
-    const sdk = readFileSync(join(root, "packages", "sdk-ui", "src", "ui", "tabs.tsx"), "utf8");
+    const sdk = readFileSync(join(root, "packages", "sdk-ui", "src", "tabs.tsx"), "utf8");
     for (const src of [host, sdk]) {
       expect(src).toMatch(/trailingRule = true/);
       expect(src).toMatch(/trailingRule\?: boolean/);
