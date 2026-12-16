@@ -676,6 +676,7 @@ export const ROLE_RULES = Object.freeze({
   setupPageFiles: "roles.setup-page-file-outside-connector",
   setupPageExports: "roles.setup-page-export-outside-connector",
   stepScreenComponent: "roles.step-screen-component-declared",
+  stepScreenComponentInArtifact: "roles.step-screen-component-in-artifact",
 });
 
 const ARTIFACT_KIND = "artifact";
@@ -1082,35 +1083,40 @@ export function setupPageExportFindings(pkg) {
 }
 
 /**
- * No step screen component in a package of most kinds (cinatra#5649): an agent's step is never drawn by a
- * screen component an extension ships; core draws it from the data the step emits (A2UI).
+ * No step screen component in a package of any kind (cinatra#5649): an agent's step is never drawn by a
+ * screen component an extension ships; core draws it from the data the step emits (A2UI), and an artifact
+ * package carries only views of artifacts.
  * WHAT IT READS: the manifest's `cinatra.fieldRenderers` array, the entries that carry a `component`
- * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind but two:
+ * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind:
  *   - kind `agent`: its own rule reads the same entries (`roles.host-run-code-declared-in-agent`), with
- *     findings and keys as they were;
- *   - kind `artifact`: NOT READ YET. The one pinned artifact package that still ships such components
- *     (9 at the pin of 2026-12-15) would fail core's enforcing run, and the shared rules have no mode that
- *     holds a package which keeps findings of a new rule without a list of packages (the known findings
- *     list may not grow for a rule, and core keeps no list that names a package). The artifact kind joins
- *     when those components are gone (A2UI, cinatra#5290 and #5291): the check then needs no change but
- *     deleting the two lines that skip the kind.
+ *     findings and keys as they were; this rule gives no second finding for it;
+ *   - kind `artifact`: the finding has a rule id of its own, `roles.step-screen-component-in-artifact`
+ *     (second stage). The known findings list only shrinks for a rule its base already names, and the
+ *     pinned artifact components that exist today (A2UI removes them, cinatra#5290 and #5291) are
+ *     recorded in that list once, with the rule that first reads them. An artifact package's own
+ *     repository runs the shared check with an empty list, so there the finding blocks wherever its
+ *     caller enforces;
+ *   - every other kind (connector, skill, workflow, a kind not known today, no kind):
+ *     `roles.step-screen-component-declared`.
  * It does NOT read `cinatra.artifact.ui` (the views of an artifact: another block, a package of kind
  * artifact that only declares it has no finding), nor a flow's reference to a component, nor a file.
  * A `cinatra.fieldRenderers` that is present and is not an array is a form not read yet: a finding.
- * A package without a kind, or of a kind not known today, is read as any other kind.
  * The finding is keyed by the renderer's declared id, as the agent rule's is.
  */
 export function stepScreenComponentFindings(pkg) {
   const kind = kindOf(pkg);
-  if (kind === "agent" || kind === ARTIFACT_KIND || !isPlainObject(pkg?.cinatra)) return [];
+  if (kind === "agent" || !isPlainObject(pkg?.cinatra)) return [];
   const read = rendererComponentEntries(pkg.cinatra);
   if (!read.declared) return [];
+  const inArtifact = kind === ARTIFACT_KIND;
+  const rule = inArtifact ? ROLE_RULES.stepScreenComponentInArtifact : ROLE_RULES.stepScreenComponent;
+  const views = inArtifact ? "; an artifact package carries only views of artifacts (cinatra.artifact.ui)" : "";
   if (!read.array) {
-    return [finding(ROLE_RULES.stepScreenComponent, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships.`, "cinatra.fieldRenderers")];
+    return [finding(rule, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships${views}.`, "cinatra.fieldRenderers")];
   }
   return read.components.map(({ entry: e, index: i }) => {
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    return finding(ROLE_RULES.stepScreenComponent, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships. Remove the component entry.`, rendererItem(e));
+    return finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships${views}. Remove the component entry.`, rendererItem(e));
   });
 }
 

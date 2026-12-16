@@ -369,8 +369,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      Not yet at install: an agent's tool module and its renderer component,
      which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
-     at boot without it. It does not run the UI imports rule yet (the runtime
-     image does not ship the TypeScript parser) or the program file rule.
+     at boot without it. It also runs the UI imports rule and the program file
+     rule over every file of the package, with the TypeScript parser the
+     application already runs. The files a declared
+     tool module or renderer component names are left out of the program file
+     rule only.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -380,17 +383,27 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      agent rule uses, and reports each as a finding keyed by the renderer's id
      (`cinatra.fieldRenderers["<id>"]`); a `cinatra.fieldRenderers` that is
      present and is not an array is a form not read yet, a finding. It reads a
-     package of every kind but two: kind `agent`, whose own rule
-     (`roles.host-run-code-declared-in-agent`) reads the same entries with
-     findings and keys unchanged, and kind `artifact`, NOT READ YET. Of the 118
-     pinned packages on 2026-12-15, 12 entries with a component exist: 3 in two
-     packages of kind agent and 9 in one package of kind artifact; no connector
-     or skill package holds one (no workflow package is pinned). The shared
-     rules have no mode that holds a package that keeps findings of a rule the
-     base already has (the list of known findings takes entries of a new rule
-     once, in the change that brings the rule), so the artifact kind joins when those components
-     are gone (the A2UI work, cinatra#5290 and cinatra#5291) by deleting the
-     line that skips the kind. It does not read `cinatra.artifact.ui` (the
+     package of every kind. Kind `agent` keeps its own rule
+     (`roles.host-run-code-declared-in-agent`), which reads the same entries
+     with findings and keys unchanged; this rule gives no second finding for
+     it. Kind `artifact` (second stage) reports under a rule id of its own,
+     `roles.step-screen-component-in-artifact`: the list of known findings
+     takes entries of a new rule once, in the change that brings the rule, and
+     only shrinks for a rule the base already names, so the artifact
+     components that exist today are recorded there with that rule. Of the 118
+     pinned packages on 2026-12-16, 12 entries with a component exist: 3 in two
+     packages of kind agent (recorded under the agent rule) and 9 in one
+     package of kind artifact (recorded under the artifact rule, removed by the
+     A2UI work, cinatra#5290 and cinatra#5291); no connector or skill package
+     holds one (no workflow package is pinned). Where each reading blocks: core's
+     run over the pinned packs reads the list, so a recorded entry is known and
+     anything else fails; an extension repository's own run reads no list, so
+     there a finding blocks where its caller sets `enforce: true` and is
+     reported where it does not (the shared rules' only report mode); the
+     install road reads no list and refuses every finding, so a run-time
+     install or update of an artifact package version that still declares
+     such a component is refused (the pinned one is built into the image and
+     is not met there). It does not read `cinatra.artifact.ui` (the
      views of an artifact), a flow's reference to a component, or a file. Core's
      own rule of cinatra#5289 (`stepRendererComponents` in
      `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
@@ -564,7 +577,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
-| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
+| `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code; and (rule `floor`, cinatra#5943) a JSX mount of the surface renderer not written in the one form (`floor` an arrow written in place returning core's Continue element, `disabled` written on the mount, no spread), recorded nowhere | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -1816,23 +1829,61 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
+- **Plain steps.** A gate the root flow lists, that declares no choice and that
+  the generic schema form draws, is an item. Whether the run gives it a form
+  surface depends on the values it gives the step's fields, and the check does
+  not guess them: the adapter is called with empty values and without the
+  host's form reader. Next stage: read a plain step with every value the run
+  can give it (a long output text included).
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
   (`metadata.cinatra.publishes: true`) is never an InputMessageNode; core
-  raises its publish card in front of it, and the check does not read it. Both
-  are told apart by the step's own declaration. A context selection gate asks
-  the person which context to use and counts.
+  raises its publish card in front of it, and the check does not read it. A
+  context ask is core's context step, but the run tells it from the values its
+  pause carries at run time, which no reading of the flow file reproduces. So a
+  gate whose pause may be a context ask counts as an item and is recorded: a
+  gate that an OutputMessageNode leads to by a control edge, whatever its
+  schema (fail closed), except a root gate with a readable artifact review,
+  which is core's review card. Next stage: an output step that leads to a
+  review gate (the run may read it as a context ask); it joins the list with
+  its own recording step. Today it would add one gate:
+  `blog-pipeline-agent: draft_review_gate`. Next
+  stage: read context asks through the one reader of the context marker that
+  core now has (cinatra#5996, landed in #6108).
+- **The border (cinatra#5941).** A surface of step data fills only the body of
+  the agent input card; every other lifecycle card is core's own, and the list
+  reaches zero without one being drawn from step data. A root gate whose
+  `metadata.cinatra.artifactReview` is there and names no readable
+  `targetsInput` fails and cannot be recorded: the run takes it for an ordinary
+  step, so a step's form would stand where core's review card belongs. An
+  embedded gate's review declaration is not read by the product at all, so an
+  embedded gate is never refused for it: it is an ordinary, recordable item. Whether a
+  required start input is the agent's input or a screen of core's is open under
+  cinatra#5850; until that is decided it counts.
 - **Positions read.** A gate the root flow lists in its own `nodes`, as the
-  compiler compiles it; a gate listed in the `nodes` of the Flow that a root
-  FlowNode embeds as its `subflow`; each start input that `required` names and
-  that is not `x-hidden` (what setup asks for, one at a time or in the grouped
-  setup form).
-- **Next stage, not read.** A gate in a Flow embedded below that (a FlowNode
-  inside a child flow), in a MapNode or ParallelFlowNode branch, or in a tool
-  flow; a surface that depends on a value of the run's message (the
+  compiler compiles it; a gate listed in the `nodes` of a Flow that a listed
+  node embeds (`subflow` of a FlowNode or MapNode, a branch of `subflows` of a
+  ParallelFlowNode), at any depth, for the compiler reads the whole embedded
+  flow too. The run draws such an embedded gate by a compiled root step, never
+  by the gate itself, and does not read a review declared on it. The flow file
+  fixes that step only when the compiled policy has exactly one step that fires
+  a renderer gate and no step names its pause's node: the run then draws every
+  pause by that sole step. When it is the step of a root node that embeds a
+  flow, with a renderer that is not the schema field fallback and no artifact
+  review, the check judges the gate as a root gate with that renderer (a
+  renderer bound in a pack's manifest reaches its `a2uiTranslator`), and a
+  readable surface makes it no item unless an OutputMessageNode leads to it. In
+  every other case the run picks the step by a positional gate index kept at
+  run time, which the flow file does not fix, so the gate is an item (fail
+  closed). Each start input that `required` names and that is not `x-hidden`
+  (what setup asks for, one at a time or in the grouped setup form).
+- **Not read.** A gate in a tool flow, or one no flow lists in its `nodes` (the
+  run never reaches it); a surface that depends on a value of the run's message (the
   `presentation` road); the optional inputs the grouped setup form shows. The
-  run reports how many input steps it did not read.
+  run reports how many input steps it did not read. Next stage: a flow file
+  that is a tool's flow is read like any other flow file; the check does not
+  tell tool flows apart at the file level.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named on the run and its recorded items are not judged; a pack of the
   required lock that is missing is a scanner error. The same list holds for the
