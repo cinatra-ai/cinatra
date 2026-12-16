@@ -2555,12 +2555,18 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  - an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`),
  *    `<name> vs <receiver> (element access)`.
  *
+ *  The callee, the receiver and the argument are read after unwrap (parentheses, `as`, `satisfies`,
+ *  `!`, `<T>`), also through `?.`: `[..].includes!(x)` and `([..].includes)(x)` are read as
+ *  `[..].includes(x)` is.
+ *
  *  NOT READ: `.includes` on anything but an array literal (a named list, `list.includes("<name>")`;
  *  stage 4, scanVendorIncludesArguments, reads a short name as the argument), other calls (`.has`,
  *  `.indexOf`, `.some`: stage 5, scanVendorCallLookups, reads them), object keys, and names outside
  *  the derived vendor set.
  *  A list built elsewhere and named reaches the membership test only through a binding; following
- *  bindings is a later stage. */
+ *  bindings is a later stage. Stated limits, as for stage 5: the computed spelling of the method
+ *  (`list["includes"](x)`) and a method taken off its receiver (`const has = list.includes.bind(list)`)
+ *  are not read, as they take a disguise. */
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -2579,8 +2585,11 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map() 
     );
   };
   walk(sf, (n) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "includes") {
-      const list = unwrap(n.expression.expression);
+    // The callee is read after unwrap, as the receiver and the argument are: `list.includes!("x")` and
+    // `(list.includes)("x")` run the same membership test.
+    const callee = ts.isCallExpression(n) ? unwrap(n.expression) : null;
+    if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
+      const list = unwrap(callee.expression);
       if (!ts.isArrayLiteralExpression(list) || isTagOperand(n.arguments[0])) return;
       const values = list.elements.map(stringValue);
       if (shortNameSetMembers(values, shortNames)) return;
@@ -2606,23 +2615,32 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
  *  literal or a template without a substitution equal to a short name of `vendors`
  *  (deriveVendorShortNames), whatever the receiver is (a named list, a string, a call result),
  *  `<name> vs <receiver> (includes argument)`. Not read: a receiver that is a tag operand
- *  (isTagOperand: the install source kind, as in scanVendorCodeDecisions).
+ *  (isTagOperand: the install source kind, as in scanVendorCodeDecisions). The callee, the receiver
+ *  and the argument are read after unwrap (parentheses, `as`, `satisfies`, `!`, `<T>`), also through
+ *  `?.`: `list.includes!("<name>")` and `(list.includes)("<name>")` are read as
+ *  `list.includes("<name>")` is.
  *
  *  NOT READ: other calls with such an argument (`.has`, `.indexOf`: stage 5, scanVendorCallLookups,
  *  reads them; `.startsWith`, a lookup function
  *  such as `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names
- *  outside the derived vendor set. A string assembled at run time (`"open" + "ai"`) is not a literal;
- *  that takes a disguise, so it is a stated limit. */
+ *  outside the derived vendor set. Stated limits: a string assembled at run time (`"open" + "ai"`)
+ *  is not a literal, the computed spelling of the method (`list["includes"]("<name>")`) is not
+ *  read, and neither is a method taken off its receiver (`list.includes.bind(list)`); each takes a
+ *  disguise. */
 export function scanVendorIncludesArguments({ file, text, vendors }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
-    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== "includes") return;
+    if (!ts.isCallExpression(n)) return;
+    // The callee is read after unwrap, as the receiver and the argument are: `list.includes!("x")` and
+    // `(list.includes)("x")` run the same membership test.
+    const callee = unwrap(n.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "includes") return;
     const name = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-    if (name === null || !vendors.has(name) || isTagOperand(n.expression.expression)) return;
-    const receiver = unwrap(n.expression.expression).getText(sf);
+    if (name === null || !vendors.has(name) || isTagOperand(callee.expression)) return;
+    const receiver = unwrap(callee.expression).getText(sf);
     out.push(
       finding(
         VENDOR_INCLUDES_RULE,
