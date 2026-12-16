@@ -52,10 +52,12 @@ export const STYLE = "radix-rhea";
 
 /**
  * The components that have a registry name and stay the application's own
- * (decided on 2026-12-16, cinatra#5902). Each is built from registry
- * components only, so it takes its look from them in each pack. The registry
- * component of the same name needs a library that the application does not
- * have, and it has a different API.
+ * (decided on 2026-12-16, cinatra#5902). The registry component of the same
+ * name needs a library that the application does not have, and it has a
+ * different API. Each own component is built on registry components, and it
+ * draws its own parts (the trigger, the day grid) with the application's
+ * tokens and with fixed corner sizes. So it is not a stock component: a pack
+ * reaches its own parts through the tokens only.
  */
 export const OWN = {
   calendar: "built on the registry popover and button; the registry calendar needs react-day-picker",
