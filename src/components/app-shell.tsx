@@ -907,7 +907,7 @@ export function AppShell({
         singleOrg={singleOrg}
         hiddenNavTitles={hiddenNavTitles}
       />
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         {/* Spacer: pushes the sticky header (and all page content) into normal flow
             below the impersonation banner so the flow position matches the visual sticky position. */}
         <div aria-hidden style={{ height: "var(--banner-height, 0px)" }} className="shrink-0" />

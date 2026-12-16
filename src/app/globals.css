@@ -206,7 +206,7 @@
    only, and the default pack draws their stock ground and ring. */
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);
 }
 
@@ -706,9 +706,18 @@ textarea:focus::placeholder {
   top: 4rem;
 }
 
+/* Sidebar rail: the rail collapses and expands on a click and does not drag,
+   so the retro pack shows the pointer cursor. The stock file shows resize
+   cursors, and its classes win against each rule in a layer. */
+[data-theme="retro"] [data-slot="sidebar-rail"] {
+  cursor: pointer;
+}
+
 /* When the impersonation banner is active, push the fixed sidebar container
-   below it. The fixed element is data-slot="sidebar-container". */
-[data-slot="sidebar-container"] {
+   below it. The fixed element is data-slot="sidebar-container". This is
+   geometry of the application, so it holds in each pack
+   (host-slot-rules-pack-scope.test.ts). */
+[data-slot="sidebar-container"]:where([data-side]) {
   top: var(--banner-height, 0px) !important;
   height: calc(100svh - var(--banner-height, 0px)) !important;
 }
@@ -1153,6 +1162,9 @@ textarea:focus::placeholder {
 }
 [data-slot="select-content"]:not([class*="z-["]) {
   z-index: 160;
+}
+[data-slot="sidebar-container"] {
+  z-index: 70;
 }
 [data-slot="sheet-overlay"] {
   z-index: 75;
