@@ -65,13 +65,3 @@ export {
   a2uiSerialisedBytes,
   readA2UiFrame,
 } from "./a2ui-messages";
-
-// ---------------------------------------------------------------------------
-// Email sender field whitelist (tier-neutral, provider-neutral)
-// Consumed by both the host gmail-sender condition module and the server-only
-// schema enricher.
-// ---------------------------------------------------------------------------
-export {
-  EMAIL_SENDER_FIELD_WHITELIST,
-  normalizeEmailSenderFieldName,
-} from "./email-sender-field-whitelist";

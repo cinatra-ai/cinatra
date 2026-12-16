@@ -2375,7 +2375,6 @@ const realHost = (edit = (t) => t) => ({ [HOST_REL]: edit(readFileSync(REAL_HOST
 
 test("live, made-up extension: a binding of a kind that core activates by the field's name reads asks: true with no flow naming it, and fails as a new item where the list holds asks: false", () => {
   withRoot({ packs: senderPacks({ kind: "pick-by-name", named: false }), host: BY_NAME_HOST }, (root) => {
-    // red-first-expect: a binding core activates by field name reads asks: true
     assert.equal(reportedItem(root), true, "a binding core activates by field name reads asks: true");
   });
   const list = { ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${SENDER}`] } }, [STEP]: { [READ]: { count: 1, items: [senderItem(false)] } } };
@@ -2430,16 +2429,11 @@ test("core's kind table: a missing file, no table, a member the check cannot rea
   for (const kind of kindsOf(realHost())) assert.ok(!source.includes(kind), kind);
 });
 
-test("core's real kind table: the sender kind is activated by its field-name condition, so a binding of it reads asks: true with or without a flow naming it; with that condition deleted and no flow naming it, asks: false", () => {
-  assert.ok(kindsOf(realHost()).includes("gmail-sender"), "core's sender condition is read as matching without naming");
+test("core's real kind table: the sender kind is activated only by its renderer id (cinatra#5849), so a binding of it reads asks: true where a flow names it and asks: false where none does", () => {
+  assert.match(readFileSync(REAL_HOST, "utf8"), SENDER_CONDITION_LINE, "core's kind table no longer wires the sender condition as this test expects");
+  // red-first-expect: core's sender condition matches a step that does not name it
+  assert.deepEqual(kindsOf(realHost()), [], "core's sender condition matches a step that does not name it");
   for (const named of [true, false]) {
-    withRoot({ packs: senderPacks({ kind: "gmail-sender", named }), host: realHost() }, (root) => assert.equal(reportedItem(root), true, `named: ${named}`));
+    withRoot({ packs: senderPacks({ kind: "gmail-sender", named }), host: realHost() }, (root) => assert.equal(reportedItem(root), named, `named: ${named}`));
   }
-  const deleted = (t) => {
-    assert.match(t, SENDER_CONDITION_LINE, "core's kind table no longer wires the sender condition as this test expects");
-    return t.replace(SENDER_CONDITION_LINE, "");
-  };
-  assert.ok(!kindsOf(realHost(deleted)).includes("gmail-sender"));
-  withRoot({ packs: senderPacks({ kind: "gmail-sender", named: false }), host: realHost(deleted) }, (root) => assert.equal(reportedItem(root), false));
-  withRoot({ packs: senderPacks({ kind: "gmail-sender", named: true }), host: realHost(deleted) }, (root) => assert.equal(reportedItem(root), true));
 });
