@@ -635,15 +635,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: '"w-full bg-transparent text-sm outline-hidden placeholder:text-muted-foreground',
-        tag: "CommandPrimitive.Input",
-        drawn: "no checkbox",
-        effect: "none",
-        reading: "the search field of the command menu: cmdk's Command.Input, which renders a text input",
-        tagIncludes: ["{...props}"],
-        fileIncludes: ['import { Command as CommandPrimitive } from "cmdk"'],
-      },
-      {
         anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
         tag: "CommandPrimitive.Input",
         drawn: "no checkbox",

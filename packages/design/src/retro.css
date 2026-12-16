@@ -320,6 +320,12 @@
     letter-spacing: var(--kicker-tracking);
   }
 
+  /* Command: the heading of a group is a kicker in the mono face. */
+  [data-theme="retro"] [data-slot="command-group"] [cmdk-group-heading] {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: var(--kicker-tracking);
+  }
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1079,6 +1085,51 @@
     height: calc(var(--spacing) * 8);
   }
 
+  /* Command: the retro corner of the menu and of its dialog, the search
+     field with the weak border and ground, the heading of a group at kicker
+     size, the separator from edge to edge, the retro corner of a row and the
+     tint of the active row. */
+  :where([data-theme="retro"] [data-slot="command"]).rounded-3xl {
+    border-radius: var(--radius-xl);
+  }
+  :where([data-theme="retro"] [data-slot="dialog-content"]).rounded-3xl\! {
+    border-radius: var(--radius-xl) !important;
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).rounded-2xl {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).border-transparent {
+    border-color: color-mix(in oklab, var(--input) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="command-input-wrapper"] [data-slot="input-group"]).bg-input\/50 {
+    background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
+  }
+  :where([data-theme="retro"] [data-slot="command-group"]).\*\*\:\[\[cmdk-group-heading\]\]\:text-xs [cmdk-group-heading] {
+    font-size: 10px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="command-group"]).\*\*\:\[\[cmdk-group-heading\]\]\:font-medium [cmdk-group-heading] {
+    font-weight: 700;
+  }
+  :where([data-theme="retro"] [data-slot="command-separator"]).my-1 {
+    margin-block: 0;
+    margin-inline: calc(var(--spacing) * -1);
+  }
+  :where([data-theme="retro"] [data-slot="command-separator"]).bg-border\/50 {
+    background-color: var(--border);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).min-h-7 {
+    min-height: auto;
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).rounded-xl {
+    border-radius: var(--radius-sm);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).in-data-\[slot\=dialog-content\]\:rounded-2xl:where([data-slot="dialog-content"] *) {
+    border-radius: var(--radius-lg);
+  }
+  :where([data-theme="retro"] [data-slot="command-item"]).data-selected\:bg-muted:is([data-selected]:not([data-selected="false"])) {
+    background-color: color-mix(in oklab, var(--primary) 8%, transparent);
+  }
   /* Sidebar: the retro radius scale holds in the header and in the content
      (the stock file sets a larger base radius there), and the groups and the
      rows have no gap. */

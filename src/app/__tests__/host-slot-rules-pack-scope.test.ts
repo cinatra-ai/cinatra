@@ -27,7 +27,7 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 
 /** Slots that a host rule still selects in every pack, with the component file. */
 const UNSCOPED: Record<string, string> = {
-  "command-input-wrapper": "command",
+  "combobox-search": "combobox",
   "dialog-overlay": "dialog",
 };
 

@@ -66,7 +66,7 @@
     "command": {
       "source": "8f330fd54c87e210b1cd1b9e44dbf1d0ddf15fe5ba3bbc7eaaf435b9ad14a344",
       "body": "35a886bc9f6f4d67e44c0fde1cbf98e6ce9e536bd3982ba7a4865ee06c32e7f2",
-      "state": "differs"
+      "state": "same"
     },
     "dialog": {
       "source": "05de3a797caf669b1807dfaaf2ce8c8aa15cddf47f7b3c7a39bdd9a6dd5d1c3c",

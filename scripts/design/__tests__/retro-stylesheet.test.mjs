@@ -62,13 +62,13 @@ function splitTop(selector) {
 const LAYERS = layers(CSS);
 const layerBody = (name) => LAYERS.find((layer) => layer.name === name)?.body ?? "";
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
-// by one descendant (the icon of a button) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
+// by one descendant (the icon of a button, the heading that cmdk draws in a group) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`
 // condition on that element. A slot may name its one child without a slot
 // (` > span`, the dot of a radio button), or the child of that child
 // (` > div > div`, the caret of an OTP slot).
 const KEY = String.raw`\[data-theme="retro"\] (?:\[data-slot="[a-z-]+"\] )?(?:\[data-slot="[a-z-]+"\](?: > (?:span|div|button)){0,2}|\.group\\/[a-z-]+)(?::(?:is|not)\((?:[^()]|\([^()]*\))*\))*`;
-const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| :is\(svg:not\(\[class\*="text-"\]\), svg:not\(\[class\*="text-"\]\) \*\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?)?$`);
+const REMAP = new RegExp(String.raw`^:where\(((?:${KEY}(?:, )?)+)\)\.((?:[a-z0-9_-]|\\.)+)((?::[a-z-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[a-z-]+="[a-z0-9]+"\])*)(::after| a(?::not\(\[class\*="[a-z-]+"\]\))?(?::hover)?| p:not\(:last-child\)| svg:not\(\[class\*="size-"\]\)| :is\(svg:not\(\[class\*="text-"\]\), svg:not\(\[class\*="text-"\]\) \*\)| > svg| > \[data-slot="[a-z-]+"\]| tr(?::nth-child\(even\))?| \[cmdk-group-heading\])?$`);
 
 // A STATE rule: the retro scope at zero specificity, one key (a slot, a list
 // of slots, or the marker class of a component), then states and `:where()`
@@ -189,6 +189,14 @@ const COMPONENTS = {
   '[data-slot="tabs-list"]': { file: "tabs", tags: ["TabsList", "TabsListRow"] },
   '[data-slot="tabs-trigger"]': { file: "tabs", tags: ["TabsTrigger"] },
   '[data-slot="tabs-content"]': { file: "tabs", tags: ["TabsContent"] },
+  '[data-slot="command"]': { file: "command", tags: ["Command"] },
+  // The dialog of a command menu takes its corner class from the command file.
+  '[data-slot="dialog-content"]': { file: "command", tags: ["CommandDialog"] },
+  // The search field of a command menu is an input group.
+  '[data-slot="command-input-wrapper"] [data-slot="input-group"]': { file: "input-group", tags: ["InputGroup"] },
+  '[data-slot="command-group"]': { file: "command", tags: ["CommandGroup"] },
+  '[data-slot="command-separator"]': { file: "command", tags: ["CommandSeparator"] },
+  '[data-slot="command-item"]': { file: "command", tags: ["CommandItem"] },
   '[data-slot="sidebar-wrapper"]': { file: "sidebar", tags: ["SidebarProvider"] },
   '[data-slot="sidebar-header"]': { file: "sidebar", tags: ["SidebarHeader"] },
   '[data-slot="sidebar-content"]': { file: "sidebar", tags: ["SidebarContent"] },
