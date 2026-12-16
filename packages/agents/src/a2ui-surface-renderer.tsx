@@ -512,7 +512,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       <span id={`${domId}/${encodeURIComponent(question.id)}`} className="font-sans text-sm font-bold text-foreground">
         {question.text}
       </span>
-      <StatusPill status="hold" glyph="dot" className="font-sans text-xs">
+      <StatusPill status="hold" glyph="dot" className="font-sans">
         {severalPicks ? A2UI_CHOICE_WAITING_SEVERAL_TEXT : A2UI_CHOICE_WAITING_ONE_TEXT}
       </StatusPill>
     </div>

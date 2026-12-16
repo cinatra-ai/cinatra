@@ -89,7 +89,6 @@ export const STYLE_OF = {
  * component comes from a registry, or it is a composite outside the directory.
  */
 export const NOT_REGISTRY = {
-  "status-pill": "a status label of the application; the registry component is the badge",
   toolbar: "a control bar of the application; the registry holds no toolbar",
 };
 
@@ -102,6 +101,7 @@ export const NOT_REGISTRY = {
  */
 export const COMPOSITES = {
   "paginated-table": "the registry table and the registry pagination, with the page logic",
+  "status-pill": "the registry badge with a lucide icon, one stock variant for each state",
 };
 
 /** The colours of stock shadcn, and the colour words of Tailwind that name no palette. */
