@@ -143,6 +143,9 @@ jobs:
           --health-retries 5
       redis:
         image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
           # Container port only: the runner publishes it on a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
@@ -405,6 +408,9 @@ jobs:
           --health-retries 5
       redis:
         image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
           # Container port only: the runner publishes it on a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
@@ -637,6 +643,9 @@ jobs:
           --health-retries 5
       redis:
         image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
           # Container port only: the runner publishes it on a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
