@@ -16,7 +16,7 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
@@ -1152,18 +1152,24 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
  * whose generic input is the browser's own number input.
  */
 const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
-  ["string", ["type", "title", "description", "format", "x-multiline", "x-required"]],
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required", "readOnly", "oneOf"]],
   ["boolean", ["type", "title", "description", "x-required"]],
 ]);
 
 const isAbsentOrText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+/** Whether the schema's property `name` is a read-only fact (`readOnly: true`): shown, never asked, never an answer. */
+const isFactProperty = (properties: unknown, name: string): boolean => {
+  const sub = isPlainSchemaObject(properties) ? ownValue(properties, name) : undefined;
+  return isPlainSchemaObject(sub) && ownValue(sub, "readOnly") === true;
+};
+const hasAnyKey = (o: Record<string, unknown>, keys: readonly string[]): boolean => keys.some((k) => Object.prototype.hasOwnProperty.call(o, k));
 
 function readGateFormField(
   name: string,
   sub: Record<string, unknown>,
   required: boolean,
   value: unknown,
-): FormStepField | null {
+): FormStepEntry | null {
   const type = ownValue(sub, "type");
   const allowed = FORM_GATE_FIELD_KEYS.get(type);
   if (allowed === undefined || Object.keys(sub).some((key) => !allowed.includes(key))) return null;
@@ -1178,6 +1184,41 @@ function readGateFormField(
   };
   const seed = value === undefined || value === null ? null : value;
   if (type === "boolean") return typeof seed === "boolean" ? { ...common, kind: "boolean", seed } : null;
+  // A READ-ONLY FACT (Lifecycle cards V.1): `readOnly: true`, drawn as its label
+  // over the value the gate gives it, as text, with its description below. It is
+  // never answered, so it is never required: a fact the schema requires, in its
+  // `required` list or by `x-required`, gives no form, and the step keeps the
+  // generic form.
+  if (ownValue(sub, "readOnly") !== undefined) {
+    if (ownValue(sub, "readOnly") !== true || required || hasAnyKey(sub, ["format", "x-multiline", "x-required", "oneOf"])) return null;
+    if (seed !== null && typeof seed !== "string") return null;
+    // Its text is only read, so each way a line ends is written as a line break.
+    return { ...common, required: false, kind: "fact", seed: typeof seed === "string" ? seed.replace(/\r\n?/g, "\n") : "" };
+  }
+  // AN EXACT-ANSWER DECISION (Lifecycle cards V.1), in its one declared form:
+  // `oneOf` of the answers, each exactly `{ const: <value>, title: <label> }`,
+  // with `x-required: true` and no answer given in advance, so nothing is
+  // chosen for the person. A string with `enum` (with or without
+  // `x-enum-titles`) is no decision: the key is not one this form reads, so
+  // the step keeps the generic form, which draws it as its labelled select.
+  if (ownValue(sub, "oneOf") !== undefined) {
+    const answers = ownValue(sub, "oneOf");
+    if (ownValue(sub, "x-required") !== true || !required || seed !== null || hasAnyKey(sub, ["format", "x-multiline"])) return null;
+    if (!Array.isArray(answers)) return null;
+    const options: { value: string; label: string }[] = [];
+    for (const answer of answers as unknown[]) {
+      if (!isPlainSchemaObject(answer)) return null;
+      const keys = Object.keys(answer);
+      if (keys.length !== 2 || !keys.includes("const") || !keys.includes("title")) return null;
+      const value = answer.const;
+      const label = answer.title;
+      // Every value is a text that is not blank once trimmed: the payload leaves a blank text out, so a blank
+      // answer would be chosen and then lost. The value sent is exactly the declared const, never trimmed.
+      if (typeof value !== "string" || value.trim() === "" || typeof label !== "string") return null;
+      options.push({ value, label });
+    }
+    return { ...common, kind: "oneOf", seed: null, options };
+  }
   const format = ownValue(sub, "format");
   const multiline = ownValue(sub, "x-multiline");
   if (format !== undefined && format !== "multiline") return null;
@@ -1202,6 +1243,11 @@ function readGateFormField(
  *  - each field is a string or a boolean carrying only its
  *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
  *    a `format` of `multiline` only (a number gives no form);
+ *  - a string with `oneOf` of `{ const, title }` answers and
+ *    `x-required: true`, and no value given for it, is an exact-answer
+ *    decision (an `enum` gives no form); a string with
+ *    `readOnly: true` is a read-only fact drawn from the text the gate gives
+ *    it (Lifecycle cards V.1, cinatra#5851); facts come first;
  *  - the value the gate gives a field (`values`, which the generic form
  *    starts its fields with) is one its input holds: a text for a string
  *    (none or null: empty), and a boolean for a boolean. A boolean's value
@@ -1236,8 +1282,11 @@ export function readSchemaFieldGateForm(gate: {
   if (reading.fields.length !== Object.keys(properties).length) return null;
   const values = isPlainSchemaObject(gate.values) ? gate.values : {};
   const required = reading.renderSchema.required as string[];
-  const order = [...required, ...reading.fields.filter((name) => !required.includes(name))];
-  const fields: FormStepField[] = [];
+  // The facts first, read before anything is asked (Lifecycle cards V.1), then the generic form's order.
+  const isFact = (name: string) => isFactProperty(properties, name);
+  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
+  const fields: FormStepEntry[] = [];
   for (const name of order) {
     const field = readGateFormField(
       name,
@@ -1279,6 +1328,9 @@ export function readSchemaFieldGateForm(gate: {
  *    fields - is sent as one JSON object of the declared fields that were
  *    answered (a blank text or an empty list is not an answer), the
  *    structured round-trip the server parses back into the submitted values.
+ *    A read-only fact (`readOnly: true`, cinatra#5851) is never an answer and
+ *    is not counted: a gate of facts and one text field resumes with that
+ *    text verbatim.
  *  - A number that is not finite cannot travel as JSON (it would reach the
  *    flow as `null`): the payload is refused with `NonFiniteAnswerError`.
  *  - No declared field answered: no resume text, so the flow receives the
@@ -1300,8 +1352,10 @@ export function buildSchemaFieldGatePayload(args: {
   if (typeof answer.userResponse === "string") return payload;
   const reading = readSchemaFieldGate(args.schema);
   if (reading.kind !== "fields") return payload;
+  // A read-only fact is shown, never asked: it is no answer and does not count as a field the gate asks for.
+  const asked = reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name));
   const answered = Object.create(null) as Record<string, unknown>;
-  for (const name of reading.fields) {
+  for (const name of asked) {
     const value = ownValue(answer, name);
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.trim() === "") continue;
@@ -1311,8 +1365,8 @@ export function buildSchemaFieldGatePayload(args: {
   }
   const names = Object.keys(answered);
   if (names.length === 0) return payload;
-  if (reading.fields.length === 1) {
-    const only = reading.fields[0]!;
+  if (asked.length === 1) {
+    const only = asked[0]!;
     const declared = ownValue(reading.renderSchema.properties as Record<string, unknown>, only) as
       | { type?: unknown }
       | undefined;

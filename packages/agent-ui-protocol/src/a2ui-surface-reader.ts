@@ -39,7 +39,7 @@ export const A2UI_SURFACE_BOUNDS = {
   depth: 16,
   /** Values (objects, arrays and leaves) of one data model. */
   dataValues: 5000,
-  /** Characters of a drawn text and of a data model string. */
+  /** Characters of a drawn text and of a data model string (a Text's own text counts a character outside the basic plane as one). */
   textLength: 2000,
   /** Characters of an id, an option value, a pick, an action name or a context key. */
   idLength: 128,
@@ -197,7 +197,12 @@ const checkColumn: PropertyCheck<Extract<Checked, { component: "Column" }>> = (c
 
 const checkText: PropertyCheck<Extract<Checked, { component: "Text" }>> = (c, cid, what) => {
   onlyKeys(c, ["id", "component", "text", "variant"], what);
-  return { component: "Text", id: cid, text: dyn(c.text, `the text of ${what}`), variant: variant(TEXT_VARIANTS, c.variant, "body", what) };
+  // A Text's own text is bounded by its characters, not its UTF-16 units, as the
+  // publisher that cuts it to the bound counts them: an emoji is one character.
+  const raw = c.text;
+  const max = A2UI_SURFACE_BOUNDS.textLength;
+  const counted = typeof raw === "string" && raw.length > max && raw.length <= 2 * max && Array.from(raw).length <= max;
+  return { component: "Text", id: cid, text: counted ? { literal: raw } : dyn(raw, `the text of ${what}`), variant: variant(TEXT_VARIANTS, c.variant, "body", what) };
 };
 
 const checkChoicePicker: PropertyCheck<Extract<Checked, { component: "ChoicePicker" }>> = (c, cid, what) => {

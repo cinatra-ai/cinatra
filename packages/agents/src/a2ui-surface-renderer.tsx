@@ -193,6 +193,12 @@ const TEXT_CLASS = {
   caption: "text-xs text-muted-foreground",
   body: "text-sm",
 } as const;
+/**
+ * A body text of its own keeps the lines and spaces it carries and breaks a word
+ * longer than its line (a read-only fact: one entry per line, a long address;
+ * cinatra#5851). A text inside a button or an alert's line does not.
+ */
+const BODY_BLOCK_CLASS = "whitespace-pre-wrap wrap-anywhere";
 const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, caption: null, body: null } as const;
 const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
 
@@ -311,7 +317,9 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       );
     }
     return (
-      <div key={node.id} className="flex flex-col gap-3">
+      // A column inside the surface's own groups one field's parts: a label stands
+      // close over what it names (Components, Form / Field / Label: gap 4-8px).
+      <div key={node.id} className={node === model.root ? "flex flex-col gap-3" : "flex flex-col gap-1"}>
         {node.children.map((child) => draw(child, false))}
       </div>
     );
@@ -320,7 +328,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     const level = HEADING_LEVEL[node.variant];
     const Tag = inline ? "span" : "p";
     return (
-      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
+      <Tag key={node.id} id={elementId} className={node.variant === "body" && !inline ? `${TEXT_CLASS.body} ${BODY_BLOCK_CLASS}` : TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
         {node.text}
       </Tag>
     );
