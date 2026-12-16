@@ -267,12 +267,16 @@ export async function healArtifactInstallRecordForLoadedPackage(
 // it is refused at start ("requires ... which is not installed"). Repair the
 // record the way the artifact heal above does: the SAME repair
 // (`healMissingInstallRecord`), so the same trust source (the on-disk
-// `package.json` must prove the name and kind), and the same refusals — a
-// non-live (archived) row is never re-activated (an uninstall of a package in
-// this tree leaves an archived row, so it counts), an
-// organization-only install is never broadened, and the existing
+// `package.json` must prove the name and kind), and the same refusals — an
+// existing row is never touched, so an archived row is never re-activated and
+// an organization-only install is never broadened — and the existing
 // `CINATRA_DISABLE_INSTALL_RECORD_HEAL` kill switch applies. A skill has no
 // claims to converge, so the record is the whole repair.
+//
+// KNOWN LIMIT, shared with the artifact heal above and not part of this change:
+// the repair writes where NO row exists. A package that was hard-uninstalled
+// (the row is deleted) but still lies in the development folder has no row
+// either, so the next boot writes a record again.
 //
 // DEVELOPMENT ONLY: it does nothing unless `CINATRA_RUNTIME_MODE` is
 // `development`, whatever the caller asks. Idempotent and FAIL-SOFT: a heal

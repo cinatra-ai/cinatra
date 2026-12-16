@@ -39,7 +39,6 @@ import { aggregateEffectiveStatusByPackageName } from "../canonical-store";
 import { deleteExtensionPermissions } from "../permissions-store";
 import { installExtensionManifest, transitionExtensionLifecycle } from "../lifecycle-primitive";
 import {
-  isInTreeSource,
   isStaticBundleAnchorSource,
   staticBundleAnchorSource,
   staticBundleAnchorVersion,
@@ -296,108 +295,5 @@ describe("lifecycle-correctness chain: uninstall and archive converge on 'skippe
       orgRow("active"),
     ]);
     expect(effective.get(PKG)).toBe("active");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// cinatra#5197 — `uninstall` of a row whose package still ships in the
-// development extension tree leaves an ARCHIVED row, as for a bundled row. The
-// folder under extensions/ survives an uninstall, so without a lasting trace
-// the next development boot could not tell "never recorded" from "uninstalled"
-// and would write a live record again.
-// ---------------------------------------------------------------------------
-const IN_TREE = {
-  type: "local",
-  path: "/work/app/extensions/example-vendor/some-skill",
-  resolvedCommitOrTreeHash: "in-tree@1.2.3",
-} as InstalledExtension["source"];
-
-const inTreeRow = (
-  source: InstalledExtension["source"],
-  status: InstalledExtension["status"] = "active",
-): InstalledExtension => ({
-  ...anchorRow(status),
-  id: "iext_row",
-  kind: "skill",
-  source,
-});
-
-describe("isInTreeSource", () => {
-  it("recognizes a local source inside <root>/extensions/<vendor>/<slug>", () => {
-    expect(isInTreeSource(IN_TREE)).toBe(true);
-    expect(
-      isInTreeSource({
-        type: "local",
-        path: "C:\\work\\app\\extensions\\example-vendor\\some-skill",
-        resolvedCommitOrTreeHash: "abc1234",
-      } as InstalledExtension["source"]),
-    ).toBe(true);
-  });
-
-  it("does not recognize other provenance", () => {
-    expect(isInTreeSource(null)).toBe(false);
-    expect(
-      isInTreeSource({ type: "local", path: "connector:@x/y", resolvedCommitOrTreeHash: "d" } as never),
-    ).toBe(false);
-    expect(
-      isInTreeSource({
-        type: "local",
-        path: "/work/app/extensions/example-vendor",
-        resolvedCommitOrTreeHash: "d",
-      } as never),
-    ).toBe(false);
-    expect(
-      isInTreeSource({
-        type: "local",
-        path: "/srv/installed-packages/some-skill",
-        resolvedCommitOrTreeHash: "d",
-      } as never),
-    ).toBe(false);
-    expect(
-      isInTreeSource({
-        type: "verdaccio",
-        registryUrl: "r",
-        packageName: PKG,
-        version: "1.0.0",
-        integrity: "x",
-      } as never),
-    ).toBe(false);
-  });
-});
-
-describe("uninstall of an in-tree row", () => {
-  it("archives it instead of deleting it", async () => {
-    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(inTreeRow(IN_TREE));
-    const out = await transitionExtensionLifecycle("iext_row", "uninstall", OPTS);
-    expect(out?.status).toBe("archived");
-    expect(store._internalDeleteInstalledExtension).not.toHaveBeenCalled();
-  });
-
-  it("is idempotent on an already archived row", async () => {
-    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(inTreeRow(IN_TREE, "archived"));
-    const out = await transitionExtensionLifecycle("iext_row", "uninstall", OPTS);
-    expect(out?.status).toBe("archived");
-    expect(store._internalUpdateInstalledExtensionStatus).not.toHaveBeenCalled();
-    expect(store._internalDeleteInstalledExtension).not.toHaveBeenCalled();
-  });
-
-  it("force_delete stays a full reset", async () => {
-    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(inTreeRow(IN_TREE));
-    const out = await transitionExtensionLifecycle("iext_row", "force_delete", OPTS);
-    expect(out).toBeNull();
-    expect(store._internalDeleteInstalledExtension).toHaveBeenCalledWith("iext_row");
-  });
-
-  it("a local row outside the development tree still hard-deletes", async () => {
-    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(
-      inTreeRow({
-        type: "local",
-        path: "/srv/installed-packages/some-skill",
-        resolvedCommitOrTreeHash: "abc",
-      } as InstalledExtension["source"]),
-    );
-    const out = await transitionExtensionLifecycle("iext_row", "uninstall", OPTS);
-    expect(out).toBeNull();
-    expect(store._internalDeleteInstalledExtension).toHaveBeenCalledWith("iext_row");
   });
 });
