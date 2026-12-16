@@ -957,6 +957,22 @@ export function moduleBinding(sf, name) {
   return { declared: declared === 1, exported: declared === 1 && exported };
 }
 
+/**
+ * How often `name` is bound in a scope of the file that encloses code: the
+ * file's declaration count (declarationCounts) less the named function and
+ * class expressions of that name, whose name binds only inside the
+ * expression itself and so shadows nothing around it.
+ */
+function scopeBindingCount(sf, counts, name) {
+  let ownNames = 0;
+  const visit = (n) => {
+    if ((ts.isFunctionExpression(n) || ts.isClassExpression(n)) && n.name?.text === name) ownNames += 1;
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return (counts.get(name) ?? 0) - ownNames;
+}
+
 /** The mounts of the surface renderer and those that break the rule `floor`: `{ mounts, findings }`, lines `<file>: <item>[: <why>]`. */
 function scanFloors(files, texts, shared) {
   const parsed = new Map();
@@ -968,11 +984,7 @@ function scanFloors(files, texts, shared) {
     return parsed.get(rel);
   };
   /** The binding `name` of the module `rel` (moduleBinding), or none when the file is not read. */
-  const bindingIn = (rel, name) => {
-    if (!texts.has(rel)) return { declared: false, exported: false };
-    const { sf, counts } = parse(rel);
-    return counts.get(name) === 1 ? moduleBinding(sf, name) : { declared: false, exported: false };
-  };
+  const bindingIn = (rel, name) => (texts.has(rel) ? moduleBinding(parse(rel).sf, name) : { declared: false, exported: false });
   // The surface renderer is the binding of its one module that the module exports by its name; a component of that name elsewhere is no renderer.
   const renderers = new Map();
   if (bindingIn(SURFACE_RENDERER_MODULE, SURFACE_RENDERER_EXPORT).exported) renderers.set(SURFACE_RENDERER_MODULE, new Set([SURFACE_RENDERER_EXPORT]));
@@ -981,7 +993,8 @@ function scanFloors(files, texts, shared) {
   const control = new Map(continueBinding.exported ? [[CONTINUE_MODULE, new Set([CONTINUE_COMPONENT])]] : []);
   /** The local name of core's Continue in a file: its own binding in its one module, or imported plainly by its name from that module. */
   const continueNameOf = (rel, sf, counts) => {
-    if (counts.get(CONTINUE_COMPONENT) !== 1) return null;
+    // The name binds once in the file: no inner declaration shadows it at a mount (a named function or class expression binds only inside itself).
+    if (scopeBindingCount(sf, counts, CONTINUE_COMPONENT) !== 1) return null;
     if (rel === CONTINUE_MODULE) return continueBinding.declared ? CONTINUE_COMPONENT : null;
     const imported = plainImports(sf).find((i) => i.name === CONTINUE_COMPONENT);
     return imported && componentAt(rel, imported.spec, CONTINUE_COMPONENT, { ...shared, components: control }) ? CONTINUE_COMPONENT : null;

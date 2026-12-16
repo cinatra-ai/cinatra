@@ -1511,6 +1511,9 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
     "export on a let": `export let A2UiSurfaceRenderer = ${RENDER_BODY};\n`,
     "export on a var": `export var A2UiSurfaceRenderer = ${RENDER_BODY};\n`,
     "export on a class": `import { Component } from "react";\nexport class A2UiSurfaceRenderer extends Component {\n  render() {\n    return <div />;\n  }\n}\n`,
+    // A named function or class expression's own name is no top-level binding.
+    "a const of memo(function A2UiSurfaceRenderer …), then export { A2UiSurfaceRenderer }": `import { memo } from "react";\nconst A2UiSurfaceRenderer = memo(function A2UiSurfaceRenderer(p) {\n  return (${RENDER_BODY})(p);\n});\nexport { A2UiSurfaceRenderer };\n`,
+    "export on a const of a named class expression": `import { Component } from "react";\nexport const A2UiSurfaceRenderer = class A2UiSurfaceRenderer extends Component {\n  render() {\n    return <div />;\n  }\n};\n`,
   };
   const SCREEN_WITHOUT_FLOOR = `import { A2UiSurfaceRenderer } from "./a2ui-surface-renderer";\nexport function Case(p) {\n  return <A2UiSurfaceRenderer frames={p.frames} disabled={p.busy} />;\n}\n`;
   for (const [form, renderer] of Object.entries(rendererForms)) {
@@ -1543,6 +1546,9 @@ describe("the rule floor: a mount of the surface renderer is written in the one 
     "a let": ["", `let HitlContinueControl = ${CONTROL_BODY};\n`],
     "a var": ["", `var HitlContinueControl = ${CONTROL_BODY};\n`],
     "a class": ['import { Component } from "react";\n', "class HitlContinueControl extends Component {\n  render() {\n    return <button>Continue</button>;\n  }\n}\n"],
+    // A named function or class expression's own name is no top-level binding and shadows nothing.
+    "a const of memo(function HitlContinueControl …)": ['import { memo } from "react";\n', `const HitlContinueControl = memo(function HitlContinueControl(p) {\n  return (${CONTROL_BODY})(p);\n});\n`],
+    "a const of a named class expression": ['import { Component } from "react";\n', "const HitlContinueControl = class HitlContinueControl extends Component {\n  render() {\n    return <button>Continue</button>;\n  }\n};\n"],
   };
   for (const [form, [needs, decl]] of Object.entries(continueForms)) {
     it(`Continue declared as ${form} is Continue in its own module, and imported where the module exports it by name`, async () => {

@@ -162,8 +162,10 @@ too and writes nothing.
 
 - **Files.** The files the rule `items` reads (see "What the check reads").
 - **Identity.** The surface renderer and core's Continue are each a top-level binding of their
-  name in their one module, declared there exactly once in any form (a function, a class, a
-  `const`, `let` or `var` with any initializer, a name of a destructuring), that the module
+  name in their one module, declared at module scope exactly once in any form (a function, a
+  class, a `const`, `let` or `var` with any initializer, a name of a destructuring; a name
+  inside an initializer or a nested scope, such as a named function or class expression, is
+  not counted), that the module
   exports by that name in any form (`export` on the declaration, `export { X }` or
   `export { X as X }`; not `default`, not type-only). One helper reads both. A binding of that
   name in another module, an unexported one, a default export and another binding exported
