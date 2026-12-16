@@ -30,7 +30,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-import { retroAdditive, retroRemapOnRun } from "./retro-stylesheet-rules";
+import { retroAdditive, retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -131,14 +131,17 @@ describe('clause: "Table is the dumb DOM primitive"', () => {
 describe('clause: "Always pair with a \'X of N\' caption in mono slate"', () => {
   it("renders the caption in mono, in the muted slate", () => {
     const { footer } = renderPaginated();
-    expect(footer!.className).toContain("font-mono");
+    // The caption holds stock classes only (cinatra#5902): the retro
+    // stylesheet gives the mono face.
+    expect(retroAdditive("table-pagination")).toContain("font-family: var(--font-mono);");
     expect(footer!.className).toContain("text-muted-foreground");
   });
 
   it("sets the caption at the 11px step the drawing gives mono metadata", () => {
     // The "Table" section's own clause for mono metadata is "IDs/times mono
     // 11px slate"; the caption is the same class of content.
-    expect(renderPaginated().footer!.className).toContain("text-[11px]");
+    expect(renderPaginated().footer!.className.split(/\s+/)).toContain("text-xs");
+    expect(retroRemap("table-pagination", "text-xs")).toBe("font-size: 11px; line-height: var(--tw-leading, inherit);");
   });
 
   it("states the visible range against the total, which is what 'X of N' means", () => {
@@ -168,8 +171,8 @@ describe("the composed surface reads as one panel", () => {
 
   it("rules the footer off from the rows with the row hairline", () => {
     const { footer } = renderPaginated();
-    expect(footer!.className).toContain("border-t");
-    expect(footer!.className).toContain("border-line");
+    // The stock border colour is the row hairline: no own token.
+    expect(footer!.className.split(/\s+/)).toContain("border-t");
   });
 });
 

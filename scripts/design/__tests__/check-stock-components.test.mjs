@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, COMPOSITES, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -170,6 +170,31 @@ describe("the directory of the components", () => {
     ]);
   });
 
+  it("takes a composite as a file of the directory", () => {
+    expect(directoryFindings(baseline, ["button", "calendar", "pager"], {}, { pager: "x" })).toEqual([]);
+  });
+
+  it("passes a composite that draws with stock classes", () => {
+    const source = `import { cn } from "@/lib/utils"
+      // a comment with border-line and text-[11px]
+      <div data-slot="frame" className="w-full overflow-hidden rounded-md border bg-background" />
+      <div className="flex gap-2 border-t px-3 py-2 text-xs text-muted-foreground sm:flex-row text-left border-b-2 ring-offset-2" />
+      <a className={cn(off && "pointer-events-none opacity-50 font-mono bg-primary/10 hover:text-destructive")} />`;
+    expect(compositeFindings("pager", source)).toEqual([]);
+  });
+
+  it("finds a value in square brackets, a font and a colour of the application", () => {
+    const source = `<div className="border-t border-line font-display text-[11px] sm:rounded-[7px] bg-surface-strong text-emerald-500" />`;
+    expect(compositeFindings("pager", source)).toEqual([
+      "pager: the class border-line names a colour that stock shadcn does not have",
+      "pager: the class font-display names a font of the application",
+      "pager: the class text-[11px] holds a value in square brackets; a composite draws with stock classes only",
+      "pager: the class sm:rounded-[7px] holds a value in square brackets; a composite draws with stock classes only",
+      "pager: the class bg-surface-strong names a colour that stock shadcn does not have",
+      "pager: the class text-emerald-500 names a colour that stock shadcn does not have",
+    ]);
+  });
+
   it("finds a registry configuration of another style", () => {
     expect(configFindings({ style: STYLE })).toEqual([]);
     expect(configFindings({ style: "radix-nova" })).toEqual([
@@ -199,7 +224,10 @@ describe("the baseline in the working tree", () => {
     const files = uiFiles(readdirSync(join(REPO_ROOT, UI_DIR_REL)));
     expect(directoryFindings(baseline, files)).toEqual([]);
     // The list can only become shorter.
-    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["dropzone", "paginated-table", "status-pill", "toolbar"]);
+    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["dropzone", "status-pill", "toolbar"]);
+    for (const name of Object.keys(COMPOSITES)) {
+      expect(compositeFindings(name, readFileSync(join(REPO_ROOT, UI_DIR_REL, `${name}.tsx`), "utf8")), name).toEqual([]);
+    }
     expect(configFindings(JSON.parse(readFileSync(join(REPO_ROOT, CONFIG_REL), "utf8")))).toEqual([]);
   });
 

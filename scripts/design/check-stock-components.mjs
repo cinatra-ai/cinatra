@@ -90,10 +90,58 @@ export const STYLE_OF = {
  */
 export const NOT_REGISTRY = {
   dropzone: "the community component janglad/shadcn-dropzone with changed class lines",
-  "paginated-table": "a composite of the registry table and the registry pagination",
   "status-pill": "a status label of the application; the registry component is the badge",
   toolbar: "a control bar of the application; the registry holds no toolbar",
 };
+
+/**
+ * The composites of the directory: a component that joins registry components
+ * and adds behaviour. A composite stays in the directory when extensions
+ * import it from there. It draws with stock classes only: no value in square
+ * brackets, and no colour or font of the application. So a theme reaches a
+ * composite as it reaches a registry component.
+ */
+export const COMPOSITES = {
+  "paginated-table": "the registry table and the registry pagination, with the page logic",
+};
+
+/** The colours of stock shadcn, and the colour words of Tailwind that name no palette. */
+const STOCK_COLOURS = /^(background|foreground|card|card-foreground|popover|popover-foreground|primary|primary-foreground|secondary|secondary-foreground|muted|muted-foreground|accent|accent-foreground|destructive|border|input|ring|sidebar(-[a-z-]+)?|chart-[1-5]|transparent|current|inherit|white|black)$/;
+const NOT_A_COLOUR = /^(\d|px$|[trblxyse]$|[trblxyse]-|xs$|sm$|base$|lg$|xl$|\dxl$|left$|center$|right$|justify$|start$|end$|wrap$|nowrap$|balance$|pretty$|ellipsis$|clip$|none$|solid$|dashed$|dotted$|double$|hidden$|collapse$|separate$|spacing|offset|inset|opacity|clip-|cover$|contain$|auto$|fixed$|local$|scroll$|repeat|no-repeat$|linear|radial|conic|gradient|blend|origin|bottom|top|\[)/;
+
+/**
+ * The findings on a composite: each class in its quoted texts that a theme
+ * cannot reach through the stock tokens.
+ */
+export function compositeFindings(name, source) {
+  const out = [];
+  const texts = [...bodySourceOf(source).matchAll(/"([^"]*)"/g)].map((text) => text[1]);
+  for (const token of new Set(texts.flatMap((text) => text.split(/\s+/)).filter(Boolean))) {
+    const utility = token.split(":").at(-1).replace(/^!|!$/g, "");
+    if (/-\[[^\]]+\]/.test(utility)) {
+      out.push(`${name}: the class ${token} holds a value in square brackets; a composite draws with stock classes only`);
+      continue;
+    }
+    if (/^font-(?!sans$|mono$|serif$|thin$|extralight$|light$|normal$|medium$|semibold$|bold$|extrabold$|black$)/.test(utility)) {
+      out.push(`${name}: the class ${token} names a font of the application`);
+      continue;
+    }
+    const colour = /^(?:bg|text|border|ring|outline|fill|stroke|divide|decoration|caret|accent|shadow|from|via|to)-([a-z0-9-]+?)(?:\/[0-9]+)?$/.exec(utility)?.[1];
+    if (colour && !NOT_A_COLOUR.test(colour) && !STOCK_COLOURS.test(colour)) {
+      out.push(`${name}: the class ${token} names a colour that stock shadcn does not have`);
+    }
+  }
+  return out;
+}
+
+/** A source without its comments and import statements. */
+function bodySourceOf(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1")
+    .replace(/^import\s[\s\S]*?from\s+["'][^"']+["'];?[ \t]*$/gm, "")
+    .replace(/^["']use client["'];?$/gm, "");
+}
 
 export const CONFIG_REL = "components.json";
 
@@ -107,11 +155,11 @@ export function uiFiles(names) {
  * the list does not name, and a list entry that names no file or a registry
  * component.
  */
-export function directoryFindings(baseline, files, notRegistry = NOT_REGISTRY) {
+export function directoryFindings(baseline, files, notRegistry = NOT_REGISTRY, composites = COMPOSITES) {
   const out = [];
   const known = baseline.components ?? {};
   for (const name of files) {
-    if (Object.hasOwn(known, name) || Object.hasOwn(notRegistry, name)) continue;
+    if (Object.hasOwn(known, name) || Object.hasOwn(notRegistry, name) || Object.hasOwn(composites, name)) continue;
     out.push(`${name}: ${UI_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`);
   }
   for (const name of Object.keys(notRegistry)) {
@@ -263,6 +311,7 @@ function main(argv) {
     ...findings(baseline, readApp),
     ...directoryFindings(baseline, uiFiles(readdirSync(join(ROOT, UI_DIR_REL)))),
     ...configFindings(JSON.parse(readFileSync(join(ROOT, CONFIG_REL), "utf8"))),
+    ...Object.keys(COMPOSITES).flatMap((name) => compositeFindings(name, readApp(name) ?? "")),
   ];
   if (found.length > 0) {
     for (const finding of found) console.error(`check-stock-components: ${finding}`);
