@@ -506,10 +506,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
      of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
      `scripts/audit/agent-extension-code-gate.baseline.json`).
-     `scripts/audit/agent-extension-ui-imports-gate.mjs` (a unit test in that
-     job; list `scripts/audit/agent-extension-ui-imports-gate.baseline.json`)
-     reads the pinned packs with the rule of the conformance gate, which an
-     extension repository also runs (`roles.ui-import-in-agent-skill-or-workflow`).
+   - The UI imports of an agent, a skill or a workflow are read by one check
+     only, the conformance gate's rule `roles.ui-import-in-agent-skill-or-workflow`:
+     core runs it over the pinned packs (workflow `extension-conformance-gate.yml`,
+     its recorded findings in `extension-conformance-known-findings.json`), and
+     each extension repository runs it on itself. Core's own copy of it is gone.
      The conformance gate also runs rules on host-run code declared in an
      agent's manifest (`roles.host-run-code-declared-in-agent`,
      `roles.migrations-dir-declared-in-agent`).
