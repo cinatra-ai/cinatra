@@ -22,8 +22,9 @@ import path from "node:path";
 // ONE DEPARTURE FOUND AND FIXED (cinatra#3189, G4): the face. In the drawing's
 // own vocabulary "sans" is its `--font-sans`, Archivo, commented "UI chrome",
 // and every drawn tab sets `font-family: var(--font-sans)`. The application's
-// Archivo token is `--font-display`, so the label carries `font-display`, in
-// the application's copy and in the SDK's copy (packages/sdk-ui).
+// Archivo token is `--font-display`. The retro stylesheet gives the label that
+// face, in the application's file and in the SDK's file (packages/sdk-ui):
+// both are the stock shadcn file.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
@@ -84,6 +85,8 @@ describe('clause: "Tab labels are 13px sans"', () => {
   });
 
   it("sets the SDK copy's label in the same face", () => {
+    // The SDK tabs are the stock file too, so the label has the slot and the
+    // classes of the host label, and the retro rule above gives it the face.
     const { container } = render(
       <SdkTabs defaultValue="all">
         <SdkTabsList>
@@ -91,10 +94,9 @@ describe('clause: "Tab labels are 13px sans"', () => {
         </SdkTabsList>
       </SdkTabs>,
     );
-    const cls = (container.querySelector('[data-slot="tabs-trigger"]') as HTMLElement).className.split(/\s+/);
-    expect(cls).toContain("font-display");
-    expect(cls).toContain("text-[13px]");
-    expect(cls).not.toContain("font-mono");
+    const sdk = container.querySelector('[data-slot="tabs-trigger"]') as HTMLElement;
+    expect(sdk.className).toBe(renderTabs().triggers[0].className);
+    expect(sdk.className.split(/\s+/)).not.toContain("font-mono");
   });
 });
 

@@ -45,6 +45,7 @@ import {
   CommandSeparator,
 } from "./ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
 import {
   Tooltip,
   TooltipContent,
@@ -842,6 +843,7 @@ function AccessComboboxSingleSelect({
         </PopoverTrigger>
         <PopoverContent
           align="start"
+          collisionPadding={overlayCollisionPadding()}
           className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0"
         >
           <Command shouldFilter={false}>
@@ -1155,6 +1157,7 @@ function AccessComboboxMultiSelect({
       )}
       <PopoverContent
         align="start"
+        collisionPadding={overlayCollisionPadding()}
         className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0 bg-surface-strong"
       >
         <Command shouldFilter={false} className="bg-surface-strong">

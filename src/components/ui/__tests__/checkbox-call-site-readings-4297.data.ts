@@ -57,7 +57,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   // ---- the row of #4297 itself --------------------------------------------------------------------------------------
   {
     file: "packages/sdk-ui/src/prompt-field.tsx",
-    tokens: 4,
+    tokens: 3,
     sites: [
       {
         anchor: "onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}",
@@ -91,8 +91,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "packages/sdk-ui/src/ui/checkbox.tsx",
     tokens: 10,
     sites: [
-      { anchor: "data-slot='checkbox'", tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
-      { anchor: "data-slot='checkbox-indicator'", tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox"', tag: "CheckboxPrimitive.Root", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="checkbox-indicator"', tag: "CheckboxPrimitive.Indicator", drawn: "checkbox", effect: "none", reading: PRIMITIVE, tagIncludes: [], fileIncludes: [] },
     ],
   },
   {
@@ -626,6 +626,23 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/input-group.tsx",
+    tokens: 0,
+    sites: [
+      { anchor: 'data-slot="input-group"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      {
+        anchor: 'data-slot="input-group-addon"',
+        tag: "div",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: ROLE_PASS_THROUGH,
+        tagIncludes: ["onClick={(e) => {", "{...props}"],
+        fileIncludes: [],
+      },
+      { anchor: 'data-slot="input-group-control"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/sidebar.tsx",
     tokens: 0,
     sites: [{ anchor: 'data-slot="sidebar-input"', tag: "Input", drawn: "no checkbox", effect: "none", reading: PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
@@ -656,6 +673,21 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "src/components/ui/command.tsx",
+    tokens: 0,
+    sites: [
+      {
+        anchor: '"w-full text-sm outline-hidden disabled:cursor-not-allowed',
+        tag: "CommandPrimitive.Input",
+        drawn: "no checkbox",
+        effect: "none",
+        reading: "the second search-field variant of the command menu: cmdk's Command.Input, which renders a text input",
+        tagIncludes: ["{...props}"],
+        fileIncludes: ['import { Command as CommandPrimitive } from "cmdk"'],
+      },
+    ],
+  },
+  {
+    file: "packages/sdk-ui/src/ui/command.tsx",
     tokens: 0,
     sites: [
       {

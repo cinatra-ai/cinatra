@@ -20,6 +20,10 @@ import { ExtensionCard, ExtensionCardListingBanner } from "../extension-card";
 import { ExtensionCard as SDKExtensionCard } from "../../../packages/sdk-ui/src/extension-card";
 import { Avatar, AvatarFallback } from "../ui/avatar";
 import { Avatar as SDKAvatar, AvatarFallback as SDKAvatarFallback } from "../../../packages/sdk-ui/src/ui/avatar";
+// The avatar is the stock shadcn file in the host and in the SDK
+// (cinatra#5902): the accent ground comes from the helper, as at each call site.
+import { avatarAccentProps } from "@/lib/user-avatar";
+import { avatarAccentProps as sdkAvatarAccentProps } from "../../../packages/sdk-ui/src/lib/user-avatar";
 import { compositeOver, contrastAgainst, contrastRatio, parseCssColor } from "@/lib/color-contrast";
 
 const SquareEmblem = () => <svg data-testid="kind-emblem" />;
@@ -299,7 +303,10 @@ beforeAll(async () => {
 
 function declaredWash(element: Element, palette: "cinatra" | "dark") {
   const matches: string[] = [];
-  for (const rule of accentCss.matchAll(/(\.bg[^{}]+)\s*\{/g)) {
+  // A rule counts only when the utility class starts its selector. A rule of
+  // the retro stylesheet that holds `.bg-primary` inside a longer selector is
+  // a rule for another component, and its cut selector text is not valid.
+  for (const rule of accentCss.matchAll(/^\s*(\.bg[^{}]+)\s*\{/gm)) {
     if (!element.matches(rule[1].trim())) continue;
     // Read the complete generated rule, including Tailwind's @supports
     // colour-mix override. This is a supported-declaration model, not paint.
@@ -400,8 +407,8 @@ describe("SDK consumer ground Source contract (cinatra#2851)", () => {
 
   it.each(["host", "SDK"] as const)("%s persisted avatar fallback inherits the approved ground and ordinary-text contrast", (consumer) => {
     const html = renderToStaticMarkup(consumer === "host"
-      ? <Avatar><AvatarFallback accent="clay">RP</AvatarFallback></Avatar>
-      : <SDKAvatar><SDKAvatarFallback accent="clay">RP</SDKAvatarFallback></SDKAvatar>);
+      ? <Avatar><AvatarFallback {...avatarAccentProps("clay")}>RP</AvatarFallback></Avatar>
+      : <SDKAvatar><SDKAvatarFallback {...sdkAvatarAccentProps("clay")}>RP</SDKAvatarFallback></SDKAvatar>);
     const doc: Document = new JSDOM(html).window.document;
     const fallback = doc.querySelector<HTMLElement>('[data-slot="avatar-fallback"]');
     expect(fallback).not.toBeNull();
@@ -410,6 +417,8 @@ describe("SDK consumer ground Source contract (cinatra#2851)", () => {
     expect(fallback!.style.background).toBe("rgb(162, 102, 109)");
     expect(fallback!.style.color).toBe("rgb(255, 255, 255)");
     expect(contrastAgainst(fallback!.style.color, fallback!.style.background)).toBeGreaterThanOrEqual(4.5);
-    expect(fallback!.className).not.toMatch(/\bbg-muted\b|\btext-muted-foreground\b/);
+    // The fallback is the stock shadcn file: it keeps its stock classes, and
+    // the accent ground and ink are inline styles, which win against a class.
+    // The lines above read them.
   });
 });

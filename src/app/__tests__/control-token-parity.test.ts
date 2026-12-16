@@ -22,7 +22,7 @@
  *    home since cinatra#4726: packages/design/src/tokens.css, which
  *    src/app/globals.css imports and no longer mirrors.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -98,17 +98,14 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
 });
 
 describe("no control ground is still tinted from the boundary token", () => {
-  const FILL_CALLERS = [
-    "packages/sdk-ui/src/ui/input.tsx",
-    "packages/sdk-ui/src/ui/checkbox.tsx",
-    "packages/sdk-ui/src/ui/button.tsx",
-  ];
-
-  for (const file of FILL_CALLERS) {
-    it(`${file} tints from --input-fill, never from the boundary token`, () => {
-      const source = read(file);
-      expect(source).not.toMatch(/\bbg-input\//);
-      expect(source).toMatch(/\bbg-input-fill\//);
+  // The package `@cinatra-ai/sdk-ui` holds its own files of these components.
+  // Each is the stock file of the host with relative import paths
+  // (`check-stock-components` holds that), so the retro rules below give it
+  // the same ground.
+  const withoutImports = (source: string) => source.replace(/^import[\s\S]*?from\s+["'][^"']+["'];?[ \t]*$/gm, "");
+  for (const name of ["input", "checkbox", "button"]) {
+    it(`packages/sdk-ui/src/ui/${name}.tsx is the stock file of the host`, () => {
+      expect(withoutImports(read(`packages/sdk-ui/src/ui/${name}.tsx`))).toBe(withoutImports(read(`src/components/ui/${name}.tsx`)));
     });
   }
 
@@ -203,24 +200,27 @@ describe("no control ground is still tinted from the boundary token", () => {
 
 describe("the portable primitives carry the same fixes as the host's", () => {
   it("the sdk-ui tab row's trailing rule sits on the baseline (#3106)", () => {
-    const source = read("packages/sdk-ui/src/ui/tabs.tsx");
+    const source = read("packages/sdk-ui/src/tabs.tsx");
     const rule = /className="divider-etched([^"]*)"/.exec(source);
     expect(rule, "no etched rule in the portable tab row").not.toBeNull();
     expect(rule![1]).not.toMatch(/\bm[bty]-\[/);
     expect(rule![1]).toContain("self-end");
   });
 
-  for (const file of [
-    "packages/sdk-ui/src/ui/popover.tsx",
-    "packages/sdk-ui/src/ui/dropdown-menu.tsx",
-  ]) {
-    it(`${file} takes the shared header bound and keeps it overridable (#3105)`, () => {
-      const source = read(file);
-      expect(source).toMatch(
-        /import \{ overlayCollisionPadding \} from "\.\.\/lib\/overlay-collision"/,
-      );
-      expect(source).toContain("collisionPadding={collisionPadding ?? overlayCollisionPadding()}");
-      expect(source).toMatch(/^\s+collisionPadding,$/m);
-    });
-  }
+  // The popover and the menu of the package are the stock files, which do not
+  // know the app header. So each call site of the package gives the panel the
+  // shared header bound (#3105).
+  it("each popover and menu panel of the sdk-ui package takes the shared header bound (#3105)", () => {
+    const dir = "packages/sdk-ui/src";
+    const panels: string[] = [];
+    for (const name of readdirSync(path.join(process.cwd(), dir)).filter((entry) => entry.endsWith(".tsx"))) {
+      const source = read(`${dir}/${name}`);
+      for (const tag of source.matchAll(/<(PopoverContent|DropdownMenuContent)\b[^>]*>/g)) {
+        panels.push(`${name}: ${tag[1]}`);
+        expect(tag[0], `${name}: ${tag[1]}`).toContain("collisionPadding={overlayCollisionPadding()}");
+        expect(source).toMatch(/import \{ overlayCollisionPadding \} from "\.\/lib\/overlay-collision"/);
+      }
+    }
+    expect(panels.length).toBeGreaterThanOrEqual(5);
+  });
 });

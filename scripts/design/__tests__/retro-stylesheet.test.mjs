@@ -4,9 +4,17 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { COPY_DIR_REL, COPY_NOT_REGISTRY } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const read = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
+
+// The stock component files: the directory of the host, and the files of the
+// package `@cinatra-ai/sdk-ui` that are registry components
+// (`check-stock-components` holds both equal to the registry).
+const isStockFile = (file) =>
+  file.startsWith("src/components/ui/") ||
+  (file.startsWith(`${COPY_DIR_REL}/`) && !Object.hasOwn(COPY_NOT_REGISTRY, file.slice(COPY_DIR_REL.length + 1, -4)));
 
 // A tree without the stylesheet reads as an empty one, so each test fails on
 // its own assertion there.
@@ -398,7 +406,7 @@ describe("the retro stylesheet", () => {
     }
     const found = [];
     for (const file of sourceFiles()) {
-      if (file.startsWith("src/components/ui/")) continue;
+      if (isStockFile(file)) continue;
       const source = read(file);
       for (const tag of new Set(wanted.flatMap((rule) => rule.tags))) {
         if (!source.includes(`<${tag}`)) continue;
@@ -467,7 +475,7 @@ describe("the retro stylesheet", () => {
     // on hover, in each pack.
     const found = [];
     for (const file of sourceFiles()) {
-      if (file.startsWith("src/components/ui/")) continue;
+      if (isStockFile(file)) continue;
       const source = read(file);
       if (!source.includes("<Button")) continue;
       for (const text of openingTags(source, "Button")) {

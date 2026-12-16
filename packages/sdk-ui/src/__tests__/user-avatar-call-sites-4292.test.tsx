@@ -87,7 +87,9 @@ function expectInitialsOnAccent(fallback: Element | null | undefined, initials: 
   const accent = el.getAttribute("data-accent");
   expect(EXTENSION_ACCENTS as readonly (string | null)[]).toContain(accent);
   expect(el.style.background).toBe(rgbOf(ACCENT_PALETTE[accent as ExtensionAccent].bg));
-  expect(el.className).not.toMatch(/\bbg-muted\b/);
+  // The fallback is the stock shadcn file (cinatra#5902): it keeps its stock
+  // class `bg-muted`, and the accent ground is an inline style, which wins
+  // against a class. The line above reads that ground.
   expect(el.querySelector("svg")).toBeNull();
   expect(el.textContent).toBe(initials);
 }
