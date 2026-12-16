@@ -238,6 +238,18 @@ describe("install road × the effective kind (cinatra#3828)", () => {
     expect(r.begun).toBe(0);
   });
 
+  it("an older published agent whose manifest names no kind still installs, and a program file in it is still refused", async () => {
+    const manifest = { name: NAME, version: "1.0.0", cinatra: { packageType: "agent" } };
+    const clean = madeUpPackage(manifest, { "cinatra/oas.json": "{}\n" });
+    const ok = await install(clean, NAME, { expectedKind: "agent", deps: storeKinds(clean) });
+    expect(ok.error).toBeNull();
+    expect(ok.begun).toBe(1);
+    const faulty = madeUpPackage(manifest, { "cinatra/oas.json": "{}\n", "cinatra/tools/run.mjs": "export default () => 1;\n" });
+    const refused = await install(faulty, NAME, { expectedKind: "agent", deps: storeKinds(faulty) });
+    expect((refused.error as Error | null)?.message).toContain("[roles.program-file-in-agent] cinatra/tools/run.mjs");
+    expect(refused.begun).toBe(0);
+  });
+
   it("the same manifest installed as a connector installs: the kind is the install's", async () => {
     const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
     const r = await install(dir, NAME, { expectedKind: "connector", deps: storeKinds(dir) });

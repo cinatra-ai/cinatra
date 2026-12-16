@@ -648,10 +648,12 @@ export const RULE_DAYS = Object.freeze({
     "roles.step-screen-component-declared",
   ],
   "2026-12-16": [
+    "manifest.kind-missing-or-unknown",
     "roles.extension-tool-step",
     "roles.hitl-declaration-outside-agent",
     "roles.primitive-copy-in-agent-skill-or-workflow",
     "roles.program-file-in-agent",
+    "roles.screen-file-in-skill-or-workflow",
     "roles.step-screen-component-in-artifact",
     "roles.ui-dependency-in-agent-skill-or-workflow",
   ],
@@ -1287,9 +1289,7 @@ export function checkAgentKindRoles(pkg) {
 // its one generic gate from the declaration), so a code file of such a package
 // imports and re-exports no UI package. This is the ONE check of it: core runs
 // it over the pinned packs in its conformance workflow and an extension's own
-// repository runs it on itself, so both decide alike. The dependency class of
-// scripts/audit/agent-extension-code-gate.mjs imports the list, the role-pack
-// decision and the file test from here.
+// repository runs it on itself, so both decide alike.
 //
 // The reading parses with the TypeScript parser (never as text: a type-only
 // import counts, JSX parses by file kind, an import inside a string or a
@@ -1305,7 +1305,11 @@ export class ScannerError extends Error {}
 export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
 /** The manifest kinds that are judged as role packs besides an agent. */
 export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
-/** The one agent definition file the product's discovery reads (see agent-extension-code-gate.mjs, THE AGENT RULE). */
+/**
+ * The one agent definition file the product's discovery reads (`DEFINITION_PLACES` in
+ * packages/agents/src/agent-source-dirs.ts); the product reports an old `cinatra/agent.json` or
+ * `agent.json` and does not load it.
+ */
 export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -1451,7 +1455,7 @@ export const UI_IMPORT_RULES = Object.freeze({
  * no UI package. `files` are the package's files (relative paths, regular
  * files only), `readText(rel)` reads one. A package of another kind is not
  * read and needs no parser. One finding per file and UI specifier, the item
- * `<path> -> <specifier>` of core's check. Throws a ScannerError (exit 2) on
+ * the imported specifier. Throws a ScannerError (exit 2) on
  * a missing parser or a file that does not parse.
  */
 export function uiImportFindings(pkg, files, readText) {
@@ -1524,16 +1528,15 @@ export function programFileInAgentFindings(pkg, shipped) {
 }
 
 // ---------------------------------------------------------------------------
-// Four more role rules (cinatra#3828, the core-only copies): what core's own
-// check scripts/audit/agent-extension-code-gate.mjs reads over the pinned packs,
-// now in the shared rules, so an extension's own repository meets the same.
-// Each reads one package: its manifest, or the names of its files, or its
+// Five more role rules (cinatra#3828), which only core's own check read before.
+// Each has this one copy: core runs it over the pinned packs, and an extension's
+// own repository runs it on itself. Each reads one package: its manifest, or the names of its files, or its
 // `cinatra/*.json` flow files. A form the rule does not read is a finding,
 // never a pass. No rule names an extension.
 //   - roles.extension-tool-step: a flow step of a package of any kind calls
 //     the host's `extension_tool` (a module of the calling package the host
-//     runs). The reading is core's `flowSteps`: every object of a
-//     `cinatra/<file>.json` with a `data` whose `tool` is `extension_tool`;
+//     runs). It reads every object of a `cinatra/<file>.json` with a `data`
+//     whose `tool` is `extension_tool`;
 //     an API step whose `data` or `tool` cannot be read is a finding too, and
 //     so is a `cinatra/oas.json` that does not parse (another JSON file there
 //     that does not parse is left to the rules that read it).
@@ -1548,6 +1551,11 @@ export function programFileInAgentFindings(pkg, shipped) {
 //   - roles.primitive-copy-in-agent-skill-or-workflow: an agent, a skill or a
 //     workflow keeps no file under `src/components/ui/` (its own copies of the
 //     product's design primitives); a test file by its base name is left out.
+//   - roles.screen-file-in-skill-or-workflow: a skill or a workflow that holds
+//     no agent definition keeps no `.tsx` or `.jsx` file, published or not (it
+//     has no screen; a script in another language is no finding); a test file
+//     by its base name is left out, and so are the setup page paths, which
+//     their own rule reports. The program file rule above reads an agent.
 // ---------------------------------------------------------------------------
 
 export const MORE_ROLE_RULES = Object.freeze({
@@ -1555,7 +1563,30 @@ export const MORE_ROLE_RULES = Object.freeze({
   uiDependency: "roles.ui-dependency-in-agent-skill-or-workflow",
   hitlDeclaration: "roles.hitl-declaration-outside-agent",
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
+  screenFile: "roles.screen-file-in-skill-or-workflow",
 });
+
+// ---------------------------------------------------------------------------
+// The kind itself (cinatra#3828): the kind rules read `cinatra.kind`, so a
+// manifest names a kind the product knows, spelled exactly. A package without a
+// `cinatra` block is the finding `manifest.missing`. The rule runs in CI only:
+// an install takes an older published package without a kind as an agent on
+// purpose and judges it by the agent rules
+// (src/lib/extension-kind-role-install-gate.ts, THE EFFECTIVE KIND).
+// ---------------------------------------------------------------------------
+
+export const KIND_RULES = Object.freeze({ extensionKind: "manifest.kind-missing-or-unknown" });
+
+/** The extension kinds the product knows (`EXTENSION_KINDS` in packages/extensions/src/canonical-types.ts). */
+export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
+
+/** RULE: a manifest names its extension kind, one the product knows. */
+export function extensionKindFindings(pkg) {
+  const kind = kindOf(pkg);
+  if (KNOWN_KINDS.includes(kind)) return [];
+  const what = absent(kind) ? "names no extension kind" : `names the unknown extension kind ${kindLabel(pkg)}`;
+  return [finding(KIND_RULES.extensionKind, "package.json", `package.json ${what}. Set cinatra.kind to one of: ${KNOWN_KINDS.join(", ")}.`)];
+}
 
 /** The host tool that runs a module of the calling package. */
 export const EXTENSION_TOOL = "extension_tool";
@@ -1689,9 +1720,22 @@ export function primitiveCopyFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.primitiveCopy, rel, `a package of kind ${kindLabel(pkg)} keeps ${rel}, a copy of a design primitive. The product draws an agent's steps with its own primitives.`));
 }
 
-/** The four rules over one package: its manifest, its regular files and their text. */
+/** A screen file by its name, the case of the extension aside. */
+export const SCREEN_FILE_RE = /\.(?:tsx|jsx)$/i;
+
+/** RULE: a skill or a workflow that is no agent keeps no `.tsx` or `.jsx` file (a test file by its base name left out; a setup page path is the setup page rule's finding). */
+export function screenFileFindings(pkg, files) {
+  const kind = kindOf(pkg);
+  if (!ROLE_KINDS.includes(kind) || isAgentPack(kind, files.map((rel) => ({ rel })))) return [];
+  return files
+    .filter((rel) => SCREEN_FILE_RE.test(rel) && !isTestFile(rel) && !SETUP_PAGE_FILES.includes(rel))
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
+}
+
+/** The five rules over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText) {
-  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files)];
+  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
 }
 
 // ---------------------------------------------------------------------------

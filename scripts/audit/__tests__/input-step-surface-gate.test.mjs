@@ -6,13 +6,14 @@
 // red-first-expect: input-step-surface-gate
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { GATE_REL, LIST_REL, REPO_ROOT, loadProduct, runCheck } from "../input-step-surface-gate.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../lib/assert-extensions-cloned.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 import { KNOWN_FIELD_RENDERER_KINDS } from "../../extensions/agent-binding-kinds.mjs";
 import { A2UI_DEFAULT_CATALOG_ID } from "../../../packages/agent-ui-protocol/src/a2ui-translator.ts";
@@ -370,6 +371,55 @@ describe("the recorded list", () => {
       cleanup();
     }
   }, 120_000);
+});
+
+describe("the reading of the pinned packs (lib/assert-extensions-cloned.mjs)", () => {
+  const NAME = "@example-org/read-agent";
+  const [A, B] = ["a".repeat(40), "b".repeat(40)];
+  const rootWith = (required, dev, devExtensions = {}) => {
+    const root = mkdtempSync(join(tmpdir(), "pinned-packs-"));
+    roots.push(root);
+    const lock = (pins) => ({ packages: Object.entries(pins).map(([packageName, resolvedSha]) => ({ packageName, resolvedSha })) });
+    writeFile(join(root, "cinatra-required-extensions.lock.json"), lock(required));
+    writeFile(join(root, "cinatra-dev-extensions.lock.json"), lock(dev));
+    writeFile(join(root, "package.json"), { name: "fixture-root", cinatra: { devExtensions } });
+    return root;
+  };
+
+  it("the pinned packs are the packages of both locks, sorted, each with its commit", () => {
+    expect(pinnedPacks(rootWith({ [NAME]: A }, { "@example-org/a-skill": B, [NAME]: A }, { [NAME]: "x" }))).toEqual([{ name: "@example-org/a-skill", sha: B }, { name: NAME, sha: A }]);
+  });
+
+  it("an empty set, two commits for one pack, a short commit and a dev extension no lock pins are scanner errors", () => {
+    expect(() => pinnedPacks(rootWith({}, {}))).toThrow(/pinned universe is empty/);
+    expect(() => pinnedPacks(rootWith({ [NAME]: A }, { [NAME]: B }))).toThrow(/pinned to two different commits/);
+    expect(() => pinnedPacks(rootWith({ [NAME]: "abc" }, {}))).toThrow(/no full commit hash/);
+    expect(() => pinnedPacks(rootWith({ [NAME]: A }, {}, { "@example-org/other-agent": "x" }))).toThrow(/which no lock pins to a commit/);
+  });
+
+  it("a pack's files are those of the pinned commit, links marked; the working tree and the index are not read", () => {
+    const root = rootWith({}, {});
+    expect(() => packCheckout(root, NAME, A)).toThrow(/is not checked out at extensions\/example-org\/read-agent/);
+    const dir = join(root, "extensions", "example-org", "read-agent");
+    writeFile(join(dir, "package.json"), { name: NAME });
+    writeFile(join(dir, "cinatra", "oas.json"), {});
+    symlinkSync("package.json", join(dir, "alias.json"));
+    git(dir, "init", "-q");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "pin");
+    const sha = git(dir, "rev-parse", "HEAD");
+    writeFile(join(dir, "cinatra", "oas.json"), { changed: true });
+    writeFile(join(dir, "new.mjs"), "");
+    git(dir, "add", "-A");
+    expect(packCheckout(root, NAME, sha)).toEqual({ dir, rel: "extensions/example-org/read-agent" });
+    const files = packFiles(dir, sha, "the pack");
+    expect(files.map((f) => [f.rel, f.link])).toEqual([["alias.json", true], ["cinatra/oas.json", false], ["package.json", false]]);
+    expect(readPinnedJson(dir, sha, files[1], "the flow")).toEqual({});
+    expect(() => readPinnedJson(dir, sha, files[0], "the link")).toThrow(/not a regular file/);
+    expect(() => packCheckout(root, NAME, A)).toThrow(/does not contain the pinned commit/);
+    rmSync(join(dir, ".git"), { recursive: true, force: true });
+    expect(() => packCheckout(root, NAME, sha)).toThrow(/is not a git checkout of its own/);
+  });
 });
 
 describe("the real tree", () => {
