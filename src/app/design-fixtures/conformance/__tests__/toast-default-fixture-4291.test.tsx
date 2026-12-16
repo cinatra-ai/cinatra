@@ -21,7 +21,7 @@ describe("the conformance harness's default toast", () => {
   it("raises an untyped toast with the default glyph and a Close", async () => {
     render(
       <>
-        <Toaster />
+        <Toaster theme="light" />
         <ToastConformanceFixture />
       </>,
     );

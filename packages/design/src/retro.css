@@ -376,6 +376,55 @@
         var(--line-strong) 6px,
         var(--line-strong) 7px);
   }
+  /* Toast (sonner). The stock toaster has no slot: the attributes of the toast
+     library are the key. The library paints from its own stylesheet, which it
+     adds at run time outside every layer, and the stock toaster sets four
+     values inline. A rule in a layer wins against both only with
+     `!important`, so each declaration here has it.
+     The default toast: its border is the ink of its text, and its corner is
+     8px in each mode. */
+  [data-theme="retro"] [data-sonner-toaster] {
+    --normal-border: var(--line-strong) !important;
+    --border-radius: 8px !important;
+  }
+
+  /* A toast with a type: the border and the text have the status colour, on
+     the popover ground. */
+  [data-theme="retro"] [data-sonner-toast][data-type="success"] {
+    border-color: var(--success) !important;
+    color: var(--success) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="info"] {
+    border-color: var(--info) !important;
+    color: var(--info) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="warning"] {
+    border-color: var(--warning) !important;
+    color: var(--warning) !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast][data-type="error"] {
+    border-color: var(--destructive) !important;
+    color: var(--destructive) !important;
+  }
+
+  /* The description has the colour of the toast, not the grey of the library. */
+  [data-theme="retro"] [data-sonner-toast] [data-description] {
+    color: inherit !important;
+  }
+
+  /* The close control of a toast with a type has the status colour too. Its
+     border has the library colour while the pointer is on it. */
+  [data-theme="retro"] [data-sonner-toast]:is([data-type="success"], [data-type="info"], [data-type="warning"], [data-type="error"]) [data-close-button] {
+    color: inherit !important;
+  }
+
+  [data-theme="retro"] [data-sonner-toast]:is([data-type="success"], [data-type="info"], [data-type="warning"], [data-type="error"]) [data-close-button]:not(:hover) {
+    border-color: currentColor !important;
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);

@@ -301,7 +301,9 @@ describe("the retro stylesheet", () => {
       for (const rule of rules(layer.body)) {
         if (isPack(rule)) continue;
         for (const part of splitTop(rule.selector)) {
-          expect(part, `${part} matches outside the retro pack`).toMatch(/^(?:(:where\()?\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) (?::is\()?)(\[data-slot="|\.group\\\/)/);
+          // The stock toaster has no slot. The attributes of the toast library
+          // (`data-sonner-toaster`, `data-sonner-toast`) are its key.
+          expect(part, `${part} matches outside the retro pack`).toMatch(/^(?:(:where\()?\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) (?::is\()?)(\[data-slot="|\.group\\\/|\[data-sonner-toast(?:er)?\])/);
         }
       }
     }
@@ -469,6 +471,24 @@ describe("the retro stylesheet", () => {
       const bare = rule.selector.replace(':is(.dark *, [data-mode="dark"] *)', "");
       expect(bare.replace(/\.group\\\/[a-z-]+/g, "")).not.toMatch(/\.[a-z]/);
       expect(rule.selector).not.toContain(":where(");
+    }
+  });
+
+  it("an ADDITIVE rule that draws with `!important` is a rule for a toast", () => {
+    // The toast library adds its stylesheet at run time, outside every layer:
+    // a rule in a layer wins against it only with `!important`. No other
+    // ADDITIVE rule draws with it, so a utility wins against each of them. A
+    // custom property is a value, not a drawing, and is not counted here.
+    const strong = [];
+    for (const rule of rules(layerBody("base"))) {
+      for (const line of rule.declarations.split(";")) {
+        if (!line.includes("!important") || /^\s*--/.test(line)) continue;
+        strong.push(rule.selector.trim());
+      }
+    }
+    expect(strong.length).toBeGreaterThan(0);
+    for (const selector of strong) {
+      expect(selector, `${selector} draws with !important`).toMatch(/^\[data-theme="retro"\] \[data-sonner-toast\]/);
     }
   });
 
