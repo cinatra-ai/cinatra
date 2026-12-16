@@ -116,6 +116,13 @@ const CASES: Case[] = [
     faulty: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
     clean: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
   },
+  {
+    // cinatra#5649, second stage: a step screen component in an artifact package; its views stay.
+    rule: ROLE_RULES.stepScreenComponentInArtifact,
+    label: "roles.step-screen-component-in-artifact",
+    faulty: () => madeUpPackage(base(NAME, "artifact", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
+    clean: () => madeUpPackage(base(NAME, "artifact", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
+  },
 ];
 
 describe("install road × kind role rules (cinatra#5304)", () => {
