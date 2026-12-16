@@ -27,8 +27,6 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 
 /** Slots that a host rule still selects in every pack, with the component file. */
 const UNSCOPED: Record<string, string> = {
-  "sidebar-header": "sidebar",
-  "sidebar-container": "sidebar",
   "command-input-wrapper": "command",
   "dialog-overlay": "dialog",
 };
@@ -53,6 +51,7 @@ const LAYERS = [
   '[data-slot="dropdown-menu-content"]:not([class*="z-["])',
   '[data-slot="dropdown-menu-sub-content"]:not([class*="z-["])',
   '[data-slot="select-content"]:not([class*="z-["])',
+  '[data-slot="sidebar-container"]',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
 ];
@@ -65,6 +64,13 @@ const HEADER_BAND = [
   '[data-slot="sheet-overlay"]:where([data-state])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
 ];
+
+/**
+ * The banner rule of the host: the fixed panel of the sidebar starts below the
+ * impersonation banner. That is geometry of the application, so it holds in
+ * each pack.
+ */
+const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
@@ -142,6 +148,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
+      if (part === BANNER) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold (the form) is a Cinatra
@@ -188,6 +195,16 @@ describe("a host rule outside a layer on a component slot", () => {
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
       expect(body, rule).toMatch(/^top: 4rem;( height: auto;)?$/);
     }
+  });
+
+  it("the banner rule of the host holds the top offset and the height below the banner, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
+    const at = css.indexOf(`\n${BANNER} {`);
+    expect(at, `${HOST} holds no rule for ${BANNER}`).toBeGreaterThan(-1);
+    const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
+    expect(body).toBe(
+      "top: var(--banner-height, 0px) !important; height: calc(100svh - var(--banner-height, 0px)) !important;",
+    );
   });
 
   it("a layer rule of the host holds a z-index and nothing more", () => {

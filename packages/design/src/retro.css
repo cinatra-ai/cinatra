@@ -305,6 +305,21 @@
     color: color-mix(in oklab, var(--foreground) 40%, transparent);
   }
 
+  /* Sidebar: the 56px rail. The stock file sets the width of the rail in the
+     style attribute of the wrapper, and only an important declaration wins
+     against a style attribute. */
+  [data-theme="retro"] [data-slot="sidebar-wrapper"] {
+    --sidebar-width-icon: 3.5rem !important;
+  }
+  /* Sidebar group label: the uppercase kicker, with the padding of the
+     drawing (8px above, 4px below). */
+  [data-theme="retro"] [data-slot="sidebar-group-label"] {
+    padding-top: calc(var(--spacing) * 2);
+    padding-bottom: calc(var(--spacing) * 1);
+    text-transform: uppercase;
+    letter-spacing: var(--kicker-tracking);
+  }
+
   /* Spinner: the primary stroke. */
   [data-theme="retro"] [data-slot="spinner"] {
     color: var(--primary);
@@ -1062,6 +1077,91 @@
   }
   :where([data-theme="retro"] .group\/toggle:is([data-slot="toggle-group-item"])).h-7 {
     height: calc(var(--spacing) * 8);
+  }
+
+  /* Sidebar: the retro radius scale holds in the header and in the content
+     (the stock file sets a larger base radius there), and the groups and the
+     rows have no gap. */
+  :where([data-theme="retro"] [data-slot="sidebar-header"]).\[--radius\:var\(--radius-xl\)\] {
+    --radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-content"]).\[--radius\:var\(--radius-xl\)\] {
+    --radius: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-content"]).gap-2 {
+    gap: 0;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu"]).gap-0\.5 {
+    gap: 0;
+  }
+  /* Sidebar group label: 10px, semibold, the small corner, a 2px focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).text-xs {
+    font-size: 10px;
+    line-height: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).font-medium {
+    font-weight: 600;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-label"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar row: the small corner, 8px of padding on each side with and
+     without an icon, text that can wrap, the 150ms transition and a 2px
+     focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).has-\[\>svg\:first-child\]\:pl-2\.5:has(> svg:first-child) {
+    padding-left: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).has-\[\>svg\:last-child\]\:pr-2\.5:has(> svg:last-child) {
+    padding-right: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).whitespace-nowrap {
+    white-space: inherit;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).duration-200 {
+    transition-duration: 150ms;
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-button"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar, the row of a sub menu: the small corner, 8px of padding, a 2px
+     focus ring. */
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).px-3 {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-sub-button"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  /* Sidebar, the action of a group and of a row, the badge and the
+     placeholder of a row: the small corner; a 2px focus ring on an action. */
+  :where([data-theme="retro"] [data-slot="sidebar-group-action"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-action"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-badge"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-skeleton"]).rounded-xl {
+    border-radius: var(--radius-md);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-group-action"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+  }
+  :where([data-theme="retro"] [data-slot="sidebar-menu-action"]).focus-visible\:ring-3:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
   }
 
   /* Input OTP: the retro slot is 40px by 44px on the raised ground, with an
