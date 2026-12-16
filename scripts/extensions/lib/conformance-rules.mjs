@@ -1325,7 +1325,8 @@ export function uiImportFindings(pkg, files, readText) {
 //     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
 //     whole (materialize-agent-package.ts), and core takes an extension from
 //     its repository's commit, so it can load an unpublished file of `src/`;
-//   - every other file the package publishes (npm's own list); outside these
+//   - every other file the package publishes (npm's own list in CI; the install
+//     road reads a whole tree with `agentFilesShippedFromTree`); outside these
 //     three folders the product carries only the root files its materializer
 //     names, which are content.
 // A shipped file is a finding unless it is content by the closed list CONTENT
@@ -1347,6 +1348,96 @@ export const PROGRAM_FILE_RULES = Object.freeze({
 
 /** The folders of an agent the host reads from the repository's commit, published or not. */
 export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
+
+// The files of a WHOLE REPOSITORY TREE an agent ships (cinatra#5421). CI asks
+// npm for the published files. The install road runs no npm and may hold the
+// whole repository (an install from a repository or an uploaded archive), so
+// this reads the manifest's `files` itself. It errs to one side only: what it
+// cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
+//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//     pattern other than a trailing `/*` or `/**`, ships every file; an entry
+//     with a leading `!` and an ignore file take nothing out. Names npm never
+//     publishes (NEVER_PUBLISHED) do not count;
+//   - a string of package.json names it, or names its folder with `./`;
+//   - it lies in a `node_modules` folder (code names such a file by its package);
+//   - code that counts names it: a string of it is a relative path to the file
+//     or its folder, or ends with the file's name. Read again for each file found.
+// LIMIT: a name put together at run time from parts that name no file or folder.
+const NEVER_PUBLISHED = /(?:^|\/)\.npmrc$|^(?:yarn\.lock|bun\.lockb?)$/i;
+
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+function filesFieldReader(pkg) {
+  const field = pkg?.files;
+  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  const entries = field
+    .filter((e) => !e.startsWith("!"))
+    .map((e) => e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "").replace(/\/+$/, "").toLowerCase());
+  if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
+  return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
+}
+
+/** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
+function filesNamedBy(text, dir, files) {
+  const value = text.split(/[?#]/)[0].split("*")[0];
+  const bare = value.replace(/^(?:\.{0,2}\/)+/, "");
+  const byName = /\.[^./]+$/.test(bare) ? files.filter((f) => f === bare || f.endsWith(`/${bare}`)) : [];
+  if (!/^\.{1,2}\//.test(value)) return byName;
+  const parts = [];
+  for (const p of `${dir}/${value}`.split("/")) {
+    if (p === "..") parts.pop();
+    else if (p !== "" && p !== ".") parts.push(p);
+  }
+  // A cut pattern or a template's start names the folder it stands in.
+  if (value !== text && !value.endsWith("/")) parts.pop();
+  const at = parts.join("/");
+  const stem = at.replace(/\.[cm]?jsx?$/, "");
+  return [...byName, ...files.filter((f) => at === "" || f === at || f.startsWith(`${at}/`) || (CODE_FILE_RE.test(f) && [at, stem].includes(f.replace(CODE_FILE_RE, ""))))];
+}
+
+/** Every string of the code file `rel`; a template with a substitution gives its start, marked as cut. */
+function stringsOfCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const out = [];
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) out.push(node.text);
+    else if (ts.isTemplateExpression(node)) {
+      out.push(`${node.head.text}*`);
+      for (const span of node.templateSpans) out.push(span.literal.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return out;
+}
+
+/** The files of `files` (a whole repository tree, regular files) that the agent package `pkg` ships; `readText(rel)` reads one. */
+export function agentFilesShippedFromTree(pkg, files, readText) {
+  const published = filesFieldReader(pkg);
+  const counts = (rel) => AGENT_HOST_READ_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || rel.split("/").includes("node_modules") || (!NEVER_PUBLISHED.test(rel) && published(rel));
+  const shipped = new Set(files.filter(counts));
+  // A test file is followed only when something names it.
+  const queue = [...shipped].filter((rel) => !isTestFile(rel));
+  const followed = new Set();
+  const take = (text, dir) => {
+    for (const rel of filesNamedBy(text, dir, files)) {
+      shipped.add(rel);
+      if (!followed.has(rel)) queue.push(rel);
+    }
+  };
+  const manifestStrings = (value, key) => {
+    if (typeof value === "string") take(["main", "module", "bin"].includes(key) && !/^\.{0,2}\//.test(value) ? `./${value}` : value, "");
+    else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) manifestStrings(v, key === "bin" ? key : k);
+  };
+  manifestStrings({ ...pkg, files: null }, "");
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (followed.has(rel)) continue;
+    followed.add(rel);
+    if (!CODE_FILE_RE.test(rel) || DECLARATION_FILE_RE.test(rel)) continue;
+    for (const text of stringsOfCode(rel, readText(rel))) take(text, rel.split("/").slice(0, -1).join("/"));
+  }
+  return files.filter((rel) => shipped.has(rel));
+}
 
 /**
  * RULE: a package of kind `agent` (or one that holds an agent definition, see
