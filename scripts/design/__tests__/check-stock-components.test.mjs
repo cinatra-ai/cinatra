@@ -1,11 +1,11 @@
 // The stock components check (cinatra#5902): the transform, the normalisation
 // and the two-way ratchet, on synthetic sources, plus a read of the baseline.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BASELINE_REL, OWN, STYLE_OF, bodyOf, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
+import { BASELINE_REL, CONFIG_REL, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, configFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -146,6 +146,38 @@ describe("an own component", () => {
   });
 });
 
+describe("the directory of the components", () => {
+  const baseline = { components: { button: { state: "same" }, calendar: { state: "own" } } };
+
+  it("reads the component files and leaves the tests out", () => {
+    expect(uiFiles(["button.tsx", "sonner.test.tsx", "__tests__", "toolbar.tsx"])).toEqual(["button", "toolbar"]);
+  });
+
+  it("passes when each file is a registry component or an entry of the list", () => {
+    expect(directoryFindings(baseline, ["button", "calendar", "toolbar"], { toolbar: "x" })).toEqual([]);
+  });
+
+  it("finds a file that is neither", () => {
+    expect(directoryFindings(baseline, ["button", "calendar", "gauge"], {})).toEqual([
+      `gauge: ${UI_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`,
+    ]);
+  });
+
+  it("finds a list entry with no file, and one that names a registry component", () => {
+    expect(directoryFindings(baseline, ["button", "calendar"], { toolbar: "x", button: "y" })).toEqual([
+      `toolbar: the list NOT_REGISTRY names a file that ${UI_DIR_REL} does not hold; remove the entry`,
+      "button: the list NOT_REGISTRY names a registry component; remove the entry",
+    ]);
+  });
+
+  it("finds a registry configuration of another style", () => {
+    expect(configFindings({ style: STYLE })).toEqual([]);
+    expect(configFindings({ style: "radix-nova" })).toEqual([
+      `${CONFIG_REL}: the style is radix-nova, the components are the files of ${STYLE}; a component added with that configuration comes from another style`,
+    ]);
+  });
+});
+
 describe("the baseline in the working tree", () => {
   it("holds the 41 components of the registry, each with two hashes and a state", () => {
     const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
@@ -160,6 +192,15 @@ describe("the baseline in the working tree", () => {
       expect(["same", "differs", "own"], name).toContain(entry.state);
       expect(entry.state === "own", name).toBe(Object.hasOwn(OWN, name));
     }
+  });
+
+  it("holds no file in the directory that is not a registry component, apart from the list", () => {
+    const baseline = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
+    const files = uiFiles(readdirSync(join(REPO_ROOT, UI_DIR_REL)));
+    expect(directoryFindings(baseline, files)).toEqual([]);
+    // The list can only become shorter.
+    expect(Object.keys(NOT_REGISTRY).sort()).toEqual(["dropzone", "paginated-table", "status-pill", "toolbar"]);
+    expect(configFindings(JSON.parse(readFileSync(join(REPO_ROOT, CONFIG_REL), "utf8")))).toEqual([]);
   });
 
   it("holds each component that the application takes from the registry as the registry component", () => {

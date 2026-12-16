@@ -39,6 +39,10 @@
 // https://ui.shadcn.com/r/styles/<style>/<name>.json). They are read as text.
 // A component of the list STYLE_OF comes from the style that the list names.
 //
+// The check also reads the directory and the registry configuration: each
+// file of src/components/ui is a registry component or an entry of the list
+// NOT_REGISTRY, and components.json names the style of the baseline.
+//
 // Exit codes: 0 pass, 1 findings, 2 internal error.
 
 import { createHash } from "node:crypto";
@@ -75,6 +79,52 @@ export const OWN = {
 export const STYLE_OF = {
   form: "new-york-v4",
 };
+
+/**
+ * The files of `src/components/ui` that are not registry components yet
+ * (cinatra#5902). The goal: each file of that directory is a registry
+ * component, so that a theme reaches every component through the stock
+ * classes. A file leaves this list when a registry component, or a component
+ * of a community registry, replaces it. No file enters the list: a new
+ * component comes from a registry, or it is a composite outside the directory.
+ */
+export const NOT_REGISTRY = {
+  dropzone: "the community component janglad/shadcn-dropzone with changed class lines",
+  "paginated-table": "a composite of the registry table and the registry pagination",
+  "status-pill": "a status label of the application; the registry component is the badge",
+  toolbar: "a control bar of the application; the registry holds no toolbar",
+};
+
+export const CONFIG_REL = "components.json";
+
+/** The component files of the ui directory: each `.tsx` file that is not a test. */
+export function uiFiles(names) {
+  return names.filter((name) => name.endsWith(".tsx") && !name.endsWith(".test.tsx")).map((name) => name.slice(0, -4)).sort();
+}
+
+/**
+ * The findings on the directory: a file that the baseline does not hold and
+ * the list does not name, and a list entry that names no file or a registry
+ * component.
+ */
+export function directoryFindings(baseline, files, notRegistry = NOT_REGISTRY) {
+  const out = [];
+  const known = baseline.components ?? {};
+  for (const name of files) {
+    if (Object.hasOwn(known, name) || Object.hasOwn(notRegistry, name)) continue;
+    out.push(`${name}: ${UI_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`);
+  }
+  for (const name of Object.keys(notRegistry)) {
+    if (!files.includes(name)) out.push(`${name}: the list NOT_REGISTRY names a file that ${UI_DIR_REL} does not hold; remove the entry`);
+    else if (Object.hasOwn(known, name)) out.push(`${name}: the list NOT_REGISTRY names a registry component; remove the entry`);
+  }
+  return out;
+}
+
+/** The finding on the registry configuration: its style is the style of the baseline. */
+export function configFindings(config, style = STYLE) {
+  return config?.style === style ? [] : [`${CONFIG_REL}: the style is ${config?.style ?? "absent"}, the components are the files of ${style}; a component added with that configuration comes from another style`];
+}
 
 const ICON_LIBRARY_PROPS = /\s+(tabler|hugeicons|phosphor|remixicon)=("[^"]*"|\{[^}]*\})/g;
 
@@ -209,12 +259,18 @@ function main(argv) {
     console.error(`check-stock-components: cannot read ${BASELINE_REL}: ${error.message}`);
     process.exit(2);
   }
-  const found = findings(baseline, readApp);
+  const found = [
+    ...findings(baseline, readApp),
+    ...directoryFindings(baseline, uiFiles(readdirSync(join(ROOT, UI_DIR_REL)))),
+    ...configFindings(JSON.parse(readFileSync(join(ROOT, CONFIG_REL), "utf8"))),
+  ];
   if (found.length > 0) {
     for (const finding of found) console.error(`check-stock-components: ${finding}`);
     process.exit(1);
   }
-  console.log(`check-stock-components: PASS (${summaryOf(baseline)})`);
+  const open = Object.keys(NOT_REGISTRY).sort();
+  const rest = open.length > 0 ? `; ${open.length} files of ${UI_DIR_REL} are not registry components yet: ${open.join(", ")}` : "";
+  console.log(`check-stock-components: PASS (${summaryOf(baseline)}${rest})`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2));
