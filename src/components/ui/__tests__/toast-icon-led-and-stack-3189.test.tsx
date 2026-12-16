@@ -13,6 +13,11 @@
  * check, warning the triangle, error the cross (stroke 2.4), each 14px. They
  * draw no info glyph, so the info toast keeps the library's own.
  *
+ * Since the stock toaster, each typed toast shows the stock icon, and the
+ * default toast shows the icon set's own circled alert at the same size
+ * (`size-4`): the owner asked for the same gap between mark and circle as in
+ * the info icon (2026-12-16).
+ *
  * With no caller icon, the toast library draws an icon only for a typed toast, and its own icons
  * are filled discs. The Toaster (src/components/ui/sonner.tsx) is the stock
  * component now (cinatra#5902): it hands the library one stroked icon for each
@@ -69,14 +74,19 @@ function glyphOf(el: HTMLElement): string[] | null {
   const icon = el.querySelector(":scope > [data-icon]");
   const svg = icon?.querySelector("svg");
   if (!svg) return null;
-  return Array.from(svg.children).map((c) =>
-    c.tagName.toLowerCase() === "circle"
-      ? `circle ${c.getAttribute("cx")},${c.getAttribute("cy")} r${c.getAttribute("r")}`
-      : `path ${c.getAttribute("d")}`,
-  );
+  return Array.from(svg.children).map((c) => {
+    const tag = c.tagName.toLowerCase();
+    if (tag === "circle") {
+      return `circle ${c.getAttribute("cx")},${c.getAttribute("cy")} r${c.getAttribute("r")}`;
+    }
+    if (tag === "line") {
+      return `line ${c.getAttribute("x1")},${c.getAttribute("y1")} ${c.getAttribute("x2")},${c.getAttribute("y2")}`;
+    }
+    return `path ${c.getAttribute("d")}`;
+  });
 }
 
-const DEFAULT_GLYPH = ["circle 12,12 r9", "path M12 8v4", "path M12 16h.01"];
+const DEFAULT_GLYPH = ["circle 12,12 r10", "line 12,8 12,12", "line 12,16 12.01,16"];
 /** The icon of the stock toaster for each type, by the class of its glyph. */
 const TYPED: Array<[string, (m: string, o?: CinatraToastOptions) => unknown, string]> = [
   ["success", toast.success, "lucide-circle-check"],
@@ -93,9 +103,11 @@ describe('"an icon on the left identifies the type": the default toast', () => {
     const el = await rendered("Run #2,318 started.");
     expect(glyphOf(el)).toEqual(DEFAULT_GLYPH);
     const svg = el.querySelector(":scope > [data-icon] svg")!;
-    expect(svg.getAttribute("class")).toBe("text-muted-foreground");
-    expect(svg.getAttribute("stroke-width")).toBe("2.2");
-    expect(svg.getAttribute("width")).toBe("14");
+    const classes = (svg.getAttribute("class") ?? "").split(/\s+/);
+    expect(classes).toContain("lucide-circle-alert");
+    expect(classes).toContain("size-4");
+    expect(classes).toContain("text-muted-foreground");
+    expect(svg.hasAttribute("data-toast-glyph")).toBe(true);
     const icon = el.querySelector(":scope > [data-icon]")!;
     const content = el.querySelector(":scope > [data-content]")!;
     expect(icon.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
