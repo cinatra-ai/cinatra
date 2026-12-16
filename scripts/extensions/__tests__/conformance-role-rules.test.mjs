@@ -42,7 +42,7 @@ const pkgOf = (kind, cinatra = {}, extra = {}) => ({
 });
 
 /** The role-rule findings of the whole shared check over a fixture package. */
-function roleFindings(pkg, files = {}) {
+function allRoleFindings(pkg, files = {}) {
   const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
   try {
     const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
@@ -52,6 +52,9 @@ function roleFindings(pkg, files = {}) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** The same without the program file rule, which reads an agent's files and has tests of its own (conformance-program-file-in-agent.test.mjs). */
+const roleFindings = (pkg, files) => allRoleFindings(pkg, files).filter((f) => f.rule !== "roles.program-file-in-agent");
 
 describe("rule: only an artifact declares a display (cinatra.artifact.ui)", () => {
   it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.artifact.ui fails", (kind) => {
@@ -290,9 +293,14 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
   it("an agent without a tools entry and a server entry passes", () => {
     expect(hostRunHits(pkgOf("agent", {}, { files: ["cinatra"] }), { "cinatra/oas.json": "{}" })).toEqual([]);
   });
-  // red-first-pin: an agent is judged by its manifest only: a program file it publishes is not read
-  it("an agent is judged by its manifest only: a program file it publishes is not read", () => {
-    expect(hostRunHits(pkgOf("agent"), { "src/made-up.ts": "export default () => 1;\n", "cinatra/tools/made-up.mjs": "export default () => 1;\n" })).toEqual([]);
+  it("this rule reads the manifest only: a program file an agent publishes is a finding of the program file rule", () => {
+    const files = { "src/made-up.ts": "export default () => 1;\n", "cinatra/tools/made-up.mjs": "export default () => 1;\n" };
+    expect(hostRunHits(pkgOf("agent"), files)).toEqual([]);
+    expect(allRoleFindings(pkgOf("agent"), files).map((f) => [f.rule, f.file])).toEqual([
+      ["roles.program-file-in-agent", "cinatra/tools/made-up.mjs"],
+      ["roles.program-file-in-agent", "src/index.ts"],
+      ["roles.program-file-in-agent", "src/made-up.ts"],
+    ]);
   });
   it("an agent with a renderer component fails, and one entry without a component is not counted", () => {
     const renderer = { id: "made-up-agent:review", kind: "made-up", component: { entry: "./src/renderers/review", propsApiVersion: 1 } };

@@ -930,12 +930,9 @@ function HitlApprovalCard({
     xRenderer: interruptContext.xRenderer,
   };
   // RENDERER SELECTION stays on the placeholder key (cinatra#2541). Which
-  // renderer a gate resolves to is decided by its `x-renderer` id (and, for the
-  // host's heuristic kinds, by the schema + context) — never by the interrupt's
-  // field name. Feeding the real name in here would let a field-name heuristic
-  // (e.g. the gmail-sender whitelist) start CHANGING which component renders a
-  // gate, which is a different behaviour change than fixing a label. Only the
-  // rendered field IDENTITY below carries the real name.
+  // renderer a gate resolves to is decided by its `x-renderer` id (and, for a
+  // kind with a condition of its own, by the context) — never by the interrupt's
+  // field name. Only the rendered field IDENTITY below carries the real name.
   const entry = fieldRendererRegistry.resolve(
     HITL_PLACEHOLDER_FIELD_NAME,
     fieldSchema,

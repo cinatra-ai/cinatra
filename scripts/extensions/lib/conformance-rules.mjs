@@ -1150,9 +1150,17 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
 }
-/** An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`. */
+/**
+ * An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`, or a
+ * link (`{ link: true }`) at a folder of that path (`cinatra -> definitions`):
+ * the product's discovery follows the link, so the definition may lie behind it
+ * (cinatra#3828).
+ */
 export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p));
+  return (
+    kind === "agent" ||
+    AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p) || entries.some((e) => e.link === true && p.startsWith(`${e.rel}/`)))
+  );
 }
 /** An agent, a skill or a workflow. */
 export function isRolePack(kind, entries) {
@@ -1161,6 +1169,37 @@ export function isRolePack(kind, entries) {
 /** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
 export function isTestFile(rel) {
   return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+}
+
+/**
+ * THE CONTENT RULE, closed. A file is content when its extension, exact name
+ * or top folder is listed here. Nothing else is content: a file under a
+ * `skills/` folder of an agent pack counts like any other file.
+ * `rootNames` are content only where the product reads them (cinatra#3828):
+ * at the package root and beside the agent definition in `cinatra/`. They are
+ * the license files license detection reads (`COPYING`, `.spdx`;
+ * packages/extensions/src/license-detection.ts), that the agent materializer
+ * carries from the root (packages/agents/src/materialize-agent-package.ts,
+ * `_copyRuntimeFiles`) and that the definition loader reads from the root or,
+ * failing that, beside `cinatra/oas.json` (packages/agents/src/ensure-agent-package.ts).
+ * Its other legal files (`LICENSE`, `NOTICE` and their `.md` forms) are content
+ * by `names` and `extensions`.
+ */
+export const CONTENT = Object.freeze({
+  extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
+  names: new Set(["LICENSE", "NOTICE", ".gitignore", ".gitattributes", ".npmignore", ".editorconfig"]),
+  rootNames: new Set(["COPYING", ".spdx"]),
+  topDirs: new Set([".github"]),
+});
+/** True when `rel` (forward slashes) is content. */
+export function isContent(rel) {
+  const parts = rel.split("/");
+  if (CONTENT.rootNames.has(parts[parts.length - 1]) && (parts.length === 1 || (parts.length === 2 && parts[0] === "cinatra"))) return true;
+  if (parts.length >= 2 && CONTENT.topDirs.has(parts[0])) return true;
+  const name = parts[parts.length - 1];
+  if (CONTENT.names.has(name)) return true;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && CONTENT.extensions.has(name.slice(dot).toLowerCase());
 }
 
 export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
@@ -1265,6 +1304,61 @@ export function uiImportFindings(pkg, files, readText) {
     }
   }
   return found;
+}
+
+// ---------------------------------------------------------------------------
+// Program file rule (cinatra#3828): an agent ships no program file. The agent
+// role rule above reads what the manifest DECLARES; this rule reads the files,
+// so a program file nothing declares is a finding too, and a declared one stays
+// a finding when only its declaration goes.
+//
+// WHAT IT READS: the names of the files an agent ships, which are
+//   - every file under `cinatra/`, `src/` or `skills/`, published or not, at
+//     any depth: the product's publish walk carries every file but generated
+//     folders into the tarball (packages/agents/src/verdaccio/client.ts,
+//     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
+//     whole (materialize-agent-package.ts), and core takes an extension from
+//     its repository's commit, so it can load an unpublished file of `src/`;
+//   - every other file the package publishes (npm's own list); outside these
+//     three folders the product carries only the root files its materializer
+//     names, which are content.
+// A shipped file is a finding unless it is content by the closed list CONTENT
+// (so a file of an unknown kind is a finding, never a pass), a TypeScript
+// declaration file (it holds no program), or a test file by its base name
+// (`isTestFile`). A link is a finding whatever its name.
+// NOT A FINDING: a repository's own tooling outside these three folders that
+// npm does not publish (a check script, a test runner, a test config): the
+// materializer does not carry it.
+// A link at a folder above the agent definition (`cinatra -> definitions`) makes
+// the package an agent (the product follows it) and is itself a finding.
+// LIMITS: the content of a file is not read, so a program in a file of a
+// content kind passes, and so does a program named like a test.
+// ---------------------------------------------------------------------------
+
+export const PROGRAM_FILE_RULES = Object.freeze({
+  programFile: "roles.program-file-in-agent",
+});
+
+/** The folders of an agent the host reads from the repository's commit, published or not. */
+export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
+
+/**
+ * RULE: a package of kind `agent` (or one that holds an agent definition, see
+ * `isAgentPack`) ships no program file. `shipped` are the files it ships, as
+ * `{ rel, link }`. One finding per file; the file is the key.
+ */
+export function programFileInAgentFindings(pkg, shipped) {
+  if (!isAgentPack(kindOf(pkg), shipped)) return [];
+  return shipped
+    .filter(({ rel, link }) => link || !(isContent(rel) || DECLARATION_FILE_RE.test(rel) || isTestFile(rel)))
+    .map(({ rel, link }) =>
+      finding(
+        PROGRAM_FILE_RULES.programFile,
+        rel,
+        `an agent ships ${link ? "the link" : "the file"} ${rel}, which is ${link ? "not read as content" : "no content file"}. An agent ships its definition and content, no program code: a script belongs in a skill, a tool in a connector, and the host draws an agent's steps.`,
+      ),
+    )
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
 // ---------------------------------------------------------------------------
