@@ -38,10 +38,10 @@ import "server-only";
 // row without this pipeline. So the pinned agents with recorded findings
 // (cinatra#5107) still boot; a runtime install or update of such a version is
 // refused with the rule named.
-// Not run here yet: the UI imports rule needs the TypeScript parser, which the
-// runtime image does not ship (it is a development dependency and the Next
-// standalone trace does not carry it); the program file rule comes with its
-// shared rule.
+// The UI imports rule and the program file rule run here too (cinatra#3828). The
+// UI imports rule needs the TypeScript parser. The application already runs it
+// (extension-package-store-core.ts imports it, and the generated build config
+// keeps it external); this gate hands the same module to the shared rules.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -61,10 +61,20 @@ import "server-only";
 // dir unless it is the live install's dir.
 // ---------------------------------------------------------------------------
 
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { checkAgentKindRoles, checkKindRoles, SETUP_PAGE_FILES } from "../../scripts/extensions/lib/conformance-rules.mjs";
+import {
+  checkAgentKindRoles,
+  checkKindRoles,
+  isRolePack,
+  loadTypeScriptParser,
+  programFileInAgentFindings,
+  SETUP_PAGE_FILES,
+  uiImportFindings,
+} from "../../scripts/extensions/lib/conformance-rules.mjs";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
@@ -89,7 +99,7 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
   if (!st.isDirectory()) return [];
   const out: string[] = [];
   for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    out.push(...(await regularFilesUnder(storeDir, `${rel}/${e.name}`)));
+    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name)));
   }
   return out;
 }
@@ -115,7 +125,55 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
-  return [...checkKindRoles(judged, published), ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? ""))];
+  // cinatra#3828: the UI imports rule and the program file rule read every file
+  // of the package. The store directory is the unpacked tarball, so each regular
+  // file in it is a published file. The UI imports rule reads code only for an
+  // agent, a skill or a workflow; a file that does not parse is an error, so the
+  // install is refused, never passed.
+  // As in CI, the UI imports rule leaves out a `node_modules` folder; the program
+  // file rule reads it (bundled code in an agent is program code).
+  const files = (await regularFilesUnder(storeDir, "")).sort();
+  // The shared rules use the application's own copy of the parser.
+  if (isRolePack(kind, files.map((rel) => ({ rel })))) loadTypeScriptParser(() => ts);
+  const declared = declaredCodeFiles(judged, new Set(files));
+  const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
+  return [
+    ...checkKindRoles(judged, published),
+    ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
+    ...uiImportFindings(judged, outsideModules, (rel: string) => readFileSync(path.join(storeDir, rel), "utf8")),
+    // The files of a declared tool module and renderer component stand with their
+    // declarations, not refused at install yet (NOT YET AT INSTALL above).
+    ...programFileInAgentFindings(judged, files.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
+  ];
+}
+
+/**
+ * The files of a package that its declared tool modules and renderer components
+ * name, resolved as the product resolves them: a tool module by its exact
+ * package-relative path (extension-tool-module-loader.ts,
+ * `resolveDeclaredToolModulePath`), a renderer component by its entry, then the
+ * entry with `.ts` or `.tsx` (generate-extension-manifest.mjs). Only paths that
+ * stay inside the package and name a file of it count.
+ */
+function declaredCodeFiles(pkg: { cinatra?: unknown }, files: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  const block = pkg.cinatra !== null && typeof pkg.cinatra === "object" ? (pkg.cinatra as Record<string, unknown>) : {};
+  const rel = (p: unknown): string | null => {
+    if (typeof p !== "string" || !p.trim().startsWith("./")) return null;
+    const norm = path.posix.normalize(p.trim().slice(2));
+    return norm.startsWith("../") || norm === ".." || path.posix.isAbsolute(norm) ? null : norm;
+  };
+  for (const t of Array.isArray(block.tools) ? block.tools : []) {
+    const r = rel((t as { module?: unknown } | null)?.module);
+    if (r !== null && files.has(r)) out.add(r);
+  }
+  for (const b of Array.isArray(block.fieldRenderers) ? block.fieldRenderers : []) {
+    const r = rel((b as { component?: { entry?: unknown } } | null)?.component?.entry);
+    if (r === null) continue;
+    const hit = [r, `${r}.ts`, `${r}.tsx`].find((c) => files.has(c));
+    if (hit) out.add(hit);
+  }
+  return out;
 }
 
 /** The agent rule's items not refused at install yet (see NOT YET AT INSTALL above). */
