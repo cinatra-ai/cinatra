@@ -11,9 +11,11 @@
  *
  * So a rule outside a layer that selects a slot of a registry component in
  * `src/components/ui` names the retro pack in its selector. The list below holds the rules that do not,
- * each for a component that is not the stock file yet. A component that
+ * each for a component that is not the stock file. A component that
  * becomes the stock file leaves the list: its rules get the retro scope in the
- * same change, or they move into the retro stylesheet.
+ * same change, or they move into the retro stylesheet. An own component of the
+ * application (state `own` in the baseline) can stay in the list: its file is
+ * the application's, so the host can give it a rule in each pack.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -187,7 +189,7 @@ describe("a host rule outside a layer on a component slot", () => {
   it("holds no list entry for a stock component, and no entry without a rule", () => {
     for (const [slot, file] of Object.entries(UNSCOPED)) {
       expect(owners.get(slot), `the slot ${slot} belongs to ${file}`).toBe(file);
-      expect(stock.components[file]?.state, `${file} is the stock file: give its host rules the retro scope`).toBe("differs");
+      expect(["differs", "own"], `${file} is the stock file: give its host rules the retro scope`).toContain(stock.components[file]?.state);
       expect(unscoped.has(slot), `no unscoped host rule selects ${slot}: remove the entry`).toBe(true);
     }
   });

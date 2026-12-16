@@ -9,7 +9,13 @@
 //   body    the SHA-256 of that source after the transform and the
 //           normalisation below;
 //   state   `same` when the application's file has the same body, `differs`
-//           when it does not.
+//           when it does not, `own` when it does not and the list OWN below
+//           names the component.
+//
+// AN OWN COMPONENT has the name of a registry component, and the application
+// builds it itself. The list OWN names each one with its reason. An own
+// component does not count as open work: the summary counts the components
+// that the application takes from the registry, and names the own ones.
 //
 // The check computes the body of each application file and compares it with
 // the baseline. The state must be the one the baseline holds, in both
@@ -43,6 +49,18 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const BASELINE_REL = "scripts/design/baselines/stock-components.json";
 export const UI_DIR_REL = "src/components/ui";
 export const STYLE = "radix-rhea";
+
+/**
+ * The components that have a registry name and stay the application's own
+ * (decided on 2026-12-16, cinatra#5902). Each is built from registry
+ * components only, so it takes its look from them in each pack. The registry
+ * component of the same name needs a library that the application does not
+ * have, and it has a different API.
+ */
+export const OWN = {
+  calendar: "built on the registry popover and button; the registry calendar needs react-day-picker",
+  combobox: "built on the registry popover and command; the registry combobox needs @base-ui/react",
+};
 
 const ICON_LIBRARY_PROPS = /\s+(tabler|hugeicons|phosphor|remixicon)=("[^"]*"|\{[^}]*\})/g;
 
@@ -90,19 +108,37 @@ export function stateOf(appSource, stockBodyHash) {
   return sha256(bodyOf(appSource)) === stockBodyHash ? "same" : "differs";
 }
 
+/** The state that the baseline records: a file that differs is `own` when the list names it. */
+export function recordedStateOf(name, appSource, stockBodyHash, own = OWN) {
+  const state = stateOf(appSource, stockBodyHash);
+  return state === "differs" && Object.hasOwn(own, name) ? "own" : state;
+}
+
 /** The findings of the check: one sentence per component whose state is not the baseline's. */
-export function findings(baseline, readApp) {
+export function findings(baseline, readApp, own = OWN) {
   const out = [];
   for (const [name, entry] of Object.entries(baseline.components ?? {})) {
-    const state = stateOf(readApp(name), entry.body);
+    const state = recordedStateOf(name, readApp(name), entry.body, own);
     if (state === entry.state) continue;
     out.push(
       state === "same"
         ? `${name}: the file is the registry component now; record it with --write`
-        : `${name}: the baseline says ${entry.state}, the file is ${state === "absent" ? "absent" : "different from the registry component"}`,
+        : state === "own"
+          ? `${name}: the list OWN names the component, the baseline says ${entry.state}; record it with --write`
+          : `${name}: the baseline says ${entry.state}, the file is ${state === "absent" ? "absent" : "different from the registry component"}`,
     );
   }
   return out;
+}
+
+/** The summary of a baseline: the components taken from the registry, and the own ones. */
+export function summaryOf(baseline) {
+  const entries = Object.entries(baseline.components ?? {});
+  const own = entries.filter(([, c]) => c.state === "own").map(([name]) => name).sort();
+  const same = entries.filter(([, c]) => c.state === "same").length;
+  const taken = entries.length - own.length;
+  const tail = own.length > 0 ? `; ${own.length} own components have a registry name: ${own.join(", ")}` : "";
+  return `${same} of ${taken} components are the registry components of ${baseline.style}${tail}`;
 }
 
 const readApp = (name) => {
@@ -133,17 +169,16 @@ function main(argv) {
       const name = file.slice(0, -4);
       const source = readFileSync(join(dir, file), "utf8");
       const body = sha256(bodyOf(transformStock(source)));
-      components[name] = { source: sha256(source), body, state: stateOf(readApp(name), body) };
+      components[name] = { source: sha256(source), body, state: recordedStateOf(name, readApp(name), body) };
     }
     const baseline = {
-      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style: the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body.",
+      _doc: "Written by scripts/design/check-stock-components.mjs --write; never hand-edited. For each component of the registry style: the hash of the registry source as read, the hash of its body in the application's form, and whether the application's file has that body (`own`: the application builds the component itself, see the list OWN in the script).",
       style: STYLE,
       registry: `https://ui.shadcn.com/r/styles/${STYLE}/<name>.json`,
       components,
     };
     writeFileSync(join(ROOT, BASELINE_REL), `${JSON.stringify(baseline, null, 2)}\n`);
-    const same = Object.values(components).filter((c) => c.state === "same").length;
-    console.log(`check-stock-components: wrote ${Object.keys(components).length} components, ${same} the same as the registry`);
+    console.log(`check-stock-components: wrote ${Object.keys(components).length} components (${summaryOf(baseline)})`);
     return;
   }
   let baseline;
@@ -158,9 +193,7 @@ function main(argv) {
     for (const finding of found) console.error(`check-stock-components: ${finding}`);
     process.exit(1);
   }
-  const all = Object.values(baseline.components);
-  const same = all.filter((c) => c.state === "same").length;
-  console.log(`check-stock-components: PASS (${same} of ${all.length} components are the registry components of ${baseline.style})`);
+  console.log(`check-stock-components: PASS (${summaryOf(baseline)})`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2));
