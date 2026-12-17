@@ -168,6 +168,12 @@ describe("every workflow: which jobs run on the self-hosted classes", () => {
   it("never lists a job as both sized and still unsized", () => {
     expect(UNSIZED.filter((key) => SIZED.has(key))).toEqual([]);
   });
+
+  it("holds the required-only build at the 25 minutes that fit its hosted runner", () => {
+    const key = jobKey("build-image.yml", "presence-degraded-build");
+    expect(UNSIZED).toContain(key);
+    expect(JOBS.get(key)?.timeout).toBe(25);
+  });
 });
 
 describe("every workflow: the self-hosted budgets cover the measured setup phase", () => {
