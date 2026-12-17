@@ -1,6 +1,6 @@
 // Agent UI binding kinds + shared fail-closed validation (cinatra#151 Stage 5).
 //
-// The SINGLE definition of the neutral renderer/translator KIND vocabulary and
+// The SINGLE definition of the neutral renderer KIND vocabulary and
 // the validator for the `cinatra.fieldRenderers` / `cinatra.roles` /
 // `cinatra.newAgentReview` manifest metadata. Consumed by:
 //   - scripts/extensions/generate-extension-manifest.mjs (build-time: validates
@@ -37,12 +37,6 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "test-delivery-input",
   "wayflow-setup-form",
   "wordpress-draft-confirm",
-]);
-
-export const KNOWN_A2UI_TRANSLATOR_KINDS = Object.freeze([
-  "drafts-output",
-  "recipients-output",
-  "send-output",
 ]);
 
 // Mirrors RENDERER_NAMESPACE_RE in packages/agents/src/field-renderer-registry.ts
@@ -119,11 +113,10 @@ export function validateFieldRendererDeclarations(packageName, raw) {
       errors.push(`${where}: midRunHitl must be a boolean when present`);
       return;
     }
-    if (
-      a2uiTranslator !== undefined &&
-      !KNOWN_A2UI_TRANSLATOR_KINDS.includes(a2uiTranslator)
-    ) {
-      errors.push(`${where}: unknown a2uiTranslator ${JSON.stringify(a2uiTranslator)}`);
+    // A name only: core holds no translator of its own (cinatra#5849), so a name
+    // draws nothing, and the step is drawn by its kind as without it.
+    if (a2uiTranslator !== undefined && (typeof a2uiTranslator !== "string" || a2uiTranslator === "")) {
+      errors.push(`${where}: a2uiTranslator must be a non-empty string when present`);
       return;
     }
     if (params !== undefined) {

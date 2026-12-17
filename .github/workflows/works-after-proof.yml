@@ -320,6 +320,18 @@ jobs:
         if: ${{ needs.detect.outputs.run == 'true' }}
         run: pnpm run works-after:test
 
+      # Docker Hub refuses the registry login a GitHub-hosted runner brings
+      # along. This job runs pull request code, so it gets no login of ours:
+      # an empty Docker configuration makes every pull here anonymous. It
+      # stands before the ghcr login, which writes into the same folder.
+      - name: Pull public images anonymously
+        if: ${{ needs.detect.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/docker-anonymous.XXXXXX")"
+          echo '{}' > "$dir/config.json"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
+
       # The prev-release arm pulls the last-published PRIVATE image from ghcr;
       # an anonymous pull is `unauthorized` (this hard-failed the first gate
       # dispatch). Login ONLY on the trusted dispatch lane that supplies

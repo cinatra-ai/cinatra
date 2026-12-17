@@ -906,7 +906,10 @@ function receiptJson(receipt: SegmentReceipt): string {
  * Verify and store the receipt a leg's response carries, for `runId` (the
  * handler's own argument), BEFORE the resync. Never throws. Only exactly one
  * verified receipt is stored; none, an unverified one, or two are dropped
- * (logged), and the completer then refiles nothing.
+ * (logged), and the completer then refiles nothing. So is one that meets
+ * another stored receipt of the run (an ambiguous row): that row never reads
+ * as a receipt again. `not-stored` is the one open case (cinatra#5961): the
+ * receipt is valid, but its write failed.
  */
 export async function persistSegmentReceipt(input: {
   runId: string;
@@ -914,7 +917,7 @@ export async function persistSegmentReceipt(input: {
   history: ReadonlyArray<HistoryLike> | undefined;
   key?: string | null;
   write?: StepSnapshotWriter;
-}): Promise<"stored" | "none" | "dropped"> {
+}): Promise<"stored" | "none" | "dropped" | "not-stored"> {
   const claims = extractSegmentReceiptClaims(input.history);
   if (claims.length === 0) return "none";
   const key = input.key === undefined ? process.env.CINATRA_CONTEXT_ATTEST_KEY : input.key;
@@ -938,7 +941,7 @@ export async function persistSegmentReceipt(input: {
     console.warn(
       `[regenerate-segment] run=${input.runId} receipt store failed: ${err instanceof Error ? err.name : "error"}`,
     );
-    return "dropped";
+    return "not-stored";
   }
 }
 

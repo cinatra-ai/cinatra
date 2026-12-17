@@ -127,7 +127,9 @@ describe("one key per crossing of the agent rule (cinatra#5424)", () => {
       "src/renderers/x.ts": "export default {};\n",
       "src/views/made-up.ts": "export default {};\n",
     };
-    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, keys, shipped);
+    // Each of these files is a crossing of the program file rule too (cinatra#3828), under a key of its own.
+    const files = Object.keys(shipped).map((rel) => `roles.program-file-in-agent::${rel}`);
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, [...keys, ...files], shipped);
     expect(r.blocking).toEqual([]);
     expect(r.known).toEqual([...keys].sort());
     expect(r.result.blocking).toEqual([]);
@@ -412,6 +414,20 @@ describe("the list in the run", () => {
     expect(result.known.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
   });
 
+  // A run reads only its own package's entries. The pinned packages, both locks
+  // read by `pinnedPacks` of the agent code gate (the set core's removed copy of
+  // the UI imports check read), are the packages a list entry may name.
+  // red-first-expect: m.knownFindingsOutsidePinned is not a function
+  it("every package the list records is a pinned package; a made-up package that is not pinned fails", async () => {
+    const m = await gate();
+    const { pinnedPacks } = await import("../../audit/agent-extension-code-gate.mjs");
+    const pinned = pinnedPacks(REPO_ROOT).map((p) => p.name);
+    const list = m.parseBaseline(readFileSync(LIST, "utf8"));
+    expect(m.knownFindingsOutsidePinned(list, pinned), "a recorded package that is not pinned: remove its entries from the list").toEqual([]);
+    const stale = { ...list, "@example-org/gone-agent": { "roles.ui-import-in-agent-skill-or-workflow::src/view.tsx::imports[\"react\"]": "example#1" } };
+    expect(m.knownFindingsOutsidePinned(stale, pinned)).toEqual(["@example-org/gone-agent"]);
+  });
+
   it("a recorded entry whose finding is gone fails and says to remove the entry; an empty list leaves the package alone", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
@@ -472,6 +488,34 @@ describe("the list against the base", () => {
       expect(r.ok, r.lines.join("\n")).toBe(false);
       expect(r.status).toBe("grew");
       expect(r.growth).toEqual([`${AGENT}: ${SERVER_ENTRY_KEY} (the base does not hold it)`, `${AGENT}: ${toolKey("alpha")} (the base does not hold it)`]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "entries of a rule the base's rules do not name are admitted once; with the rule at the base, or with a moved pin, they are growth (cinatra#3828)",
+    async () => {
+      const RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+      const LOCKS = { "cinatra-required-extensions.lock.json": { pins: 1 }, "cinatra-dev-extensions.lock.json": { pins: 1 } };
+      const NEW_KEY = "roles.made-up-new-rule::src/a.ts";
+      const headList = { [AGENT]: { [LOOKUP_KEY]: "example#1", [NEW_KEY]: "example#2" } };
+      const base = { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST, ...LOCKS };
+      const seeded = await compare({ base: { ...base, [RULES_REL]: 'export const R = "roles.another-rule";\n' }, headList });
+      expect(seeded.ok, seeded.lines.join("\n")).toBe(true);
+      expect(seeded.lines.join("\n")).toContain(`${AGENT}: ${NEW_KEY} is recorded with its new rule`);
+      const known = await compare({ base: { ...base, [RULES_REL]: 'export const R = "roles.made-up-new-rule";\n' }, headList });
+      expect(known.ok).toBe(false);
+      expect(known.growth).toEqual([`${AGENT}: ${NEW_KEY} (the base does not hold it)`]);
+      // a second new entry under a rule the base has stays growth beside the admitted one
+      const mixed = await compare({ base: { ...base, [RULES_REL]: 'export const R = "roles.ui-import-in-agent-skill-or-workflow";\n' }, headList: { [AGENT]: { ...TWO[AGENT], [NEW_KEY]: "example#2" } } });
+      expect(mixed.ok).toBe(false);
+      expect(mixed.growth).toEqual([`${AGENT}: roles.ui-import-in-agent-skill-or-workflow::src/view.ts (the base does not hold it)`]);
+      const m = await gate();
+      expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: false, baseRulesText: "" })).toEqual([]);
+      // The exact id: a new rule whose id only begins like a known one is new.
+      const prefixKey = "roles.ui-import-in-agent::src/a.ts";
+      expect(m.newRuleKeys({ base: ONE, head: { [AGENT]: { [prefixKey]: "example#3" } }, locksEqual: true, baseRulesText: 'export const R = "roles.ui-import-in-agent-skill-or-workflow";\n' })).toEqual([{ pkg: AGENT, key: prefixKey }]);
+      expect(m.newRuleKeys({ base: ONE, head: headList, locksEqual: true, baseRulesText: null })).toEqual([]);
     },
     TIMEOUT,
   );

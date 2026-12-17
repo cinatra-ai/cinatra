@@ -35,9 +35,29 @@
       "count": 1,
       "owner": "the connector whose setup page the application wraps with its own status card: it draws its own status column (cinatra#5637)"
     },
+    "src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx :: setup :: ConnectorSetupPage": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: it draws its own setup page; the route stops drawing the generic one (cinatra#5468)"
+    },
+    "src/app/design-fixtures/conformance/connector-multi-connection-fixture.tsx :: setup :: ConnectorSetupColumns": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: the fixture shows the generic schema setup form and leaves core with it (cinatra#5468)"
+    },
+    "src/app/design-fixtures/conformance/connector-setup-fixture.tsx :: setup :: ConnectorSetupColumns": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: the fixture shows the generic schema setup form and leaves core with it (cinatra#5468)"
+    },
     "src/components/extensions/schema-config-connector-form.tsx :: setup :: ConnectorSetupColumns": {
       "count": 1,
       "owner": "each connector that declares a configuration schema: it draws its own setup fields; the generic schema setup form leaves core (cinatra#5468)"
+    },
+    "src/components/extensions/schema-config-connector-form.tsx :: setup :: connector-config-tab": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: it draws its own custom tabs; the generic schema setup form leaves core (cinatra#5468)"
+    },
+    "src/components/extensions/schema-config-connector-setup.tsx :: setup :: ConnectorSetupColumns": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: it draws its own status column; the generic schema setup form leaves core (cinatra#5468)"
     },
     "src/components/extensions/schema-config-connector-setup.tsx :: setup :: ConnectorSetupPage": {
       "count": 1,

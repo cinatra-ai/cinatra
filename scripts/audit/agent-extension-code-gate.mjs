@@ -210,8 +210,12 @@ import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard 
 // the install.
 import {
   AGENT_DEFINITION_PATHS,
+  CONTENT,
+  EXTENSION_TOOL,
+  HITL_FREE_KINDS,
   holdsPath as holds,
   isAgentPack,
+  isContent,
   isRolePack,
   isTestFile,
   ROLE_KINDS,
@@ -219,7 +223,7 @@ import {
   UI_PACKAGES,
 } from "../extensions/lib/conformance-rules.mjs";
 
-export { AGENT_DEFINITION_PATHS, isAgentPack, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
+export { AGENT_DEFINITION_PATHS, CONTENT, EXTENSION_TOOL, HITL_FREE_KINDS, isAgentPack, isContent, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
@@ -233,7 +237,6 @@ export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "h
 export const LINES_CLASS = "nonContentFileLines";
 /** The class whose items are `<file>: sha256:<hex>`, with optional `reasons` per entry: compared per file (`digestDiffWithList`, `listGrowth`). */
 export const DIGEST_CLASS = "nonContentFileDigests";
-export const EXTENSION_TOOL = "extension_tool";
 
 /**
  * THE AGENT RULE. A pinned pack is an agent when its manifest says kind
@@ -357,7 +360,6 @@ export function rendererComponentItems(packageJson, label = "package.json") {
  * `fieldRendererEntries`; the caller reads them for EVERY pinned pack, so a
  * shape the product does not read fails closed wherever it stands.
  */
-export const HITL_FREE_KINDS = Object.freeze(["skill", "workflow", "connector"]);
 export function isHitlFreePack(kind, entries) {
   return HITL_FREE_KINDS.includes(kind) && !isAgentPack(kind, entries);
 }
@@ -810,17 +812,6 @@ export function primitiveCopyItems(entries) {
   return entries.map((e) => e.rel).filter((rel) => isPrimitiveCopyPath(rel) && !isTestFile(rel)).sort();
 }
 
-/**
- * THE CONTENT RULE, closed. A file is content when its extension, exact name
- * or top folder is listed here. Nothing else is content: a file under a
- * `skills/` folder of an agent pack counts like any other file.
- */
-export const CONTENT = Object.freeze({
-  extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
-  names: new Set(["LICENSE", "NOTICE", ".gitignore", ".gitattributes", ".npmignore", ".editorconfig"]),
-  topDirs: new Set([".github"]),
-});
-
 const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const BLOB_MODES = new Set(["100644", "100755"]);
@@ -841,16 +832,6 @@ const attempt = (fn, onError) => {
 const fail = (what) => (e) => {
   throw new ScannerError(`${what}: ${e?.code ?? e?.message ?? e}`);
 };
-
-/** True when `rel` (forward slashes) is content. */
-export function isContent(rel) {
-  const parts = rel.split("/");
-  if (parts.length >= 2 && CONTENT.topDirs.has(parts[0])) return true;
-  const name = parts[parts.length - 1];
-  if (CONTENT.names.has(name)) return true;
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && CONTENT.extensions.has(name.slice(dot).toLowerCase());
-}
 
 /** True when `rel` lies under a folder named `.git`; no other folder name leaves a file out (a committed `node_modules` is counted: the product requires runtime dependencies bundled). */
 export function isSkippedDir(rel) {

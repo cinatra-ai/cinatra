@@ -381,7 +381,8 @@ export async function updateAgentRunStatusConditional(
  * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
  * not the start of the guarded transaction. Best-effort: a failure is logged and
  * leaves the record empty, which reads as "not verifiably ended"; it never fails
- * the leg. Nothing reads the record yet.
+ * the leg. The repair completer reads the record (`runExecutionIsOver`,
+ * ./run-status.ts).
  */
 export async function recordExecutionLegEnded(
   input: { runId: string; orgId: string; leg: number },

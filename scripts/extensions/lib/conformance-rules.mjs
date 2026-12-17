@@ -502,6 +502,162 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 ];
 
 // ---------------------------------------------------------------------------
+// The day each rule came to core's main (cinatra#3828), as `YYYY-MM-DD` (UTC):
+// every rule name of this file and of ../conformance-gate.mjs, once. Core's
+// rule for the callers (scripts/ci/extension-suite-gate.mjs) counts 30 days from
+// it: an extension repository's caller may lack a rule that long. The days up to
+// 2026-12-15 were read from core's history. A NEW RULE is written here in the
+// change that brings it, with the day of that change; a rule without a day
+// fails the rule for the callers. A day is not moved later.
+// ---------------------------------------------------------------------------
+export const RULE_DAYS = Object.freeze({
+  "2026-07-06": [
+    "ctx-ports.undocumented-access",
+    "env-ban.direct-process-env-access",
+    "fs-ban.direct-filesystem-access",
+    "hygiene.internal-hostname-reference",
+    "hygiene.private-repo-reference",
+    "imports.core-internal",
+    "imports.deep-dist",
+    "imports.non-sdk-first-party",
+    "imports.undeclared-sdk-subpath",
+    "manifest.agent-missing-oas",
+    "manifest.agent-oas-invalid-json",
+    "manifest.artifact-extraneous-keys",
+    "manifest.artifact-sdk-abi-range-present",
+    "manifest.connector-access-config-format-version",
+    "manifest.connector-access-config-invalid-json",
+    "manifest.connector-access-config-scope-xor",
+    "manifest.connector-missing-access-config",
+    "manifest.connector-sdk-abi-range-advisory",
+    "manifest.missing",
+    "manifest.sdk-abi-range-malformed",
+    "manifest.webhooks-shape",
+    "packlist.forbidden-file",
+    "packlist.no-files-allowlist",
+    "packlist.pack-dry-run-failed",
+  ],
+  "2026-07-15": [
+    "manifest.artifact-ui-abi-version",
+    "manifest.artifact-ui-entry-out-of-scope",
+    "manifest.artifact-ui-entry-uncontained",
+    "manifest.artifact-ui-entry-unresolved",
+    "manifest.artifact-ui-extraneous-key",
+    "manifest.artifact-ui-props-api-version",
+    "manifest.artifact-ui-renderer-ports",
+    "manifest.artifact-ui-renderer-shape",
+    "manifest.artifact-ui-renderers-empty",
+    "manifest.artifact-ui-representations",
+    "manifest.artifact-ui-sdk-abi-range",
+    "manifest.artifact-ui-shape",
+    "manifest.artifact-ui-unknown-slot",
+  ],
+  "2026-07-16": [
+    "manifest.artifact-ui-empty",
+    "manifest.artifact-ui-registry-item-description",
+    "manifest.artifact-ui-registry-item-duplicate-name",
+    "manifest.artifact-ui-registry-item-entry-out-of-scope",
+    "manifest.artifact-ui-registry-item-entry-uncontained",
+    "manifest.artifact-ui-registry-item-entry-unresolved",
+    "manifest.artifact-ui-registry-item-extraneous-key",
+    "manifest.artifact-ui-registry-item-name",
+    "manifest.artifact-ui-registry-item-shape",
+    "manifest.artifact-ui-registry-item-type",
+    "manifest.artifact-ui-registry-items-shape",
+    "manifest.chat-views-abi-version",
+    "manifest.chat-views-duplicate-viewtype",
+    "manifest.chat-views-empty",
+    "manifest.chat-views-entry-extraneous-key",
+    "manifest.chat-views-entry-out-of-scope",
+    "manifest.chat-views-entry-path",
+    "manifest.chat-views-entry-shape",
+    "manifest.chat-views-entry-unresolved",
+    "manifest.chat-views-extraneous-key",
+    "manifest.chat-views-props-api-version",
+    "manifest.chat-views-shape",
+    "manifest.chat-views-viewtype",
+  ],
+  "2026-07-17": [
+    "manifest.llm-provider-abi-version",
+    "manifest.llm-provider-capabilities-extraneous-key",
+    "manifest.llm-provider-capabilities-missing",
+    "manifest.llm-provider-capabilities-shape",
+    "manifest.llm-provider-capability-flag",
+    "manifest.llm-provider-extraneous-key",
+    "manifest.llm-provider-models-allowed",
+    "manifest.llm-provider-models-default",
+    "manifest.llm-provider-models-default-not-allowed",
+    "manifest.llm-provider-models-extraneous-key",
+    "manifest.llm-provider-models-shape",
+    "manifest.llm-provider-native-mcp-approval",
+    "manifest.llm-provider-native-mcp-extraneous-key",
+    "manifest.llm-provider-native-mcp-shape",
+    "manifest.llm-provider-native-mcp-status",
+    "manifest.llm-provider-native-mcp-transports",
+    "manifest.llm-provider-provider",
+    "manifest.llm-provider-shape",
+  ],
+  "2026-07-29": [
+    "manifest.llm-provider-flag-type",
+    "manifest.llm-provider-wizard-subset",
+  ],
+  "2026-08-07": [
+    "manifest.logo-escapes-package",
+    "manifest.logo-malformed",
+    "manifest.logo-not-svg",
+    "manifest.logo-out-of-scope",
+    "manifest.logo-unresolved",
+  ],
+  "2026-08-29": [
+    "manifest.artifact-ui-entry-not-exported",
+    "manifest.artifact-ui-exports-invalid",
+    "manifest.artifact-ui-exports-missing",
+  ],
+  "2026-09-30": [
+    "border.connector-claims-artifact",
+    "border.connector-creates-artifact",
+    "border.connector-declares-produces",
+    "border.connector-floor-stale",
+    "floor.connector-known-finding-cured",
+    "floor.connector-known-finding-stale",
+  ],
+  "2026-11-28": [
+    "manifest.agent-assistant-config-invalid",
+    "manifest.agent-assistant-config-unpublished",
+    "manifest.agent-assistant-executor-exclusive",
+    "manifest.agent-oas-unpublished",
+  ],
+  "2026-11-29": [
+    "roles.artifact-claim-outside-artifact",
+    "roles.artifact-display-outside-artifact",
+    "roles.dashboard-contribution-outside-artifact",
+    "roles.host-run-code-declared-in-agent",
+    "roles.setup-page-export-outside-connector",
+    "roles.setup-page-file-outside-connector",
+    "roles.setup-surface-outside-connector",
+  ],
+  "2026-12-02": [
+    "roles.ui-import-in-agent-skill-or-workflow",
+  ],
+  "2026-12-03": [
+    "baseline.recorded-finding-gone",
+    "imports.sharing-panels-in-extension",
+    "roles.migrations-dir-declared-in-agent",
+  ],
+  "2026-12-15": [
+    "roles.step-screen-component-declared",
+  ],
+  "2026-12-16": [
+    "roles.extension-tool-step",
+    "roles.hitl-declaration-outside-agent",
+    "roles.primitive-copy-in-agent-skill-or-workflow",
+    "roles.program-file-in-agent",
+    "roles.step-screen-component-in-artifact",
+    "roles.ui-dependency-in-agent-skill-or-workflow",
+  ],
+});
+
+// ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
 // parsed package.json and, for the page files, the list of its files (relative
@@ -521,6 +677,7 @@ export const ROLE_RULES = Object.freeze({
   setupPageFiles: "roles.setup-page-file-outside-connector",
   setupPageExports: "roles.setup-page-export-outside-connector",
   stepScreenComponent: "roles.step-screen-component-declared",
+  stepScreenComponentInArtifact: "roles.step-screen-component-in-artifact",
 });
 
 const ARTIFACT_KIND = "artifact";
@@ -927,35 +1084,40 @@ export function setupPageExportFindings(pkg) {
 }
 
 /**
- * No step screen component in a package of most kinds (cinatra#5649): an agent's step is never drawn by a
- * screen component an extension ships; core draws it from the data the step emits (A2UI).
+ * No step screen component in a package of any kind (cinatra#5649): an agent's step is never drawn by a
+ * screen component an extension ships; core draws it from the data the step emits (A2UI), and an artifact
+ * package carries only views of artifacts.
  * WHAT IT READS: the manifest's `cinatra.fieldRenderers` array, the entries that carry a `component`
- * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind but two:
+ * (`rendererComponentEntries`, the reader the agent rule uses), in a package of EVERY kind:
  *   - kind `agent`: its own rule reads the same entries (`roles.host-run-code-declared-in-agent`), with
- *     findings and keys as they were;
- *   - kind `artifact`: NOT READ YET. The one pinned artifact package that still ships such components
- *     (9 at the pin of 2026-12-15) would fail core's enforcing run, and the shared rules have no mode that
- *     holds a package which keeps findings of a new rule without a list of packages (the known findings
- *     list may not grow for a rule, and core keeps no list that names a package). The artifact kind joins
- *     when those components are gone (A2UI, cinatra#5290 and #5291): the check then needs no change but
- *     deleting the two lines that skip the kind.
+ *     findings and keys as they were; this rule gives no second finding for it;
+ *   - kind `artifact`: the finding has a rule id of its own, `roles.step-screen-component-in-artifact`
+ *     (second stage). The known findings list only shrinks for a rule its base already names, and the
+ *     pinned artifact components that exist today (A2UI removes them, cinatra#5290 and #5291) are
+ *     recorded in that list once, with the rule that first reads them. An artifact package's own
+ *     repository runs the shared check with an empty list, so there the finding blocks wherever its
+ *     caller enforces;
+ *   - every other kind (connector, skill, workflow, a kind not known today, no kind):
+ *     `roles.step-screen-component-declared`.
  * It does NOT read `cinatra.artifact.ui` (the views of an artifact: another block, a package of kind
  * artifact that only declares it has no finding), nor a flow's reference to a component, nor a file.
  * A `cinatra.fieldRenderers` that is present and is not an array is a form not read yet: a finding.
- * A package without a kind, or of a kind not known today, is read as any other kind.
  * The finding is keyed by the renderer's declared id, as the agent rule's is.
  */
 export function stepScreenComponentFindings(pkg) {
   const kind = kindOf(pkg);
-  if (kind === "agent" || kind === ARTIFACT_KIND || !isPlainObject(pkg?.cinatra)) return [];
+  if (kind === "agent" || !isPlainObject(pkg?.cinatra)) return [];
   const read = rendererComponentEntries(pkg.cinatra);
   if (!read.declared) return [];
+  const inArtifact = kind === ARTIFACT_KIND;
+  const rule = inArtifact ? ROLE_RULES.stepScreenComponentInArtifact : ROLE_RULES.stepScreenComponent;
+  const views = inArtifact ? "; an artifact package carries only views of artifacts (cinatra.artifact.ui)" : "";
   if (!read.array) {
-    return [finding(ROLE_RULES.stepScreenComponent, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships.`, "cinatra.fieldRenderers")];
+    return [finding(rule, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent's step is drawn by core from the step's data, not by a screen component an extension ships${views}.`, "cinatra.fieldRenderers")];
   }
   return read.components.map(({ entry: e, index: i }) => {
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    return finding(ROLE_RULES.stepScreenComponent, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships. Remove the component entry.`, rendererItem(e));
+    return finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} declares a step screen component for ${what}: an agent's step is drawn by core from the step's data, never by a screen component an extension ships${views}. Remove the component entry.`, rendererItem(e));
   });
 }
 
@@ -1123,11 +1285,11 @@ export function checkAgentKindRoles(pkg) {
 // UI imports role rule (cinatra#5331, after cinatra#4532): an agent, a skill
 // or a workflow has no screen of its own (core draws an agent's HITL step with
 // its one generic gate from the declaration), so a code file of such a package
-// imports and re-exports no UI package. This is the ONE reading: core's own
-// checks over the pinned packs (scripts/audit/agent-extension-ui-imports-gate.mjs
-// and the dependency class of scripts/audit/agent-extension-code-gate.mjs)
-// import the list, the role-pack decision, the file test and the parse from
-// here, so an extension's own repository and core decide alike.
+// imports and re-exports no UI package. This is the ONE check of it: core runs
+// it over the pinned packs in its conformance workflow and an extension's own
+// repository runs it on itself, so both decide alike. The dependency class of
+// scripts/audit/agent-extension-code-gate.mjs imports the list, the role-pack
+// decision and the file test from here.
 //
 // The reading parses with the TypeScript parser (never as text: a type-only
 // import counts, JSX parses by file kind, an import inside a string or a
@@ -1150,9 +1312,17 @@ export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export function holdsPath(entries, p) {
   return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
 }
-/** An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`. */
+/**
+ * An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`, or a
+ * link (`{ link: true }`) at a folder of that path (`cinatra -> definitions`):
+ * the product's discovery follows the link, so the definition may lie behind it
+ * (cinatra#3828).
+ */
 export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p));
+  return (
+    kind === "agent" ||
+    AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p) || entries.some((e) => e.link === true && p.startsWith(`${e.rel}/`)))
+  );
 }
 /** An agent, a skill or a workflow. */
 export function isRolePack(kind, entries) {
@@ -1161,6 +1331,37 @@ export function isRolePack(kind, entries) {
 /** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
 export function isTestFile(rel) {
   return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+}
+
+/**
+ * THE CONTENT RULE, closed. A file is content when its extension, exact name
+ * or top folder is listed here. Nothing else is content: a file under a
+ * `skills/` folder of an agent pack counts like any other file.
+ * `rootNames` are content only where the product reads them (cinatra#3828):
+ * at the package root and beside the agent definition in `cinatra/`. They are
+ * the license files license detection reads (`COPYING`, `.spdx`;
+ * packages/extensions/src/license-detection.ts), that the agent materializer
+ * carries from the root (packages/agents/src/materialize-agent-package.ts,
+ * `_copyRuntimeFiles`) and that the definition loader reads from the root or,
+ * failing that, beside `cinatra/oas.json` (packages/agents/src/ensure-agent-package.ts).
+ * Its other legal files (`LICENSE`, `NOTICE` and their `.md` forms) are content
+ * by `names` and `extensions`.
+ */
+export const CONTENT = Object.freeze({
+  extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
+  names: new Set(["LICENSE", "NOTICE", ".gitignore", ".gitattributes", ".npmignore", ".editorconfig"]),
+  rootNames: new Set(["COPYING", ".spdx"]),
+  topDirs: new Set([".github"]),
+});
+/** True when `rel` (forward slashes) is content. */
+export function isContent(rel) {
+  const parts = rel.split("/");
+  if (CONTENT.rootNames.has(parts[parts.length - 1]) && (parts.length === 1 || (parts.length === 2 && parts[0] === "cinatra"))) return true;
+  if (parts.length >= 2 && CONTENT.topDirs.has(parts[0])) return true;
+  const name = parts[parts.length - 1];
+  if (CONTENT.names.has(name)) return true;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && CONTENT.extensions.has(name.slice(dot).toLowerCase());
 }
 
 export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
@@ -1265,6 +1466,232 @@ export function uiImportFindings(pkg, files, readText) {
     }
   }
   return found;
+}
+
+// ---------------------------------------------------------------------------
+// Program file rule (cinatra#3828): an agent ships no program file. The agent
+// role rule above reads what the manifest DECLARES; this rule reads the files,
+// so a program file nothing declares is a finding too, and a declared one stays
+// a finding when only its declaration goes.
+//
+// WHAT IT READS: the names of the files an agent ships, which are
+//   - every file under `cinatra/`, `src/` or `skills/`, published or not, at
+//     any depth: the product's publish walk carries every file but generated
+//     folders into the tarball (packages/agents/src/verdaccio/client.ts,
+//     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
+//     whole (materialize-agent-package.ts), and core takes an extension from
+//     its repository's commit, so it can load an unpublished file of `src/`;
+//   - every other file the package publishes (npm's own list); outside these
+//     three folders the product carries only the root files its materializer
+//     names, which are content.
+// A shipped file is a finding unless it is content by the closed list CONTENT
+// (so a file of an unknown kind is a finding, never a pass), a TypeScript
+// declaration file (it holds no program), or a test file by its base name
+// (`isTestFile`). A link is a finding whatever its name.
+// NOT A FINDING: a repository's own tooling outside these three folders that
+// npm does not publish (a check script, a test runner, a test config): the
+// materializer does not carry it.
+// A link at a folder above the agent definition (`cinatra -> definitions`) makes
+// the package an agent (the product follows it) and is itself a finding.
+// LIMITS: the content of a file is not read, so a program in a file of a
+// content kind passes, and so does a program named like a test.
+// ---------------------------------------------------------------------------
+
+export const PROGRAM_FILE_RULES = Object.freeze({
+  programFile: "roles.program-file-in-agent",
+});
+
+/** The folders of an agent the host reads from the repository's commit, published or not. */
+export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
+
+/**
+ * RULE: a package of kind `agent` (or one that holds an agent definition, see
+ * `isAgentPack`) ships no program file. `shipped` are the files it ships, as
+ * `{ rel, link }`. One finding per file; the file is the key.
+ */
+export function programFileInAgentFindings(pkg, shipped) {
+  if (!isAgentPack(kindOf(pkg), shipped)) return [];
+  return shipped
+    .filter(({ rel, link }) => link || !(isContent(rel) || DECLARATION_FILE_RE.test(rel) || isTestFile(rel)))
+    .map(({ rel, link }) =>
+      finding(
+        PROGRAM_FILE_RULES.programFile,
+        rel,
+        `an agent ships ${link ? "the link" : "the file"} ${rel}, which is ${link ? "not read as content" : "no content file"}. An agent ships its definition and content, no program code: a script belongs in a skill, a tool in a connector, and the host draws an agent's steps.`,
+      ),
+    )
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+}
+
+// ---------------------------------------------------------------------------
+// Four more role rules (cinatra#3828, the core-only copies): what core's own
+// check scripts/audit/agent-extension-code-gate.mjs reads over the pinned packs,
+// now in the shared rules, so an extension's own repository meets the same.
+// Each reads one package: its manifest, or the names of its files, or its
+// `cinatra/*.json` flow files. A form the rule does not read is a finding,
+// never a pass. No rule names an extension.
+//   - roles.extension-tool-step: a flow step of a package of any kind calls
+//     the host's `extension_tool` (a module of the calling package the host
+//     runs). The reading is core's `flowSteps`: every object of a
+//     `cinatra/<file>.json` with a `data` whose `tool` is `extension_tool`;
+//     an API step whose `data` or `tool` cannot be read is a finding too, and
+//     so is a `cinatra/oas.json` that does not parse (another JSON file there
+//     that does not parse is left to the rules that read it).
+//   - roles.ui-dependency-in-agent-skill-or-workflow: an agent, a skill or a
+//     workflow declares no dependency on a UI package (`UI_PACKAGES`) in
+//     `dependencies`, `peerDependencies`, `optionalDependencies`,
+//     `devDependencies` (an `npm:` or `workspace:` alias included) or a bundle
+//     field.
+//   - roles.hitl-declaration-outside-agent: a skill, a workflow or a connector
+//     that holds no agent definition declares no `cinatra.fieldRenderers`
+//     entry, with or without a component.
+//   - roles.primitive-copy-in-agent-skill-or-workflow: an agent, a skill or a
+//     workflow keeps no file under `src/components/ui/` (its own copies of the
+//     product's design primitives); a test file by its base name is left out.
+// ---------------------------------------------------------------------------
+
+export const MORE_ROLE_RULES = Object.freeze({
+  extensionToolStep: "roles.extension-tool-step",
+  uiDependency: "roles.ui-dependency-in-agent-skill-or-workflow",
+  hitlDeclaration: "roles.hitl-declaration-outside-agent",
+  primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
+});
+
+/** The host tool that runs a module of the calling package. */
+export const EXTENSION_TOOL = "extension_tool";
+/** A flow file of a package: `cinatra/<name>.json` at the package root. */
+export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
+
+/** The steps of one parsed flow that call `extension_tool`, and the API steps whose call cannot be read, each as `{ id, what }`. */
+export function extensionToolSteps(flow) {
+  const steps = [];
+  const unreadable = [];
+  const seen = new WeakSet();
+  const walk = (v) => {
+    if (!v || typeof v !== "object" || seen.has(v)) return;
+    seen.add(v);
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (Object.prototype.hasOwnProperty.call(v, "data")) {
+      const id = typeof v.id === "string" && v.id ? v.id : typeof v.name === "string" && v.name ? v.name : "(no id)";
+      const apiShape = Object.prototype.hasOwnProperty.call(v, "url") || Object.prototype.hasOwnProperty.call(v, "http_method") || v.component_type === "ApiNode";
+      let data = v.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          data = undefined;
+          if (apiShape) unreadable.push({ id, what: "its data is a string that does not parse as JSON" });
+        }
+      }
+      if (isPlainObject(data) && Object.prototype.hasOwnProperty.call(data, "tool")) {
+        if (typeof data.tool !== "string" || data.tool.includes("{{")) {
+          if (apiShape) unreadable.push({ id, what: "its data.tool is not a plain name" });
+        } else if (data.tool === EXTENSION_TOOL) {
+          steps.push({ id, what: `it calls ${EXTENSION_TOOL}${isPlainObject(data.input) && typeof data.input.name === "string" ? ` with the module ${JSON.stringify(data.input.name)}` : ""}` });
+        }
+      }
+    }
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(flow);
+  return { steps, unreadable };
+}
+
+/** RULE: no flow step calls `extension_tool`. `files` are the package's regular files, `readText(rel)` reads one. */
+export function extensionToolStepFindings(pkg, files, readText) {
+  const out = [];
+  for (const rel of files.filter((f) => FLOW_FILE_RE.test(f)).sort()) {
+    let flow;
+    try {
+      flow = JSON.parse(readText(rel));
+    } catch {
+      // The agent definition the product reads must parse; another JSON file that does not parse
+      // holds no flow the product runs, and the rules that read that file judge it.
+      if (AGENT_DEFINITION_PATHS.includes(rel)) {
+        out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `${rel} does not parse as JSON, so its steps cannot be read (a form not read yet, never a pass).`, "json"));
+      }
+      continue;
+    }
+    const { steps, unreadable } = extensionToolSteps(flow);
+    for (const s of steps) {
+      out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)} of a package of kind ${kindLabel(pkg)}: ${s.what}. The host runs no module of an extension in a flow: such a step uses a generic host step, a connector tool or an agent.`, `steps[${JSON.stringify(s.id)}]`));
+    }
+    for (const s of unreadable) {
+      out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)}: ${s.what}, so the rule cannot tell whether it calls ${EXTENSION_TOOL} (a form not read yet, never a pass).`, `steps[${JSON.stringify(s.id)}]`));
+    }
+  }
+  return out;
+}
+
+const DEPENDENCY_FIELDS = Object.freeze(["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]);
+const BUNDLE_FIELDS = Object.freeze(["bundledDependencies", "bundleDependencies"]);
+const ALIAS_RE = /^(?:npm:((?:@[^/@\s]+\/)?[^/@\s]+)(?:@.*)?|workspace:((?:@[^/@\s]+\/)?[a-z0-9][^/@\s]*)@.*)$/;
+
+/** RULE: an agent, a skill or a workflow declares no dependency on a UI package. `files` decide only whether the package is an agent. */
+export function uiDependencyFindings(pkg, files) {
+  if (!isRolePack(kindOf(pkg), files.map((rel) => ({ rel })))) return [];
+  const rule = MORE_ROLE_RULES.uiDependency;
+  const out = [];
+  const say = (field, what, item) => out.push(finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} ${what} in ${field}. An agent, a skill or a workflow ships no screen, so it depends on no UI package.`, item));
+  for (const field of DEPENDENCY_FIELDS) {
+    const deps = pkg?.[field];
+    if (deps === undefined || deps === null) continue;
+    if (!isPlainObject(deps)) {
+      out.push(finding(rule, "package.json", `${field} of a package of kind ${kindLabel(pkg)} is not an object (a form not read yet, never a pass).`, field));
+      continue;
+    }
+    for (const [key, spec] of Object.entries(deps)) {
+      const m = typeof spec === "string" ? ALIAS_RE.exec(spec.trim()) : null;
+      const alias = m ? (m[1] ?? m[2]) : undefined;
+      if (UI_PACKAGES.includes(key)) say(field, `declares the UI package ${JSON.stringify(key)}`, `${field}[${JSON.stringify(key)}]`);
+      else if (alias && UI_PACKAGES.includes(alias)) say(field, `declares ${JSON.stringify(key)}, an alias of the UI package ${JSON.stringify(alias)},`, `${field}[${JSON.stringify(key)}]`);
+    }
+  }
+  for (const field of BUNDLE_FIELDS) {
+    const names = pkg?.[field];
+    if (names === undefined || names === null || typeof names === "boolean") continue;
+    if (!Array.isArray(names) || names.some((n) => typeof n !== "string")) {
+      out.push(finding(rule, "package.json", `${field} of a package of kind ${kindLabel(pkg)} is not a list of names (a form not read yet, never a pass).`, field));
+      continue;
+    }
+    for (const n of names) if (UI_PACKAGES.includes(n)) say(field, `bundles the UI package ${JSON.stringify(n)}`, `${field}[${JSON.stringify(n)}]`);
+  }
+  return out;
+}
+
+/** The kinds that declare no HITL step at all, unless the package holds an agent definition. */
+export const HITL_FREE_KINDS = Object.freeze(["skill", "workflow", "connector"]);
+
+/** RULE: a skill, a workflow or a connector that is no agent declares no `cinatra.fieldRenderers` entry. */
+export function hitlDeclarationFindings(pkg, files) {
+  const kind = kindOf(pkg);
+  if (!HITL_FREE_KINDS.includes(kind) || isAgentPack(kind, files.map((rel) => ({ rel })))) return [];
+  const block = isPlainObject(pkg?.cinatra) ? pkg.cinatra : {};
+  const declared = Object.prototype.hasOwnProperty.call(block, "fieldRenderers") ? block.fieldRenderers : null;
+  if (declared === undefined || declared === null) return [];
+  const rule = MORE_ROLE_RULES.hitlDeclaration;
+  if (!Array.isArray(declared)) return [finding(rule, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass).`, "cinatra.fieldRenderers")];
+  return declared.map((e) => {
+    const name = isPlainObject(e) && typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e);
+    return finding(rule, "package.json", `a package of kind ${kindLabel(pkg)} declares the HITL step ${name} in cinatra.fieldRenderers. A HITL step belongs to an agent.`, `cinatra.fieldRenderers[${name}]`);
+  });
+}
+
+/** The folder a pack keeps its own copies of the product's design primitives in. */
+export const PRIMITIVE_COPY_DIR = "src/components/ui/";
+
+/** RULE: an agent, a skill or a workflow keeps no file under `src/components/ui/` (a test file by its base name left out). */
+export function primitiveCopyFindings(pkg, files) {
+  if (!isRolePack(kindOf(pkg), files.map((rel) => ({ rel })))) return [];
+  return files
+    .filter((rel) => rel.startsWith(PRIMITIVE_COPY_DIR) && rel.length > PRIMITIVE_COPY_DIR.length && !isTestFile(rel))
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.primitiveCopy, rel, `a package of kind ${kindLabel(pkg)} keeps ${rel}, a copy of a design primitive. The product draws an agent's steps with its own primitives.`));
+}
+
+/** The four rules over one package: its manifest, its regular files and their text. */
+export function checkMoreRoleRules(pkg, files, readText) {
+  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files)];
 }
 
 // ---------------------------------------------------------------------------

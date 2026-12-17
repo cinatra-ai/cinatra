@@ -5,22 +5,17 @@ import {
   A2UI_MID_RUN_TRANSLATOR_KINDS,
 } from "../a2ui-adapter";
 import type { A2UiMessage } from "../a2ui-messages";
+import type { MidRunTranslator } from "../a2ui-translator";
 
-
-// Test resolver mirroring the manifest-declared bindings the host builds at
-// runtime (cinatra#151 Stage 5 — the adapter takes an INJECTED resolver; the
-// static dispatch table is retired). IDs here are test fixtures of the
-// extension-owned data contract.
-const TEST_MID_RUN_BINDINGS: Record<string, string> = {
-  "@cinatra-ai/email-recipient-selection-agent:output": "recipients-output",
-  "@cinatra-ai/email-drafting-agent:output": "drafts-output",
-  "@cinatra-ai/email-follow-up-agent:output": "followups-output",
-  "@cinatra-ai/email-delivery-agent:output": "send-output",
-};
-const testMidRunResolver = (xRenderer: string) => {
-  const kind = TEST_MID_RUN_BINDINGS[xRenderer];
-  return kind ? A2UI_MID_RUN_TRANSLATOR_KINDS[kind] : undefined;
-};
+// A made-up translator and resolver: the adapter takes an INJECTED resolver
+// (cinatra#151 Stage 5), and core's own table holds no translator (cinatra#5849).
+const MADE_UP_OUTPUT = "@example-org/plinth-agent:output";
+const madeUpTranslator: MidRunTranslator = (surfaceId, _schema, values) => [
+  { version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default", sendDataModel: true } },
+  { version: "v0.9", updateComponents: { surfaceId, components: [{ id: "root", component: "Text", text: "Plinths" }] } },
+  { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: { plinths: values.plinths } } },
+];
+const testMidRunResolver = (xRenderer: string) => (xRenderer === MADE_UP_OUTPUT ? madeUpTranslator : undefined);
 
 afterAll(async () => { await __disconnectSharedA2UiPublisher(); });
 
@@ -147,52 +142,21 @@ describe("A2UiAdapter", () => {
     expect(first.updateComponents?.surfaceId).toBe("run-123");
   });
 
-  // ---------------------------------------------------------------------------
-  // Coverage for :output xRenderer dispatch.
-  // These cases ensure the 3 :output IDs stay in the dispatch table.
-  // ---------------------------------------------------------------------------
+  it("core's own translator table holds no entry (cinatra#5849)", () => {
+    expect(Object.keys(A2UI_MID_RUN_TRANSLATOR_KINDS)).toEqual([]);
+  });
 
-  it("dispatches to recipients translator when xRenderer === '@cinatra-ai/email-recipient-selection-agent:output'", async () => {
+  it("dispatches to the translator the injected resolver gives for the renderer id", async () => {
     const messages: A2UiMessage[] = [];
     const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
-      { campaignId: "c1", recipients: [] },
+      MADE_UP_OUTPUT,
+      { plinths: [] },
       "lg-run-1",
     );
     await new Promise((r) => setTimeout(r, 0));
     // Should emit 3 A2UI messages (createSurface + updateComponents + updateDataModel)
-    expect(messages).toHaveLength(3);
-    const m0 = messages[0] as { createSurface?: { surfaceId: string } };
-    expect(m0.createSurface?.surfaceId).toBe("run-1:hitl:lg-run-1");
-  });
-
-  it("dispatches to drafts translator when xRenderer === '@cinatra-ai/email-drafting-agent:output'", async () => {
-    const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
-    adapter.onInterrupt(
-      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-      "@cinatra-ai/email-drafting-agent:output",
-      { campaignId: "c1", drafts: [] },
-      "lg-run-1",
-    );
-    await new Promise((r) => setTimeout(r, 0));
-    expect(messages).toHaveLength(3);
-    const m0 = messages[0] as { createSurface?: { surfaceId: string } };
-    expect(m0.createSurface?.surfaceId).toBe("run-1:hitl:lg-run-1");
-  });
-
-  it("dispatches to send translator when xRenderer === '@cinatra-ai/email-delivery-agent:output'", async () => {
-    const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
-    adapter.onInterrupt(
-      { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-      "@cinatra-ai/email-delivery-agent:output",
-      { campaignId: "c1", recipientCount: 0, draftCount: 0 },
-      "lg-run-1",
-    );
-    await new Promise((r) => setTimeout(r, 0));
     expect(messages).toHaveLength(3);
     const m0 = messages[0] as { createSurface?: { surfaceId: string } };
     expect(m0.createSurface?.surfaceId).toBe("run-1:hitl:lg-run-1");
@@ -255,26 +219,26 @@ describe("A2UiAdapter", () => {
 
   it("values.presentation wins over MID_RUN_TRANSLATORS when xRenderer also matches", async () => {
     const messages: A2UiMessage[] = [];
-    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); });
+    const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     const hint = { type: "card_list", title: "t", items: [{ title: "x" }] };
     adapter.onInterrupt(
       { type: "object", properties: {}, required: [] },
-      // This xRenderer IS in MID_RUN_TRANSLATORS — presentation branch must still win.
-      "@cinatra-ai/email-drafting-agent:output",
-      { presentation: hint, campaignId: "cmp-1", drafts: [] },
+      // The resolver gives a translator for this id — the presentation branch must still win.
+      MADE_UP_OUTPUT,
+      { presentation: hint, plinths: [] },
       "lg-run-1",
     );
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     expect(messages).toHaveLength(3);
     // The generic card_list dispatcher emits updateDataModel.value shaped
-    // { items: [...] }. The hardcoded drafts translator (translateDraftsOutputToA2Ui)
-    // emits updateDataModel.value shaped { drafts: [...] }. The shape of
+    // { items: [...] }. The made-up translator emits updateDataModel.value
+    // shaped { plinths: [...] }. The shape of
     // updateDataModel.value uniquely identifies which code path fired — the
     // generic dispatcher must win.
     const m2 = messages[2] as { updateDataModel?: { surfaceId: string; value?: unknown } };
     expect(m2.updateDataModel?.value).toMatchObject({ items: expect.any(Array) });
-    expect(m2.updateDataModel?.value).not.toHaveProperty("drafts");
+    expect(m2.updateDataModel?.value).not.toHaveProperty("plinths");
   });
 
   it("absent values.presentation falls through to MID_RUN_TRANSLATORS (regression guard)", async () => {
@@ -282,7 +246,7 @@ describe("A2UiAdapter", () => {
     const adapter = new A2UiAdapter("run-1", "tpl-1", async (m) => { messages.push(m); }, testMidRunResolver);
     adapter.onInterrupt(
       { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
+      MADE_UP_OUTPUT,
       { campaignId: "c1", recipients: [] }, // no presentation key
       "lg-run-2",
     );
@@ -298,7 +262,7 @@ describe("A2UiAdapter", () => {
     const a1 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesNull.push(m); }, testMidRunResolver);
     a1.onInterrupt(
       { type: "object", properties: {}, required: [] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
+      MADE_UP_OUTPUT,
       { presentation: null, campaignId: "c1", recipients: [] },
       "lg-run-3",
     );
@@ -312,7 +276,7 @@ describe("A2UiAdapter", () => {
     const a2 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesStr.push(m); }, testMidRunResolver);
     a2.onInterrupt(
       { type: "object", properties: {}, required: [] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
+      MADE_UP_OUTPUT,
       { presentation: "not an object", campaignId: "c1", recipients: [] },
       "lg-run-4",
     );
@@ -327,7 +291,7 @@ describe("A2UiAdapter", () => {
     const a3 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesArr.push(m); }, testMidRunResolver);
     a3.onInterrupt(
       { type: "object", properties: {}, required: [] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
+      MADE_UP_OUTPUT,
       { presentation: [1, 2, 3], campaignId: "c1", recipients: [] },
       "lg-run-5",
     );
@@ -343,7 +307,7 @@ describe("A2UiAdapter", () => {
     const a4 = new A2UiAdapter("run-1", "tpl-1", async (m) => { messagesNoType.push(m); }, testMidRunResolver);
     a4.onInterrupt(
       { type: "object", properties: {}, required: [] },
-      "@cinatra-ai/email-recipient-selection-agent:output",
+      MADE_UP_OUTPUT,
       { presentation: { foo: "bar" }, campaignId: "c1", recipients: [] },
       "lg-run-6",
     );
