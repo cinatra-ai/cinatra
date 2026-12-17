@@ -158,6 +158,15 @@ describe("an upload over an installed agent", () => {
     expectInstalledAgentInPlace();
   });
 
+  it("over a template at another version, whose skill registration fails, deletes no installed agent", async () => {
+    state.template = { id: "tpl-1", packageName: PACK, packageVersion: "0.9.0" };
+
+    await expect(upload("1.0.0")).rejects.toThrow("skill store error");
+
+    expect(agents.deleteAgentTemplate).not.toHaveBeenCalled();
+    expect(state.template).toMatchObject({ id: "tpl-1", packageVersion: "0.9.0" });
+  });
+
   it("of another version is refused before anything is written", async () => {
     const { installAgentFromPackage } = await vi.importActual<
       typeof import("../install-from-package")
