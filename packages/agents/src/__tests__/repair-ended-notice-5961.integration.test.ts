@@ -27,7 +27,7 @@
  *     pnpm --filter @cinatra-ai/agents test:integration repair-ended-notice-5961
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Client } from "pg";
 
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
@@ -43,11 +43,28 @@ vi.mock("../../../a2a/src/event-log", async (orig) => ({
   expireRunStream: vi.fn(async () => undefined),
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
 }));
+// `runtimeFake`: the cinatra#6074 Allow cases answer the send of the context "ctx-repair" themselves; every other send
+// is answered `completed`.
+const runtimeFake = vi.hoisted(() => ({
+  connect: null as null | (() => void),
+  send: null as null | (() => Promise<unknown>),
+}));
 vi.mock("../../../a2a/src/external-client", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
-  createExternalA2AClient: vi.fn(async () => ({
-    sendTask: vi.fn(async () => ({ id: `task-answer-${randomUUID()}`, status: { state: "completed" } })),
-  })),
+  createExternalA2AClient: vi.fn(async () => {
+    runtimeFake.connect?.();
+    return {
+      sendTask: vi.fn(async (params: { message?: { contextId?: string } }) =>
+        runtimeFake.send && params.message?.contextId === "ctx-repair"
+          ? runtimeFake.send()
+          : { id: `task-answer-${randomUUID()}`, status: { state: "completed" } }),
+    };
+  }),
+}));
+// The membership of the person who answers the publish card; this suite seeds no member row.
+vi.mock("@/lib/auth-session", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
@@ -408,5 +425,209 @@ describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run that was resumed once an
     await sweepOnce();
     expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
     expect(await statusOf(parkedRunId)).toBe("pending_approval");
+  }, 60_000);
+});
+
+// cinatra#6074 with cinatra#5983 — the same road when the answer is the publish card's Allow. One send does two things:
+// while it lives, a keeper records that its sender is alive; once its answer is handled, the end of the leg is recorded.
+// Real: the decision store, the claim, the fence, the keeper, the send, the task-state handler, the stop and the sweeps.
+// Replaced: the runtime (runtimeFake), whose answer each case holds back, refuses or lets come late.
+describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run answered by the publish card's Allow", () => {
+  const T = (table: string) => `"${q(TEST_SCHEMA)}"."${table}"`;
+  const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+  const FAILED = () => ({ id: `task-${randomUUID()}`, contextId: "ctx-repair", status: { state: "failed" } });
+  let priorSeam: unknown;
+
+  beforeAll(async () => {
+    priorSeam = seamSlot.__cinatraArtifactReviewGateSeam;
+    const { bindArtifactReviewGateSeam } = await import("../artifact-review-gate-seam");
+    bindArtifactReviewGateSeam();
+  });
+  afterAll(() => { seamSlot.__cinatraArtifactReviewGateSeam = priorSeam; });
+  beforeEach(() => { runtimeFake.connect = null; runtimeFake.send = null; });
+
+  /** The repair run's first leg ended at a publish gate behind an approved review, and its card waits for an answer. */
+  async function parkRepairAtPublishCard() {
+    const { transitionRunStatus, recordExecutionLegEnded } = await import("../run-transition");
+    const { insertParkedDecision } = await import("../publish-decision-store");
+    const parked = await parkRunBehindRepair();
+    const { repairRunId } = parked;
+    const authority = parked.authority as never;
+    const taskId = `task-${randomUUID()}`;
+    const attemptId = randomUUID();
+    let leg = 0;
+    await transitionRunStatus(repairRunId, "queued", "running", { dispatch: { attemptId }, onLegStarted: (n) => { leg = n; } }, authority);
+    await pool(`UPDATE ${T("agent_runs")} SET a2a_context_id = 'ctx-repair' WHERE id = $1`, [repairRunId]);
+    await transitionRunStatus(repairRunId, "running", "pending_approval", { pauseTaskId: taskId }, authority);
+    expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg }, authority)).toBe(true);
+    const source = JSON.stringify({ component_type: "Flow", id: "seed", name: "seed", nodes: [], $referenced_components: {} });
+    await pool(
+      `INSERT INTO ${T("agent_run_outward_action_policies")} (run_id, org_id, execution_attempt_id, policy) VALUES ($1,$2,$3,$4::jsonb)`,
+      [repairRunId, ORG, attemptId, JSON.stringify({ source, declarationSourceSha256: createHash("sha256").update(source).digest("hex") })],
+    );
+    await pool(
+      `INSERT INTO ${T("artifact_review_gates")} (id, run_id, org_id, review_task_id, status, pinned_targets, disposition,
+         fingerprint, resolved_by, resolved_at, run_generation)
+       VALUES ($1,$2,$3,$4,'resolved','[]'::jsonb,'approve',$5,'user-reviewer',now(),0)`,
+      [`gate-${randomUUID()}`, repairRunId, ORG, `lifecycle-review:${randomUUID()}`, createHash("sha256").update(randomUUID()).digest("hex")],
+    );
+    await insertParkedDecision({
+      orgId: ORG, runId: repairRunId, nodeId: "publish", gateTaskId: taskId, a2aContextId: "ctx-repair", surfacedValues: {}, declaredRows: [],
+    });
+    return parked;
+  }
+
+  /** The Allow's answer, or the code of its failure: a case reads either as a value. */
+  async function allow(runId: string): Promise<unknown> {
+    const { approvePublishDecision } = await import("../publish-decision-actions");
+    return approvePublishDecision({
+      runId, actorContext: { actorType: "human", source: "ui", userId: USER }, roleHints: { actorOrganizationId: ORG },
+    }).catch((err: { code?: string; message?: string }) => err.code ?? err.message);
+  }
+  async function stop(runId: string, authority: unknown): Promise<string> {
+    const { transitionRunStatus } = await import("../run-transition");
+    return transitionRunStatus(runId, "running", "stopped", undefined, authority as never)
+      .then(() => "stopped", (err: { code?: string }) => String(err.code));
+  }
+  async function runRow(runId: string) {
+    const { rows } = await pool(
+      `SELECT status, execution_leg AS leg, execution_leg_ended_at IS NOT NULL AS "legEnded", pause_claim_phase AS phase,
+              pause_send_alive_at::text AS alive FROM ${T("agent_runs")} WHERE id = $1`, [runId]);
+    return rows[0] as { status: string; leg: number; legEnded: boolean; phase: string | null; alive: string | null };
+  }
+  /** The runtime holds its answer until `answer` is called. */
+  function holdTheSend() {
+    const held = { sends: 0, answer: (_task: unknown) => {}, refuse: (_err: Error) => {} };
+    runtimeFake.send = () => {
+      held.sends += 1;
+      return new Promise((resolve, reject) => { held.answer = resolve; held.refuse = reject; });
+    };
+    return held;
+  }
+  /** The message is out and its sender has shown that it is alive. */
+  async function untilSending(runId: string, held: { sends: number }) {
+    await vi.waitFor(() => expect(held.sends, "the Allow sent nothing").toBe(1), { timeout: 10_000 });
+    await vi.waitFor(async () => expect((await runRow(runId)).alive, "no keeper recorded that the sender is alive").not.toBeNull(), { timeout: 5_000 });
+  }
+
+  // red-first-expect: expected { status: 'failed', leg: 2
+  it("while the send runs the repair stays open and a stop and a second Allow change nothing; its one answer closes the repair, and a later Allow sends nothing", async () => {
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRepairAtPublishCard();
+    const held = holdTheSend();
+    const first = allow(repairRunId);
+    await untilSending(repairRunId, held);
+
+    expect(await runRow(repairRunId)).toMatchObject({ status: "running", leg: 2, legEnded: false, phase: "sending" });
+    expect(await allow(repairRunId)).toEqual({ ok: true, resumed: false });
+    expect(await stop(repairRunId, authority)).toBe("pause_resume_in_flight");
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+    expect(await statusOf(parkedRunId)).toBe("pending_approval");
+
+    held.answer(FAILED());
+    expect(await first).toEqual({ ok: true, resumed: true });
+    expect(await runRow(repairRunId)).toMatchObject({ status: "failed", leg: 2, legEnded: true, phase: null });
+    expect(await allow(repairRunId)).toEqual({ ok: true, resumed: false });
+    expect(held.sends).toBe(1);
+    await sweepOnce();
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "escalated", ended_notice: "sent" });
+    expect(await noticesFor(repairId)).toBe(1);
+    expect(await statusOf(parkedRunId)).toBe("completed");
+  }, 60_000);
+
+  // red-first-pin: the send fails after the answer was taken: no end is recorded and the repair stays open; another Allow sends nothing, and a stop ends the run
+  it("the send fails after the answer was taken: no end is recorded and the repair stays open; another Allow sends nothing, and a stop ends the run", async () => {
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRepairAtPublishCard();
+    const held = holdTheSend();
+    const first = allow(repairRunId);
+    await untilSending(repairRunId, held);
+    held.refuse(new Error("the connection was cut"));
+    expect(await first).toBe("publish_resume_failed");
+    // The runtime may still work on the answer, so nothing says that the leg ended. The claim is settled.
+    expect(await runRow(repairRunId)).toMatchObject({ status: "running", leg: 2, legEnded: false, phase: null });
+    expect(await allow(repairRunId)).toEqual({ ok: true, resumed: false });
+    expect(held.sends).toBe(1);
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+
+    // No sender holds the run any more, so a person can stop it; its repair is still not closed by guesswork.
+    expect(await stop(repairRunId, authority)).toBe("stopped");
+    await sweepOnce();
+    expect(await runRow(repairRunId)).toMatchObject({ status: "stopped", legEnded: false });
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+    expect(await statusOf(parkedRunId)).toBe("pending_approval");
+  }, 60_000);
+
+  // red-first-expect: expected { status: 'failed', leg: 2
+  it("a try that fails before its send keeps the record of the leg before it, so the Allow pressed again closes the repair", async () => {
+    const { parkedRunId, repairId, repairRunId } = await parkRepairAtPublishCard();
+    const held = holdTheSend();
+    runtimeFake.connect = () => { throw new Error("the runtime cannot be reached"); };
+    expect(await allow(repairRunId)).toBe("publish_resume_failed");
+    expect(held.sends).toBe(0);
+    expect(await runRow(repairRunId)).toMatchObject({ status: "pending_approval", leg: 1, legEnded: true, phase: null, alive: null });
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+
+    runtimeFake.connect = null;
+    const again = allow(repairRunId);
+    await untilSending(repairRunId, held);
+    held.answer(FAILED());
+    expect(await again).toEqual({ ok: true, resumed: true });
+    expect(await runRow(repairRunId)).toMatchObject({ status: "failed", leg: 2, legEnded: true });
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "escalated", ended_notice: "sent" });
+    expect(await statusOf(parkedRunId)).toBe("completed");
+  }, 60_000);
+
+  // red-first-pin: a stop that lands in between, once the send's lease ran out: the late answer is not applied, records no end and leaves the repair open
+  it("a stop that lands in between, once the send's lease ran out: the late answer is not applied, records no end and leaves the repair open", async () => {
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRepairAtPublishCard();
+    const held = holdTheSend();
+    const first = allow(repairRunId);
+    await untilSending(repairRunId, held);
+    await pool(`UPDATE ${T("agent_runs")} SET pause_claim_expires_at = now() - interval '1 second' WHERE id = $1`, [repairRunId]);
+    expect(await stop(repairRunId, authority)).toBe("stopped");
+    await sweepOnce();
+    expect(await repairRow(repairId), "the repair was closed while its send still ran").toEqual({ status: "dispatched", ended_notice: null });
+
+    held.answer(FAILED());
+    expect(await first).toEqual({ ok: true, resumed: true });
+    expect(await runRow(repairRunId)).toMatchObject({ status: "stopped", leg: 2, legEnded: false, phase: null });
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+    expect(await statusOf(parkedRunId)).toBe("pending_approval");
+  }, 60_000);
+
+  // red-first-pin: the run is started again after that stop: the late answer of the earlier send does not end the new work, and the repair closes only when the new work ends
+  it("the run is started again after that stop: the late answer of the earlier send does not end the new work, and the repair closes only when the new work ends", async () => {
+    const { transitionRunStatus } = await import("../run-transition");
+    const { handleFirstDispatchTaskState } = await import("../execution");
+    const { readAgentRunById } = await import("../store");
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRepairAtPublishCard();
+    const held = holdTheSend();
+    const first = allow(repairRunId);
+    await untilSending(repairRunId, held);
+    await pool(`UPDATE ${T("agent_runs")} SET pause_claim_expires_at = now() - interval '1 second' WHERE id = $1`, [repairRunId]);
+    expect(await stop(repairRunId, authority)).toBe("stopped");
+    let leg: number | undefined;
+    await transitionRunStatus(repairRunId, "stopped", "queued", undefined, authority);
+    await transitionRunStatus(repairRunId, "queued", "running",
+      { dispatch: { attemptId: randomUUID() }, onLegStarted: (n) => { leg = n; } }, authority);
+
+    held.answer(FAILED());
+    expect(await first).toEqual({ ok: true, resumed: true });
+    expect(await runRow(repairRunId)).toMatchObject({ status: "running", leg: 3, legEnded: false });
+    await sweepOnce();
+    expect(await repairRow(repairId), "the repair was closed while its run worked again").toEqual({ status: "dispatched", ended_notice: null });
+
+    await handleFirstDispatchTaskState({
+      runId: repairRunId, run: (await readAgentRunById(repairRunId))!, fromStatus: "running", authority, leg, task: FAILED(),
+    });
+    expect(await runRow(repairRunId)).toMatchObject({ status: "failed", leg: 3, legEnded: true });
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "escalated", ended_notice: "sent" });
+    expect(await statusOf(parkedRunId)).toBe("completed");
   }, 60_000);
 });

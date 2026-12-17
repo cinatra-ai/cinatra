@@ -743,7 +743,8 @@ describe("the sender-alive keeper of the Allow (cinatra#5983)", () => {
 
   it("the fence is unchanged; the keeper starts right after it with the claim's token and stops before the settle", async () => {
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    // cinatra#6074: the fence also hands back the leg it started; what it fences on is the same.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 }, onLegStarted: expect.any(Function) });
     expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
     expect(claims.keepSenderAlive.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", token: "tok-1" });
     expect(claims.keepSenderAlive.mock.calls[0]![1]).toMatchObject({ orgId: "org-1" });
