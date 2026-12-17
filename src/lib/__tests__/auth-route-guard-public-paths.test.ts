@@ -39,6 +39,17 @@ const WIDGET_PATHS_PATH = path.resolve(
 );
 const widgetPathsSource = fs.readFileSync(WIDGET_PATHS_PATH, "utf-8");
 
+describe("auth-route-guard - the deleted setup status address is no longer open (cinatra#4519)", () => {
+  it("sends a visitor without a session to sign in, and keeps its neighbour open", async () => {
+    const deleted = await guardAppRoute(fakeRequest("/api/app/setup-status"));
+    expect(deleted.status).toBe(307);
+    expect(deleted.headers.get("location")).toContain("/sign-in");
+
+    const neighbour = await guardAppRoute(fakeRequest("/api/app/route-guard-status"));
+    expect(neighbour.status).toBe(200);
+  });
+});
+
 describe("auth-route-guard PUBLIC_PATH_PREFIXES - WayFlow ApiNode bridge routes", () => {
   it("contains /api/llm-bridge (existing pattern)", () => {
     expect(guardSource).toMatch(/"\/api\/llm-bridge"/);
