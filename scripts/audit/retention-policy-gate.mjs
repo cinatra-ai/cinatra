@@ -13,7 +13,7 @@
 //   4. every entry that does exist is a known, well-formed policy
 //      (`indefinite`, `duration` with a positive whole number of days, or
 //      `tombstone-after` with a positive whole number of days).
-// Any failure of 1-4 fails the gate. Types without an entry are only listed.
+// Any failure of 1-4 fails the gate. Types without an entry are only counted.
 //
 // Discovery: a JS-based file walk over `src/**` + `packages/**`, EXCLUDING
 // `**/__tests__/**` and `*.test.ts`, matching `type: "@cinatra-ai/<ns>:<type>"`
@@ -123,10 +123,49 @@ export function policyProblems(literal) {
   return problems;
 }
 
+// Blank out the comments of TypeScript source, string-aware: `//` or `/*` inside
+// a string ("a//b", 'x', `y`) is text, not a comment. Comment characters become
+// spaces and line breaks stay, so line structure and the entry regexes below see
+// the same lines as before. An unterminated block comment blanks the rest of the
+// file, which then fails the reads below (fail-closed).
+export function stripComments(text) {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    const d = text[i + 1];
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < n && text[j] !== c) {
+        if (text[j] === "\\") j += 1;
+        if (c !== "`" && text[j] === "\n") break;
+        j += 1;
+      }
+      out += text.slice(i, Math.min(j + 1, n));
+      i = j + 1;
+    } else if (c === "/" && d === "/") {
+      while (i < n && text[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+    } else if (c === "/" && d === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? n : end + 2;
+      for (; i < stop; i += 1) out += text[i] === "\n" ? "\n" : " ";
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
 // Read the table, the default and the fallback from the policy file's text and
 // return `{ entries, problems }`: `entries` is a Map of type -> literal; every
 // reason the table cannot be trusted is in `problems`.
-export function inspectPolicyFile(content) {
+export function inspectPolicyFile(rawContent) {
+  const content = stripComments(rawContent);
   const problems = [];
   const entries = new Map();
 

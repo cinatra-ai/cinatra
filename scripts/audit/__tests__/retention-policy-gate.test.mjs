@@ -19,6 +19,7 @@ import {
   loadDeclaredTypes,
   runGate,
   policyProblems,
+  stripComments,
 } from "../retention-policy-gate.mjs";
 
 describe("retention-policy-gate — discovery excludes tests (recurrence guard)", () => {
@@ -146,6 +147,73 @@ describe("retention-policy-gate — a type with no entry falls to the default", 
     const { invalid, declared } = await runGate(root, ["src"]);
     expect(invalid).toEqual([]);
     expect(declared.has("a.b")).toBe(true);
+  });
+
+  it("accepts comments at the end of an entry line and between entries", async () => {
+    const root = await makePolicyTree({
+      entries: [
+        '"a.b": { kind: "duration", days: 30 }, // legal limit',
+        '/* a block comment between entries; it has a quote " and a brace }; in it */',
+        '"c.d": { kind: "indefinite" }, /* kept for good */',
+        '// "x.y": { kind: "forever" },   (commented out: not an entry)',
+        '"e.f": {\n    kind: "tombstone-after", // why\n    days: 7, /* days */\n  },',
+      ],
+    });
+    roots.push(root);
+    const { invalid, declared } = await runGate(root, ["src"]);
+    expect(invalid).toEqual([]);
+    expect([...declared].sort()).toEqual(["a.b", "c.d", "e.f"]);
+  });
+
+  it("does not read // or /* inside a string as a comment", async () => {
+    const root = await makePolicyTree({
+      entries: ['"a//b": { kind: "duration", days: 30 }, // real comment', '"c/*d": { kind: "indefinite" },'],
+    });
+    roots.push(root);
+    const { invalid, declared } = await runGate(root, ["src"]);
+    expect(invalid).toEqual([]);
+    expect(declared.has("a//b")).toBe(true);
+    expect(declared.has("c/*d")).toBe(true);
+  });
+
+  it.each([
+    ["a line comment", '"a.b": { kind: "forever" }, // note'],
+    ["a block comment", '"a.b": { kind: "duration" }, /* note */'],
+    ["a comment inside the entry", '"a.b": { kind: "duration", // note\n days: 0 },'],
+    ["a comment with a // in a string next to it", '"a.b": { kind: "indefinite", days: 3 }, // "//"'],
+  ])("still fails a bad entry that has %s", async (_name, entry) => {
+    const root = await makePolicyTree({ entries: [entry] });
+    roots.push(root);
+    const { invalid } = await runGate(root, ["src"]);
+    expect(invalid.length).toBeGreaterThan(0);
+  });
+
+  it("does not let a comment hide a lost fallback or a bad default", async () => {
+    const a = await makePolicyTree({
+      fallback: "return RETENTION_POLICIES[objectType]; // ?? DEFAULT_POLICY;",
+    });
+    roots.push(a);
+    expect((await runGate(a, ["src"])).invalid.join("\n")).toContain("falls back");
+    const b = await makePolicyTree({ defaultLine: '{ kind: "duration" } /* { kind: "indefinite" } */' });
+    roots.push(b);
+    expect((await runGate(b, ["src"])).invalid.join("\n")).toContain("DEFAULT_POLICY");
+  });
+
+  it("stripComments keeps strings and line breaks and blanks comments", () => {
+    const src = 'a("x // y"); // c\n/* m\nn */ b(\'p /* q\'); c(`r // s`)';
+    const out = stripComments(src);
+    expect(out).toContain('"x // y"');
+    expect(out).toContain("'p /* q'");
+    expect(out).toContain("`r // s`");
+    expect(out).not.toContain("// c");
+    expect(out.split("\n").length).toBe(src.split("\n").length);
+    expect(out.length).toBe(src.length);
+  });
+
+  it("fails when a block comment is never closed", async () => {
+    const root = await makePolicyTree({ entries: ['/* never closed', '"a.b": { kind: "indefinite" },'] });
+    roots.push(root);
+    expect((await runGate(root, ["src"])).invalid.length).toBeGreaterThan(0);
   });
 
   it("accepts an empty table", async () => {

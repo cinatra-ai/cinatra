@@ -1,8 +1,10 @@
 // Per-object-type retention policy registry.
 //
 // Declarative. Default `indefinite` for PoC. The restore-eligibility logic
-// reads this when computing restore eligibility, and the completeness gate
-// verifies it against every registered object type.
+// reads this when computing restore eligibility, and the retention gate
+// (scripts/audit/retention-policy-gate.mjs) checks that the table and the
+// default are well-formed. A type with no entry gets the default; the gate no
+// longer asks for an entry per registered type.
 //
 // Enforcement (cron / batch cleanup) is explicitly out of scope; the
 // registry exists so eligibility logic can flag a future operational
@@ -97,10 +99,9 @@ export function hasRetentionDeclaration(objectType: string): boolean {
   return Object.prototype.hasOwnProperty.call(RETENTION_POLICIES, objectType);
 }
 
-// Used by the retention-completeness gate to cross-check that every object type
-// observed in the running schema also has a declared retention policy. Missing
-// types fail CI. (The dynamic-types engine was torn down — epic #1785 entry 95,
-// #1793 — so every observed type is now a statically declared / installed type.)
+// The object types this table has an entry for (not every registered type: a
+// type with no entry gets the default policy). Nothing in the product calls it;
+// it is kept for the barrel export in ./index.
 export function listRegisteredObjectTypes(): readonly string[] {
   return Object.keys(RETENTION_POLICIES);
 }

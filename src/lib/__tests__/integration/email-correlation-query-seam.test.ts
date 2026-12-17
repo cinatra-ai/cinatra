@@ -2,8 +2,7 @@
  * cinatra#1456 — email correlation query seam, REAL-DB integration test.
  *
  * The real send+reply-cycle evidence on real Postgres. The seam
- * (src/lib/email-correlation-queries.ts, removed in cinatra#4523 once nothing
- * called it) issued, per view, an indexed
+ * (src/lib/email-correlation-queries.ts) issues, per view, an indexed
  * `objects_list { type, dataEquals }` that the store compiles to
  * `data->>'<key>' = $n` (via `compileDataEqualsClause`, exercised here directly)
  * over the email transport records. This suite writes real
@@ -26,8 +25,12 @@
  *      read normally — correlation ids are plain strings, never references;
  *   5. the partial expression indexes exist and the threadId query plan uses one.
  *
- * What stays under test is the indexed SQL itself: the store's `dataEquals`
- * compilation and the partial expression indexes, which core keeps.
+ * The seam's VIEW-ASSEMBLY logic (which types each view reads, the dataEquals it
+ * builds, the truncated flag) is covered by the unit test
+ * src/lib/__tests__/email-correlation-queries.test.ts; the seam function itself
+ * cannot execute under vitest because @/lib/database is stubbed there (the
+ * repo's DB-integration convention: real SQL runs through _fixture, not the
+ * host module graph). This suite is the real-SQL half of that pair.
  *
  * Guarded by describe.skipIf(!HAS_REAL_DB); fresh per-file schema (never the
  * shared worktree schema), per the integration convention.
