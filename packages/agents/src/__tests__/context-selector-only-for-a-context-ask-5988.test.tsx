@@ -617,6 +617,12 @@ describe("an answered question opens as what was decided, not as a form (cinatra
     expect(document.body.textContent).not.toMatch(/Your response|JSON/);
   });
 
+  it("a bare yes or no whose answer was not stored is not shown as an answer", async () => {
+    await open({ schema: { type: "boolean", title: "Go ahead?" }, answer: { approved: true, approvedAt: "2026-01-01" } });
+    expect(document.querySelector("[role=checkbox]")).toBeNull();
+    expect(document.body.textContent).toContain("No captured submission for this step");
+  });
+
   it("an answered grouped form has no send control and keeps its answers", async () => {
     await open({
       schema: { type: "object", properties: { topic: { type: "string", title: "Topic" } }, required: ["topic"] },

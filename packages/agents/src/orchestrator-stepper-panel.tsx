@@ -115,7 +115,7 @@ import {
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
-import { GateContinueHoldContext, RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+import { GateContinueHoldContext, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -2192,17 +2192,9 @@ function ReadOnlyHitlReplay(props: {
   // schema_snapshot is persisted. Use the field-renderer path (mode="view"
   // inside <fieldset disabled>) when both xRenderer and schema are available.
   // Older rows (schema_snapshot IS NULL) fall through to key-value.
-  //
-  // A question the generic form drew is read from the same reading of its
-  // schema as the live gate (cinatra#4244, cinatra#5988): only the fields the
-  // agent declared. A step that declared none has nothing to draw as a form
-  // and takes the key-value road below.
-  const asked =
-    props.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? readSchemaFieldGate(props.schema) : null;
-  const drawnSchema = asked?.kind === "fields" ? asked.renderSchema : props.schema;
-  if (props.xRenderer && drawnSchema && asked?.kind !== "bare" && asked?.kind !== "malformed") {
+  if (props.xRenderer && props.schema) {
     const fieldSchema: Record<string, unknown> = {
-      ...drawnSchema,
+      ...props.schema,
       "x-renderer": props.xRenderer,
     };
     const ctx: FieldRendererContext = {
@@ -2218,8 +2210,15 @@ function ReadOnlyHitlReplay(props: {
       ctx,
     );
     const RendererComponent = entry?.renderer;
-    if (RendererComponent) {
-      const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
+    // Where the generic form draws the question, its schema is read as the live
+    // gate reads it (cinatra#4244, cinatra#5988): only the fields the agent
+    // declared. A step that declared none has nothing to draw as a form, and a
+    // bare value is not told apart in the stored answer: both take the
+    // key-value road below.
+    const asked = RendererComponent === SchemaOnlyFloorRenderer ? readSchemaFieldGate(props.schema) : null;
+    if (RendererComponent && (asked === null || asked.kind === "fields")) {
+      const { "x-renderer": _xr, ...renderSchema } =
+        asked !== null ? { "x-renderer": undefined, ...asked.renderSchema } : fieldSchema;
       void _xr;
       return (
         <Card>

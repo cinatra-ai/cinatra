@@ -776,7 +776,7 @@ export function SchemaFieldRenderer(props: Props) {
       <div className="flex items-start gap-3">
         <Checkbox
           id={`field-${fieldName}`}
-          checked={ownsContinue ? stagedChecked : reading ? value === true : Boolean(value)}
+          checked={ownsContinue ? stagedChecked : Boolean(value)}
           onCheckedChange={(next) => (ownsContinue ? setStagedChecked(next === true) : onChange(Boolean(next)))}
           disabled={ownsContinue ? disabled || submitting : disabled}
         />
