@@ -97,8 +97,9 @@
 //                                   stored as an object of the type its manifest declares, its text in the blob
 //                                   store (src/lib/artifacts/run-artifact-materializer.ts) (cinatra#5559)
 //   A MADE-UP AGENT'S MODEL STEP (cinatra#5560): three more uploaded agents, each with one model step (an ApiNode
-//   that calls the LLM bridge); only the outside LLM provider is a stand-in, a scripted adapter that is offered
-//   tools and calls them:
+//   that calls the LLM bridge). The outside LLM provider is a scripted adapter that is offered tools and calls
+//   them. The bridge route itself and the flow runtime are not run: the points take the route's steps in its
+//   order, so a break in the route's own wiring does not fail them:
 //   agent.model-step-calls-connector-tool   the step declares the made-up connector's tool
 //                                   (`metadata.cinatra.tools`). The run's bound source gives that declaration;
 //                                   the product's tool server serves the tool to the run; the model call is offered
@@ -144,7 +145,7 @@
 //       attestation signature, and the actor and ceiling re-derivation the route
 //       does before it signs; and the provider's native-tool capability gate
 //       (`canProviderSatisfyCapability`);
-////     * the gate answer handed to the flow: `approveReviewTaskInternal`
+//     * the gate answer handed to the flow: `approveReviewTaskInternal`
 //       (packages/agents/src/review-task-actions.ts) claims the gate in the
 //       database first;
 //     * the chat assistant offered an extension tool: a sound proof reads the
