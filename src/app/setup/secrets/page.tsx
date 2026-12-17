@@ -42,7 +42,7 @@ export default async function SetupSecretsPage({ searchParams }: SetupSecretsPag
     return (
       <section>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
-        <Alert className="mt-6" data-testid="setup-secrets-admin-only">
+        <Alert className="mt-6" data-testid="setup-secrets-admin-only" data-conformance-id="alert">
           <AlertTitle>An administrator completes this step</AlertTitle>
           <AlertDescription>
             Ask an administrator of this instance to finish the setup.
@@ -109,7 +109,7 @@ export default async function SetupSecretsPage({ searchParams }: SetupSecretsPag
         </p>
       </div>
 
-      <form action={saveNangoConnectionAction} className="mt-6 grid gap-4">
+      <form action={saveNangoConnectionAction} className="mt-6 grid gap-4" data-conformance-id="form">
         <Input type="hidden" name="redirectTo" value="/setup" />
         <FieldGroup>
           <Field>

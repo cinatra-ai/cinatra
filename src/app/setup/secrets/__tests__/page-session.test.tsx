@@ -75,6 +75,9 @@ describe("SetupSecretsPage — administrator and key field", () => {
     const html = renderToStaticMarkup((await SetupSecretsPage(stay)) as ReactElement);
     expect(html).toContain("An administrator completes this step");
     expect(html).not.toContain("<form");
+    // The notice is the shared Alert; it carries the registered surface marker `alert`.
+    expect(html).toMatch(/<div[^>]*data-slot="alert"[^>]*data-conformance-id="alert"[^>]*>/);
+    expect(html).not.toContain('data-conformance-id="form"');
     expect(html).not.toContain("https://example.test");
     pageReadsNoSetting();
   });
@@ -89,6 +92,9 @@ describe("SetupSecretsPage — administrator and key field", () => {
     const html = renderToStaticMarkup((await SetupSecretsPage(stay)) as ReactElement);
     expect(html).toContain("<form");
     expect(html).not.toContain("An administrator completes this step");
+    // The form carries the registered surface marker `form`.
+    expect(html).toMatch(/<form[^>]*data-conformance-id="form"[^>]*>/);
+    expect(html).not.toContain('data-conformance-id="alert"');
   });
 
   it("renders the key field blank when a key is on file, and says that blank keeps it", async () => {
