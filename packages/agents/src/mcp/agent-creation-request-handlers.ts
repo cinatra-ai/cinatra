@@ -463,6 +463,32 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
 }
 
 // ---------------------------------------------------------------------------
+// cinatra#6177 — is there any credential to publish with? Resolves the PRIVATE
+// destination in the order `agent_source_publish` does. Only a proven absence
+// refuses; a resolution that fails for another reason proves nothing here, and
+// the publish itself reports it.
+// ---------------------------------------------------------------------------
+const PUBLISH_CREDENTIAL_MISSING = {
+  code: "publish_credential_missing",
+  error: "This instance has no credential for its package registry, so the agent cannot be published.",
+} as const;
+
+async function isPublishCredentialMissing(): Promise<boolean> {
+  const codeOf = (err: unknown) => (err as { code?: unknown } | null)?.code;
+  try {
+    const { resolvePublishDestination } = await import("@cinatra-ai/extensions/destination-resolver");
+    const config = await resolvePublishDestination("private").catch(async (err: unknown) => {
+      if (codeOf(err) !== "PUBLISH_DESTINATION_NOT_CONFIGURED") throw err;
+      const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+      return loadVerdaccioConfigForServer();
+    });
+    return !config.token;
+  } catch (err) {
+    return codeOf(err) === "VENDOR_CREDENTIALS_MISSING";
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Shared approve→publish pipeline. Performs the CAS proposed → approved, the
 // STRICT audit, the author notification, then materialize + publish under the
 // admin actor, then markPublished. Used by BOTH the manual reviewer decide
@@ -481,7 +507,7 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
 // Returns the published-row envelope on success, or { error, request } when a
 // materialize/publish step fails (the row stays at `approved`; the admin can
 // retry via agent_creation_request_retry_publish — same recovery contract as
-// the manual decide path).
+// the manual decide path). An error WITHOUT `request` means nothing was decided.
 // ---------------------------------------------------------------------------
 async function approveAndPublishCreationRequest(input: {
   current: AgentCreationRequestRow;
@@ -504,6 +530,11 @@ async function approveAndPublishCreationRequest(input: {
   accessDecision: AgentApprovalAccessDecision;
 }): Promise<unknown> {
   const { current: cur, adminActor, orgId, decidedBy, expectedSnapshotHash, decisionOrigin, accessDecision } = input;
+
+  // Before the CAS, so an approval that cannot lead to a publish is not
+  // recorded: no `request` in the answer means this call decided nothing. A row
+  // that already left `proposed` is left to the CAS, which names that instead.
+  if (cur.status === "proposed" && (await isPublishCredentialMissing())) return { ...PUBLISH_CREDENTIAL_MISSING };
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -785,6 +816,9 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   if (cur.status !== "approved") {
     return { error: `request is in status '${cur.status}'; retry-publish is only valid for 'approved'` };
   }
+  if (await isPublishCredentialMissing()) {
+    return { ...PUBLISH_CREDENTIAL_MISSING, request: cur };
+  }
   await logAuditEventStrict({
     organizationId: orgId,
     actorPrincipalId: userId,
@@ -797,7 +831,7 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
   });
   const result = await materializeAndPublish({ request: cur, adminActor: req.actor });
-  if (result.error) return { error: result.error };
+  if (result.error) return { error: result.error, request: cur };
   const published = markAgentCreationRequestPublished({
     id: input.id,
     orgId,

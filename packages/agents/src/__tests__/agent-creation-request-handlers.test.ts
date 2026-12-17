@@ -143,10 +143,21 @@ const notificationsMock = vi.hoisted(() => ({
 }));
 vi.mock("@cinatra-ai/notifications/server", () => notificationsMock);
 
+// cinatra#6177 — the publish destination the credential check resolves.
+const destinationMock = vi.hoisted(() => ({
+  resolvePublishDestination: vi.fn(async () => ({ token: "t" as string | null })),
+}));
+vi.mock("@cinatra-ai/extensions/destination-resolver", () => destinationMock);
+const registryConfigMock = vi.hoisted(() => ({
+  loadVerdaccioConfigForServer: vi.fn(async () => ({ token: null as string | null })),
+}));
+vi.mock("@/lib/verdaccio-config", () => registryConfigMock);
+
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestGet,
+  handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -1179,6 +1190,68 @@ describe("agent_creation_request handlers", () => {
       expect(out.instantGrant).toBe(true);
       // Publish never succeeded → markPublished not called (row stays approved).
       expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
+    });
+  });
+
+  // cinatra#6177 — no credential to publish with.
+  describe("no registry credential", () => {
+    const ROW = {
+      id: "req-1", status: "proposed", authorId: "user-author", snapshotHash: "fakehash",
+      packageName: "@test/test-agent", packageSlug: "test-agent", proposalSnapshot: SAMPLE_INPUT,
+    };
+    const approve = () =>
+      handleAgentCreationRequestDecide(
+        req("agent_creation_request_decide",
+          { id: "req-1", decision: "approve", expectedSnapshotHash: "fakehash", accessTarget: { level: "organization", id: "org-1" } },
+          ADMIN),
+      ) as Promise<{ error?: string; code?: string; request?: unknown }>;
+    const notConfigured = () =>
+      Object.assign(new Error("No private publish destination"), { code: "PUBLISH_DESTINATION_NOT_CONFIGURED" });
+
+    beforeEach(() => {
+      storeMock.decideAgentCreationRequestCas.mockReset();
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
+      storeMock.readAgentCreationRequestById.mockReturnValue(ROW);
+    });
+
+    // red-first-expect: expected "vi.fn()" to not be called at all, but actually been called 1 times
+    it("refuses the approval before it is recorded", async () => {
+      for (const absent of [
+        () => destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null }),
+        () => destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured()),
+        () => {
+          destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+          registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+            Object.assign(new Error("not configured"), { code: "VENDOR_CREDENTIALS_MISSING" }),
+          );
+        },
+      ]) {
+        absent();
+        const out = await approve();
+        expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+        expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+        expect(notificationsMock.createNotificationForRecipient).not.toHaveBeenCalled();
+        expect(out).toMatchObject({ code: "publish_credential_missing" });
+        expect(out.request).toBeUndefined();
+      }
+      // A check that could not complete proves no absence: the approval goes on.
+      destinationMock.resolvePublishDestination.mockRejectedValueOnce(new Error("config unreadable"));
+      await approve();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+
+    // red-first-expect: expected { Object (error) } to match object { …(2) }
+    it("tells a retry the same, with the recorded request, and publishes nothing", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+      destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
+      const out = await handleAgentCreationRequestRetryPublish(
+        req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+      );
+      expect(out).toMatchObject({
+        code: "publish_credential_missing",
+        request: { id: "req-1", status: "approved" },
+      });
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
     });
   });
 });
