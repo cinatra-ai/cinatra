@@ -507,6 +507,14 @@ export type InstallBatchSagaDeps = {
   }) => Promise<void>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
+  /**
+   * cinatra#4920: does `extensionRegistry.update` find an existing row for this
+   * actor? It asks the same question the dispatcher asks
+   * (`resolveLifecycleScope`). No row means the dispatcher installs the package
+   * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
+   * absent, every update counts as a fresh install.
+   */
+  updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -1092,6 +1100,23 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    updateFindsRow: async (packageName, actor) => {
+      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
+      // is updated in place; no row (or a failed read, where the dispatcher
+      // falls back to the actor's scope) means a fresh install.
+      try {
+        const { readInstalledExtensionsByPackageName } = await import(
+          "@cinatra-ai/extensions/canonical-store"
+        );
+        const { resolveLifecycleScope } = await import(
+          "@cinatra-ai/extensions/lifecycle-target-resolver"
+        );
+        const rows = await readInstalledExtensionsByPackageName(packageName);
+        return resolveLifecycleScope(rows, actor).ok;
+      } catch {
+        return false;
+      }
+    },
     readLiveRowVersion: async (packageName, orgId) => {
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
@@ -1178,8 +1203,8 @@ export async function installExtensionWithDependencies(
      * creates a row for is read with the workspace-wide fallback policy unless
      * its caller writes one afterwards. `"fallback"` (default): today's
      * behaviour. `"require"`: such a plan is refused before any work, for the
-     * root and for dependencies. An update counts when the member has no live
-     * row at its scope, because the dispatcher then installs it fresh.
+     * root and for dependencies. An update counts when the dispatcher finds no
+     * row for the actor (`updateFindsRow`), because it then installs it fresh.
      */
     accessTargets?: "fallback" | "require";
   },
@@ -1366,7 +1391,9 @@ export async function installExtensionWithDependencies(
       if (input.accessTargets === "require") {
         await assertNoMemberNeedsAccessTarget(plan, input.packageName, async (m) =>
           m.action === "update"
-            ? !(await deps.readLiveRowVersion(m.packageName, memberScopeOf(m))).present
+            ? // The dispatcher's own question for this actor; an injected deps
+              // set without it fails closed.
+              !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor)))
             : true,
         );
       }

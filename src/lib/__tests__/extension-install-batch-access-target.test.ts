@@ -3,7 +3,7 @@
 // batch creates a row for is read with the workspace-wide fallback policy. With
 // `accessTargets: "require"` the batch refuses such a plan before any work, for
 // the root and for dependencies, and also for an update that the dispatcher
-// treats as a fresh install (no live row at the member's scope). The real
+// treats as a fresh install (no row the dispatcher resolves for the actor). The real
 // planner runs here; only the registry read and the work steps are replaced.
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,6 +20,7 @@ import {
 } from "@/lib/extension-dependency-plan";
 import type { Actor } from "@cinatra-ai/extension-types";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import { resolveLifecycleScope } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
 
@@ -35,7 +36,7 @@ function harness(opts: {
   /** The kind each package's manifest declares. */
   root: Kind;
   dep?: Kind;
-  /** Packages with a live row (the planner's view and the batch's row read). */
+  /** Packages with a live org-NULL platform row (the planner's view and the batch's row reads). */
   live?: string[];
 }) {
   const manifestKinds: Record<string, Kind> = {
@@ -66,8 +67,10 @@ function harness(opts: {
     parseEdges: (manifest, packageName) =>
       parseManifestDependencyEdges(manifest, { packageName }).edges,
     isAutoInstallableEdge,
-    readInstalledRows: async () =>
-      [...live].map(
+    readInstalledRows: async () => liveRows(),
+  };
+  function liveRows(): InstalledExtension[] {
+    return [...live].map(
         (packageName) =>
           ({
             id: `row-${packageName}`,
@@ -80,8 +83,8 @@ function harness(opts: {
             version: "1.0.0",
             isDefault: true,
           }) as unknown as InstalledExtension,
-      ),
-  };
+      );
+  }
   let batch: InstallBatch | undefined;
   /** Every step that would start, record or undo work. */
   const work = {
@@ -118,6 +121,11 @@ function harness(opts: {
     agentRuntimeNotLoaded: async () => null,
     readLiveRowVersion: async (packageName: string) =>
       live.has(packageName) ? { present: true, version: "0.9.0" } : { present: false },
+    updateFindsRow: async (packageName: string, who: Actor) =>
+      resolveLifecycleScope(
+        liveRows().filter((r) => r.packageName === packageName),
+        who,
+      ).ok,
     readInstallOp: async () => null,
     ledger: {
       begin: work.ledgerBegin,
@@ -203,14 +211,41 @@ describe('accessTargets "require": a package that needs an access target is refu
     expectNothingStarted(work);
   });
 
-  // red-first-pin: require installs a plan whose packages need no access target
+  it("refuses an update by an organization admin when only the platform row exists", async () => {
+    const orgAdmin: Actor = { ...actor, orgId: "org-1", platformRole: "member" };
+    const { deps, work } = harness({ root: "connector", live: [ROOT] });
+    const err = await refusal(
+      installExtensionWithDependencies(
+        { ...request, actor: orgAdmin, rootAction: "update", accessTargets: "require" },
+        deps,
+      ),
+    );
+    expect(err).toMatchObject({
+      code: "ACCESS_TARGET_REQUIRED",
+      message: sentence(`${ROOT} (connector)`),
+    });
+    expectNothingStarted(work);
+  });
+
+  // red-first-pin: updates in place the platform row for a platform administrator
+  it("updates in place the platform row for a platform administrator", async () => {
+    const platformAdmin: Actor = { ...actor, orgId: "org-1", platformRole: "platform_admin" };
+    const { deps, work } = harness({ root: "connector", live: [ROOT] });
+    await installExtensionWithDependencies(
+      { ...request, actor: platformAdmin, rootAction: "update", accessTargets: "require" },
+      deps,
+    );
+    expect(work.updateMemberPackage.mock.calls.map(([m]) => m.packageName)).toEqual([ROOT]);
+  });
+
+  // red-first-pin: installs a plan whose packages need no access target
   it("installs a plan whose packages need no access target", async () => {
     const { deps, work } = harness({ root: "agent", dep: "skill" });
     await installExtensionWithDependencies({ ...request, accessTargets: "require" }, deps);
     expect(work.installMember.mock.calls.map(([m]) => m.packageName)).toEqual([DEP, ROOT]);
   });
 
-  // red-first-pin: require updates in place a root that has a live row
+  // red-first-pin: updates in place a root of an access kind that has a live row
   it("updates in place a root of an access kind that has a live row", async () => {
     const { deps, work } = harness({ root: "connector", live: [ROOT] });
     await installExtensionWithDependencies(
@@ -221,7 +256,7 @@ describe('accessTargets "require": a package that needs an access target is refu
     expect(work.installMember).not.toHaveBeenCalled();
   });
 
-  // red-first-pin: require skips a dependency of an access kind that is already installed
+  // red-first-pin: skips a dependency of an access kind that is already installed
   it("skips a dependency of an access kind that is already installed", async () => {
     const { deps, work } = harness({ root: "agent", dep: "connector", live: [DEP] });
     await installExtensionWithDependencies({ ...request, accessTargets: "require" }, deps);
@@ -230,7 +265,7 @@ describe('accessTargets "require": a package that needs an access target is refu
 });
 
 describe("without the option (today's behaviour for every caller)", () => {
-  // red-first-pin: without the option a dependency that needs an access target installs
+  // red-first-pin: a dependency that needs an access target installs
   it("a dependency that needs an access target installs", async () => {
     const { deps, work } = harness({ root: "agent", dep: "connector" });
     await installExtensionWithDependencies(request, deps);
