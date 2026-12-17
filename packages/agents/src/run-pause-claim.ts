@@ -326,7 +326,7 @@ export type PauseEndMarkRefusal =
 export async function markPauseChangesRequestedInTx(
   tx: GuardedRunTx,
   args: { readonly runId: string; readonly orgId: string; readonly gatePauseTaskId: string },
-): Promise<{ readonly kind: "marked"; readonly generation: number } | { readonly kind: "refused"; readonly code: PauseEndMarkRefusal }> {
+): Promise<{ readonly kind: "recorded"; readonly generation: number } | { readonly kind: "refused"; readonly code: PauseEndMarkRefusal }> {
   if (typeof args.gatePauseTaskId !== "string" || args.gatePauseTaskId.length === 0) {
     throw new Error(`run-pause-claim: empty pause task id for run ${args.runId}`);
   }
@@ -351,7 +351,7 @@ export async function markPauseChangesRequestedInTx(
     throw new Error(`run-pause-claim: unreadable pause generation for run ${args.runId}`);
   }
   if (row.phase === "changes_requested") {
-    return row.task === args.gatePauseTaskId ? { kind: "marked", generation } : refused("pause-moved-on");
+    return row.task === args.gatePauseTaskId ? { kind: "recorded", generation } : refused("pause-moved-on");
   }
   if (row.phase !== null) {
     if (row.phase !== "claimed" && row.phase !== "sending") {
@@ -392,7 +392,7 @@ export async function markPauseChangesRequestedInTx(
     // The row is locked by this transaction; anything but its one row is not a mark.
     throw new Error(`run-pause-claim: the locked run ${args.runId} did not take the end mark`);
   }
-  return { kind: "marked", generation };
+  return { kind: "recorded", generation };
 }
 
 /**
