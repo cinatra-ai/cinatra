@@ -88,6 +88,56 @@ export function classifyAgentDecideError(message: string): Refusal {
   return { ok: false, kind: "transient", code: "unknown", message };
 }
 
+/** The failure answer of the two agent-creation primitives that publish. */
+export type AgentPublishPrimitiveError = {
+  error: string;
+  code?: string;
+  /** Present ONLY when the approval is recorded and the publish then failed. */
+  request?: unknown;
+};
+
+/**
+ * Classifier for the decide and retry-publish primitives' failures
+ * (cinatra#6177). With a `request` in the answer the approval IS recorded, so
+ * the failure is the publish's and is never reported as an undecided request;
+ * without one it is an ordinary decide refusal.
+ */
+export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiveError): Refusal {
+  const { error, code, request } = failure;
+  const credentialMissing = code === "publish_credential_missing";
+  if (!request) {
+    return credentialMissing
+      ? {
+          ok: false,
+          kind: "refused",
+          code: "publish_credential_missing",
+          message: `${error} The approval was not recorded.`,
+        }
+      : classifyAgentDecideError(error);
+  }
+  if (error.startsWith("package-name collision:")) return classifyAgentDecideError(error);
+  return {
+    ok: false,
+    kind: "refused",
+    code: credentialMissing ? "publish_no_credential" : publishFailureCode(error),
+    message: `The approval is recorded, but the agent is not published. ${error}`,
+  };
+}
+
+function publishFailureCode(error: string): string {
+  if (/^agent_source_(write|write_files|compile): /.test(error)) return "publish_files";
+  if (!error.startsWith("agent_source_publish: ")) return "publish_failed";
+  if (/authorization required|not allowed to publish|registry request failed with 40[13]\b/i.test(error)) {
+    return "publish_refused";
+  }
+  if (
+    /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|registry request failed with 5\d\d\b/i.test(error)
+  ) {
+    return "publish_unreachable";
+  }
+  return "publish_failed";
+}
+
 type PrimitiveHandler = (r: {
   primitiveName: string;
   input: Record<string, unknown>;
@@ -204,12 +254,14 @@ export async function decideAgentCreationRequest(
     },
     mode: "deterministic",
   })) as
-    | { error?: string; structuredContent?: { agentTemplateId?: string | null } }
+    | (Partial<AgentPublishPrimitiveError> & {
+        structuredContent?: { agentTemplateId?: string | null };
+      })
     | null
     | undefined;
 
   if (result?.error) {
-    return classifyAgentDecideError(result.error);
+    return classifyAgentPublishPrimitiveError({ ...result, error: result.error });
   }
 
   // cinatra#1327 — persist the chosen access scope through the SAME install path

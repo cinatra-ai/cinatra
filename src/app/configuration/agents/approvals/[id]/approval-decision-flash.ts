@@ -54,5 +54,14 @@ export const APPROVAL_DECISION_TOASTS: SearchParamToastConfig[] = [
   { param: "error", value: "name-collision", message: "Another agent already uses this package name. The proposal is held at approved — free the name, then use Retry publish.", variant: "error" },
   { param: "error", value: "self-approval", message: "You cannot approve a proposal you authored — another administrator must decide it.", variant: "error" },
   { param: "error", value: "decision-failed", message: "The decision could not be recorded. See server logs for details.", variant: "error" },
-  { param: "error", value: "publish-failed", message: "The proposal could not be re-published. See server logs for details.", variant: "error" },
+  // -------------------------------------------------------------------------
+  // cinatra#6177 — publishing. The first is refused BEFORE the approval; with
+  // all others the approval is recorded and the page shows Retry publish.
+  // -------------------------------------------------------------------------
+  { param: "error", value: "publish-credential-missing", message: "Nothing was approved: this instance has no credential for its package registry, so the agent cannot be published. An operator must set CINATRA_AGENT_REGISTRY_URL and CINATRA_AGENT_REGISTRY_TOKEN. Then approve again.", variant: "error" },
+  { param: "error", value: "publish-no-credential", message: "The approval is recorded, but the agent is not published: this instance has no credential for its package registry. An operator must set CINATRA_AGENT_REGISTRY_URL and CINATRA_AGENT_REGISTRY_TOKEN. Then use Retry publish.", variant: "error" },
+  { param: "error", value: "publish-refused", message: "The approval is recorded, but the agent is not published: the package registry refused this instance's credential. An operator must check the registry token. Then use Retry publish.", variant: "error" },
+  { param: "error", value: "publish-unreachable", message: "The approval is recorded, but the agent is not published: the package registry did not answer or reported an error of its own. Use Retry publish when it is available again.", variant: "error" },
+  { param: "error", value: "publish-files", message: "The approval is recorded, but the agent is not published: its files could not be prepared. The server log names the problem.", variant: "error" },
+  { param: "error", value: "publish-failed", message: "The approval is recorded, but the agent is not published. The server log names the reason. Use Retry publish when it is solved.", variant: "error" },
 ];

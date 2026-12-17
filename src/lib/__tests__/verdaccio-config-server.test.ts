@@ -7,7 +7,7 @@
 //   - The token comes back as the decrypted plaintext (decryptSecret is
 //     invoked exactly as required by the loader's signature).
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -63,5 +63,77 @@ describe("loadVerdaccioConfigForServer", () => {
     await expect(loadVerdaccioConfigForServer()).rejects.toBeInstanceOf(
       VendorCredentialsMissingError,
     );
+  });
+
+  // cinatra#6177 — the address is set in the environment, the credential is not.
+  describe("with the registry address in the environment", () => {
+    const ADDRESS = "https://registry.example.test";
+    const setupRow = () => ({
+      instanceNamespace: "example-namespace",
+      tokenCiphertext: "ct",
+      tokenIv: "iv",
+      tokenUpdatedAt: null,
+      registryUrl: `${ADDRESS}/`,
+    });
+
+    beforeEach(() => {
+      process.env.CINATRA_AGENT_REGISTRY_URL = ADDRESS;
+      readInstanceIdentityMock.mockReturnValue(setupRow());
+    });
+    afterEach(() => {
+      delete process.env.CINATRA_AGENT_REGISTRY_URL;
+    });
+
+    // red-first-expect: expected null to be 'decrypted-token'
+    it("uses the credential setup stored for that address, bound to its field", async () => {
+      const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+      const { decryptSecret } = await import("@/lib/instance-secrets");
+      const config = await loadVerdaccioConfigForServer();
+      expect(config.token).toBe("decrypted-token");
+      expect(config.packageScope).toBe("@example-namespace");
+      expect(decryptSecret).toHaveBeenCalledWith({ ciphertext: "ct", iv: "iv" }, "vendor.token");
+    });
+
+    // red-first-expect: expected null to be 'decrypted-token'
+    it("never offers a token the marketplace issued for its own registry", async () => {
+      const { loadVerdaccioConfigForServer, loadVerdaccioConfigForReads } = await import(
+        "@/lib/verdaccio-config"
+      );
+      const { decryptSecret } = await import("@/lib/instance-secrets");
+      expect((await loadVerdaccioConfigForServer()).token).toBe("decrypted-token");
+      vi.mocked(decryptSecret).mockClear();
+
+      // The marketplace roads replace the token and leave `registryUrl` alone.
+      for (const issued of [
+        { vendorState: "approved" },
+        { tokenUpdatedAt: "2026-12-01T00:00:00.000Z" },
+      ]) {
+        readInstanceIdentityMock.mockReturnValue({ ...setupRow(), ...issued });
+        expect((await loadVerdaccioConfigForServer()).token).toBeNull();
+      }
+      // The consumer read token, with the environment's address in the slot.
+      readInstanceIdentityMock.mockReturnValue({
+        ...setupRow(),
+        registries: { remote: { url: ADDRESS } },
+        consumerAttachment: {
+          verdaccioReadTokenCiphertext: "rct",
+          verdaccioReadTokenIv: "riv",
+          verdaccioReadTokenAlgo: "aes-256-gcm",
+        },
+      });
+      expect((await loadVerdaccioConfigForReads()).token).toBeNull();
+      expect(decryptSecret).not.toHaveBeenCalled();
+    });
+
+    // red-first-expect: expected null to be 'decrypted-token'
+    it("answers without a token, not with an error, when setup stored no credential", async () => {
+      const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+      expect((await loadVerdaccioConfigForServer()).token).toBe("decrypted-token");
+      readInstanceIdentityMock.mockReturnValue({
+        instanceNamespace: "example-namespace",
+        registryUrl: ADDRESS,
+      });
+      expect((await loadVerdaccioConfigForServer()).token).toBeNull();
+    });
   });
 });

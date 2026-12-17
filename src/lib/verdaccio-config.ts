@@ -26,6 +26,35 @@ import { decryptSecret } from "@/lib/instance-secrets";
 import { isGatekeptInstallEnabled } from "@/lib/gatekept-install";
 import { VendorCredentialsMissingError } from "@/lib/marketplace-credentials";
 
+function usesRegistryEnvOverride(): boolean {
+  return (
+    !!process.env.CINATRA_AGENT_REGISTRY_URL?.trim() ||
+    !!process.env.CINATRA_AGENT_REGISTRY_TOKEN?.trim()
+  );
+}
+
+/**
+ * The credential setup stored TOGETHER with its registry address, for an
+ * instance whose address is set in the environment (cinatra#6177). `null` means
+ * "none to offer"; the loader compares the address before it decrypts.
+ *
+ * The marketplace roads (vendor approval, token rotation) replace the stored
+ * token without rewriting `registryUrl`, so the address on the row does not
+ * describe such a token. They are recognised by the approved vendor state or
+ * the token timestamp, which setup never writes, and are not offered here.
+ */
+function readStoredCredentialForEnvAddress(): InstanceIdentitySnapshot | null {
+  const identity = readInstanceIdentity();
+  if (!identity?.tokenCiphertext || !identity.tokenIv) return null;
+  if (identity.vendorState === "approved" || identity.tokenUpdatedAt) return null;
+  return {
+    instanceNamespace: identity.instanceNamespace,
+    tokenCiphertext: identity.tokenCiphertext,
+    tokenIv: identity.tokenIv,
+    registryUrl: identity.registryUrl,
+  };
+}
+
 function readPublishRegistryIdentitySnapshot(): InstanceIdentitySnapshot | null {
   const identity = readInstanceIdentity();
   if (!identity) return null;
@@ -59,18 +88,11 @@ function readPublishRegistryIdentitySnapshot(): InstanceIdentitySnapshot | null 
  * `decipher.final()` raises before reaching the registry HTTP path.
  */
 export async function loadVerdaccioConfigForServer(): Promise<VerdaccioConfig> {
-  const usesEnvOverride =
-    !!process.env.CINATRA_AGENT_REGISTRY_URL?.trim() ||
-    !!process.env.CINATRA_AGENT_REGISTRY_TOKEN?.trim();
-
-  if (usesEnvOverride) {
-    return loadVerdaccioConfigAsync(() => null, (input) =>
-      decryptSecret(input, "vendor.token"),
-    );
-  }
-
-  return loadVerdaccioConfigAsync(readPublishRegistryIdentitySnapshot, (input) =>
-    decryptSecret(input, "vendor.token"),
+  return loadVerdaccioConfigAsync(
+    usesRegistryEnvOverride()
+      ? readStoredCredentialForEnvAddress
+      : readPublishRegistryIdentitySnapshot,
+    (input) => decryptSecret(input, "vendor.token"),
   );
 }
 
@@ -201,7 +223,10 @@ export async function loadVerdaccioConfigForReads(): Promise<VerdaccioConfig> {
     }
     const snapshot = buildConsumerVerdaccioIdentitySnapshot(identity);
     return loadVerdaccioConfigAsync(
-      () => snapshot,
+      // The marketplace mints this read token for ITS registry, while the slot
+      // the snapshot's address comes from can hold an address set in the
+      // environment. Never offer it to that address (cinatra#6177).
+      () => (usesRegistryEnvOverride() ? null : snapshot),
       (input) => decryptSecret(input, CONSUMER_VERDACCIO_AAD),
     );
   }
