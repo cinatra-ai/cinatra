@@ -13,6 +13,7 @@
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
@@ -114,9 +115,7 @@ export function EntityDashboardNameDialog({
               placeholder="Dashboard name"
             />
             {error ? (
-              <p role="alert" className="mt-2 text-sm text-destructive">
-                {error}
-              </p>
+              <FieldError className="mt-2">{error}</FieldError>
             ) : null}
           </div>
           <DialogFooter>
