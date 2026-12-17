@@ -170,8 +170,8 @@
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
      control sits on. */
-  --line-control: var(--line-strong);
-  --input: var(--line-control);
+  --input: var(--line-strong);
+  --line-control: var(--input);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
@@ -255,8 +255,8 @@
      (the control's own fill). The former `--input: var(--line)` read
      1.23 / 1.27 / 1.32 to 1 — no boundary at all. Pinned by
      src/app/__tests__/control-border-contrast.test.ts. */
-  --line-control: oklch(1 0 0 / 40%);
-  --input: var(--line-control);
+  --input: oklch(1 0 0 / 40%);
+  --line-control: var(--input);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
@@ -399,7 +399,7 @@
   --accent-soft: var(--accent);
   --line: var(--border);
   --line-strong: oklch(0.708 0 0);
-  --line-control: oklch(0.922 0 0);
+  --line-control: var(--input);
   --primary: #44657f;
   --primary-foreground: oklch(0.985 0 0);
   --ring: #44657f;
@@ -429,7 +429,7 @@
   --muted: oklch(0.97 0 0);
   --accent-foreground: var(--foreground);
   --border: oklch(0.922 0 0);
-  --input: var(--line-control);
+  --input: oklch(0.922 0 0);
   --input-fill: oklch(0.922 0 0);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--border);
@@ -491,7 +491,7 @@
   --accent-soft: var(--accent);
   --line: var(--border);
   --line-strong: oklch(0.371 0 0);
-  --line-control: oklch(1 0 0 / 15%);
+  --line-control: var(--input);
   --primary: #8fb0cc;
   --primary-foreground: #0b1620;
   --ring: #8fb0cc;
@@ -521,7 +521,7 @@
   --muted: oklch(0.269 0 0);
   --accent-foreground: var(--foreground);
   --border: oklch(1 0 0 / 10%);
-  --input: var(--line-control);
+  --input: oklch(1 0 0 / 15%);
   --input-fill: oklch(1 0 0 / 15%);
   --sidebar-foreground: var(--foreground);
   --sidebar-border: var(--border);

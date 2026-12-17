@@ -240,8 +240,9 @@
       "from": "line-strong"
     },
     "--line-control": {
-      "kind": "mapped",
-      "from": "line-control"
+      "kind": "derived",
+      "value": "var(--input)",
+      "rule": "the Cinatra name of the control boundary; it reads the standard name"
     },
     "--primary": {
       "kind": "mapped",
@@ -367,9 +368,8 @@
       "from": "border"
     },
     "--input": {
-      "kind": "derived",
-      "value": "var(--line-control)",
-      "rule": "alias the application keeps"
+      "kind": "mapped",
+      "from": "line-control"
     },
     "--input-fill": {
       "kind": "mapped",

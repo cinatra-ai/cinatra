@@ -114,12 +114,14 @@ describe("--input, the resting outline of every form control", () => {
     ).toBeGreaterThan(12);
   });
 
-  it("is stated as a line token in both themes, never as a literal at a call site", () => {
+  it("holds the control value in both themes, and --line-control reads it", () => {
     for (const [name, theme] of THEMES) {
-      expect(theme.get("--input"), `${name}: --input must alias a line token`).toBe(
-        "var(--line-control)",
+      expect(theme.get("--line-control"), `${name}: --line-control must read --input`).toBe(
+        "var(--input)",
       );
     }
+    expect(CINATRA.get("--input")).toBe("var(--line-strong)");
+    expect(DARK.get("--input")).toBe("oklch(1 0 0 / 40%)");
   });
 });
 
