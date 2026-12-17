@@ -375,8 +375,8 @@ export async function updateAgentRunStatusConditional(
  * and the leg's handler returned, its produced work written and its status move
  * decided (work it started without awaiting, such as the skill autosave, is not
  * covered; see the column comment in ./schema.ts). ONE caller only: the
- * worker's first dispatch (execution.ts); no resume road calls it (see the column
- * comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
+ * leg handler in execution.ts, for the worker's first dispatch and the three resume
+ * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
  * it never marks a later leg, and cleared again by the next edge into `running`.
  * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
  * not the start of the guarded transaction. Best-effort: a failure is logged and
@@ -1021,8 +1021,8 @@ export async function transitionRunStatus(
          *  meta column. */
         endParkedDecisions?: true;
         /** cinatra#5961: on an edge into `running`, called with the number of the
-         *  execution leg the edge started (raised in the CAS). Only the worker's
-         *  first dispatch asks for it, and hands it to the end record
+         *  execution leg the edge started (raised in the CAS). The worker's first
+         *  dispatch and three resume roads ask for it, and hand it to the end record
          *  (`recordExecutionLegEnded`). Not a meta column. */
         onLegStarted?: (leg: number) => void;
       }

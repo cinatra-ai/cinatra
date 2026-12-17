@@ -412,10 +412,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
-    // cinatra#5961: the record that a run's first leg of execution has ended (agent_runs.execution_leg_ended_at), an
+    // cinatra#5961: the record that a run's latest leg of execution has ended (agent_runs.execution_leg_ended_at), an
     // UPDATE of ONE run row guarded by `guardedRunWrite` with run.execute, org-scoped and bound to the leg number. Its
-    // ONE caller is the worker's first dispatch (execution.ts, after its handler returned on a final answer); no other
-    // road may write it, so the allowlist is that file alone. Not re-exported through store.ts or the agents barrel.
+    // ONE caller is the leg handler in execution.ts (the first dispatch and, cinatra#6074, three resume roads, after
+    // the handler returned on a final answer); no other module may write it, so the allowlist is that file alone. Not re-exported through store.ts or the agents barrel.
     module: "packages/agents/src/run-transition.ts",
     exportName: "recordExecutionLegEnded",
     capability: "run.execute",

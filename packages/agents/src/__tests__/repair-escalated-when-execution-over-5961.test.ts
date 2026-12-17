@@ -159,7 +159,7 @@ describe("cinatra#5961 — the completer escalates only when the run's execution
   // red-first-pin: a repair run resumed at least once that ends with nothing stays open: no resume records its end
   it("a repair run resumed at least once that ends with nothing stays open: no resume records its end", async () => {
     // Its first leg paused at a question and a person answered: the resume started leg 2 and cleared the record, and
-    // no resume road writes it again, so the run reads as one that may still write.
+    // that leg recorded no end of its own, so the run reads as one that may still write.
     oneRepairWhoseRunIs({ status: "failed", executionLeg: 2, executionLegEndedAt: null });
     const summary = await (await completer())();
     expect(summary).toMatchObject({ escalated: 0, unresolved: 1 });

@@ -70,7 +70,15 @@ export type PauseClaimRefusalReason =
   | "changes-requested";
 
 export type PauseClaim =
-  | { readonly kind: "claimed"; readonly token: string; readonly generation: number; readonly expiresAt: Date }
+  | {
+      readonly kind: "claimed";
+      readonly token: string;
+      readonly generation: number;
+      readonly expiresAt: Date;
+      /** cinatra#6074: had the leg before this pause recorded its end when the claim landed? Read by the claim's own
+       *  UPDATE: no leg starts between a claim and its fence, so it holds for the leg the fence starts. */
+      readonly previousLegEnded: boolean;
+    }
   | {
       readonly kind: "refused";
       readonly reason: PauseClaimRefusalReason;
@@ -147,10 +155,10 @@ export async function claimPause(
             pauseIsFree,
           ),
         )
-        .returning({ expiresAt: agentRuns.pauseClaimExpiresAt });
+        .returning({ expiresAt: agentRuns.pauseClaimExpiresAt, legEndedAt: agentRuns.executionLegEndedAt });
       const expiresAt = won[0]?.expiresAt;
       if (won.length === 1 && expiresAt instanceof Date) {
-        return { kind: "claimed", token, generation: ref.generation, expiresAt };
+        return { kind: "claimed", token, generation: ref.generation, expiresAt, previousLegEnded: won[0]!.legEndedAt != null };
       }
       if (won.length !== 0) {
         // One row by primary key, or none; anything else is not a claim.

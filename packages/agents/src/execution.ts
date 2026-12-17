@@ -2036,6 +2036,8 @@ export type HandleWayflowTaskStateArgs = {
   pauseClaimToken?: string;
   /** cinatra#5961: called when the answer carried a valid segment receipt whose write failed. */
   onSegmentReceiptNotStored?: () => void;
+  /** cinatra#6074: called when the answer was not applied: the run no longer holds this sender's claim. */
+  onAnswerNotApplied?: () => void;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2309,29 +2311,52 @@ export function declaredOutputsResponseText(
 
 /**
  * cinatra#5961: the handler of the worker's FIRST DISPATCH. `leg` is the number of the execution leg that dispatch
- * started (its `onLegStarted`). Only that one caller uses this function; every resume road calls
- * `handleWayflowTaskState` itself and so records nothing. When `leg` is present, the answer is final and the handler
+ * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
+ * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
  */
-export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number }): Promise<void> {
+export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
   await handleWayflowTaskState({ ...args, onSegmentReceiptNotStored: () => { receiptNotStored = true; } });
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
   // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
   // never will, so it does not keep the leg open.
-  if (receiptNotStored) return;
-  // cinatra#5961: the end of the HANDLING of the first dispatch's leg (the column comment in ./schema.ts defines it),
+  if (receiptNotStored || args.mayRecordEnd?.() === false) return;
+  // cinatra#5961: the end of the HANDLING of the leg (the column comment in ./schema.ts defines it),
   // recorded only when the handler RETURNED on a final answer: every return has written the leg's produced work and
   // decided its status move (a terminal or parked status written, a recorded hold, a compare-and-set lost to another
   // writer). What the handler started without awaiting it is not covered: the skill autosave of a completed run may
   // still save a personal skill after this record; it is no produced work a repair claims. A throw records nothing:
   // an unrecordable hold queued a recovery that still owes the withheld write (and that recovery records nothing
-  // either), and any other error leaves a write the caller's catch finishes. Only the first dispatch hands a leg in,
-  // and the write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
+  // either), and any other error leaves a write the caller's catch finishes.
+  // The write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
   if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
     const { recordExecutionLegEnded } = await import("./run-transition");
     await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
   }
+}
+
+/** cinatra#6074: the leg a resume's fence started, and whether the leg before it had recorded its end. */
+export type ResumedLeg = { leg: number | undefined; previousLegEnded: boolean };
+
+/**
+ * cinatra#6074: the handler of a leg a RESUME started, for the roads on which one handler runs per leg: the resume tool,
+ * Continue and the publish card's Allow. One claim wins a pause, its fence starts the leg, and only that claimer sends and
+ * handles the answer. The end is recorded as on the first dispatch, and only when
+ *   - the leg before it had recorded its own end: a resume keeps the execution attempt, so an earlier leg whose send
+ *     failed may still be writing, and this leg's end would hide it;
+ *   - the answer was applied: a run that left this sender's claim took nothing from it.
+ * The review-gate resume delivery does not use it: a replay of a recorded answer can overlap the first handler.
+ */
+export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs & { resumed: ResumedLeg }): Promise<void> {
+  const { resumed, ...handlerArgs } = args;
+  let notApplied = false;
+  await handleFirstDispatchTaskState({
+    ...handlerArgs,
+    onAnswerNotApplied: () => { notApplied = true; },
+    leg: resumed.previousLegEnded ? resumed.leg : undefined,
+    mayRecordEnd: () => !notApplied,
+  });
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
@@ -2363,6 +2388,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         `[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: the run no longer ` +
           `holds the resume claim of gate ${claimedGate.a2aTaskId}`,
       );
+      args.onAnswerNotApplied?.();
       return;
     }
     legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId } };
@@ -2446,6 +2472,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const { written } = await updateAgentRunA2ATaskId(runId, task.id, { pauseClaimToken });
     if (!written) {
       console.warn(`[wayflow] run=${runId} task=${task.id}: this sender's claim token no longer holds the run; no transition`);
+      args.onAnswerNotApplied?.();
       return;
     }
     if (!claimedGate && task.contextId && task.contextId !== run.a2aContextId) {
@@ -5335,8 +5362,8 @@ async function runAgentBuilderExecutionJobInner(
       return;
     }
 
-    // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it. The first dispatch is the ONE road
-    // that records the end of its leg (see the column comment of agentRuns.executionLegEndedAt in ./schema.ts).
+    // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it. Its end is
+    // recorded once its answer is handled (see the column comment of agentRuns.executionLegEndedAt in ./schema.ts).
     let dispatchLeg: number | undefined;
     try {
       await transitionRunStatus(runId, "queued", "running", {

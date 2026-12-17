@@ -1087,6 +1087,7 @@ export async function approveReviewTaskInternal(
     let gateSnapshot: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
     try { gateSnapshot = await readDurableHitlGateForContinue(run.id,reviewTaskId); } catch { /* Missing durable evidence stays unconfirmed. */ }
     let dispatchStarted = false;
+    let leg: number | undefined; // cinatra#6074: the leg the fence starts
     let fencedAt = 0;
     let settled = false;
     let capturedPromptId: string | null = null;
@@ -1127,7 +1128,7 @@ export async function approveReviewTaskInternal(
           run.id,
           "pending_approval",
           "running",
-          { pauseFence: { token: claim.token, generation: claim.generation } },
+          { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } },
           resumeAuthority,
         );
       } catch (e) {
@@ -1254,6 +1255,7 @@ export async function approveReviewTaskInternal(
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,
+        resumed: { leg, previousLegEnded: claim.previousLegEnded },
         onDispatch: () => { dispatchStarted = true; },
       });
 
@@ -1366,6 +1368,8 @@ export async function sendWayflowResume(args: {
   authority: OrgWriteAuthority;
   prepared: PreparedWayflowResume;
   pauseClaimToken: string;
+  /** cinatra#6074: the leg the caller's fence started; its end is recorded once the answer is handled. */
+  resumed: import("./execution").ResumedLeg;
   onDispatch?: () => void;
 }) {
   const { run, contextId, text, authority, prepared, pauseClaimToken } = args;
@@ -1387,8 +1391,8 @@ export async function sendWayflowResume(args: {
   // The task goes through the canonical handler, never an unconditional move to
   // `running`, so a multi-gate flow parks again at its next gate. `fromStatus` is
   // `running` because the caller's fence moved the row off `pending_approval`.
-  const { handleWayflowTaskState } = await import("./execution");
-  await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken });
+  const { handleResumedLegTaskState } = await import("./execution");
+  await handleResumedLegTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken, resumed: args.resumed });
   return task;
 }
 

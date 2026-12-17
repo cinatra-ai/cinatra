@@ -245,74 +245,94 @@ async function statusOf(runId: string): Promise<string> {
   return (r.rows[0] as { status: string }).status;
 }
 
+/** A run parked on a declared review of two works, the first approved, a change asked on the second, and the repair
+ *  dispatched with its run queued. */
+async function parkRunBehindRepair() {
+  const gateStore = await import("../artifact-review-gate-store");
+  const repairStore = await import("../lifecycle-repair-store");
+  const { recordReviewSurfaceChangesRequested } = await import("../lifecycle-review-changes-requested-store");
+  const { buildReviewApproveEnvelope } = await import("@/lib/artifacts/artifact-review-rejection");
+  const T = (table: string) => `"${q(TEST_SCHEMA)}"."${table}"`;
+
+  // A run parked at a declared review of a post and its picture.
+  await pool(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
+  const templateId = `tmpl-${randomUUID()}`;
+  const parkedRunId = `run-${randomUUID()}`;
+  const taskId = `task-${randomUUID()}`;
+  // The template records that its package binds no artifact, so the run's end reads no package registry.
+  await pool(
+    `INSERT INTO ${T("agent_templates")}
+       (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, package_version,
+        has_artifact_bindings, lifecycle_config)
+     VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,'1.0.0',false,$4)`,
+    [templateId, ORG, `@example-org/seed-${templateId}`, JSON.stringify({ repairCapable: true })],
+  );
+  await pool(
+    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, title, package_version, a2a_task_id, a2a_context_id)
+     VALUES ($1,$2,$3,$4,'{}','pending_approval','The parked run','1.0.0',$5,$6)`,
+    [parkedRunId, templateId, ORG, USER, taskId, `ctx-${randomUUID()}`],
+  );
+  const post = { artifactId: `art-post-${randomUUID()}`, representationRevisionId: `rev-post-${randomUUID()}` };
+  const picture = { artifactId: `art-img-${randomUUID()}`, representationRevisionId: `rev-img-${randomUUID()}` };
+  for (const [id, type] of [[post.artifactId, "document"], [picture.artifactId, "image"]]) {
+    await pool(`INSERT INTO ${T("objects")} (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [id, type, ORG]);
+  }
+  const postTask = `wayflow-${taskId}`;
+  const pictureTask = `${postTask}#2`;
+  await gateStore.emitDeclaredReviewGateFamily({ runId: parkedRunId, orgId: ORG, reviewTaskId: postTask, targets: [post, picture] });
+
+  // A change is asked on the picture, then the post is approved as the decision commit leaves it.
+  const asked = await recordReviewSurfaceChangesRequested({
+    runId: parkedRunId, reviewTaskId: pictureTask, baseTarget: picture,
+    currentBaseRevisionId: picture.representationRevisionId, feedback: "Make the sky darker", origin: "typed",
+  });
+  if (!asked.ok) throw new Error(`changes_requested refused: ${asked.code}`);
+  const repairId = asked.repairId;
+  const postGate = (await gateStore.readReviewGate(parkedRunId, postTask))!;
+  await pool(
+    `UPDATE ${T("artifact_review_gates")} SET status='resolved', disposition='approve', fingerprint=$2, resolved_at=now() WHERE id=$1`,
+    [postGate.id, `fp-${randomUUID()}`],
+  );
+  await pool(
+    `INSERT INTO ${T("artifact_review_resume_outbox")} (gate_id, run_id, review_task_id, kind, response_text) VALUES ($1,$2,$3,'approve',$4)`,
+    [postGate.id, parkedRunId, postTask,
+      JSON.stringify(buildReviewApproveEnvelope({ reviewTaskId: postTask, comment: null, targets: postGate.pinnedTargets }))],
+  );
+
+  // The repair is dispatched; its run is queued.
+  expect(await repairStore.markRepairDispatched(repairId)).toBe(true);
+  const repairRunId = dispatchStore.repairRunId(repairId);
+  await pool(
+    `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','queued')`,
+    [repairRunId, templateId, ORG, USER],
+  );
+  // The run's write permission, as the other integration suites state it: only the worker may take the real one.
+  const authority = { orgId: ORG, can: () => true };
+  return { parkedRunId, repairId, repairRunId, authority };
+}
+
+/** One maintenance pass and one resume pass, with the real notifier. */
+async function sweepOnce() {
+  const { sweepLifecycleGateMaintenance } = await import("../lifecycle-review-orchestration-store");
+  const { sweepArtifactReviewResumeIntents } = await import("../artifact-review-resume-delivery");
+  const { runWaitNotifier } = await import("@/lib/agent-run-wait-notifications");
+  seam.setRunWaitNotifier(runWaitNotifier);
+  await sweepLifecycleGateMaintenance();
+  await sweepArtifactReviewResumeIntents();
+}
+
 describe.skipIf(!HAS_DB)("cinatra#5961 — the run parked behind a repair that ended with nothing goes on", () => {
   // red-first-expect: expected 'dispatched' to be 'escalated'
   it("a failed repair run: the maintenance pass escalates the repair and tells the person, and the parked run ends completed", async () => {
-    const gateStore = await import("../artifact-review-gate-store");
     const repairStore = await import("../lifecycle-repair-store");
-    const { recordReviewSurfaceChangesRequested } = await import("../lifecycle-review-changes-requested-store");
     const { sweepLifecycleGateMaintenance } = await import("../lifecycle-review-orchestration-store");
     const { sweepArtifactReviewResumeIntents } = await import("../artifact-review-resume-delivery");
     const { transitionRunStatus } = await import("../run-transition");
     const { handleFirstDispatchTaskState } = await import("../execution");
     const { readAgentRunById } = await import("../store");
-    const { buildReviewApproveEnvelope } = await import("@/lib/artifacts/artifact-review-rejection");
-    const T = (table: string) => `"${q(TEST_SCHEMA)}"."${table}"`;
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRunBehindRepair();
 
-    // A run parked at a declared review of a post and its picture.
-    await pool(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
-    const templateId = `tmpl-${randomUUID()}`;
-    const parkedRunId = `run-${randomUUID()}`;
-    const taskId = `task-${randomUUID()}`;
-    // The template records that its package binds no artifact, so the run's end reads no package registry.
-    await pool(
-      `INSERT INTO ${T("agent_templates")}
-         (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, package_version,
-          has_artifact_bindings, lifecycle_config)
-       VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,'1.0.0',false,$4)`,
-      [templateId, ORG, `@example-org/seed-${templateId}`, JSON.stringify({ repairCapable: true })],
-    );
-    await pool(
-      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status, title, package_version, a2a_task_id, a2a_context_id)
-       VALUES ($1,$2,$3,$4,'{}','pending_approval','The parked run','1.0.0',$5,$6)`,
-      [parkedRunId, templateId, ORG, USER, taskId, `ctx-${randomUUID()}`],
-    );
-    const post = { artifactId: `art-post-${randomUUID()}`, representationRevisionId: `rev-post-${randomUUID()}` };
-    const picture = { artifactId: `art-img-${randomUUID()}`, representationRevisionId: `rev-img-${randomUUID()}` };
-    for (const [id, type] of [[post.artifactId, "document"], [picture.artifactId, "image"]]) {
-      await pool(`INSERT INTO ${T("objects")} (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [id, type, ORG]);
-    }
-    const postTask = `wayflow-${taskId}`;
-    const pictureTask = `${postTask}#2`;
-    await gateStore.emitDeclaredReviewGateFamily({ runId: parkedRunId, orgId: ORG, reviewTaskId: postTask, targets: [post, picture] });
-
-    // A change is asked on the picture, then the post is approved as the decision commit leaves it.
-    const asked = await recordReviewSurfaceChangesRequested({
-      runId: parkedRunId, reviewTaskId: pictureTask, baseTarget: picture,
-      currentBaseRevisionId: picture.representationRevisionId, feedback: "Make the sky darker", origin: "typed",
-    });
-    if (!asked.ok) throw new Error(`changes_requested refused: ${asked.code}`);
-    const repairId = asked.repairId;
-    const postGate = (await gateStore.readReviewGate(parkedRunId, postTask))!;
-    await pool(
-      `UPDATE ${T("artifact_review_gates")} SET status='resolved', disposition='approve', fingerprint=$2, resolved_at=now() WHERE id=$1`,
-      [postGate.id, `fp-${randomUUID()}`],
-    );
-    await pool(
-      `INSERT INTO ${T("artifact_review_resume_outbox")} (gate_id, run_id, review_task_id, kind, response_text) VALUES ($1,$2,$3,'approve',$4)`,
-      [postGate.id, parkedRunId, postTask,
-        JSON.stringify(buildReviewApproveEnvelope({ reviewTaskId: postTask, comment: null, targets: postGate.pinnedTargets }))],
-    );
-
-    // The repair is dispatched; its run starts its first leg and the runtime answers `failed`.
-    expect(await repairStore.markRepairDispatched(repairId)).toBe(true);
-    const repairRunId = dispatchStore.repairRunId(repairId);
-    await pool(
-      `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, run_by, input_params, status) VALUES ($1,$2,$3,$4,'{}','queued')`,
-      [repairRunId, templateId, ORG, USER],
-    );
-    // The run's write permission, as the other integration suites state it: only the worker may take the real one.
-    const authority = { orgId: ORG, can: () => true };
+    // The repair run starts its first leg and the runtime answers `failed`.
     let leg: number | undefined;
     await transitionRunStatus(
       repairRunId, "queued", "running",
@@ -339,5 +359,54 @@ describe.skipIf(!HAS_DB)("cinatra#5961 — the run parked behind a repair that e
     // The escalation carried the post's approval: the next resume pass takes the run to its end.
     await sweepArtifactReviewResumeIntents();
     expect(await statusOf(parkedRunId)).toBe("completed");
+  }, 60_000);
+});
+
+// cinatra#6074 — the same road for a repair run that was RESUMED once: the real pause claim, fence, resume and task-state
+// handler on real rows. Replaced: the runtime's answer, by the client the resume is handed.
+describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run that was resumed once and then ended with nothing", () => {
+  /** The repair run's first leg pauses for an answer; the resume tool answers it and the runtime answers `failed`. */
+  async function resumeOnceAndFail(repairRunId: string, authority: never, firstLegEnded: boolean) {
+    const { transitionRunStatus, recordExecutionLegEnded } = await import("../run-transition");
+    const { resumeWayflowUnderPauseClaim } = await import("../run-resume-under-claim");
+    const { readAgentRunById } = await import("../store");
+    let leg = 0;
+    await transitionRunStatus(
+      repairRunId, "queued", "running",
+      { dispatch: { attemptId: randomUUID() }, onLegStarted: (n) => { leg = n; } }, authority,
+    );
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET a2a_context_id = 'ctx-repair' WHERE id = $1`, [repairRunId]);
+    await transitionRunStatus(repairRunId, "running", "pending_approval", { pauseTaskId: `task-${randomUUID()}` }, authority);
+    if (firstLegEnded) expect(await recordExecutionLegEnded({ runId: repairRunId, orgId: ORG, leg }, authority)).toBe(true);
+    const run = (await readAgentRunById(repairRunId))!;
+    const answer = await resumeWayflowUnderPauseClaim({
+      run: run as never,
+      client: { sendTask: async () => ({ id: `task-${randomUUID()}`, contextId: "ctx-repair", status: { state: "failed" } }) },
+      resumeText: "go on",
+      prompt: { agentId: "seed", message: "", submittedValues: null },
+      authority,
+      readRun: () => readAgentRunById(repairRunId),
+    });
+    expect(answer.error).toBeUndefined();
+    expect(await statusOf(repairRunId)).toBe("failed");
+  }
+
+  // red-first-expect: expected { status: 'dispatched'
+  it("its repair is closed, the person is told once, and the parked run goes on to its end", async () => {
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRunBehindRepair();
+    await resumeOnceAndFail(repairRunId, authority as never, true);
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "escalated", ended_notice: "sent" });
+    expect(await noticesFor(repairId)).toBe(1);
+    expect(await statusOf(parkedRunId)).toBe("completed");
+  }, 60_000);
+
+  // red-first-pin: the leg before the resume recorded no end: the repair stays open and the run stays parked
+  it("the leg before the resume recorded no end: the repair stays open and the run stays parked", async () => {
+    const { parkedRunId, repairId, repairRunId, authority } = await parkRunBehindRepair();
+    await resumeOnceAndFail(repairRunId, authority as never, false);
+    await sweepOnce();
+    expect(await repairRow(repairId)).toEqual({ status: "dispatched", ended_notice: null });
+    expect(await statusOf(parkedRunId)).toBe("pending_approval");
   }, 60_000);
 });
