@@ -161,7 +161,9 @@ describe("the question", () => {
     nothingWasInstalled();
   });
 
-  // red-first-pin: is not asked for
+  // red-first-pin: is not asked for the same version
+  // red-first-pin: is not asked for a first install
+  // red-first-pin: is not asked for the version inside the image
   it.each([
     ["the same version", [installed({ version: "1.1.0" })]],
     ["a first install", []],
