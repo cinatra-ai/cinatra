@@ -96,10 +96,12 @@
 //                                   run's end (`handleWayflowTaskState`) the bound output of the agent's step is
 //                                   stored as an object of the type its manifest declares, its text in the blob
 //                                   store (src/lib/artifacts/run-artifact-materializer.ts) (cinatra#5559)
-//   A MADE-UP AGENT'S MODEL STEP (cinatra#5560): three more uploaded agents, each with one model step (an ApiNode
+//   A MADE-UP AGENT'S MODEL STEP (cinatra#5560): four more uploaded agents, each with one model step (an ApiNode
 //   that calls the LLM bridge). The outside LLM provider is a scripted adapter that is offered tools and calls
 //   them. The bridge route itself and the flow runtime are not run: the points take the route's steps in its
-//   order, so a break in the route's own wiring does not fail them:
+//   order, so a break in the route's own wiring does not fail them, and no step of the flow runs after the model
+//   step. A run through the real flow runtime with a model that calls a tool is not in CI: the end-to-end
+//   suite's scripted provider offers no tools (tests/e2e/extensions-upload/made-up-agent-run.spec.ts):
 //   agent.model-step-calls-connector-tool   the step declares the made-up connector's tool
 //                                   (`metadata.cinatra.tools`). The run's bound source gives that declaration;
 //                                   the product's tool server serves the tool to the run; the model call is offered
@@ -110,6 +112,12 @@
 //                                   the route's mount (the declared edge by the agent's package name, the skill
 //                                   registered, the local shell tool) offers the skill to the step's model call,
 //                                   and the model reads the skill's file through that tool
+//   agent.model-step-tool-answer-is-stored-with-the-run   the same offer and call as the first point, one step
+//                                   further: the tool's answer reaches the model as the text of an MCP result, the
+//                                   model answers with the value in it, and the run ends completed with that value
+//                                   in its stored result (`handleWayflowTaskState`). The flow runtime's last answer
+//                                   is written by the test: it carries the step's answer to the end node, which the
+//                                   flow runtime does in a real run, and that carry is not proven here
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -140,7 +148,8 @@
 //       instead of a binding (cinatra#5559): `authorizeToolMaterializeWrite`
 //       (src/lib/artifacts/run-artifact-materializer.ts) still reads the agent's
 //       manifest from the registry;
-//     * the HTTP leg of a model step's tool call and the mint of its token
+//     * the HTTP leg of a model step's tool call (the call is a request of the MCP
+//       protocol over an in-memory pair) and the mint of its token
 //       (cinatra#5560): the transport's bearer check, its membership reads and the
 //       attestation signature, and the actor and ceiling re-derivation the route
 //       does before it signs; and the provider's native-tool capability gate
@@ -236,7 +245,9 @@
 //     outputs) and the Redis expiry of the ended run's event stream.
 //   - the model step's provider (cinatra#5560): an adapter registered through the capability registry for a
 //     provider of core's own list, scripted by the point. It may call only a tool of a server it was offered,
-//     and a call goes to the tool server's registered handler under the frame of the verified signed token.
+//     and a call is a `tools/call` request of the MCP protocol, over a linked in-memory pair, to the tool
+//     server's real server object under the frame of the verified signed token. What the model does with a
+//     tool's answer (it reads the text of the result and answers with the value in it) is the script.
 //     The held tables above also answer a join of two tables (the run row and its bound policy), pairing
 //     their rows without reading the ON clause, as a WHERE is not read.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
@@ -259,6 +270,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as tar from "tar";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
 import {
   LLM_TOOLBOX_CAPABILITY,
@@ -2331,6 +2343,7 @@ async function loaderAnswer(url: string | URL | Request): Promise<Response> {
 // ---------------------------------------------------------------------------
 const CALLER_AGENT = `${SCOPE}/${SLUG}-caller-agent`;
 const QUIET_AGENT = `${SCOPE}/${SLUG}-quiet-agent`;
+const RELAY_AGENT = `${SCOPE}/${SLUG}-relay-agent`;
 const READER_AGENT = `${SCOPE}/${SLUG}-reader-agent`;
 const MODEL_STEP = `${SLUG}-ask`;
 const SCRIPTED_PROVIDER = `${SCOPE}/${SLUG}-scripted-provider`;
@@ -2422,21 +2435,27 @@ type ModelHands = {
 // tools the product's tool server serves the run, the offer built for the model (a signed token for the
 // run, cut to the declaration), the skill the agent declares mounted as a shell tool, and the call to the
 // provider's adapter. The adapter is the one stand-in: it is scripted (`model`), may call only a tool it
-// was offered, and a call goes to the tool server's registered handler under the frame the signed token
-// gives. NOT run here: the HTTP leg of the tool call (the transport's bearer check, the membership
-// reads, the attestation signature), the actor and ceiling re-derivation of the mint, and the provider's
-// capability gate for native tools (`canProviderSatisfyCapability`).
+// was offered, and a call is a `tools/call` request of the MCP protocol to the tool server's real server
+// object (over a linked in-memory pair) under the frame the signed token gives. An optional `after` runs
+// once the model has answered, with the run still held. NOT run here: the HTTP leg of the tool call (the
+// transport's bearer check, the membership reads, the attestation signature), the actor and ceiling
+// re-derivation of the mint, the bridge route's own handling of the answer, the flow runtime, and the
+// provider's capability gate for native tools (`canProviderSatisfyCapability`).
 async function runModelStep(input: {
   agent: string;
   dependency: { packageName: string; kind: string };
   tools?: string[];
   skill?: boolean;
   model: (hands: ModelHands) => Promise<string>;
+  // Runs once the model call has answered, while the held tables still hold the agent and its run.
+  after?: (ended: { run: HeldRow; authority: { orgId: string; can: () => boolean }; answer: string }) => Promise<unknown>;
 }) {
   const env: Record<string, string> = {
     WAYFLOW_BASE_URL: "http://wayflow.invalid",
     CINATRA_BRIDGE_TOKEN: "made-up-bridge-token",
     BETTER_AUTH_SECRET: "made-up-auth-secret",
+    // No review holds the made-up run's end (a setting a deployment can choose).
+    CINATRA_LIFECYCLE_REVIEW_ORCHESTRATION: "off",
   };
   const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
   Object.assign(process.env, env);
@@ -2566,9 +2585,11 @@ async function runModelStep(input: {
                   version: "0.0.0",
                   registerCapabilities: registerAllCapabilities,
                   registerRequestContext: { verifiedAgentRunId: verifiedActor.runId },
-                })) as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> };
-                const tool = runtime._registeredTools[name];
-                if (!tool) throw new Error(`the tool server serves no tool "${name}" to this run`);
+                })) as unknown as {
+                  _registeredTools: Record<string, unknown>;
+                  connect: (transport: unknown) => Promise<void>;
+                };
+                if (!runtime._registeredTools[name]) throw new Error(`the tool server serves no tool "${name}" to this run`);
                 const frame = {
                   clientId: verifiedActor.userId,
                   orgId: verifiedActor.orgId,
@@ -2581,7 +2602,18 @@ async function runModelStep(input: {
                   delegatedRestricted: false,
                   oboCeiling: verifiedActor.oboCeiling,
                 } as unknown as McpRequestContext;
-                return (await mcpRequestContextStorage.run(frame, () => tool.handler(args, {}))) as ToolResult;
+                // The call is a `tools/call` request of the MCP protocol, answered by the real server object (its
+                // input check and the envelope of its answer), over a linked in-memory pair instead of HTTP. What
+                // comes back is what a provider's MCP client hands its model.
+                const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+                const client = new Client({ name: "made-up-model-provider", version: "0.0.0" });
+                await runtime.connect(serverSide);
+                await client.connect(clientSide);
+                try {
+                  return (await mcpRequestContextStorage.run(frame, () => client.callTool({ name, arguments: args }))) as ToolResult;
+                } finally {
+                  await client.close();
+                }
               },
               readSkill: async (slug) => {
                 const shell = offered.find((t) => t.type === "shell" && t.skills?.some((k) => k.path === `/skills/${slug}`));
@@ -2610,7 +2642,9 @@ async function runModelStep(input: {
       stepToolPolicy,
       ...(extraTools.length > 0 ? { extraTools } : {}),
     } as never);
-    return { stepToolPolicy, served, offered: received, answer: (response as { text: string }).text };
+    const answer = (response as { text: string }).text;
+    const after = input.after ? await input.after({ run, authority, answer }) : undefined;
+    return { stepToolPolicy, served, offered: received, answer, after };
   } finally {
     invalidateProvidersForPackage(SCRIPTED_PROVIDER);
     setMcpPublicBaseUrl(null);
@@ -3640,6 +3674,64 @@ const POINTS: Record<string, () => Promise<void>> = {
       "the one model call is offered the made-up skill",
     ).toEqual([[`/skills/${SKILL_SLUG}`]]);
     expect(asked.answer, "the instruction the made-up skill ships reached the step").toContain(SKILL_INSTRUCTION);
+  },
+
+  // (m3) The same road, one step further: what the connector's tool answered is stored with the run. The model
+  // is offered the made-up connector's tool and calls it; the tool's answer comes back as the text of an MCP
+  // result, and the model's next turn answers with exactly that value. The flow runtime's last answer then
+  // carries it as the end output, and the run ends completed with it in its stored result.
+  // Real: the upload and the run's bound source, the offer and its signed token, the tool server (its input
+  // check, the connector's handler, the envelope of the answer), the model entry the bridge calls
+  // (`runSkillAwareDeterministicLlmTask`), the run's end (`handleWayflowTaskState`: its terminal write).
+  // Stood in: the model (it chooses the call and writes its answer from the result it read), the transport
+  // (an in-memory pair, not HTTP), the flow runtime (the test writes its last answer, carrying the step's
+  // answer to the end node, as the flow's data edge does; that carry is not proven here, and no later step of
+  // the flow runs), and the database (the held tables, which store what the terminal write hands them).
+  // red-first-pin: agent.model-step-tool-answer-is-stored-with-the-run — passes
+  "agent.model-step-tool-answer-is-stored-with-the-run": async () => {
+    let toolText: string | undefined;
+    const asked = await runModelStep({
+      agent: RELAY_AGENT,
+      dependency: { packageName: CONNECTOR, kind: "connector" },
+      tools: [TOOL],
+      model: async ({ callTool }) => {
+        // The model's first turn asks for the tool. Its next turn has the answer in front of it as text, which
+        // is all a model reads of a tool's result, and answers with the value in it.
+        const result = await callTool(TOOL, { text: "hello" });
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+        toolText = result.content?.find((part) => part.type === "text")?.text;
+        const value = (JSON.parse(toolText ?? "null") as { answer?: unknown } | null)?.answer;
+        if (typeof value !== "string") throw new Error(`the tool's answer carries no value: ${toolText}`);
+        return value;
+      },
+      after: async ({ run, authority, answer }) => {
+        // The flow runtime's last answer: the flow completed, and its end node holds the step's answer.
+        await handleWayflowTaskState({
+          runId: String(run.id),
+          run: run as unknown as Parameters<typeof handleWayflowTaskState>[0]["run"],
+          fromStatus: "running",
+          authority,
+          task: {
+            id: String(run.a2aTaskId),
+            contextId: String(run.a2aContextId),
+            status: { state: "completed", message: { parts: [] } },
+            history: [
+              { role: "agent", parts: [{ kind: "text", text: "done" }] },
+              { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer } } }] },
+            ],
+          } as Parameters<typeof handleWayflowTaskState>[0]["task"],
+        });
+        return (held("agent_runs") as Array<{ status: string; error?: string | null; stepResults?: string }>)[0];
+      },
+    });
+    expect(JSON.parse(toolText ?? "null"), "the model was handed the connector's value, as the text of the tool's result").toEqual({ answer: "vellith:hello" });
+    expect(asked.offered.map((tools) => tools.map((t) => t.allowedTools)), "the one model call is offered the declared tool").toEqual([[[TOOL]]]);
+    expect(asked.answer, "the step's answer is that value").toBe("vellith:hello");
+    const ended = asked.after as { status: string; error?: string | null; stepResults?: string };
+    expect([ended.status, ended.error ?? null], "the run ends completed").toEqual(["completed", null]);
+    // The run's stored result is the JSON the terminal write stores (`step_results`).
+    const stored = JSON.parse(ended.stepResults ?? "[]") as Array<{ output_data?: unknown }>;
+    expect(stored[0]?.output_data, "the stored result of the run holds the connector's value").toEqual({ answer: "vellith:hello" });
   },
 };
 
