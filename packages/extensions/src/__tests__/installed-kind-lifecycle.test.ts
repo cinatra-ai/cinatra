@@ -106,14 +106,14 @@ describe("an uploaded extension that no registry knows", () => {
 });
 
 describe("the registry still answers where the installation does not", () => {
-  // red-first-pin: a package with no installation row is looked up as before
+  // red-first-pin: asks the registry when there is no installation row
   it("asks the registry when there is no installation row", async () => {
     seam.publishedKind = "skill";
     await archiveExtensionPackage(PACKAGE, "1.0.0", actor);
     expect(dispatched()).toEqual(["archive as skill"]);
   });
 
-  // red-first-pin: rows of different kinds settle nothing
+  // red-first-pin: asks the registry when the rows disagree
   it("asks the registry when the rows disagree", async () => {
     seam.publishedKind = "skill";
     seam.rows = [{ kind: "artifact" }, { kind: "connector" }];

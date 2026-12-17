@@ -161,7 +161,7 @@ describe("the question", () => {
     nothingWasInstalled();
   });
 
-  // red-first-pin: cinatra#5567: the same version and a first install ask nothing
+  // red-first-pin: is not asked for
   it.each([
     ["the same version", [installed({ version: "1.1.0" })]],
     ["a first install", []],
