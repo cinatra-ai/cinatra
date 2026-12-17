@@ -114,20 +114,32 @@
 //                                   and the model reads the skill's file through that tool
 //   agent.model-step-tool-answer-is-stored-with-the-run   the same offer and call as the first point, one step
 //                                   further: the tool's answer reaches the model as the text of an MCP result, the
-//                                   model answers with the value in it, and the run ends completed with that value
-//                                   in its stored result (`handleWayflowTaskState`). The flow runtime's last answer
-//                                   is written by the test: it carries the step's answer to the end node, which the
-//                                   flow runtime does in a real run; that carry is run by the Python test named next
-//   THE OTHER HALF of "the run goes on with the tool's result" is a test of the flow runtime's own suite,
-//   docker/wayflow/tests/test_bridge_declared_failure_no_retry.py, test
+//                                   model is asked for the step's declared output (`ANSWER_SCHEMA`) and answers the
+//                                   JSON `{"answer":"vellith:hello"}`, and the run ends completed with that value in
+//                                   its stored result (`handleWayflowTaskState`). Two things are written by the test:
+//                                   the route's turning of the model's text into its response (a `JSON.parse`) and
+//                                   the flow runtime's last answer, which carries the step's answer to the end node
+//   THE OTHER HALVES of "the run goes on with the tool's result" meet this point on the bytes
+//   `{"answer":"vellith:hello"}`, the model's text above:
+//   (1) the route test src/app/api/llm-bridge/__tests__/declared-step-failure.test.ts, case "answers the model's
+//   schema-shaped JSON as the response, byte for byte", runs the REAL POST handler (its answer part is
+//   src/app/api/llm-bridge/route.ts:2526-2535) with those bytes as the model's text and asserts the response body is
+//   those bytes; the model call there is the executor seam that suite stands in for;
+//   (2) the flow runtime's own suite, docker/wayflow/tests/test_bridge_declared_failure_no_retry.py, test
 //   `test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run` (run by
-//   .github/workflows/validate-agents.yml, job validate-wayflow-mount). It mounts a made-up flow (a model step that
+//   .github/workflows/validate-agents.yml, job validate-wayflow-mount), mounts a made-up flow (a model step that
 //   declares a tool, a second step that takes the model step's answer, the end) through the loader and the pinned
-//   runtime library, carries the answer to the second step's request and to the end outputs, and scripts only the
-//   host's answers to the bridge calls. Where one ends and the other begins: this suite ends at the model's answer
-//   and the run's stored result, with the flow runtime's last answer written by hand; that test begins at the host's
-//   answer to the model step's bridge call and ends at the runtime's end outputs. The route over HTTP lies between
-//   them and neither runs it, so no test shows the route answering the runtime's request with the tool's value
+//   runtime library, takes those bytes as the host's answer to the model step's bridge call, and asserts the second
+//   call's body and the end outputs. It also asserts that the request the loader sends for the step carries
+//   `ANSWER_SCHEMA`, the schema this suite hands the model.
+//   Where this suite ends and those begin: here the run ends at the model's answer and the stored result, and the
+//   route's handling and the flow runtime's carry are written by hand; there they are run, and the model is a
+//   stand-in. WHAT STAYS UNPROVEN: one single run through all of it (the route over HTTP with the runtime's real
+//   request and a model that calls a tool; the end-to-end suite's scripted provider offers no tools), and the run
+//   token over HTTP: here it is minted by the real issuer and verified by the real `verifyAgentRunMcpActorToken`
+//   but never carried as a bearer header through the real `/api/mcp` transport, and no test does that (the
+//   verifier is pinned in src/lib/__tests__/agent-run-mcp-actor-token.test.ts; the transport's tests use stand-in
+//   actors, e.g. packages/mcp-server/src/__tests__/meta-claims-cannot-override-authz.test.ts)
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -2356,6 +2368,15 @@ const QUIET_AGENT = `${SCOPE}/${SLUG}-quiet-agent`;
 const RELAY_AGENT = `${SCOPE}/${SLUG}-relay-agent`;
 const READER_AGENT = `${SCOPE}/${SLUG}-reader-agent`;
 const MODEL_STEP = `${SLUG}-ask`;
+// The `output_schema` a model call is asked for when its step declares the one output `answer` (a string): the
+// request body the flow loader builds for it (docker/wayflow/agent_loader.py `_derive_bridge_output_schemas`),
+// which the Python test named in the header asserts. The route passes it on as the model call's `outputSchema`.
+const ANSWER_SCHEMA = {
+  type: "object",
+  properties: { answer: { type: "string", title: "answer" } },
+  required: ["answer"],
+  additionalProperties: false,
+};
 const SCRIPTED_PROVIDER = `${SCOPE}/${SLUG}-scripted-provider`;
 // The model call goes to a provider of core's own list; the made-up package registers an adapter for it.
 const MODEL_PROVIDER = LLM_PROVIDERS[0];
@@ -2436,6 +2457,8 @@ type OfferedTool = {
 };
 type ModelHands = {
   offered: OfferedTool[];
+  // The shape of answer the call asks for (the step's declared output), when it asks for one.
+  outputSchema?: Record<string, unknown>;
   callTool: (name: string, args: Record<string, unknown>) => Promise<ToolResult>;
   readSkill: (slug: string) => Promise<string>;
 };
@@ -2447,15 +2470,20 @@ type ModelHands = {
 // provider's adapter. The adapter is the one stand-in: it is scripted (`model`), may call only a tool it
 // was offered, and a call is a `tools/call` request of the MCP protocol to the tool server's real server
 // object (over a linked in-memory pair) under the frame the signed token gives. An optional `after` runs
-// once the model has answered, with the run still held. NOT run here: the HTTP leg of the tool call (the
-// transport's bearer check, the membership reads, the attestation signature), the actor and ceiling
-// re-derivation of the mint, the bridge route's own handling of the answer, the flow runtime, and the
-// provider's capability gate for native tools (`canProviderSatisfyCapability`).
+// once the model has answered, with the run still held. The run token is minted by the real issuer and
+// verified here by the real `verifyAgentRunMcpActorToken`. NOT run here: the HTTP leg of the tool call (the
+// token as a bearer header through the real `/api/mcp` transport, the membership reads, the attestation
+// signature), the actor and ceiling re-derivation of the mint, the bridge route's own handling of the answer
+// (its answer part is run by the route test named in the header), the flow runtime, and the provider's
+// capability gate for native tools (`canProviderSatisfyCapability`).
 async function runModelStep(input: {
   agent: string;
   dependency: { packageName: string; kind: string };
   tools?: string[];
   skill?: boolean;
+  // The shape the step's declared output asks the model to answer in; the route passes the request's
+  // `output_schema` on as the call's `outputSchema`.
+  outputSchema?: Record<string, unknown>;
   model: (hands: ModelHands) => Promise<string>;
   // Runs once the model call has answered, while the held tables still hold the agent and its run.
   after?: (ended: { run: HeldRow; authority: { orgId: string; can: () => boolean }; answer: string }) => Promise<unknown>;
@@ -2573,11 +2601,12 @@ async function runModelStep(input: {
         createAdapter: () => ({
           provider: MODEL_PROVIDER,
           defaultModel: `${SLUG}-model`,
-          generate: async (call: { tools?: OfferedTool[] }) => {
+          generate: async (call: { tools?: OfferedTool[]; outputSchema?: Record<string, unknown> }) => {
             const offered = call.tools ?? [];
             received.push(offered);
             const text = await input.model({
               offered,
+              ...(call.outputSchema ? { outputSchema: call.outputSchema } : {}),
               callTool: async (name, args) => {
                 // A model calls only a tool of a server it was offered, under a name that server lists.
                 const server = offered.find((t) => t.type === "mcp" && (t.allowedTools == null || t.allowedTools.includes(name)));
@@ -2650,6 +2679,7 @@ async function runModelStep(input: {
       actorContext: { principalType: "ExternalA2AAgent", principalId: "wayflow-bridge", authSource: "a2a", policyVersion: "v2" },
       cinatraMcpToolOverride,
       stepToolPolicy,
+      ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
       ...(extraTools.length > 0 ? { extraTools } : {}),
     } as never);
     const answer = (response as { text: string }).text;
@@ -3688,15 +3718,21 @@ const POINTS: Record<string, () => Promise<void>> = {
 
   // (m3) The same road, one step further: what the connector's tool answered is stored with the run. The model
   // is offered the made-up connector's tool and calls it; the tool's answer comes back as the text of an MCP
-  // result, and the model's next turn answers with exactly that value. The flow runtime's last answer then
-  // carries it as the end output, and the run ends completed with it in its stored result.
-  // Real: the upload and the run's bound source, the offer and its signed token, the tool server (its input
-  // check, the connector's handler, the envelope of the answer), the model entry the bridge calls
-  // (`runSkillAwareDeterministicLlmTask`), the run's end (`handleWayflowTaskState`: its terminal write).
-  // Stood in: the model (it chooses the call and writes its answer from the result it read), the transport
-  // (an in-memory pair, not HTTP), the flow runtime (the test writes its last answer, carrying the step's
-  // answer to the end node, as the flow's data edge does; the Python test named in the header runs that carry,
-  // and a later step that uses the answer, in the real runtime; no later step runs here), and the database (the held tables, which store what the terminal write hands them).
+  // result. The step declares one output, `answer`, so the model is asked for `ANSWER_SCHEMA` and answers the
+  // JSON `{"answer":"vellith:hello"}` with the tool's value in it. The route returns such a text as the response
+  // as it is, the flow runtime reads the declared output from it and carries it to the end node, and the run
+  // ends completed with the value in its stored result.
+  // Real: the upload and the run's bound source, the offer, its token (minted by the real issuer, verified by the
+  // real `verifyAgentRunMcpActorToken`), the tool server (its input check, the connector's handler, the envelope
+  // of the answer), the model entry the bridge calls (`runSkillAwareDeterministicLlmTask`, which hands the model
+  // the schema), the run's end (`handleWayflowTaskState`: its terminal write).
+  // Stood in: the model (it chooses the call and writes its answer from the result it read), the transport (an
+  // in-memory pair, not HTTP: the token is not carried as a bearer header through the real `/api/mcp` transport),
+  // the route's handling of the model's text (the test parses it, where the route returns it as the response:
+  // run for real, with these bytes, by the route test named in the header), the flow runtime (the test writes
+  // its last answer, carrying the declared output to the end node as the flow's data edge does: run for real,
+  // with these bytes as the host's answer, by the Python test named in the header; no later step runs here),
+  // and the database (the held tables, which store what the terminal write hands them).
   // red-first-pin: agent.model-step-tool-answer-is-stored-with-the-run — passes
   "agent.model-step-tool-answer-is-stored-with-the-run": async () => {
     let toolText: string | undefined;
@@ -3704,18 +3740,22 @@ const POINTS: Record<string, () => Promise<void>> = {
       agent: RELAY_AGENT,
       dependency: { packageName: CONNECTOR, kind: "connector" },
       tools: [TOOL],
-      model: async ({ callTool }) => {
+      outputSchema: ANSWER_SCHEMA,
+      model: async ({ callTool, outputSchema }) => {
+        expect(outputSchema, "the model call is asked for the step's declared output").toEqual(ANSWER_SCHEMA);
         // The model's first turn asks for the tool. Its next turn has the answer in front of it as text, which
-        // is all a model reads of a tool's result, and answers with the value in it.
+        // is all a model reads of a tool's result, and answers in the shape asked for, with the value in it.
         const result = await callTool(TOOL, { text: "hello" });
         expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
         toolText = result.content?.find((part) => part.type === "text")?.text;
         const value = (JSON.parse(toolText ?? "null") as { answer?: unknown } | null)?.answer;
         if (typeof value !== "string") throw new Error(`the tool's answer carries no value: ${toolText}`);
-        return value;
+        return JSON.stringify({ answer: value });
       },
       after: async ({ run, authority, answer }) => {
-        // The flow runtime's last answer: the flow completed, and its end node holds the step's answer.
+        // The route returns the model's JSON text as the response; the flow runtime's last answer carries the
+        // declared output `answer` of that response to the end node of the completed flow.
+        const response = JSON.parse(answer) as { answer?: unknown };
         await handleWayflowTaskState({
           runId: String(run.id),
           run: run as unknown as Parameters<typeof handleWayflowTaskState>[0]["run"],
@@ -3727,7 +3767,7 @@ const POINTS: Record<string, () => Promise<void>> = {
             status: { state: "completed", message: { parts: [] } },
             history: [
               { role: "agent", parts: [{ kind: "text", text: "done" }] },
-              { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer } } }] },
+              { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer: response.answer } } }] },
             ],
           } as Parameters<typeof handleWayflowTaskState>[0]["task"],
         });
@@ -3736,7 +3776,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     });
     expect(JSON.parse(toolText ?? "null"), "the model was handed the connector's value, as the text of the tool's result").toEqual({ answer: "vellith:hello" });
     expect(asked.offered.map((tools) => tools.map((t) => t.allowedTools)), "the one model call is offered the declared tool").toEqual([[[TOOL]]]);
-    expect(asked.answer, "the step's answer is that value").toBe("vellith:hello");
+    expect(asked.answer, "the step's answer is the schema-shaped JSON with that value, the bytes the other halves start from").toBe('{"answer":"vellith:hello"}');
     const ended = asked.after as { status: string; error?: string | null; stepResults?: string };
     expect([ended.status, ended.error ?? null], "the run ends completed").toEqual(["completed", null]);
     // The run's stored result is the JSON the terminal write stores (`step_results`).

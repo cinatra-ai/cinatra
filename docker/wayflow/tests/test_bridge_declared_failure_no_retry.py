@@ -45,15 +45,18 @@ its flow was mounted with.
 
 The last test (cinatra#5560) runs a made-up flow, start -> model step -> a second
 step that uses the model step's answer -> end, through the same mounted app. It is
-the flow-runtime half of "the run goes on with the tool's result"; its other half
-is the core test src/lib/__tests__/made-up-extension-border-proof.test.ts, points
-`agent.model-step-calls-connector-tool` and
-`agent.model-step-tool-answer-is-stored-with-the-run`, which runs the TypeScript
-product up to the model's answer and the run's stored result. Where one ends and the
-other begins: that test hands the model the connector tool's result and stores the
-run's end-node outputs, and scripts the flow runtime between them; this test runs the
-flow runtime and scripts the host's answer to each bridge call. Neither runs the route
-(src/app/api/llm-bridge/route.ts) over HTTP with the runtime's request.
+the flow-runtime half of "the run goes on with the tool's result", and it starts
+from exact bytes, `{"answer":"vellith:hello"}`, which are also (1) the text the
+core border proof's model answers (src/lib/__tests__/made-up-extension-border-proof.test.ts,
+point `agent.model-step-tool-answer-is-stored-with-the-run`) and (2) the input and the
+expected response body of the route test
+src/app/api/llm-bridge/__tests__/declared-step-failure.test.ts (case "answers the
+model's schema-shaped JSON as the response, byte for byte"), which runs the real POST
+handler. Here those bytes are the host's answer to the model step's bridge call. Where
+the halves meet: the core test ends at the model's answer and the run's stored result and
+writes the flow runtime's last answer by hand; the route test turns the text into the
+response; this test takes the response and runs the flow runtime from it. Not proven by
+any of them: one single run through all of it, and the run token over HTTP.
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ from __future__ import annotations
 import asyncio
 import json
 import warnings
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import pytest
 
@@ -95,8 +98,8 @@ class _CountingBridge:
 
     def __init__(self) -> None:
         self.status = 200
-        self.body: Dict[str, Any] = {}
-        self.script: List[Tuple[int, Dict[str, Any]]] = []
+        self.body: Union[Dict[str, Any], bytes] = {}
+        self.script: List[Tuple[int, Union[Dict[str, Any], bytes]]] = []
         self.requests: List[httpx.Request] = []
         self.transport = httpx.MockTransport(self._answer)
 
@@ -105,8 +108,15 @@ class _CountingBridge:
         self.requests.append(request)
         if self.script:
             status, body = self.script[min(len(self.requests), len(self.script)) - 1]
-            return httpx.Response(status, json=body)
-        return httpx.Response(self.status, json=self.body)
+            return self._response(status, body)
+        return self._response(self.status, self.body)
+
+    @staticmethod
+    def _response(status: int, body: Union[Dict[str, Any], bytes]) -> httpx.Response:
+        """A JSON object is serialized by httpx; bytes are the answer's body exactly as given."""
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body, headers={"content-type": "application/json"})
+        return httpx.Response(status, json=body)
 
 
 @pytest.fixture
@@ -1333,29 +1343,45 @@ def test_an_address_that_an_answer_completes_gets_no_cinatra_header(
 # ---------------------------------------------------------------------------
 # The run goes on with a model step's answer (cinatra#5560)
 #
-# The other half of this chain is src/lib/__tests__/made-up-extension-border-proof.test.ts
-# (points `agent.model-step-calls-connector-tool` and
-# `agent.model-step-tool-answer-is-stored-with-the-run`): there the TypeScript product
-# offers a made-up connector's tool to a model step, the model calls it and answers with its
-# value, and the run's terminal write stores that value. That test scripts the flow runtime
-# between the model's answer and the stored result. THIS test runs that part for real: the
-# loader and the runtime library mount a made-up flow the way the product mounts an agent, and
-# carry the model step's answer to a later step and to the end. Only the host's answer to each
-# bridge call is a stand-in (the `bridge` fixture's transport); no HTTP server runs, so the route
-# (src/app/api/llm-bridge/route.ts) and its reading of `metadata.cinatra.tools` are not run here.
+# THE OTHER HALVES of this chain, and the bytes the three share. The core test
+# src/lib/__tests__/made-up-extension-border-proof.test.ts (point
+# `agent.model-step-tool-answer-is-stored-with-the-run`) runs the TypeScript product up to the
+# model's answer: it offers a made-up connector's tool to a model step, the model calls it and
+# answers `{"answer":"vellith:hello"}`, and the run's terminal write stores the value. The route
+# test src/app/api/llm-bridge/__tests__/declared-step-failure.test.ts (case "answers the model's
+# schema-shaped JSON as the response, byte for byte") runs the real POST handler
+# (src/app/api/llm-bridge/route.ts:2526-2535) with that text as the model's answer and asserts
+# the response body is those same bytes. THIS test starts there: those bytes are the host's
+# answer to the model step's bridge call, and the loader and the runtime library, mounted the
+# way the product mounts an agent, carry the answer to a later step and to the end. The core
+# test writes by hand what this test runs (the flow runtime's carry); this test writes by hand
+# what the route test runs (the host's answer).
 #
 # REAL here: the loader's reading and patching of the flow (the declared output schema, the
 # bridge token and step headers), the parent app and A2A server, the pinned wayflowcore's
 # ApiCallStep with its own HTTP client, the data edges between steps and to the end node,
 # and the end-node outputs part the runtime hands the host (`__cinatra_endnode_outputs__`).
-# STOOD IN: the host's answers to the two bridge calls. The first has the shape the route
-# answers for a step that declares an output: the model's JSON answer, returned as it is
-# (src/app/api/llm-bridge/route.ts:2526-2535); the value is the one the core test's connector
-# tool returns (`vellith:hello`). The tool call itself happens inside the host, so nothing of it
-# shows in this flow; the declaration `metadata.cinatra.tools` rides the step node untouched.
+# STOOD IN: the host's answers to the two bridge calls (the `bridge` fixture's transport); no
+# HTTP server runs, so the route and its reading of `metadata.cinatra.tools` are not run here,
+# and the tool call, which happens inside the host, does not show in this flow (the declaration
+# rides the step node untouched). NOT PROVEN by any of the three tests: one single run through
+# all of it (the route over HTTP with this runtime's request and a model that calls a tool), and
+# the run token over HTTP (the core test mints and verifies it, but never carries it as a bearer
+# header through the real /api/mcp transport).
 # ---------------------------------------------------------------------------
 
 MODEL_ANSWER = "vellith:hello"
+# The host's answer to the model step's call: the bytes the route test asserts the route answers
+# for the model's text, and the core test's model answers.
+ROUTE_RESPONSE = b'{"answer":"vellith:hello"}'
+# The `output_schema` the loader sends for a step that declares the one output `answer` (a string);
+# the core test hands its model the same schema.
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "string", "title": "answer"}},
+    "required": ["answer"],
+    "additionalProperties": False,
+}
 SECOND_ANSWER = "told the reader"
 MODEL_STEP = "vellith-ask"
 NEXT_STEP = "vellith-tell"
@@ -1430,9 +1456,9 @@ def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
     bridge: _CountingBridge, mounted: Any
 ) -> None:
-    # The host answers the model step with the model's JSON answer, as the route returns it
+    # The host answers the model step with the bytes the route returns for the model's JSON answer
     # (src/app/api/llm-bridge/route.ts:2526-2535), and the second step with its own.
-    bridge.script = [(200, {"answer": MODEL_ANSWER}), (200, {"reply": SECOND_ANSWER})]
+    bridge.script = [(200, ROUTE_RESPONSE), (200, {"reply": SECOND_ANSWER})]
     run = mounted(_model_step_chain_flow())
 
     assert run.send("start") == "completed"
@@ -1442,7 +1468,7 @@ def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
     # names that step (the route reads the step's declaration by this id) and asks for the
     # declared output's shape, so the host answers JSON that holds `answer`.
     assert first.headers["X-Cinatra-Step-Node"] == MODEL_STEP
-    assert json.loads(first.content)["output_schema"]["required"] == ["answer"]
+    assert json.loads(first.content)["output_schema"] == ANSWER_SCHEMA
     # The second call's body carries exactly the model step's answer.
     assert second.headers["X-Cinatra-Step-Node"] == NEXT_STEP
     assert json.loads(second.content)["user"] == MODEL_ANSWER

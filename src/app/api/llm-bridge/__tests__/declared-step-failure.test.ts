@@ -261,6 +261,27 @@ describe("/api/llm-bridge ends a step failed on a failure it answered", () => {
     expect(await proseRes.json()).toEqual({ output: "The page could not be read." });
   });
 
+  it("answers the model's schema-shaped JSON as the response, byte for byte (a made-up agent's model step)", async () => {
+    // A made-up agent's model step declares one output, `answer`. The flow loader asks for it as `output_schema`,
+    // the model calls its tool and answers the JSON below, and the route returns that text as the response, which
+    // the flow runtime reads the declared output from. These bytes are the ones the model answers in the border
+    // proof (src/lib/__tests__/made-up-extension-border-proof.test.ts, point
+    // agent.model-step-tool-answer-is-stored-with-the-run) and the host's answer in the flow runtime's test
+    // (docker/wayflow/tests/test_bridge_declared_failure_no_retry.py).
+    const outputSchema = {
+      type: "object",
+      properties: { answer: { type: "string", title: "answer" } },
+      required: ["answer"],
+      additionalProperties: false,
+    };
+    modelAnswer.text = '{"answer":"vellith:hello"}';
+    const res = await POST(stepCall({ output_schema: outputSchema }));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('{"answer":"vellith:hello"}');
+    // The model call was asked for the declared output's shape, as the request carried it.
+    expect(vi.mocked(runResolvedSkillAwareDeterministicLlmTask).mock.calls[0]?.[0]).toMatchObject({ outputSchema });
+  });
+
   it("refuses a completed_error_codes that is not a list of strings with 400, before any model call", async () => {
     modelAnswer.text = JSON.stringify({ title: "Home" });
     const res = await POST(stepCall({ completed_error_codes: "reread_failed" }));
