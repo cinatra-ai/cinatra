@@ -39,11 +39,11 @@ const WIDGET_PATHS_PATH = path.resolve(
 );
 const widgetPathsSource = fs.readFileSync(WIDGET_PATHS_PATH, "utf-8");
 
-describe("auth-route-guard - the deleted setup status address is no longer open (cinatra#4519)", () => {
+describe("auth-route-guard - the setup status address is no longer open (cinatra#6196)", () => {
   it("sends a visitor without a session to sign in, and keeps its neighbour open", async () => {
-    const deleted = await guardAppRoute(fakeRequest("/api/app/setup-status"));
-    expect(deleted.status).toBe(307);
-    expect(deleted.headers.get("location")).toContain("/sign-in");
+    const closed = await guardAppRoute(fakeRequest("/api/app/setup-status"));
+    expect(closed.status).toBe(307);
+    expect(closed.headers.get("location")).toContain("/sign-in");
 
     const neighbour = await guardAppRoute(fakeRequest("/api/app/route-guard-status"));
     expect(neighbour.status).toBe(200);

@@ -482,8 +482,8 @@ export function requireDrupalInstanceAdmin(): DrupalInstanceAdminClient {
   );
 }
 
-/** The connector-owned LinkedIn connection client, or null (telemetry
- * degrades visibly). */
+/** The connector-owned LinkedIn connection client, or null (setup-status /
+ * telemetry degrade visibly). */
 export function resolveLinkedInConnectionClient(): LinkedInConnectionClient | null {
   return resolveOwnedClient(
     LINKEDIN_CONNECTION_CAPABILITY,
@@ -521,8 +521,8 @@ export function requireGitHubConnectionClient(): GitHubConnectionClient {
   );
 }
 
-/** The connector-owned YouTube connection client, or null (the caller
- * degrades to no token). */
+/** The connector-owned YouTube connection client, or null (setup-status
+ * degrades to not_connected). */
 export function resolveYouTubeConnectionClient(): YouTubeConnectionClient | null {
   return resolveOwnedClient(
     YOUTUBE_CONNECTION_CAPABILITY,

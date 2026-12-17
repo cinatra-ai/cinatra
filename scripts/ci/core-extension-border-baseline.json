@@ -124,6 +124,11 @@
     },
     {
       "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
     },
@@ -1112,6 +1117,11 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
+      "key": "src/app/api/app/setup-status/route.ts::apollo, linkedin, openai, wordpress, youtube (object keys)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
       "key": "src/app/api/llm-bridge/route.ts::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1649,6 +1659,16 @@
       "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::extension-authoring-skill (@cinatra-ai/extension-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
+    },
+    {
+      "rule": "pack-slug-in-core",
+      "key": "src/app/api/app/setup-status/route.ts::apollo-connector (@cinatra-ai/apollo-connector)",
+      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-in-core",
+      "key": "src/app/api/app/setup-status/route.ts::openai-connector (@cinatra-ai/openai-connector)",
+      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
