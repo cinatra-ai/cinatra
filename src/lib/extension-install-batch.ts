@@ -124,6 +124,40 @@ const GRANT_REFRESH_MARGIN_MS = 60_000;
  *  notification before it goes on without it. */
 const RUNTIME_WARNING_NOTIFY_TIMEOUT_MS = 5_000;
 
+type ExtensionPackageKind = NonNullable<MemberSummary["kind"]>;
+
+/**
+ * cinatra#4920: the root's kind is what its manifest declares, for every caller.
+ * The planner reads it there and refuses a root that declares none, so the
+ * planned `typeId` is the manifest's kind. Nothing is installed or recorded yet
+ * when this runs.
+ */
+async function assertRootKind(
+  plan: DependencyInstallPlan,
+  packageName: string,
+  authorizedKind: ExtensionPackageKind | null,
+  allowedKinds: readonly ExtensionPackageKind[] | undefined,
+): Promise<void> {
+  const kind = plan.ordered.find((m) => m.packageName === packageName)?.typeId;
+  const mismatch = authorizedKind !== null && kind !== authorizedKind;
+  const notAllowed = allowedKinds !== undefined && !allowedKinds.some((k) => k === kind);
+  if (!mismatch && !notAllowed) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  if (mismatch) {
+    throw new DependencyPlanError(
+      "ROOT_KIND_MISMATCH",
+      `${packageName} cannot be installed: the marketplace lists it with the kind ` +
+        `"${authorizedKind}", but the package itself declares the kind "${kind}". ` +
+        `Nothing was installed. Its publisher must correct the listing or the package.`,
+    );
+  }
+  throw new DependencyPlanError(
+    "ROOT_KIND_NOT_ALLOWED",
+    `${packageName} cannot be installed here: its kind is "${kind}", and only these kinds ` +
+      `are accepted: ${allowedKinds!.join(", ")}. Nothing was installed.`,
+  );
+}
+
 export type InstallBatchSagaDeps = {
   /** Gatekept master switch (per call, like the resolver seam). */
   isGatekeptInstallEnabled: () => boolean;
@@ -1027,6 +1061,12 @@ export async function installExtensionWithDependencies(
      * route is unreachable from compensation by construction.
      */
     rowScopedCompensation?: boolean;
+    /**
+     * cinatra#4920: the kinds the caller accepts for the ROOT, compared with the
+     * kind its manifest declares. A dependency may be of any kind. Absent =
+     * every kind.
+     */
+    allowedRootKinds?: readonly ExtensionPackageKind[];
   },
   depsOverride?: InstallBatchSagaDeps,
 ): Promise<BatchInstallResult> {
@@ -1201,6 +1241,13 @@ export async function installExtensionWithDependencies(
         // gatekept path the planner defensively ignores this (closure != null).
         rootAction: input.rootAction ?? "install",
       });
+
+      await assertRootKind(
+        plan,
+        input.packageName,
+        resolution ? resolution.authorize.kind : null,
+        input.allowedRootKinds,
+      );
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       const alreadyInstalled = plan.ordered
