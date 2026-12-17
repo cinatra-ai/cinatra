@@ -294,7 +294,7 @@ export const MAIN_HANG = Object.freeze({
   workflow: "Build and publish image",
   job: "Presence-degraded build (required-only universe)",
   buildStep: "Build against the shrunk maps (the",
-  limitMinutes: 34,
+  limitMinutes: 25,
 });
 
 /** The reason code of that re-run. */
