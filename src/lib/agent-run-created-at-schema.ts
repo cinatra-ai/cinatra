@@ -128,3 +128,12 @@ export function agentRunConnectorInstanceBindingSchemaQueries(schemaName: string
   const s = schemaName.replaceAll('"', '""');
   return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS connector_instance_binding text` }];
 }
+
+// cinatra#5983: when the sender of a Publish send last showed that it is alive
+// (run-pause-claim.ts keepSenderAlive). Additive and nullable, with no
+// backfill, default, index or constraint: the bootstrap carries it, and no
+// migration artifact is required (migrations/README.md, "Additive").
+export function agentRunPauseSendAliveSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS pause_send_alive_at timestamptz` }];
+}
