@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.8.1`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.9.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -89,6 +89,17 @@ The ABI is semantic-versioned independently of the npm package version (see
   `options` of `HostGoogleOAuthService.apiFetch` now name `signal` (an
   `AbortSignal`). The host already passed it to the Google request; a caller
   that limits its own work in time can cancel the call (cinatra#5169).
+- **`2.9.0`** — the optional `outward` of BOTH MCP registration shapes
+  (`HostMcpToolRegistration` and `ExtensionMcpToolConfig`) takes the value
+  `"none"`. A tool now has three states: `outward: {}` states that it acts
+  outward (it sends, publishes, or writes into an outside system that other
+  people see); `outward: "none"` states that it does not (it only reads, or
+  changes only the instance's own records); without the field nothing is
+  stated. Any other value the host cannot read counts as outward. The
+  statement is never authorization: a tool the host names itself stays held.
+  An older host that reads `outward` cannot read `"none"` and holds the tool
+  during an agent run, so a connector that states it needs a host with this
+  ABI (cinatra#4515).
 
 ### ABI-evolution policy
 

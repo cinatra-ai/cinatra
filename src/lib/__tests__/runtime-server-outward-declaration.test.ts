@@ -159,6 +159,15 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(built.handled).toEqual([TOOL]);
   });
 
+  it("serves a tool whose registration states that it does not act outward on a run's frame by the boundary's other rules", async () => {
+    const config = { title: TOOL, description: TOOL, outward: "none" } satisfies ExtensionMcpToolConfig;
+    const built = await buildOneTool(config);
+    const result = await built.call(runMemberFrame());
+    expect(result.isError).not.toBe(true);
+    expect(result.content?.[0]?.text).toBe("served");
+    expect(built.handled).toEqual([TOOL]);
+  });
+
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
     const built = await buildOneTool({ title: TOOL, description: TOOL, outward: "yes" });
     const result = await built.call(runMemberFrame());
@@ -325,6 +334,16 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     expect(result.isError).toBe(true);
     expect(result.content?.[0]?.text).toContain(REASON);
     expect(replayed.handled).toEqual([]);
+  });
+
+  it("plans `outward: none` as the statement that the tool does not act outward and serves it on a run's frame by the boundary's other rules", async () => {
+    const replayed = await replayRegisteredTool("none");
+    expect(replayed.planned.outwardStatement).toBe("none");
+    expect(replayed.planned.declaredOutward).toBeNull();
+    const result = await replayed.call(runMemberFrame());
+    expect(result.isError).not.toBe(true);
+    expect(result.content?.[0]?.text).toBe("served");
+    expect(replayed.handled).toEqual([TOOL]);
   });
 
   it("plans no declaration for a registration without one and serves it on a run's frame by the boundary's other rules", async () => {
