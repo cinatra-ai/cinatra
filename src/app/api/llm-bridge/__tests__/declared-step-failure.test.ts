@@ -261,6 +261,7 @@ describe("/api/llm-bridge ends a step failed on a failure it answered", () => {
     expect(await proseRes.json()).toEqual({ output: "The page could not be read." });
   });
 
+  // red-first-pin: answers the model's schema-shaped JSON as the response, byte for byte
   it("answers the model's schema-shaped JSON as the response, byte for byte (a made-up agent's model step)", async () => {
     // A made-up agent's model step declares one output, `answer`. The flow loader asks for it as `output_schema`,
     // the model calls its tool and answers the JSON below, and the route returns that text as the response, which
