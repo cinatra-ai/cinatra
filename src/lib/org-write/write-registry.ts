@@ -414,8 +414,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   {
     // cinatra#5961: the record that a run's latest leg of execution has ended (agent_runs.execution_leg_ended_at), an
     // UPDATE of ONE run row guarded by `guardedRunWrite` with run.execute, org-scoped and bound to the leg number. Its
-    // ONE caller is the leg handler in execution.ts (the first dispatch and, cinatra#6074, three resume roads, after
-    // the handler returned on a final answer); no other module may write it, so the allowlist is that file alone. Not re-exported through store.ts or the agents barrel.
+    // callers: the leg handler in execution.ts (the first dispatch and, cinatra#6074, three resume roads, after the
+    // handler returned on a final answer), and, cinatra#5995, the review-gate resume delivery, which records the end
+    // only after its intent was marked done under its own lease (the answer taken exactly once). No other module may
+    // write it, so the allowlist is those two files. Not re-exported through store.ts or the agents barrel.
     module: "packages/agents/src/run-transition.ts",
     exportName: "recordExecutionLegEnded",
     capability: "run.execute",
@@ -423,7 +425,11 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     storageReferences: ["agent_runs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: ["packages/agents/src/execution.ts"],
+    allowedImporters: [
+      "packages/agents/src/execution.ts",
+      // cinatra#5995: the review-gate resume delivery records the end of its leg after its intent is marked done.
+      "packages/agents/src/artifact-review-resume-delivery.ts",
+    ],
   },
   {
     // The HITL setup-resume CAS (cinatra#1939 wave 2 §7.1): the setup-{runId}
