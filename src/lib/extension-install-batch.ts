@@ -234,6 +234,35 @@ async function assertRootKind(
   );
 }
 
+/**
+ * cinatra#4920: refuse a plan in which this batch would create a row for a
+ * package of a kind that needs an access target (`accessTargets: "require"`).
+ * `createsRow` answers for a member the batch will act on (not already
+ * installed); an update member creates a row only when the dispatcher would
+ * install it fresh.
+ */
+async function assertNoMemberNeedsAccessTarget(
+  plan: DependencyInstallPlan,
+  packageName: string,
+  createsRow: (m: DependencyInstallPlan["ordered"][number]) => Promise<boolean>,
+): Promise<void> {
+  const { isInstallAccessTargetKind } = await import(
+    "@cinatra-ai/extensions/install-access-target"
+  );
+  const needTarget: string[] = [];
+  for (const m of plan.ordered) {
+    if (m.alreadyInstalled || !isInstallAccessTargetKind(m.typeId)) continue;
+    if (await createsRow(m)) needTarget.push(`${m.packageName} (${m.typeId})`);
+  }
+  if (needTarget.length === 0) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  throw new DependencyPlanError(
+    "ACCESS_TARGET_REQUIRED",
+    `${packageName} cannot be installed here: this install takes no access target, and these ` +
+      `packages need one: ${needTarget.join(", ")}. Nothing was installed.`,
+  );
+}
+
 export type InstallBatchSagaDeps = {
   /** Gatekept master switch (per call, like the resolver seam). */
   isGatekeptInstallEnabled: () => boolean;
@@ -1143,6 +1172,16 @@ export async function installExtensionWithDependencies(
      * every kind.
      */
     allowedRootKinds?: readonly ExtensionPackageKind[];
+    /**
+     * cinatra#4920: the batch takes no access target per member, so a package
+     * of a kind that needs one (connector, artifact, workflow) that this batch
+     * creates a row for is read with the workspace-wide fallback policy unless
+     * its caller writes one afterwards. `"fallback"` (default): today's
+     * behaviour. `"require"`: such a plan is refused before any work, for the
+     * root and for dependencies. An update counts when the member has no live
+     * row at its scope, because the dispatcher then installs it fresh.
+     */
+    accessTargets?: "fallback" | "require";
   },
   depsOverride?: InstallBatchSagaDeps,
 ): Promise<BatchInstallResult> {
@@ -1324,6 +1363,13 @@ export async function installExtensionWithDependencies(
         resolution ? resolution.authorize.kind : null,
         input.allowedRootKinds,
       );
+      if (input.accessTargets === "require") {
+        await assertNoMemberNeedsAccessTarget(plan, input.packageName, async (m) =>
+          m.action === "update"
+            ? !(await deps.readLiveRowVersion(m.packageName, memberScopeOf(m))).present
+            : true,
+        );
+      }
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       const alreadyInstalled = plan.ordered
