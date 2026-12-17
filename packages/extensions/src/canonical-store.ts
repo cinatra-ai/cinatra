@@ -625,12 +625,13 @@ export async function _internalUpdateInstalledExtensionStatus(
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
+  version?: string,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, updatedAt: new Date() })
+      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
       .where(eq(installedExtensionTable.id, id))
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
