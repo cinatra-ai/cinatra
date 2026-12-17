@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -26,7 +26,9 @@ type Doc = {
   data_flow_connections: Array<{ component_type: string; name: string; source_node: Ref; source_output: string; destination_node: Ref; destination_input: string }>;
   $referenced_components: Record<string, Record<string, unknown>>;
 };
-const FIXTURE = path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/choice_retry_run.json");
+const FIXTURE = path.resolve(__dirname, "fixtures/choice-retry-run.json");
+/** The copy the runtime's own test reads: its image holds only the runtime's folder. */
+const RUNTIME_FIXTURE = path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/choice_retry_run.json");
 const fixtureFlow = (JSON.parse(readFileSync(FIXTURE, "utf8")) as { flow: Doc }).flow;
 const PACKAGE = "@example-org/quill-agent";
 const RETRY = "read the quills again";
@@ -59,8 +61,21 @@ function addStep(doc: Doc, id: string) {
   doc.nodes.push(ref(id));
   doc.$referenced_components[id] = { ...structuredClone(doc.$referenced_components.read_quills!), id, name: id };
 }
+/** A gate that asks for a text of its own. */
+function addGate(doc: Doc, id: string) {
+  doc.nodes.push(ref(id));
+  doc.$referenced_components[id] = {
+    component_type: "InputMessageNode", id, name: id, inputs: [], outputs: [{ title: id, type: "string" }],
+    metadata: { cinatra: { requiresApproval: true, inputMessageSchema: { type: "object", properties: { [id]: { type: "string" } } } } },
+  };
+}
 
 describe("cinatra#6050: the compiler takes a routed retry value", () => {
+  it("the runtime's test runs the same flow and gives the same messages", () => {
+    const runtimeCopy = existsSync(RUNTIME_FIXTURE) ? readFileSync(RUNTIME_FIXTURE, "utf8") : "";
+    expect(runtimeCopy).toBe(readFileSync(FIXTURE, "utf8"));
+  });
+
   it("carries the value on the step, word for word", async () => {
     const res = await compile();
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
@@ -74,6 +89,15 @@ describe("cinatra#6050: the compiler takes a routed retry value", () => {
       addStep(doc, "renew");
       edge(doc, "route_again").to_node = ref("renew");
       doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "renew_to_read", from_node: ref("renew"), to_node: ref("read_quills") });
+    });
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
+  it("takes a flow that goes on to another gate after the pick", async () => {
+    const res = await compile((doc) => {
+      addGate(doc, "ask_ink");
+      edge(doc, "route_on").to_node = ref("ask_ink");
+      doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "ink_to_end", from_node: ref("ask_ink"), to_node: ref("end") });
     });
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
   });
@@ -122,6 +146,12 @@ describe("cinatra#6050: the compiler refuses a retry value no branching step rou
         addStep(doc, "aside");
         edge(doc, "route_again").to_node = ref("aside");
         doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "aside_to_pick", from_node: ref("aside"), to_node: ref("pick_quill") });
+      }],
+    ["another gate is asked on the way back", 'passes the step "ask_ink", which asks the person again on every retry',
+      (doc) => {
+        addGate(doc, "ask_ink");
+        edge(doc, "route_again").to_node = ref("ask_ink");
+        doc.control_flow_connections.push({ component_type: "ControlFlowEdge", name: "ink_to_read", from_node: ref("ask_ink"), to_node: ref("read_quills") });
       }],
   ])("%s", async (_name, reason, change) => {
     const error = await refusal(change);

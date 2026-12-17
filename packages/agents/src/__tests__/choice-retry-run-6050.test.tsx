@@ -9,9 +9,10 @@
  * through its states in memory), the event transport, and the flow runtime.
  *
  * The runtime's stand-in follows the flow document's own branch and gives the
- * messages of `docker/wayflow/tests/fixtures/choice_retry_run.json`. The
- * runtime's test of the same flow (docker/wayflow/tests/test_choice_retry_loop.py)
- * holds the real runtime to those messages, so no frame below is made up.
+ * messages of `fixtures/choice-retry-run.json`. The runtime's test of the same
+ * flow (docker/wayflow/tests/test_choice_retry_loop.py) holds the real runtime to
+ * its own copy of them, and choice-retry-declaration-6050 holds the two copies
+ * equal, so no frame below is made up.
  */
 import React from "react";
 import { createHmac } from "node:crypto";
@@ -172,7 +173,7 @@ type FlowDoc = {
   control_flow_connections: Array<{ from_node: { $component_ref: string }; to_node: { $component_ref: string }; from_branch?: string }>;
   $referenced_components: Record<string, { mapping?: Record<string, string>; metadata?: { cinatra?: { choice?: Record<string, unknown> } } }>;
 };
-const FIXTURE = path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/choice_retry_run.json");
+const FIXTURE = path.resolve(__dirname, "fixtures/choice-retry-run.json");
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { flow: FlowDoc; cases: Case[] };
 const caseOf = (name: string) => fixture.cases.find((c) => c.name === name)!;
 const RETRY = "read the quills again";
