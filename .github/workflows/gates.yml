@@ -158,6 +158,18 @@ jobs:
         run: |
           node scripts/audit/repo-docs-tree-guard.mjs
 
+      # Every extension commit pinned in the two lock files is on the main branch
+      # of its repository (cinatra#4905). A pull request asks GitHub only about
+      # the pins it changes; a push to main that changes one asks about all.
+      # github.token is the run's own read token, also on a fork pull request.
+      - name: Extension Pins On Main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PINS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PINS_SCOPE: ${{ github.event_name == 'push' && '--all-if-changed' || '' }}
+        run: |
+          node scripts/ci/extension-pin-divergence-report.mjs --pins-on-main --changed-since "$PINS_BASE" $PINS_SCOPE
+
       # Nothing development-related lives in the checkout: no proofs, planning
       # notes, agent scratch, installs, build output, or local runtime data in
       # the TRACKED tree. Asserted against git ls-files; no allowlist. The gate

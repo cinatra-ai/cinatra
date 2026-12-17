@@ -246,7 +246,7 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 }, onLegStarted: expect.any(Function) });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
@@ -743,7 +743,8 @@ describe("the sender-alive keeper of the Allow (cinatra#5983)", () => {
 
   it("the fence is unchanged; the keeper starts right after it with the claim's token and stops before the settle", async () => {
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    // cinatra#6074: the fence also hands back the leg it started; what it fences on is the same.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 }, onLegStarted: expect.any(Function) });
     expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
     expect(claims.keepSenderAlive.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", token: "tok-1" });
     expect(claims.keepSenderAlive.mock.calls[0]![1]).toMatchObject({ orgId: "org-1" });
@@ -1078,5 +1079,18 @@ describe("who may decide a publish (A11)", () => {
       expect(decisions.decide).not.toHaveBeenCalled();
       expect(sendWayflowResume).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
+  // red-first-expect: expected undefined to deeply equal
+  it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
+    claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
+    storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
+      (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(5);
+    });
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR, roleHints: ROLE_HINTS } as never))
+      .toEqual({ ok: true, resumed: true });
+    expect((sendWayflowResume.mock.calls[0]![0] as { resumed?: unknown }).resumed).toEqual({ leg: 5, previousLegEnded });
   });
 });
