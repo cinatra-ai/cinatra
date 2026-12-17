@@ -35,6 +35,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { AlertTriangle, Loader2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 
 import type { DashboardConfigV1_1 } from "../store/dashboard-config";
 import {
@@ -450,13 +451,9 @@ export function EntityDashboardsShell({
       return (
         <>
           {switchError ? (
-            <p
-              role="alert"
-              className="mb-2 text-sm text-destructive"
-              data-cinatra-entity-dashboards-state="switch-error"
-            >
+            <FieldError className="mb-2" data-cinatra-entity-dashboards-state="switch-error">
               {switchError}
-            </p>
+            </FieldError>
           ) : null}
           <div key={view.id}>
             {renderDashboard({
