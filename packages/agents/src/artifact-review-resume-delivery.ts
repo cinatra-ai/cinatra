@@ -624,7 +624,9 @@ async function deliverWayflowResume(
   const { client, resumeMetadata } = ready;
 
   // THE FENCE: the claim of the run, under the live pause claim and this intent's
-  // lease, bound to the gate read above.
+  // lease, bound to the gate read above. It starts a leg of the run's execution
+  // (cinatra#5995: its number, for the record of its end below).
+  let leg: number | undefined;
   try {
     await transitionRunStatus(
       run.id,
@@ -634,6 +636,7 @@ async function deliverWayflowResume(
         pauseFence: { token: pause.token, generation: pause.generation },
         resumeIntentLease: { gateId, leaseToken },
         resumeGate: { ...gate, onParkCleared: refuseParkedRunClaim },
+        onLegStarted: (n: number) => { leg = n; },
       },
       authority,
     );
@@ -739,9 +742,32 @@ async function deliverWayflowResume(
     // scope — it grounds the transition on the system dispatch mint (`authority`
     // above), scoped to the run's org (the human approval already happened when the
     // intent row was written).
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate });
+    let notApplied = false;
+    let receiptNotStored = false;
+    await handleWayflowTaskState({
+      runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate,
+      onAnswerNotApplied: () => { notApplied = true; },
+      onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+    });
     if ((await settle()) !== null) return "retryable";
-    return finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
+    const outcome = await finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
+    // cinatra#5995: the end of this leg, recorded by the rule of the other resume roads (execution.ts
+    // `handleResumedLegTaskState`): the leg before it had recorded its end, and the answer was applied, its receipt
+    // stored, in a final state. Here it is recorded only AFTER this intent was marked done under this delivery's own
+    // lease token. That mark proves the answer was taken exactly once: a replay of the recorded task (the delivery's
+    // and the exhausted-claim settle's) runs only under a lease a later claim stamped with a new token, so a mark with
+    // this token means no replay has started, and a done intent is never leased again. A delivery that lost its lease
+    // (a replay may overlap its handler), a replay, and a re-send record nothing.
+    if (
+      outcome === "delivered" && leg !== undefined && pause.previousLegEnded === true && !notApplied && !receiptNotStored
+    ) {
+      const { taskStateEndsExecutionLeg } = await import("./run-status");
+      if (taskStateEndsExecutionLeg(task.status?.state)) {
+        const { recordExecutionLegEnded } = await import("./run-transition");
+        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg }, authority);
+      }
+    }
+    return outcome;
   } finally {
     await settle();
   }
