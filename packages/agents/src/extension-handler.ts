@@ -263,6 +263,13 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
     throw e;
   }
 
+  // cinatra#5567: read before anything is written. When this very version was
+  // registered already, the install below writes the same agent again, and a
+  // failure after it must not delete the agent that was there.
+  const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
+  const sameVersionRegisteredBefore =
+    registeredBefore?.packageVersion != null && registeredBefore.packageVersion === ref.version;
+
   const result = sagaOwnsFanout || suppliedBytes
     ? await (async () => {
         const single = await installAgentFromPackage(
@@ -311,6 +318,9 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   try {
     await registerSkillsFromPackage(ref.packageName, ref.version, anchorOrgId);
   } catch (skillErr) {
+    // The template, the skills and the runtime files belong to the installed
+    // agent of the same version: they stay, and only the failure is reported.
+    if (sameVersionRegisteredBefore) throw skillErr;
     // Compensating rollback — root template + any partial-success skill rows
     // already upserted before the throw. Without the skill
     // cleanup, a multi-skill package that fails midway leaves orphan skill
@@ -380,7 +390,8 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
  *      OAS compilation, DB sync, and recursive dep installs via @cinatra-ai/registries.
  *   2. Re-extracts the ROOT package to scan tempDir/skills/ for SKILL.md files.
  *   3. Calls upsertSkill for each skill found via parseFrontmatter.
- *   4. On skill-registration failure: compensating deleteAgentTemplate(rootTemplateId).
+ *   4. On skill-registration failure: compensating deleteAgentTemplate(rootTemplateId),
+ *      unless the same version was registered before this install (it is kept).
  *
  * Uninstall:
  *   1. Looks up agent_templates row by packageName; no-ops if absent.
