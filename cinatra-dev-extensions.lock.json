@@ -15,7 +15,7 @@
     {
       "packageName": "@cinatra-ai/apollo-connector",
       "repo": "cinatra-ai/apollo-connector",
-      "resolvedSha": "7ab90aff21735a26eec172152d41cae466de51ea"
+      "resolvedSha": "b3a24b49b8f6f305e5f774ed33846bdeb7c139ed"
     },
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
@@ -185,7 +185,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "5248953cafd3a82ca88138b46352d30368a55151"
+      "resolvedSha": "fd76f324851bbce60f7b47cf372fb4646415bd21"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -245,12 +245,12 @@
     {
       "packageName": "@cinatra-ai/gmail-connector",
       "repo": "cinatra-ai/gmail-connector",
-      "resolvedSha": "87243899037ea7818a68ada8d981298d44fc6fb0"
+      "resolvedSha": "c1185ee0036332faba6b703735db16e4eeb49ad5"
     },
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
       "repo": "cinatra-ai/google-appointment-schedules-connector",
-      "resolvedSha": "fb594c78b9de36c4e3d1a6b49ade856b0bdb1255"
+      "resolvedSha": "49cc6626e61878890562a37f0ac0b60c7bbebf8f"
     },
     {
       "packageName": "@cinatra-ai/google-calendar-connector",
@@ -330,7 +330,7 @@
     {
       "packageName": "@cinatra-ai/media-feeds-connector",
       "repo": "cinatra-ai/media-feeds-connector",
-      "resolvedSha": "973b326772a7c05bf51d2ed3f2bcad2bc523d9cd"
+      "resolvedSha": "bf43b6e9cfe33150b736e6082f4e9cb3c4321d81"
     },
     {
       "packageName": "@cinatra-ai/media-transcript-agent",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "ecbbc15bf7da16b1d0a88544d9ab9746b94a5e97"
+      "resolvedSha": "5972e221ef8f57ec4d97af575179aef0bdd5de92"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
