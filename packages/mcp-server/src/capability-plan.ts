@@ -478,13 +478,12 @@ export type PlannedOutwardDeclaration = {
    * - The binding holds on a RUN FRAME only. A call outside a run is not
    *   prepared at all (as for every outward tool today), so it is neither
    *   filled nor refused by this declaration.
-   * - The fixed-step road (the agents passthrough route) prepares a call
-   *   without the outward declaration and dispatches the host primitive map
-   *   (core handlers and connectors' `create*PrimitiveHandlers` factories),
-   *   not the registered tools that carry `outward`. It reaches a bound tool
-   *   only if its connector also exports a primitive handler of the same
-   *   name, which a bound tool's connector must not do; that road must refuse
-   *   a tool that declares `bind` before it can ever reach one.
+   * - The fixed-step road (the agents passthrough route) does not fill a bound
+   *   call. A registered tool reaches that road only by its `passthroughStep`
+   *   declaration, and one that also declares `bind` is refused there
+   *   (cinatra#3745). The route's own fixed tools are core handlers and
+   *   connectors' `create*PrimitiveHandlers` factories; a bound tool's
+   *   connector must not export a handler of the same name there.
    * Note for tool authors: the tool server checks a call against the tool's
    * input schema BEFORE the host fills it, so a bound tool's schema must not
    * make a bound argument required (declare only the two subject fields).
@@ -582,6 +581,12 @@ export type PlannedPrimitive = {
    * (cinatra#4515). `"acts-outward"` exactly when `declaredOutward` is not null.
    */
   readonly outwardStatement: PlannedOutwardStatement;
+  /**
+   * What this registration declared with `passthroughStep` (cinatra#3745), read
+   * once with `readDeclaredPassthroughStep` when the registration happened.
+   * Absent or `null`: no flow step may call the tool without a model.
+   */
+  readonly declaredPassthroughStep?: PlannedPassthroughStep | null;
   /**
    * What this registration declared with `chatStep` (cinatra#5102), read once
    * with `readDeclaredChatStep` when the registration happened. Absent or
@@ -873,6 +878,31 @@ function readPresentOutward(outward: unknown): PlannedOutwardDeclaration {
 }
 
 /**
+ * Which flow steps may call a tool without a model, through the agents
+ * passthrough route (cinatra#3745). `"read"`: a verified step of the running
+ * agent whose call names the tool. `"publishing"`: such a step that also is a
+ * publishing step whose card a person released; each call uses one release up.
+ */
+export type PlannedPassthroughStep = "read" | "publishing";
+
+/**
+ * Read a registration's `passthroughStep` (cinatra#3745), or null when it
+ * declares nothing. TOTAL, like `readDeclaredOutward`, but the other way round:
+ * this declaration opens a road, so everything except the two exact values
+ * (another value or type, a throwing accessor) declares nothing and the tool
+ * stays closed on that road. The property is read once.
+ */
+export function readDeclaredPassthroughStep(config: unknown): PlannedPassthroughStep | null {
+  if (typeof config !== "object" || config === null) return null;
+  try {
+    const step: unknown = (config as { passthroughStep?: unknown }).passthroughStep;
+    return step === "read" || step === "publishing" ? step : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Read a registration's `chatStep` (cinatra#5102), or null when it declares
  * nothing readable. `label` counts only as a non-empty string of at most
  * `CHAT_STEP_LABEL_MAX` characters after trimming; `hidden` only as a boolean.
@@ -999,6 +1029,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
   const registrationDeclaredClass = readDeclaredDelegatedChatClass(input.config);
   const declarationMalformed = readDeclarationIsMalformed(input.config);
   const { statement: outwardStatement, declaration: declaredOutward } = readOutwardStatement(input.config);
+  const declaredPassthroughStep = readDeclaredPassthroughStep(input.config);
   const declaredChatStep = readDeclaredChatStep(input.config);
   const provenance = readPrimitiveProvenance(input.config);
 
@@ -1011,6 +1042,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -1042,6 +1074,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declarationMalformed,
       declaredOutward,
       outwardStatement,
+      declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -1096,6 +1129,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declarationMalformed,
     declaredOutward,
     outwardStatement,
+    declaredPassthroughStep,
     declaredChatStep,
     ownerPackage,
     resolvedVersion,

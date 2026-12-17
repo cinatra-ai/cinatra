@@ -71,8 +71,9 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
+import { assertPassthroughStepTool, reviewedStepArguments } from "./passthrough-step-call";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
@@ -122,6 +123,12 @@ export type ConsumeRunActionDecisionInput = {
    * an item the run did not make (an item a person approved in an earlier run, for a run with no review of its own).
    */
   readonly contentFromRevision?: boolean;
+  /**
+   * cinatra#3745: the call is a flow step's own, without a model, of a tool declared `passthroughStep: "publishing"`,
+   * with the arguments `readReviewedStepArguments` built from this decision. Set only by the host. The step lists the
+   * tool by its own call in the bound flow (`data.tool`), and must be the publishing step itself.
+   */
+  readonly passthroughStep?: boolean;
 };
 
 export type RunActionDecisionConsumption = {
@@ -219,12 +226,14 @@ function readDecisionNode(source: string, stepId: string): string {
  * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
  * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
  * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
- * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. One function for the
- * consumption and for the bound-value read below (cinatra#4860), so the two never differ.
+ * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. With
+ * `passthroughStep` (cinatra#3745) the step declares the tool by its own call instead of a tool list, and must be the
+ * publishing node itself (`passthrough_step_not_publishing`). One function for the consumption and for the two reads
+ * below (cinatra#4860, cinatra#3745), so they never differ.
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number }> {
+  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
   // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
@@ -247,8 +256,10 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
   const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
     executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
-  if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
+  if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
+  else if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
   const decisionNodeId = readDecisionNode(policy.source, p.stepId);
+  if (input.passthroughStep === true && decisionNodeId !== p.stepId) refuse("passthrough_step_not_publishing");
 
   // Every decision of exactly that node in the run's current attempt, newest first as the database orders them: the
   // store's own current-attempt predicate (a row with no generation, written by an older node, is current until a
@@ -287,7 +298,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
     refuse("action_person_decision_invalid");
   }
-  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0 };
+  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source };
 }
 
 /**
@@ -341,11 +352,13 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   const perItem = input.perItem === true;
   if (perItem && bound === undefined) refuse("action_bound_decision_missing");
   if (perItem && !subject) refuse("action_subject_missing");
+  const passthroughStep = input.passthroughStep === true;
+  if (passthroughStep && (perItem || bound === undefined)) refuse("action_decision_input_invalid");
   const p = proof as VerifiedExecutedRunSource;
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
-        toolName: action.toolName, bound });
+        toolName: action.toolName, bound, passthroughStep });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
@@ -376,7 +389,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
         // A plain copy: the frozen identity is stored as its fields, never as the object. The step column holds the
         // tool step; the node whose decision is used up is recorded beside the identity.
         toolIdentity: { ...action, decisionNodeId, ...(subject ? { subject: { ...subject } } : {}),
-          ...(perItem ? { perItem: true } : {}) }, executedSourceSha256: p.executedSourceSha256,
+          ...(perItem ? { perItem: true } : {}), ...(passthroughStep ? { passthroughStep: true } : {}) }, executedSourceSha256: p.executedSourceSha256,
       }).onConflictDoNothing().returning({ gateId: artifactReviewActionConsumptions.gateId });
       if (inserted.length !== 1 || inserted[0]!.gateId !== consumptionKey) {
         refuse(perItem ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed");
@@ -574,6 +587,40 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
       await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, ...(fromRevision ? { runGeneration } : {}) });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
       return boundRunActionRowValues(decision, subject, fromRow);
+    });
+  } catch (err) {
+    if (err instanceof RunStepToolPolicyRefusal) throw err;
+    throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+}
+
+/**
+ * The arguments of a flow step's own publishing call (cinatra#3745), built by the host from the released decision the
+ * call's frame names: the decision is checked by the consumption's own checks (`readCallDecision`) in one guarded
+ * transaction, then `reviewedStepArguments` builds each argument from the bound flow and the decision's frozen values and
+ * refuses a sent one that differs. It consumes nothing: the call's consumption follows, over the same decision, whose
+ * frozen values never change. Throws those refusals, `action_bound_decision_missing` when no decision is named,
+ * `action_decision_input_invalid`, and `action_person_decision_unavailable` for a store failure.
+ */
+export async function readReviewedStepArguments(input: { orgId: string; runId: string; authority: OrgWriteAuthority;
+  proof: VerifiedExecutedRunSource; toolName: string; publishDecisionId: string | undefined; sent: unknown }):
+  Promise<Record<string, unknown>> {
+  const { orgId, runId, authority, toolName, publishDecisionId: bound, sent } = input;
+  const proof = parseVerifiedExecutedRunSource(input.proof);
+  if (bound === undefined) return refuse("action_bound_decision_missing");
+  if (!fieldValid(orgId) || !fieldValid(runId) || !authority || !fieldValid(toolName) || !proof || !fieldValid(bound)) {
+    return refuse("action_decision_input_invalid");
+  }
+  try {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
+      const { decision, source } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
+      assertNotReleasedOnEarlierReviews(decision);
+      const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+      const surfaced = decision.surfacedValues;
+      // At least one row of stored items, and every one of them drawn (the card's and the release's one answer).
+      const itemsShown = declared.some((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined) &&
+        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown;
+      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, itemsShown });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;

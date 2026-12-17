@@ -42,7 +42,7 @@ import "server-only";
 // the request-context store instead).
 
 import type { ActorContext } from "@/lib/authz/actor-context";
-import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
+import type { PlannedPassthroughStep, PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { getActivationGeneration } from "@/lib/extension-activation-generation";
 
 type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>;
@@ -57,6 +57,7 @@ type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>
 type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   planned: PlannedPrimitive;
+  inputSchema?: unknown;
 };
 
 // GENERATION-KEYED CACHE (#310). The host's `name → handler` map is memoised,
@@ -117,6 +118,7 @@ async function getHandlers(): Promise<Map<string, CapturedHostPrimitive>> {
  */
 async function resolveCallerBoundIdentity(
   planned: PlannedPrimitive,
+  runId?: string,
 ): Promise<PlannedPrimitive | null> {
   if (planned.identityFailure !== null) return null;
   const target = planned.dispatchTarget;
@@ -127,7 +129,7 @@ async function resolveCallerBoundIdentity(
   const { resolveEdgeBoundExtensionVersion } = await import("@/lib/extension-edge-bound-serving");
   const decision = await resolveEdgeBoundExtensionVersion({
     targetPackageName: target.packageName,
-  });
+  }, runId === undefined ? {} : { getVerifiedRunId: () => runId });
   // A fail-closed edge refusal is exactly that: the dispatch would throw, so the
   // decision must not pretend an identity exists.
   if (decision.kind === "refuse") return null;
@@ -381,6 +383,74 @@ export async function callHostPrimitive(
 }
 
 // ---------------------------------------------------------------------------
+// A FLOW STEP'S OWN CALL, WITHOUT A MODEL (cinatra#3745). The agents passthrough
+// route serves a registered tool to a step of the running agent only when the
+// registration declares it (`passthroughStep`). Which tool that is, is the
+// connector's statement; which step calls it, is the flow's.
+// ---------------------------------------------------------------------------
+
+/** What the named registration declares for a flow step's call without a model; null for nothing, and for no such tool. */
+export async function readDeclaredStepOf(primitiveName: string): Promise<PlannedPassthroughStep | null> {
+  return (await getHandlers()).get(primitiveName)?.planned.declaredPassthroughStep ?? null;
+}
+
+/**
+ * Call a tool declared `passthroughStep` for the step of the current run frame. In order, and refused with a fixed
+ * code before the tool runs when any of it fails:
+ *   1. a "read" tool declares no `outward`; a "publishing" tool declares no `bind` (the host fills no bound call here);
+ *   2. the step is the run's, still current, and its bound flow calls this tool; a "publishing" call gets the
+ *      arguments the host builds from the released decision (`prepareDeclaredRunToolArguments`);
+ *   3. the arguments pass the registration's own input schema;
+ *   4. the MCP boundary, as on every other road. A "publishing" tool takes the guarded outward run action there,
+ *      whether or not it also declares `outward`: the person's release is used up, once, before the tool runs.
+ * An extension's registration is dispatched pinned to the version that was checked; a run whose agent is bound to
+ * another version of it is refused.
+ */
+export async function callDeclaredStepPrimitive(primitiveName: string, input: unknown): Promise<unknown> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  const ctx = mcpRequestContextStorage.getStore();
+  const { OutwardActionRefusal, prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
+  const refuse = (code: string): never => { throw new OutwardActionRefusal(code); };
+  const captured = (await getHandlers()).get(primitiveName);
+  const step = captured?.planned.declaredPassthroughStep;
+  const outward = captured?.planned.declaredOutward ?? null;
+  if (!captured || !step || (step === "read" ? outward !== null : outward?.bind !== undefined)) {
+    return refuse("passthrough_step_declaration_refused");
+  }
+  if (!ctx?.runId) return refuse("passthrough_step_unverified");
+  const owner = (await resolveCallerBoundIdentity(captured.planned, ctx.runId))?.dispatchTarget ?? null;
+  if (!owner) return refuse("action_owner_unresolved");
+  const prepared = await mcpRequestContextStorage.run(ctx, () =>
+    prepareDeclaredRunToolArguments(primitiveName, input, { passthroughStep: step }));
+  const accepted = await acceptedBySchema(captured.inputSchema, prepared);
+  if (!accepted) return refuse("passthrough_step_arguments_invalid");
+
+  const { enforceMcpBoundary, RECORDED_DECISION_REQUIRED_REASON } = await import("@/lib/authz/mcp-boundary");
+  const decision = await enforceMcpBoundary({ primitiveName, ctx, delegatedRestricted: !!ctx.delegatedRestricted,
+    declaredPassthroughStep: true, declaresOutward: step === "publishing",
+    ...(step === "publishing" ? { outwardOwner: owner, outwardSubject: outward?.subject ?? null, toolArguments: prepared } : {}) });
+  if (!decision.allowed) {
+    const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+    return refuse(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "passthrough_step_not_authorized");
+  }
+  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
+    ? captured.handler(accepted.value, makeMinimalExtra())
+    : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
+  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
+  if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
+  return unwrapCallToolResult(result);
+}
+
+/** The arguments as the registration's input schema (Standard Schema, as the MCP server reads it) accepts them, or null;
+ * null also for a schema that cannot be asked. A registration without a schema accepts every argument. */
+async function acceptedBySchema(schema: unknown, value: unknown): Promise<{ value: unknown } | null> {
+  if (schema === undefined || schema === null) return { value };
+  const standard = (schema as { "~standard"?: { validate?: (v: unknown) => unknown } })["~standard"];
+  if (typeof standard?.validate !== "function") return null;
+  const answer = (await standard.validate(value)) as { issues?: unknown; value?: unknown };
+  return answer.issues ? null : { value: answer.value };
+}
 
 function unwrapCallToolResult(result: {
   structuredContent?: unknown;
