@@ -1308,7 +1308,6 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       expect(sent.message.metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
     });
 
-    // red-first-expect: expected undefined to be 'decision-2'
     it("cinatra#6042: the delivered answer names the run's released decision, by the real carrier", async () => {
       const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
       released.decisionId = "decision-2";
