@@ -734,6 +734,9 @@ type CanonicalInstallEnsure = {
    *  pipeline failure deletes the row only when this call OWNS it (created it OR
    *  retried a non-finalized one); it never deletes a healthy finalized row. */
   ownsRollback: boolean;
+  /** Set when a supplied install took over an ARCHIVED row: puts the row back as
+   *  it was, archived and with its own source. Runs instead of the deletion. */
+  takeBack?: () => Promise<void>;
 };
 
 // ---------------------------------------------------------------------------
@@ -1001,8 +1004,23 @@ async function syncCanonicalManifestInstall(
       // version's provenance (it re-runs the SRI-checked materialize against the
       // already-finalized digest + hot-activates).
       let reactivatedArchivedRow: { id: string; source: unknown } | null = null;
+      // A supplied install carries its own bytes, so an archived row it takes over
+      // names THEM from here on. With the old source left in place the pipeline
+      // installed the old upload again, and a corrected package could never be
+      // installed under the same name.
+      const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
+      let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
+          if (suppliedSource) {
+            const { sourceSwitchExtension } = await import("./lifecycle-primitive");
+            await sourceSwitchExtension(row.id, suppliedSource, {
+              actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+              reason: "supplied install over an archived row",
+              version: ref.version || undefined,
+            });
+            takeBack = () => putArchivedRowBack(row, actor);
+          }
           try {
             await transitionExtensionLifecycle(row.id, "activate", {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1011,6 +1029,7 @@ async function syncCanonicalManifestInstall(
             reactivatedArchivedRow = { id: row.id, source: row.source };
           } catch {
             /* locked / race — ignore */
+            await takeBack?.();
           }
         }
       }
@@ -1036,6 +1055,9 @@ async function syncCanonicalManifestInstall(
       // is restorable). Only a hot-loadable-module kind (connector) actually
       // re-registers; for other kinds the dispatcher's KINDS_USING_ACTIVATE_HOOK
       // gate skips the hook, so this is a harmless needsPipeline:true that no-ops.
+      if (reactivatedArchivedRow && takeBack) {
+        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: true, takeBack };
+      }
       if (reactivatedArchivedRow) {
         return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
       }
@@ -1167,8 +1189,12 @@ async function syncCanonicalManifestInstall(
 // row stays non-anchorable; a later install detects the placeholder integrity and
 // re-runs the pipeline anyway). Re-reads the row first so a row another path
 // finalized concurrently is NEVER dropped.
-async function rollbackNonFinalizedCanonicalRow(rowId: string): Promise<void> {
+async function rollbackNonFinalizedCanonicalRow(
+  rowId: string,
+  takeBack?: () => Promise<void>,
+): Promise<void> {
   try {
+    if (takeBack) return await takeBack();
     const { readInstalledExtensionById } = await import("./canonical-store");
     const { deleteNonFinalizedCanonicalRow } = await import("./lifecycle-primitive");
     const row = await readInstalledExtensionById(rowId);
@@ -1197,6 +1223,22 @@ async function rollbackNonFinalizedCanonicalRow(rowId: string): Promise<void> {
     // out when every action starts to 404.
     throw new CanonicalRowCompensationFailedError(rowId, err);
   }
+}
+
+/** Undo a supplied install's take-over of an archived row: archived again, with
+ *  the source, version and dependencies it held. */
+async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
+  const { readInstalledExtensionById } = await import("./canonical-store");
+  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+    await import("./lifecycle-primitive");
+  const opts = {
+    actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+    reason: "undo of a supplied install over an archived row",
+  };
+  const now = await readInstalledExtensionById(row.id);
+  if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
+  await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
+  await recordExtensionDependencies(row.id, row.dependencies, opts);
 }
 
 /** The stable code a failed canonical-row compensation carries. */
@@ -1252,6 +1294,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
   rowId: string;
   ownsRollback: boolean;
   capturedPriorVersion: string | null;
+  takeBack?: () => Promise<void>;
   actor: Actor;
 }): Promise<{ ok: true } | { ok: false; detail: string }> {
   // UPDATE of a previously-healthy install → forward re-install of OLD.
@@ -1296,6 +1339,10 @@ async function compensateHandlerFailureAfterFinalize(input: {
   // FRESH install / retried broken row / re-activated archived row → archive
   // the finalized row so nothing ACTIVE is left without a run surface.
   try {
+    if (input.takeBack) {
+      await input.takeBack();
+      return { ok: true };
+    }
     const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
     await transitionExtensionLifecycle(input.rowId, "archive", {
       actor: { source: input.actor.source ?? "dispatcher", userId: input.actor.userId },
@@ -1332,13 +1379,15 @@ async function compensatePostCommitActivationFailure(
   packageName: string,
   rowId: string | null,
   actor: Actor,
+  takeBack?: () => Promise<void>,
 ): Promise<string> {
   const notes: string[] = [];
   let archived = false;
   if (rowId) {
     try {
       const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
-      await transitionExtensionLifecycle(rowId, "archive", {
+      if (takeBack) await takeBack();
+      else await transitionExtensionLifecycle(rowId, "archive", {
         actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
         reason: "install committed but could not activate in-process",
       });
@@ -1789,7 +1838,7 @@ class ExtensionRegistryImpl {
         // re-runs the pipeline; an update's previously-working install is left
         // intact (the pipeline's own compensation already restored it).
         if (ensure.ownsRollback && ensure.rowId) {
-          await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+          await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
           throw new Error(
             `${op} of ${ref.packageName} did not finalize the store install pipeline ` +
               `(${result.reason ?? "unknown"}) — no store payload was materialized; the placeholder ` +
@@ -1813,7 +1862,7 @@ class ExtensionRegistryImpl {
           // native handler to consume, so proceeding would re-open the
           // placeholder-as-success hole for these kinds.
           if (ensure.ownsRollback && ensure.rowId) {
-            await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+            await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
           }
           throw new Error(
             `${op} of ${ref.packageName} could not run the store install pipeline ` +
@@ -1827,6 +1876,9 @@ class ExtensionRegistryImpl {
         // rollback path, but honor a rolledBack verdict truthfully if one ever
         // surfaces — the update did NOT take.
         if (result.rolledBack === true) {
+          if (ensure.takeBack && ensure.rowId) {
+            await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
+          }
           throw new Error(
             `${op} of ${ref.packageName} did NOT take — the new digest was rolled back ` +
               `(${result.reason ?? "unknown"})${result.rollbackComplete === true ? "; the previous version is retained" : " and the durable rollback is INCOMPLETE — manual recovery required"}.`,
@@ -1862,6 +1914,7 @@ class ExtensionRegistryImpl {
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,
           capturedPriorVersion,
+          takeBack: ensure.takeBack,
           actor,
         });
         if (!comp.ok) {
@@ -1873,7 +1926,7 @@ class ExtensionRegistryImpl {
           );
         }
       } else if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
       }
       throw err;
     }
@@ -1955,7 +2008,7 @@ class ExtensionRegistryImpl {
     //   so update does not report success.
     if (result.finalized === false) {
       if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
         throw new Error(
           `${op} of ${ref.packageName} did not finalize the real-integrity pipeline ` +
             `(${result.reason ?? "unknown"}) — the package is not anchorable; the placeholder ` +
@@ -1979,7 +2032,7 @@ class ExtensionRegistryImpl {
     //   reports the truth (the placeholder-as-success path is closed).
     if (result.finalized === undefined) {
       if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
       }
       throw new Error(
         `${op} of ${ref.packageName} could not hot-activate in-process ` +
@@ -2004,6 +2057,9 @@ class ExtensionRegistryImpl {
     //       is still quarantined/restorable on disk + boot-recoverable, but the
     //       durable anchor is inconsistent and an operator must reconcile it).
     if (result.rolledBack === true) {
+      if (ensure.takeBack && ensure.rowId) {
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
+      }
       if (result.rollbackComplete !== true) {
         throw new Error(
           `${op} of ${ref.packageName} FAILED and the durable rollback is INCOMPLETE — ` +
@@ -2040,6 +2096,7 @@ class ExtensionRegistryImpl {
         ref.packageName,
         ensure.rowId,
         actor,
+        ensure.takeBack,
       );
       throw new Error(
         `${op} of ${ref.packageName} committed but could not activate in this process ` +

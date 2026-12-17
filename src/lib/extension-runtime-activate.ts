@@ -47,6 +47,7 @@ import {
   type PackageStoreRecord,
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
 
@@ -1206,6 +1207,39 @@ async function projectFinalizedArtifactInstall(input: {
   }
 }
 
+/** Both roads' activation half for the kinds that have no in-process module. */
+async function applyNoInProcessModule(
+  deps: Pick<InstallPipelineDeps, "activateInProcess" | "activateUpdateWithRollback">,
+  kind: string,
+): Promise<void> {
+  // cinatra#793: the METADATA-ONLY store kinds (agent/skill/artifact) ship NO
+  // hot-loadable server module — the pipeline's in-process activation
+  // semantics are meaningless for them (their run surface is projected by the
+  // NATIVE handler after this hook returns / by the artifact rescan below).
+  //   - a FRESH install has nothing to import → an inert activateInProcess;
+  //   - an UPDATE must NOT durably roll back on the loader's inevitable
+  //     `no-server-entry` skip — the committed NEW digest stands, and the
+  //     superseded OLD digest dir(s) are RETAINED on disk as prior digests
+  //     (cinatra#796 — the anchor-narrowed readers ignore them; the
+  //     maintenance reaper enforces `current + 2`). The dispatcher gates
+  //     these kinds on `finalized` ONLY.
+  const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
+  if (METADATA_ONLY_STORE_KINDS.has(kind)) {
+    deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
+    deps.activateUpdateWithRollback = async (i) => {
+      const storeRoot =
+        i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
+      const superseded = await discoverSupersededStoreDirs(i.packageName, storeRoot, i.storeDir);
+      // Metadata-only payloads have no server module — destroy is a no-op by
+      // construction; skip it explicitly and retain the superseded dirs.
+      await teardownSupersededDigests(i.packageName, storeRoot, i.storeDir, superseded, [], {
+        destroyModules: false,
+      });
+      return { activated: false, reason: "metadata-only-kind" };
+    };
+  }
+}
+
 /**
  * Drive a SUPPLIED canonical row (cinatra#3204 D1) through the supplied pipeline
  * entry — the same finalize gate the registry road reports on.
@@ -1261,14 +1295,9 @@ async function runSuppliedInstallAndActivate(
       "@/lib/extension-install-pipeline-deps"
     );
     const deps = await makeDefaultSuppliedInstallPipelineDeps();
-    // cinatra#793 parity: the metadata-only kinds have no hot-loadable module on
-    // this road either, so the in-process activation half is inert for them for
-    // exactly the same reason. Kept as the SAME override the registry road
-    // applies, so the two roads cannot drift on which kinds activate in process.
-    const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
-    if (METADATA_ONLY_STORE_KINDS.has(row.kind)) {
-      deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
-    }
+    // cinatra#793 parity: the SAME override the registry road applies, for a first
+    // install and for other bytes over an earlier finalized install.
+    await applyNoInProcessModule(deps, row.kind);
     const { isExtensionStoreKind } = await import("@/lib/extension-package-store-core");
     const result = await installExtensionFromSuppliedSnapshot(
       {
@@ -1306,6 +1335,7 @@ async function runSuppliedInstallAndActivate(
     return {
       finalized: result.installed === true,
       activated: result.activated,
+      ...(result.rolledBack ? { rolledBack: true, rollbackComplete: result.rollbackComplete === true } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
     };
   } catch (err) {
@@ -1408,32 +1438,7 @@ export async function runHostExtensionInstallAndActivate(
       "@/lib/extension-install-pipeline"
     );
     const deps = await makeDefaultInstallPipelineDeps();
-    // cinatra#793: the METADATA-ONLY store kinds (agent/skill/artifact) ship NO
-    // hot-loadable server module — the pipeline's in-process activation
-    // semantics are meaningless for them (their run surface is projected by the
-    // NATIVE handler after this hook returns / by the artifact rescan below).
-    //   - a FRESH install has nothing to import → an inert activateInProcess;
-    //   - an UPDATE must NOT durably roll back on the loader's inevitable
-    //     `no-server-entry` skip — the committed NEW digest stands, and the
-    //     superseded OLD digest dir(s) are RETAINED on disk as prior digests
-    //     (cinatra#796 — the anchor-narrowed readers ignore them; the
-    //     maintenance reaper enforces `current + 2`). The dispatcher gates
-    //     these kinds on `finalized` ONLY.
-    const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
-    if (METADATA_ONLY_STORE_KINDS.has(row.kind)) {
-      deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
-      deps.activateUpdateWithRollback = async (i) => {
-        const storeRoot =
-          i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
-        const superseded = await discoverSupersededStoreDirs(i.packageName, storeRoot, i.storeDir);
-        // Metadata-only payloads have no server module — destroy is a no-op by
-        // construction; skip it explicitly and retain the superseded dirs.
-        await teardownSupersededDigests(i.packageName, storeRoot, i.storeDir, superseded, [], {
-          destroyModules: false,
-        });
-        return { activated: false, reason: "metadata-only-kind" };
-      };
-    }
+    await applyNoInProcessModule(deps, row.kind);
     // cinatra#791: thread the canonical row's kind — it is AUTHORITATIVE for the
     // kind-segregated store placement (the DDL constrains it to the store kinds;
     // the guard keeps the type narrow, an invalid value falls back to the
