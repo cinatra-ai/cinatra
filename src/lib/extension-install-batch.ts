@@ -118,6 +118,82 @@ export class BatchMemberInstallError extends Error {
   }
 }
 
+/**
+ * cinatra#4920: ONE shape for "the rollback of these packages did not finish;
+ * they need manual recovery" — a `rollbackIncomplete` list of package names on the
+ * error a failed install throws. The batch records it on EVERY error it throws
+ * after a member failure: the wrapping `BatchMemberInstallError`, the two
+ * errors it rethrows raw (`REQUIRES_REBUILD`, `AGENT_PACKAGE_CONTRACT_VIOLATION`)
+ * and the error of a lone root on the root-only fast path, which keep their own
+ * code and type. Callers that turn an error into a result
+ * read it structurally (no import needed): an array of strings named
+ * `rollbackIncomplete` on the error or on its `cause` chain.
+ */
+const ROLLBACK_INCOMPLETE_KEY = "rollbackIncomplete";
+
+/**
+ * The dispatcher's own words for a clean-up it could not finish
+ * (packages/extensions/src/index.ts): "manual recovery required" (an update
+ * whose durable rollback is incomplete, a failed compensation after finalize)
+ * and "RECOVERY REQUIRED" (a placeholder row that could not be removed, a
+ * committed row that could not be archived).
+ */
+const DISPATCHER_ROLLBACK_INCOMPLETE = /recovery required/i;
+
+function errorChain(err: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let node: unknown = err;
+  for (let depth = 0; depth < 5 && node !== null && typeof node === "object"; depth++) {
+    chain.push(node);
+    node = (node as { cause?: unknown }).cause;
+  }
+  return chain;
+}
+
+/** The `rollbackIncomplete` list an error (or an error it wraps) already carries. */
+function readRollbackIncomplete(err: unknown): string[] {
+  for (const node of errorChain(err)) {
+    const list = (node as Record<string, unknown>)[ROLLBACK_INCOMPLETE_KEY];
+    if (Array.isArray(list)) return list.filter((p): p is string => typeof p === "string");
+  }
+  return [];
+}
+
+/**
+ * The full list for a failed batch: the members whose compensation failed here,
+ * any list the failure already carries, and the failed member itself when the
+ * dispatcher reported that its own rollback did not finish.
+ */
+function mergeRollbackIncomplete(
+  failedMember: string,
+  cause: unknown,
+  compensationFailures: readonly string[],
+): string[] {
+  const merged = new Set<string>(compensationFailures);
+  for (const p of readRollbackIncomplete(cause)) merged.add(p);
+  const dispatcherSaysIncomplete = errorChain(cause).some(
+    (node) => node instanceof Error && DISPATCHER_ROLLBACK_INCOMPLETE.test(node.message),
+  );
+  if (dispatcherSaysIncomplete) merged.add(failedMember);
+  return [...merged];
+}
+
+/** Record the list on the error (only when it is not empty); the error keeps its code and type. */
+function recordRollbackIncomplete<T>(err: T, packages: readonly string[]): T {
+  if (packages.length === 0 || err === null || typeof err !== "object") return err;
+  try {
+    Object.defineProperty(err, ROLLBACK_INCOMPLETE_KEY, {
+      value: [...packages],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // A frozen error cannot carry the list; its message is unchanged.
+  }
+  return err;
+}
+
 /** Refresh when the grant expires within this margin (P2-5 short-TTL grants). */
 const GRANT_REFRESH_MARGIN_MS = 60_000;
 /** cinatra#5586 — the longest an install waits for its runtime-warning
@@ -1345,13 +1421,19 @@ export async function installExtensionWithDependencies(
       // durable update pipeline, not a fresh install. A fresh depless install
       // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
-      await deps.withSagaOwnedFanout(input.packageName, () =>
-        rootIsUpdate
-          ? // #1042 slice-1: the depless root is always `input.packageName`, so
-            // forward the CAS precondition (undefined for manual callers).
-            deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
-          : deps.installMember(root, input.actor),
-      );
+      try {
+        await deps.withSagaOwnedFanout(input.packageName, () =>
+          rootIsUpdate
+            ? // #1042 slice-1: the depless root is always `input.packageName`, so
+              // forward the CAS precondition (undefined for manual callers).
+              deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
+            : deps.installMember(root, input.actor),
+        );
+      } catch (err) {
+        // cinatra#4920: no batch rollback ran, but the dispatcher may report that
+        // its own did not finish; the error leaves with the same list shape.
+        throw recordRollbackIncomplete(err, mergeRollbackIncomplete(root.packageName, err, []));
+      }
       const runtimeWarnings = await maybeReloadAgentRuntime([root]);
       await tellInstaller(runtimeWarnings);
       const rootEntry = { packageName: root.packageName, version: root.version };
@@ -1825,11 +1907,14 @@ export async function installExtensionWithDependencies(
       await deps.ledger
         .setPhase(batch!.batchId, failures.length === 0 ? "compensated" : "failed")
         .catch(() => undefined);
+      // cinatra#4920: the packages whose rollback failed reach the caller on
+      // EVERY exit below, the two raw rethrows included.
+      const rollbackIncomplete = mergeRollbackIncomplete(failedMember, cause, failures);
       // REQUIRES_REBUILD: the refusing kind needs a host rebuild before this
       // install can proceed — compensation has run; rethrow the RAW error so
       // the structured { requiresRebuild } surface contract is preserved.
       if ((cause as { code?: unknown } | null)?.code === "REQUIRES_REBUILD") {
-        throw cause;
+        throw recordRollbackIncomplete(cause, rollbackIncomplete);
       }
       // AGENT_PACKAGE_CONTRACT_VIOLATION: a closure MEMBER failed the
       // fail-closed agent metadata contract. Compensation has run; rethrow the
@@ -1842,22 +1927,25 @@ export async function installExtensionWithDependencies(
         (cause as { code?: unknown } | null)?.code ===
         "AGENT_PACKAGE_CONTRACT_VIOLATION"
       ) {
-        throw cause;
+        throw recordRollbackIncomplete(cause, rollbackIncomplete);
       }
-      throw new BatchMemberInstallError(
-        `Installing ${input.packageName}@${rootVersion} failed at dependency ${failedMember}: ` +
-          `${cause instanceof Error ? cause.message : String(cause)}. ` +
-          (compensated.length > 0
-            ? `Rolled back the dependencies this install had added (${compensated.join(", ")}); `
-            : `No dependencies needed rollback; `) +
-          (failures.length > 0
-            ? `ROLLBACK INCOMPLETE for ${failures.join(", ")} — these may need manual removal. `
-            : ``) +
-          `Previously-installed extensions were not touched.`,
-        failedMember,
-        compensated,
-        failures,
-        cause,
+      throw recordRollbackIncomplete(
+        new BatchMemberInstallError(
+          `Installing ${input.packageName}@${rootVersion} failed at dependency ${failedMember}: ` +
+            `${cause instanceof Error ? cause.message : String(cause)}. ` +
+            (compensated.length > 0
+              ? `Rolled back the dependencies this install had added (${compensated.join(", ")}); `
+              : `No dependencies needed rollback; `) +
+            (rollbackIncomplete.length > 0
+              ? `ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")} — these need manual recovery. `
+              : ``) +
+            `Previously-installed extensions were not touched.`,
+          failedMember,
+          compensated,
+          rollbackIncomplete,
+          cause,
+        ),
+        rollbackIncomplete,
       );
     }
   };
