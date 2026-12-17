@@ -12,6 +12,9 @@
  * opened the hook to source TYPE would pass a happy-path test and silently start
  * driving rows the handler owns.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const rows = vi.fn(async (_packageName?: string) => [] as unknown[]);
@@ -155,6 +158,43 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
     const result = await runHostExtensionInstallAndActivate(PKG, null, "1.0.0");
     expect(result.finalized).toBe(false);
     expect(result.reason).toMatch(/^supplied-install-failed:/);
+  });
+});
+
+// An upload that failed in its handler leaves a FINALIZED install behind an archived
+// row, so the corrected upload supersedes it. The kinds without an in-process module
+// must not be rolled back for not loading one.
+describe("other bytes over an earlier finalized supplied install", () => {
+  type UpdateDeps = {
+    activateUpdateWithRollback?: (i: unknown) => Promise<{ activated: boolean; rolledBack?: boolean; reason?: string }>;
+  };
+  const supplied = { type: "local", path: "x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST };
+
+  it.each(["agent", "skill", "artifact"])("%s: the new bytes stand, without a module to load", async (kind) => {
+    rows.mockResolvedValue([row(supplied, kind)]);
+    await runHostExtensionInstallAndActivate(PKG, null, "1.0.1");
+    const deps = installFromSupplied.mock.calls[0]?.[1] as UpdateDeps;
+    const storeRoot = mkdtempSync(join(tmpdir(), "supplied-update-"));
+    const answer = await deps.activateUpdateWithRollback?.({
+      packageName: PKG,
+      orgId: null,
+      storeDir: join(storeRoot, "new"),
+      storeRoot,
+    });
+    rmSync(storeRoot, { recursive: true, force: true });
+    expect(answer).toEqual({ activated: false, reason: "metadata-only-kind" });
+  });
+
+  it("connector: a rolled back update is reported as rolled back", async () => {
+    rows.mockResolvedValue([row(supplied, "connector")]);
+    installFromSupplied.mockResolvedValue({
+      installed: true,
+      activated: false,
+      rolledBack: true,
+      rollbackComplete: true,
+    } as never);
+    const result = await runHostExtensionInstallAndActivate(PKG, null, "1.0.1");
+    expect(result).toMatchObject({ rolledBack: true, rollbackComplete: true });
   });
 });
 
