@@ -508,3 +508,129 @@ describe("a submitted step is shown again as it was asked (cinatra#5988)", () =>
     expect(document.body.textContent).toMatch(SELECTOR_SUMMARY);
   });
 });
+
+// The design (Agent run & review section I; lifecycle cards section V.1): a
+// resolved gate opens read-only and shows what was decided - the fields the
+// agent declared with the answer given, and no word, box or Continue of the
+// host's own. This holds for every question, so these steps name no selector.
+describe("an answered question opens as what was decided, not as a form (cinatra#5988)", () => {
+  type Answered = { schema: Record<string, unknown>; answer: Record<string, unknown> | null; xRenderer?: string };
+  async function open(...steps: Answered[]) {
+    stream.current = { status: "completed", error: null, presentationHint: null, isLive: false, streamedText: "", messages: [], dataPartFrames: [], interruptContext: null };
+    await stepper({
+      initialStatus: "completed",
+      stepperSteps: steps.map((s, i) => ({ index: i + 1, stepNumber: i + 1, label: `Step ${i + 1}`, xRenderer: s.xRenderer ?? FALLBACK })),
+      submissionMap: steps.map((s, i) => [i + 1, { submittedValues: s.answer, schemaSnapshot: s.schema, stepKey: `step-${i + 1}` }]),
+    });
+    await flush();
+    await select(1);
+  }
+  async function select(step: number) {
+    fireEvent.click(document.querySelectorAll('[data-rail-kind="step"] button')[step - 1]!);
+    await flush();
+  }
+  const detail = () => document.querySelector<HTMLElement>("fieldset[disabled]")!;
+  const field = (name: string) => detail().querySelector<HTMLInputElement>(`#field-${name}`)!;
+  const controls = () => Array.from(detail().querySelectorAll<HTMLInputElement>("input,textarea,button,[role=checkbox]"));
+  const boxes = () => detail().querySelectorAll("div.rounded-control.border.p-3");
+  function expectReading() {
+    expect(detail().textContent).not.toMatch(/Your response|Continue|Save & start run/);
+    expect(boxes()).toHaveLength(0);
+    expect(controls().every((c) => c.disabled)).toBe(true);
+  }
+
+  it("a text answer stands under its own question alone", async () => {
+    await open({
+      schema: { type: "object", properties: { why: { type: "string", title: "Why does this matter?" } }, required: ["why"] },
+      answer: { why: "It protects our customers." },
+    });
+    expect(detail().textContent).toBe("Why does this matter? *");
+    expect(field("why").value).toBe("It protects our customers.");
+    expectReading();
+  });
+
+  it("several fields, a choice, a list and a ticked box read as they were answered", async () => {
+    await open({
+      schema: {
+        type: "object",
+        title: "Plan the review",
+        properties: {
+          owner: { type: "string", title: "Owner" },
+          verdict: { type: "string", title: "Verdict", enum: ["yes", "no"], "x-enum-titles": ["Go ahead", "Reject it"] },
+          places: { type: "array", title: "Places", items: { type: "string" } },
+          notify: { type: "boolean", title: "Tell the team" },
+          approved: { type: "boolean" },
+        },
+        required: ["owner", "verdict"],
+      },
+      answer: { owner: "Ada", verdict: "no", places: ["Berlin", "Oslo"], notify: true, approved: true, approvedAt: "2026-01-01" },
+    });
+    expect(detail().textContent).toMatch(/^Plan the review/);
+    expect(detail().textContent).not.toMatch(/Plan the review\s*\(optional\)|One value per line|Approved/);
+    expect(field("owner").value).toBe("Ada");
+    expect(field("verdict").textContent).toContain("Reject it");
+    expect(field("places").value).toBe("Berlin\nOslo");
+    expect(field("notify").getAttribute("aria-checked")).toBe("true");
+    expectReading();
+  });
+
+  it("an optional question left empty stays empty, with no example text in it", async () => {
+    await open({
+      schema: {
+        type: "object",
+        properties: {
+          note: { type: "string", title: "Note", "x-placeholder": "For example: ship it" },
+          site: { type: "string", title: "Site", format: "uri" },
+          pick: { type: "string", title: "Pick", enum: ["a", "b"] },
+        },
+      },
+      answer: { approved: true, approvedAt: "2026-01-01" },
+    });
+    expect(field("note").value).toBe("");
+    expect([field("note").placeholder, field("site").placeholder]).toEqual(["", ""]);
+    expect(field("pick").textContent).toBe("");
+    expectReading();
+  });
+
+  it("the answer of one step never stands in the fields of the next", async () => {
+    const schema = { type: "object", properties: { note: { type: "string", title: "Note" } } };
+    await open({ schema, answer: { note: "because" } }, { schema, answer: { approved: true } });
+    expect(field("note").value).toBe("because");
+    await select(2);
+    expect(field("note").value).toBe("");
+  });
+
+  it("a nested object keeps its own label and box, as on the live question", async () => {
+    await open({
+      schema: { type: "object", properties: { who: { type: "object", title: "Who", properties: { name: { type: "string", title: "Name" } } } } },
+      answer: { who: { name: "Ada" } },
+    });
+    expect(detail().textContent).toMatch(/^Who/);
+    expect(boxes()).toHaveLength(1);
+    expect(field("name").value).toBe("Ada");
+    expect(detail().textContent).not.toMatch(/Your response|Continue/);
+  });
+
+  it("a step that asked for no field draws no form", async () => {
+    await open({ schema: { type: "object" }, answer: { approved: true, approvedAt: "2026-01-01" } });
+    expect(document.querySelector("fieldset textarea")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Your response|JSON/);
+  });
+
+  it("an answered grouped form has no send control and keeps its answers", async () => {
+    await open({
+      schema: { type: "object", properties: { topic: { type: "string", title: "Topic" } }, required: ["topic"] },
+      answer: { topic: "a made-up topic" },
+      xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
+    });
+    expect(field("topic").value).toBe("a made-up topic");
+    expectReading();
+  });
+
+  // red-first-pin: a step with no stored answer, a refused question among them, says so and draws no form
+  it("a step with no stored answer, a refused question among them, says so and draws no form", async () => {
+    await open({ schema: NOTE_SCHEMA, answer: null });
+    expect(detail()).toBeNull();
+    expect(document.body.textContent).toContain("No captured submission for this step");
+  });
+});

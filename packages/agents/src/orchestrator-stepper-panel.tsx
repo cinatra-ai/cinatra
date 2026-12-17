@@ -2192,9 +2192,17 @@ function ReadOnlyHitlReplay(props: {
   // schema_snapshot is persisted. Use the field-renderer path (mode="view"
   // inside <fieldset disabled>) when both xRenderer and schema are available.
   // Older rows (schema_snapshot IS NULL) fall through to key-value.
-  if (props.xRenderer && props.schema) {
+  //
+  // A question the generic form drew is read from the same reading of its
+  // schema as the live gate (cinatra#4244, cinatra#5988): only the fields the
+  // agent declared. A step that declared none has nothing to draw as a form
+  // and takes the key-value road below.
+  const asked =
+    props.xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? readSchemaFieldGate(props.schema) : null;
+  const drawnSchema = asked?.kind === "fields" ? asked.renderSchema : props.schema;
+  if (props.xRenderer && drawnSchema && asked?.kind !== "bare" && asked?.kind !== "malformed") {
     const fieldSchema: Record<string, unknown> = {
-      ...props.schema,
+      ...drawnSchema,
       "x-renderer": props.xRenderer,
     };
     const ctx: FieldRendererContext = {
@@ -2231,6 +2239,9 @@ function ReadOnlyHitlReplay(props: {
                 value={props.submittedValues}
                 disabled={true}
                 mode="view"
+                // Nothing is sent from an answered question, so no renderer
+                // draws a Continue here (design: a resolved gate is read-only).
+                hideSubmit
                 onChange={() => undefined}
                 context={ctx}
               />
@@ -3638,6 +3649,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     const drawnWith = entry?.schemaSnapshot?.["x-renderer"];
     rightColumn = (
       <ReadOnlyHitlReplay
+        // One step's answer never stands in the fields of another's.
+        key={replayStepIndex}
         submittedValues={entry?.submittedValues ?? null}
         xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
