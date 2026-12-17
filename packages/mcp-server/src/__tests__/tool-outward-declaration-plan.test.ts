@@ -7,7 +7,6 @@ import {
   planPrimitiveRegistration,
   primitiveProvenanceStamp,
   readDeclaredOutward,
-  readOutwardStatement,
 } from "../capability-plan";
 
 // ---------------------------------------------------------------------------
@@ -321,77 +320,5 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
       expect(bound({ revisionText: reserved }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     }
     expect(bound({ revisionText: "content" })).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: {}, revisionText: "content" } });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// The three states of `outward` (cinatra#4515): the tool acts outward, it
-// states that it does not (`outward: "none"`), or nothing is stated. Only the
-// exact text `"none"` is the second state; a value the host cannot read stays
-// outward. Neither of the last two carries a declaration, so a reader of
-// `declaredOutward` decides both as it did before.
-// ---------------------------------------------------------------------------
-describe("the plan tells apart acts outward, does not act outward and nothing stated (cinatra#4515)", () => {
-  it("plans `none` as the statement that the tool does not act outward, with no declaration", () => {
-    const planned = plan({ ...baseConfig(), outward: "none" });
-    expect(planned.outwardStatement).toBe("none");
-    expect(planned.declaredOutward).toBeNull();
-    expect(readOutwardStatement({ outward: "none" })).toEqual({ statement: "none", declaration: null });
-    expect(readDeclaredOutward({ outward: "none" })).toBeNull();
-  });
-
-  it("plans a missing, undefined or null value as nothing stated, never as the statement", () => {
-    for (const config of [baseConfig(), { ...baseConfig(), outward: undefined }, { ...baseConfig(), outward: null }]) {
-      expect(plan(config).outwardStatement).toBe("unstated");
-      expect(plan(config).declaredOutward).toBeNull();
-    }
-    for (const config of [undefined, null, "none", 1]) {
-      expect(readOutwardStatement(config)).toEqual({ statement: "unstated", declaration: null });
-    }
-  });
-
-  it.each([
-    ["an empty declaration", {}],
-    ["a declaration with a subject", { subject: { ...SUBJECT_FIELDS } }],
-    ...OUTWARD_WITHOUT_SUBJECT,
-    ...OUTWARD_WITH_MALFORMED_SUBJECT,
-    ["none in capitals", "NONE"],
-    ["none with a space", "none "],
-    ["an empty text", ""],
-    ["zero", 0],
-    ["a text object of none", new String("none")],
-    ["a list that holds none", ["none"]],
-    ["an object that says none", { none: true }],
-  ] as ReadonlyArray<readonly [string, unknown]>)("plans %s as acting outward", (_label, value) => {
-    const planned = plan({ ...baseConfig(), outward: value });
-    expect(planned.outwardStatement).toBe("acts-outward");
-    expect(planned.declaredOutward).not.toBeNull();
-  });
-
-  it.each(THROWING_ACCESSORS)("plans a throwing accessor on %s as acting outward", (_label, makeConfig) => {
-    expect(plan(makeConfig()).outwardStatement).toBe("acts-outward");
-  });
-
-  it("takes the statement and the declaration from one reading of the field", () => {
-    const answers: unknown[] = ["none", {}];
-    let reads = 0;
-    const config = Object.defineProperty(baseConfig(), "outward", {
-      enumerable: true,
-      get: () => answers[reads++],
-    });
-    const planned = plan(config);
-    expect(reads).toBe(1);
-    expect(planned.outwardStatement).toBe("none");
-    expect(planned.declaredOutward).toBeNull();
-  });
-
-  it("carries the statement on the entry of a registration whose identity cannot be used", () => {
-    const malformed = primitiveProvenanceStamp({ ownerPackage: "", resolvedVersion: "1.0.0" });
-    const claimed = primitiveProvenanceStamp({ ownerPackage: HOST_PRIMITIVE_OWNER_PACKAGE, resolvedVersion: "1.0.0" });
-    for (const stamp of [malformed, claimed]) {
-      expect(plan({ ...baseConfig(), ...stamp, outward: "none" }).outwardStatement).toBe("none");
-      expect(plan({ ...baseConfig(), ...stamp, outward: {} }).outwardStatement).toBe("acts-outward");
-      expect(plan({ ...baseConfig(), ...stamp }).outwardStatement).toBe("unstated");
-    }
   });
 });

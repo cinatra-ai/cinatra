@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionMcpToolConfig } from "@cinatra-ai/sdk-extensions/mcp-contract";
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
+import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
@@ -166,6 +167,37 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(result.isError).not.toBe(true);
     expect(result.content?.[0]?.text).toBe("served");
     expect(built.handled).toEqual([TOOL]);
+  });
+
+  // red-first-pin: holds a tool the host names itself on a run's frame although its registration states that it does not act outward
+  it("holds a tool the host names itself on a run's frame although its registration states that it does not act outward", async () => {
+    const hostNamed = "agent_source_publish";
+    expect(OUTWARD_EFFECT_TOOL_NAMES.has(hostNamed)).toBe(true);
+    const handled: string[] = [];
+    const config = { title: hostNamed, description: hostNamed, outward: "none" } satisfies ExtensionMcpToolConfig;
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-statement-host-named-test",
+      version: "0.0.0",
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          hostNamed,
+          config,
+          async () => {
+            handled.push(hostNamed);
+            return { content: [{ type: "text", text: "served" }] };
+          },
+        );
+      },
+    });
+    const entry = (
+      runtime as unknown as {
+        _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
+      }
+    )._registeredTools[hostNamed];
+    const result = (await mcpRequestContextStorage.run(runMemberFrame(), () => entry.handler({}, {}))) as ToolResult;
+    expect(result.isError).toBe(true);
+    expect(result.content?.[0]?.text).toContain(REASON);
+    expect(handled).toEqual([]);
   });
 
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
