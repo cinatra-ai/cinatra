@@ -172,9 +172,7 @@ export function BrandBuilder({ onApply, pack }: Props) {
         </FieldGroup>
 
         {failure ? (
-          <p className="text-sm text-destructive" role="alert">
-            {failure}
-          </p>
+          <FieldError>{failure}</FieldError>
         ) : null}
 
         {preview?.set ? (
