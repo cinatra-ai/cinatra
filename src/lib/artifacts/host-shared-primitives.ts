@@ -27,7 +27,13 @@ import {
   type HostDesignPrimitivesModule,
 } from "@cinatra-ai/sdk-extensions/design-primitives-contract";
 
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+// The stock alert and the stock badge have no status tone. An extension
+// writes `<Alert variant="warning">` and `<Badge variant="success">`, so the
+// contract serves the host's status wrappers under the two names: each is the
+// stock component, and it also takes the status tones as its `variant`.
+import { StatusVariantAlert as Alert } from "@/components/status-alert";
+import { StatusBadge as Badge } from "@/components/status-badge";
+import { AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,7 +48,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge, badgeVariants } from "@/components/ui/badge";
+import { badgeVariants } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,

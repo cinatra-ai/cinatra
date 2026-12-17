@@ -29,3 +29,16 @@ export function StatusAlert({
   }
   return <Alert data-tone={tone} className={cn(STATUS_ALERT_TONE[tone], className)} {...props} />;
 }
+
+/**
+ * The alert that the shared primitives contract serves to extensions. It is
+ * the stock alert, and it also takes a status tone as its `variant`, as the
+ * alert did before the stock file (cinatra#5902). An extension writes
+ * `<Alert variant="warning">`.
+ */
+export function StatusVariantAlert({
+  variant,
+  ...props
+}: Omit<React.ComponentProps<typeof Alert>, "variant"> & { variant?: StatusAlertTone | null }) {
+  return <StatusAlert tone={variant ?? "default"} {...props} />;
+}

@@ -110,6 +110,11 @@ Adding a name is a MINOR bump; removing or renaming one is a MAJOR.
 | `table` | `Table`, `TableBody`, `TableCaption`, `TableCell`, `TableFooter`, `TableHead`, `TableHeader`, `TableRow` |
 | `textarea` | `Textarea` |
 
+`Alert` and `Badge` are the stock components, and each also takes the status
+tones of the application as its `variant`: `success`, `warning` and `info`.
+The stock files have no status tone, so the host serves its status wrappers
+under the two names. `badgeVariants` is the stock function and has no tone.
+
 85 exports. `HOST_DESIGN_PRIMITIVES_EXPORTS` in the SDK leaf is the single source
 of truth; the host barrel `satisfies` it, so a removed or renamed export is a
 host build failure rather than a run-time `undefined` inside somebody's package.
