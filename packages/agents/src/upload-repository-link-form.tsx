@@ -189,6 +189,7 @@ export function ImportPackageFromGitHubForm({
                   id="github-repo-url"
                   type="url"
                   placeholder="https://github.com/owner/repo"
+                  className="text-ellipsis"
                   value={repoUrl}
                   onChange={(event) => {
                     setRepoUrl(event.target.value);
