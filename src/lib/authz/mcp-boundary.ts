@@ -152,13 +152,10 @@ export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "email_outreach_send_initial_cancel",
   "email_outreach_system_jobs_initial_send_run",
   "email_outreach_system_process_due_follow_ups",
-  // Messages: a mail through a connected mailbox, a test send, an invitation.
-  "email_send",
-  "gmail_email_send",
+  // Messages: a test send, an invitation.
   "email_test_delivery_run_send",
   "permissions_members_invite",
   // Publishing: posts and packages.
-  "linkedin_post_publish",
   "agent_registry_publish",
   "agent_source_publish",
   "artifact_source_publish",
