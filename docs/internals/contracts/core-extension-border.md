@@ -26,10 +26,10 @@ would lose the contract.
 - **A family contract names no vendor.** A vendor connector depends on the SDK contract alone and
   never imports the family's facade package. Core reaches a family only through its capability,
   at call time, and names no vendor of it.
-- **One provider of a family is chosen the same way everywhere: by assignment, else the only
-  eligible provider.** A configured provider that is registered wins; otherwise the only
-  registered provider is used; several providers and no valid choice give no provider, the same
-  as none registered. No provider wins by the order of registration.
+- **Core chooses the provider of a family by assignment, else the only eligible provider.** A
+  configured provider that is registered wins; otherwise the only registered provider is used;
+  several providers and no valid choice give no provider, the same as none registered. Core's
+  chooser lets no provider win by the order of registration (the facades below still do).
 - **No facade holds a fixed vendor id.** An id that a caller or a facade fixes would beat any
   configured choice.
 
@@ -39,8 +39,10 @@ Where the code holds it today:
   system (`src/lib/blog-system-provider.ts`), the social media system
   (`src/lib/social-media-system-provider.ts`), the email system facade
   (`src/lib/email-transport-provider.ts`) and the CRM list reader and pointer writer
-  (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail has
-  the same rule per purpose in `src/lib/email-system.ts`. The choice is stored in the connector
+  (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
+  chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
+  can send system mail; with no assignment, the only such provider. An assignment that is not
+  eligible gives no provider; it does not fall back. The choice is stored in the connector
   config store under `capability_provider_choice:<capability id>`, one key per capability.
 - The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
   system, so the facade routes.
@@ -50,8 +52,10 @@ Where the code holds it today:
 - `src/lib/__tests__/made-up-extension-border-proof.test.ts` proves the blog system, the social
   media system, the email system and the CRM list reader each with a made-up second provider; none
   of them is on its expected-failure list.
-- No border check enumerates families: the word list that found family modules was removed
-  (cinatra#5060), and the application border floor no longer holds them.
+- No check of the core/extension border enumerates families: the word list that found family
+  modules was removed (cinatra#5060), and the application border floor no longer holds them. The
+  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists three
+  family contract modules by name.
 
 Not done yet:
 
@@ -59,11 +63,18 @@ Not done yet:
   draft payload shaped for one blog system (numeric author, categories, tags, sticky, ping status,
   featured media) and a flag named after one of its plugins, and `BlogSystemProvider` in
   `host-connector-services-contract.ts` still has an optional method named for one blog system.
-  Core's guard asks only for `buildDraftPayload` and core does not call that method.
+  Core's guard asks only for `buildDraftPayload`, which core calls; core does not call the
+  method named for one blog system.
 - No screen sets the choice (cinatra#5122). Nothing in the product writes the
   `capability_provider_choice:` key yet; the design specification comes first.
-- The comments of the CRM and social media contracts still name one vendor as an example. No type
-  or field of them carries a vendor name.
+- The CRM contract is not neutral either: `crm-connector-contract.ts` still has the fields
+  `apolloPersonId` and `apolloOrganizationId`, named after one enrichment vendor (cinatra#5121).
+  The comments of the CRM, email, social media and appointments contracts still name vendors as
+  examples.
+- Inside the social media and email facades the vendor connector is still the first registered one
+  when no connector id or sender identity decides it; only the CRM facade asks the host for the
+  choice. So the blog publish step, which passes no connector id, lands on that fallback
+  (cinatra#5121). This is read at the commits the locks pin.
 
 ## How the border is enforced
 
