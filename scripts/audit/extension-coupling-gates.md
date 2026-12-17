@@ -382,6 +382,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      application already runs. The files a declared
      tool module or renderer component names are left out of the program file
      rule only.
+     It also runs the sharing panels rule and, of the five more role rules below
+     (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
+     and a screen file (cinatra#5421, cinatra#3828). The `extension_tool` step
+     rule and the UI dependency rule are not yet at install (cinatra#5107).
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:

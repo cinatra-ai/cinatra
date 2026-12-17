@@ -341,6 +341,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     faulty: () => madeUpPackage(base(NAME, kind), { "src/components/ui/button.d.ts": "export {};\n" }),
     clean: () => madeUpPackage(base(NAME, kind), { "src/button.d.ts": "export {};\n" }),
   })),
+  // cinatra#3828: the same code in a plain program file is no screen file.
+  ...[["skill", "src/view.tsx"], ["workflow", "src/view.jsx"]].map(([kind, file]) => ({
+    kind,
+    what: "keeps a screen file",
+    rule: MORE_ROLE_RULES.screenFile,
+    file,
+    faulty: () => madeUpPackage(base(NAME, kind), { [file]: "export const v = 1;\n" }),
+    clean: () => madeUpPackage(base(NAME, kind), { "src/view.mjs": "export const v = 1;\n" }),
+  })),
 ];
 
 describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
