@@ -11,8 +11,12 @@ import "server-only";
 // rules take (the parsed package.json and the package's published files) off
 // the materialized store dir.
 //
-// What is read: the store dir is the unpacked package tarball, so each regular
-// file in it is a published file. The only file rule (`setup page files`)
+// What is read: the store dir of a registry install is the unpacked package
+// tarball, so each regular file in it is a published file. An install from a
+// repository or an uploaded archive places every file it was given
+// (`wholeTree`, cinatra#5421): the program file rule then judges the files the
+// agent ships out of that tree (`agentFilesShippedFromTree` in the shared
+// rules), as CI does, not the repository's own tooling. The only file rule (`setup page files`)
 // looks at the exact paths of SETUP_PAGE_FILES and at the files under a
 // directory of that name, so only those paths are read. Symlinks are not read
 // (as in CI).
@@ -67,8 +71,10 @@ import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  agentFilesShippedFromTree,
   checkAgentKindRoles,
   checkKindRoles,
+  isAgentPack,
   isRolePack,
   loadTypeScriptParser,
   programFileInAgentFindings,
@@ -109,7 +115,7 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
  * dir without a package.json has no manifest for these rules to read; the
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
-export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string): Promise<KindRoleFinding[]> {
+export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -126,9 +132,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
   // cinatra#3828: the UI imports rule and the program file rule read every file
-  // of the package. The store directory is the unpacked tarball, so each regular
-  // file in it is a published file. The UI imports rule reads code only for an
-  // agent, a skill or a workflow; a file that does not parse is an error, so the
+  // of the package (the program file rule only the shipped ones of a whole tree).
+  // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
   // install is refused, never passed.
   // As in CI, the UI imports rule leaves out a `node_modules` folder; the program
   // file rule reads it (bundled code in an agent is program code).
@@ -137,13 +142,16 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   if (isRolePack(kind, files.map((rel) => ({ rel })))) loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
   const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
+  const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
+  const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
+  const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
   return [
     ...checkKindRoles(judged, published),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
-    ...uiImportFindings(judged, outsideModules, (rel: string) => readFileSync(path.join(storeDir, rel), "utf8")),
+    ...uiImportFindings(judged, outsideModules, readText),
     // The files of a declared tool module and renderer component stand with their
     // declarations, not refused at install yet (NOT YET AT INSTALL above).
-    ...programFileInAgentFindings(judged, files.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
+    ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
   ];
 }
 
@@ -182,12 +190,12 @@ const NOT_YET_AT_INSTALL = /^cinatra\.(?:tools|fieldRenderers)(?:\[|$)/;
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string },
+  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
-    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind);
+    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind, input.wholeTree);
   } catch (err) {
     failure = err;
   }
