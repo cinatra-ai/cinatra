@@ -47,6 +47,14 @@ import "server-only";
 // (extension-package-store-core.ts imports it, and the generated build config
 // keeps it external); this gate hands the same module to the shared rules.
 //
+// The sharing panels rule and the other role rules (`checkMoreRoleRules`) run here
+// too (cinatra#5421): a package of any kind that imports the sharing panels, a
+// skill, a workflow or a connector that declares a HITL step, and an agent, a
+// skill or a workflow that keeps copies of the product's design primitives are
+// refused. NOT YET AT INSTALL of these: a flow step that calls `extension_tool`
+// (it stands with the tool module it runs, above) and a dependency on a UI
+// package (cinatra#5107 removes the last ones).
+//
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
 // package by the caller's expected kind when one is given (a manifest without
@@ -74,11 +82,14 @@ import {
   agentFilesShippedFromTree,
   checkAgentKindRoles,
   checkKindRoles,
+  checkMoreRoleRules,
   isAgentPack,
-  isRolePack,
   loadTypeScriptParser,
+  MORE_ROLE_RULES,
   programFileInAgentFindings,
   SETUP_PAGE_FILES,
+  SHARING_PANELS_SPECIFIERS,
+  sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../scripts/extensions/lib/conformance-rules.mjs";
 
@@ -135,11 +146,12 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // of the package (the program file rule only the shipped ones of a whole tree).
   // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
   // install is refused, never passed.
-  // As in CI, the UI imports rule leaves out a `node_modules` folder; the program
-  // file rule reads it (bundled code in an agent is program code).
+  // As in CI, every rule here but the program file rule leaves out a
+  // `node_modules` folder; that rule reads it (bundled code in an agent is
+  // program code).
   const files = (await regularFilesUnder(storeDir, "")).sort();
   // The shared rules use the application's own copy of the parser.
-  if (isRolePack(kind, files.map((rel) => ({ rel })))) loadTypeScriptParser(() => ts);
+  loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
   const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
   const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
@@ -149,6 +161,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...checkKindRoles(judged, published),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
     ...uiImportFindings(judged, outsideModules, readText),
+    ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
+    ...checkMoreRoleRules(judged, outsideModules, readText).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
     // The files of a declared tool module and renderer component stand with their
     // declarations, not refused at install yet (NOT YET AT INSTALL above).
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
@@ -186,6 +200,9 @@ function declaredCodeFiles(pkg: { cinatra?: unknown }, files: ReadonlySet<string
 
 /** The agent rule's items not refused at install yet (see NOT YET AT INSTALL above). */
 const NOT_YET_AT_INSTALL = /^cinatra\.(?:tools|fieldRenderers)(?:\[|$)/;
+
+/** The shared rules not refused at install yet (see NOT YET AT INSTALL of these above). */
+const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency]);
 
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
