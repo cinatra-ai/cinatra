@@ -924,9 +924,9 @@ export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new w
  *      the same rule. Every edge into `running` updates that row, so no leg can
  *      start between this read and the commit; a run that left the state escalates
  *      nothing;
- *   2. `stillNothingClaimable` is asked again AFTER that read. The one road that
- *      records a leg's end (the worker's first dispatch) records it only after
- *      its handler returned, when the leg's produced work (the outbox rows and
+ *   2. `stillNothingClaimable` is asked again AFTER that read. Every road that
+ *      records a leg's end (the first dispatch, and the resume roads that do)
+ *      records it only after its handler returned, when the leg's produced work (the outbox rows and
  *      the segment receipt this claim reads) is written, so an answer that
  *      landed since the caller's first look is seen, and the repair is left for
  *      the completer. Not covered, as the record itself does not cover it

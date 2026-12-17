@@ -66,11 +66,12 @@ export function taskStateEndsExecutionLeg(state: string | null | undefined): boo
  * cinatra#5961 — IS THIS RUN'S EXECUTION OVER: no leg still running, and no
  * later leg expected? Read from three recorded facts, never from who wrote the
  * status or from any text:
- *   - `executionLegEndedAt`: the run's FIRST leg ended, and no later leg started
- *     (only the worker's first dispatch writes it, after its one handler returned
- *     on a final answer; every edge into `running`, every resume included,
- *     clears it). So a run resumed at least once never reads as ended here: it
- *     falls into the "NOT over" row below, and its repair stays open;
+ *   - `executionLegEndedAt`: the run's latest leg ended, and no later leg started
+ *     (every edge into `running` clears it). The worker's first dispatch writes it
+ *     and, since cinatra#6074, the resume tool, Continue and the publish card's Allow,
+ *     each after its one handler returned on a final answer; a resume only when the leg
+ *     before it had recorded its end too. A run whose latest leg another road started
+ *     (the review-gate resume delivery) falls into the "NOT over" row: its repair stays open;
  *   - `executionAttemptId` and `executionLeg`: written only by an edge into
  *     `running`, never cleared; both empty means no leg ever started;
  *   - `parkedOnItsOwnWork`: the caller's reading with the hold's own reader
