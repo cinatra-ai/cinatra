@@ -431,7 +431,7 @@ describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
     ["a job without a step list", (i) => (hungJob(i).steps = [])],
     ["no build step", (i) => (buildStep(i).name = "another step")],
     ["an earlier step that failed", (i) => (hungJob(i).steps[0].conclusion = "failure")],
-    ["a cancel before the job's limit", (i) => (hungJob(i).completed_at = "2026-12-15T23:08:00Z")],
+    ["a cancel before the job's limit", (i) => (hungJob(i).completed_at = "2026-12-15T23:00:00Z")],
     ["a job without times", (i) => (hungJob(i).completed_at = null)],
   ])("does not re-run for %s", (_why, change) => {
     const input = hung();
