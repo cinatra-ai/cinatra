@@ -2132,7 +2132,7 @@ $body$` },
     { text: `CREATE INDEX IF NOT EXISTS objects_agent_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (agent_id) WHERE agent_id IS NOT NULL` },
     // cinatra#1456: partial expression indexes on the email correlation keys in
     // the JSONB `data` column, backing the indexed thread / campaign / contact
-    // query seam (email-correlation-queries.ts → listObjectsByFilter dataEquals).
+    // lookups (listObjectsByFilter dataEquals).
     // Partial (WHERE key IS NOT NULL) → only correlation-carrying rows enter, so
     // each index is tiny + selective. Mirrored onto the operator upgrade path by
     // migrations/core/core__0062_email-correlation-data-indexes.mjs (core__0050

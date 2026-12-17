@@ -2074,11 +2074,12 @@ export async function upsertRepositoryBackedSkillPackage(input: {
  * on-disk directory under `data/skills/~agent/<slugifiedNpmName>/`
  * best-effort if it lives within the skills data root.
  *
- * Returns `{ deletedIds: string[] }`. Idempotent — calling with slugs
- * that produce no matching rows is a no-op.
+ * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
+ * A row whose id is in `keepIds` stays, with its files (cinatra#5567).
  */
 export async function deleteAgentSkillsForSlugs(
   slugs: string[],
+  keepIds: readonly string[] = [],
 ): Promise<{ deletedIds: string[] }> {
   if (!Array.isArray(slugs) || slugs.length === 0) {
     return { deletedIds: [] };
@@ -2100,7 +2101,6 @@ export async function deleteAgentSkillsForSlugs(
     return { deletedIds: [] };
   }
 
-  // Uses the shared `slugify` imported from ./agent-skill-paths (same impl).
   const slugifiedSet = new Set(safeSlugs.map((s) => slugify(s)));
   const idPrefixes = Array.from(slugifiedSet).map((s) => `custom:${s}:`);
 
@@ -2108,7 +2108,7 @@ export async function deleteAgentSkillsForSlugs(
   const deletedIds: string[] = [];
 
   const remainingSkills = catalog.skills.filter((skill) => {
-    if (skill.level !== "agent") return true;
+    if (skill.level !== "agent" || keepIds.includes(skill.id)) return true;
     const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
     const matchesPackageSlug =
       typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
@@ -2131,7 +2131,7 @@ export async function deleteAgentSkillsForSlugs(
   // path stays within the skills data root before rm.
   const skillsRoot = path.resolve(getSkillsDataRootPath());
   for (const skill of catalog.skills) {
-    if (skill.level !== "agent") continue;
+    if (skill.level !== "agent" || keepIds.includes(skill.id)) continue;
     const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
     const matchesPackageSlug =
       typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);

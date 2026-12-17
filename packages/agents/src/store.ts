@@ -362,6 +362,8 @@ export type CreateAgentTemplateInput = {
   // cinatra#4903: true only from the bundled seed and the package install: the write stores the digest of the flow
   // columns the row then holds (agent_templates.seeded_flow_digest). Instance edits never set it.
   recordSeededFlowDigest?: boolean;
+  // cinatra#5567: the digest as it stood, written back when a failed install is undone.
+  seededFlowDigest?: string | null;
   // template-level default policy; pass null or omit to leave unset
   // (resolves to DEFAULT_AGENT_AUTH_POLICY at read time).
   agentAuthPolicy?: AgentAuthPolicy | null;
@@ -848,6 +850,7 @@ export async function _runAgentTemplateUpdate(
   const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
     updatedAt: new Date(),
   };
+  if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
 
   if (patch.name !== undefined) updates.name = patch.name;
   if (patch.description !== undefined) updates.description = patch.description ?? null;

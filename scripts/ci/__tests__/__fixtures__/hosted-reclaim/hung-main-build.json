@@ -1,0 +1,484 @@
+{
+ "run": {
+  "conclusion": "cancelled",
+  "event": "push",
+  "head_branch": "main",
+  "name": "Build and publish image",
+  "run_attempt": 1,
+  "status": "completed"
+ },
+ "total_count": 37,
+ "jobs": [
+  {
+   "id": 1,
+   "name": "Detect CI impact (build-image)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:17:29Z",
+   "completed_at": "2026-12-15T22:17:40Z"
+  },
+  {
+   "id": 2,
+   "name": "Better Auth schema parity",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:29:22Z",
+   "completed_at": "2026-12-15T22:30:24Z"
+  },
+  {
+   "id": 3,
+   "name": "RBAC authz unit tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:23:01Z",
+   "completed_at": "2026-12-15T22:24:06Z"
+  },
+  {
+   "id": 4,
+   "name": "Execution-plane unit tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:25:14Z",
+   "completed_at": "2026-12-15T22:25:50Z"
+  },
+  {
+   "id": 5,
+   "name": "A2A protocol unit tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:33:40Z",
+   "completed_at": "2026-12-15T22:34:13Z"
+  },
+  {
+   "id": 6,
+   "name": "context-resolve route response shape",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:30:13Z",
+   "completed_at": "2026-12-15T22:31:06Z"
+  },
+  {
+   "id": 7,
+   "name": "Skills unit tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:41:01Z",
+   "completed_at": "2026-12-15T22:42:42Z"
+  },
+  {
+   "id": 8,
+   "name": "Typecheck and unit tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:30:25Z",
+   "completed_at": "2026-12-15T22:48:37Z"
+  },
+  {
+   "id": 9,
+   "name": "Actions SHA-pin gate",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:39:09Z",
+   "completed_at": "2026-12-15T22:39:19Z"
+  },
+  {
+   "id": 10,
+   "name": "Core-store schema migration gate",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:34:45Z",
+   "completed_at": "2026-12-15T22:35:13Z"
+  },
+  {
+   "id": 11,
+   "name": "Step tests in a real browser",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:49:29Z",
+   "completed_at": "2026-12-15T22:53:51Z"
+  },
+  {
+   "id": 12,
+   "name": "Presence-degraded root unit suite, shard 1 of 2 (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:35:28Z",
+   "completed_at": "2026-12-15T22:46:53Z"
+  },
+  {
+   "id": 13,
+   "name": "Perpetual extension suites (discovery gate shard)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:45:37Z",
+   "completed_at": "2026-12-15T22:47:58Z"
+  },
+  {
+   "id": 14,
+   "name": "Agents integration \u2014 gated set (+ full-tier report)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:34:50Z",
+   "completed_at": "2026-12-15T22:38:34Z"
+  },
+  {
+   "id": 15,
+   "name": "Extension-anchor lifecycle DB tests",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:43:53Z",
+   "completed_at": "2026-12-15T22:46:33Z"
+  },
+  {
+   "id": 16,
+   "name": "Workspace package unit suites",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:40:01Z",
+   "completed_at": "2026-12-15T22:43:18Z"
+  },
+  {
+   "id": 17,
+   "name": "image",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:43:42Z",
+   "completed_at": "2026-12-15T23:02:04Z"
+  },
+  {
+   "id": 18,
+   "name": "Presence-degraded root unit suite, shard 2 of 2 (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:42:28Z",
+   "completed_at": "2026-12-15T22:54:51Z"
+  },
+  {
+   "id": 19,
+   "name": "Presence-degraded agents unit suite (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:47:09Z",
+   "completed_at": "2026-12-15T23:07:22Z"
+  },
+  {
+   "id": 20,
+   "name": "Perpetual core invariants (loops, ratchets, unit tiers)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:46:05Z",
+   "completed_at": "2026-12-15T23:16:21Z"
+  },
+  {
+   "id": 21,
+   "name": "Presence-degraded build (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "cancelled",
+   "started_at": "2026-12-15T22:35:43Z",
+   "completed_at": "2026-12-15T23:14:43Z",
+   "steps": [
+    {
+     "number": 1,
+     "name": "Set up job",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:35:44Z",
+     "completed_at": "2026-12-15T22:35:47Z"
+    },
+    {
+     "number": 2,
+     "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:35:47Z",
+     "completed_at": "2026-12-15T22:35:56Z"
+    },
+    {
+     "number": 3,
+     "name": "Set up pnpm",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:35:56Z",
+     "completed_at": "2026-12-15T22:36:06Z"
+    },
+    {
+     "number": 4,
+     "name": "Set up Node.js",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:06Z",
+     "completed_at": "2026-12-15T22:36:19Z"
+    },
+    {
+     "number": 5,
+     "name": "Clone companion extension repos",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:19Z",
+     "completed_at": "2026-12-15T22:36:27Z"
+    },
+    {
+     "number": 6,
+     "name": "Assert the probe is referenced by the committed maps (pre-prune)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:27Z",
+     "completed_at": "2026-12-15T22:36:27Z"
+    },
+    {
+     "number": 7,
+     "name": "Prune the presence universe to the declared bootable set",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:27Z",
+     "completed_at": "2026-12-15T22:36:27Z"
+    },
+    {
+     "number": 8,
+     "name": "Remove the probe connector (idempotent once it leaves the required set)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:27Z",
+     "completed_at": "2026-12-15T22:36:27Z"
+    },
+    {
+     "number": 9,
+     "name": "Install dependencies (frozen, against the pruned universe)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:27Z",
+     "completed_at": "2026-12-15T22:36:34Z"
+    },
+    {
+     "number": 10,
+     "name": "Regenerate the maps against the pruned presence universe",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:34Z",
+     "completed_at": "2026-12-15T22:36:35Z"
+    },
+    {
+     "number": 11,
+     "name": "Assert the emitted maps omit EVERY pruned package + the probe (explicit file list)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:35Z",
+     "completed_at": "2026-12-15T22:36:35Z"
+    },
+    {
+     "number": 12,
+     "name": "Degradation suites (guard + consumers + generated classification + readiness fail-soft)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:35Z",
+     "completed_at": "2026-12-15T22:36:39Z"
+    },
+    {
+     "number": 13,
+     "name": "Add CI build swap (default-runner only)",
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-15T22:36:39Z",
+     "completed_at": "2026-12-15T22:36:39Z"
+    },
+    {
+     "number": 14,
+     "name": "Build against the shrunk maps (the",
+     "status": "in_progress",
+     "conclusion": null,
+     "started_at": "2026-12-15T22:36:39Z",
+     "completed_at": null
+    },
+    {
+     "number": 26,
+     "name": "Post Set up Node.js",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "number": 27,
+     "name": "Post Set up pnpm",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    },
+    {
+     "number": 28,
+     "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+     "status": "pending",
+     "conclusion": null,
+     "started_at": null,
+     "completed_at": null
+    }
+   ]
+  },
+  {
+   "id": 22,
+   "name": "Canonical extension invariants",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:47:09Z",
+   "completed_at": "2026-12-15T22:50:29Z"
+  },
+  {
+   "id": 23,
+   "name": "RBAC browser e2e",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:49:57Z",
+   "completed_at": "2026-12-15T23:09:18Z"
+  },
+  {
+   "id": 24,
+   "name": "devperf invariants",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:50:25Z",
+   "completed_at": "2026-12-15T22:51:22Z"
+  },
+  {
+   "id": 25,
+   "name": "Chat-HITL held-turn dev-runtime e2e",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:47:09Z",
+   "completed_at": "2026-12-15T23:04:37Z"
+  },
+  {
+   "id": 26,
+   "name": "Presence-degraded root integration suites (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:51:37Z",
+   "completed_at": "2026-12-15T22:57:36Z"
+  },
+  {
+   "id": 27,
+   "name": "Hosted-MCP wire gate",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:49:28Z",
+   "completed_at": "2026-12-15T22:50:40Z"
+  },
+  {
+   "id": 28,
+   "name": "Presence-degraded agents integration suite (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:51:45Z",
+   "completed_at": "2026-12-15T22:55:57Z"
+  },
+  {
+   "id": 29,
+   "name": "Presence-degraded root unit suite (required-only universe)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T22:59:24Z",
+   "completed_at": "2026-12-15T22:59:27Z"
+  },
+  {
+   "id": 30,
+   "name": "build",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T23:06:54Z",
+   "completed_at": "2026-12-15T23:07:06Z"
+  },
+  {
+   "id": 31,
+   "name": "Publish image (non-release)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T23:08:29Z",
+   "completed_at": "2026-12-15T23:09:17Z"
+  },
+  {
+   "id": 32,
+   "name": "Upgrade proof (previous releases to candidate)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-15T23:07:07Z",
+   "completed_at": "2026-12-15T23:07:07Z"
+  },
+  {
+   "id": 33,
+   "name": "Publish image (release)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-15T23:07:07Z",
+   "completed_at": "2026-12-15T23:07:07Z"
+  },
+  {
+   "id": 34,
+   "name": "Create GitHub Release",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-15T23:07:07Z",
+   "completed_at": "2026-12-15T23:07:07Z"
+  },
+  {
+   "id": 35,
+   "name": "Trigger prod deploy in ops",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-15T23:07:07Z",
+   "completed_at": "2026-12-15T23:07:07Z"
+  },
+  {
+   "id": 36,
+   "name": "Perpetual system loops invariants",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T23:18:58Z",
+   "completed_at": "2026-12-15T23:19:00Z"
+  },
+  {
+   "id": 37,
+   "name": "Archive acceptance coverage-completeness gate (#1943)",
+   "workflow_name": "Build and publish image",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-15T23:21:24Z",
+   "completed_at": "2026-12-15T23:21:46Z"
+  }
+ ]
+}

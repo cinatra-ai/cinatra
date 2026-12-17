@@ -26,8 +26,12 @@ type Row = {
   organizationId: string | null;
   source: Record<string, unknown> | null;
   version?: string;
+  dependencies?: unknown[];
 };
 let rows: Row[] = [];
+const replaceRow = (id: string, state: string | null, over: Partial<Row>) => {
+  rows = rows.map((r) => (r.id === id ? { ...r, ...over, ...(state ? { ["status"]: state } : {}) } : r));
+};
 
 const installExtensionManifest = vi.fn(async (row: Row) => {
   // Match the canonical store: supplied provenance has no version fallback.
@@ -58,7 +62,16 @@ vi.mock("../canonical-store", () => ({
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
   supersedeOrganizationRowsForWorkspaceInstall: vi.fn(async () => [] as string[]),
-  transitionExtensionLifecycle: vi.fn(async () => null),
+  transitionExtensionLifecycle: vi.fn(async (id: string, to: string) =>
+    replaceRow(id, to === "archive" ? "archived" : "active", {}),
+  ),
+  sourceSwitchExtension: vi.fn(
+    async (id: string, source: Row["source"], opts: { version?: string }) =>
+      replaceRow(id, null, { source, ...(opts.version ? { version: opts.version } : {}) }),
+  ),
+  recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
+    replaceRow(id, null, { dependencies }),
+  ),
   // Every install below finalizes, so the rollback path is never taken; the
   // stub exists so a regression that DID roll back would be visible as a
   // dropped row rather than an unmocked-import crash. It deliberately does not
@@ -303,5 +316,73 @@ describe("resolved supplied versions", () => {
       source: { type: "local", contentDigest: DIGEST },
     });
     expect(installExtensionManifest).toHaveBeenCalledTimes(1);
+  });
+});
+
+// An upload whose install failed leaves an archived row. The corrected package,
+// uploaded under the same name, has to be what the next install reads.
+describe("an upload over an archived row of the same package", () => {
+  const NEW_DIGEST = "c".repeat(64);
+  const archived = (): Row => ({
+    id: "iext_archived",
+    packageName: "@acme/thing-agent",
+    status: "archived",
+    ownerLevel: "organization",
+    ownerId: "org-1",
+    organizationId: "org-1",
+    version: "0.1.0",
+    source: { type: "local", path: "snapshots/old.tgz", contentDigest: DIGEST, activeDigest: "old" },
+    dependencies: [],
+  });
+  const corrected = (version: string) =>
+    ref({
+      packageName: "@acme/thing-agent",
+      version,
+      provenance: { type: "local", path: "snapshots/new.tgz", contentDigest: NEW_DIGEST },
+    });
+  /** The host's hook reads the bytes the row names, so the row is what counts. */
+  let readByTheHook: unknown[];
+  const hookAnswers = (finalized: boolean) =>
+    fireExtensionActivate.mockImplementation(async () => {
+      readByTheHook.push(rows.map((r) => [r.status, r.version, r.source?.path, r.source?.contentDigest]));
+      return { finalized, activated: false };
+    });
+
+  beforeEach(() => {
+    readByTheHook = [];
+    rows = [archived()];
+  });
+
+  it.each(["0.1.0", "0.1.1"])("installs the new file (version %s), not the old one", async (version) => {
+    hookAnswers(true);
+    extensionRegistry.register(makeHandler("agent"));
+
+    await extensionRegistry.install("agent", corrected(version), actor);
+
+    const taken = ["active", version, "snapshots/new.tgz", NEW_DIGEST];
+    expect(readByTheHook).toEqual([[taken]]);
+    expect(rows.map((r) => [r.id, r.status, r.version])).toEqual([["iext_archived", "active", version]]);
+  });
+
+  it("puts the archived row back as it was when the new file is refused", async () => {
+    hookAnswers(false);
+    extensionRegistry.register(makeHandler("agent"));
+
+    await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow(
+      /did not finalize/,
+    );
+
+    expect(rows).toEqual([archived()]);
+  });
+
+  it("puts the archived row back as it was when the new file cannot be registered", async () => {
+    hookAnswers(true);
+    const handler = makeHandler("agent");
+    vi.mocked(handler.install).mockRejectedValueOnce(new Error("no owner"));
+    extensionRegistry.register(handler);
+
+    await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow("no owner");
+
+    expect(rows).toEqual([archived()]);
   });
 });
