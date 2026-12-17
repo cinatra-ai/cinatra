@@ -497,7 +497,7 @@ describe.skipIf(!HAS_DB)("cinatra#6074 — a repair run answered by the publish 
   }
   /** The runtime holds its answer until `answer` is called. */
   function holdTheSend() {
-    const held = { sends: 0, answer: (_task: unknown) => {}, refuse: (_err: Error) => {} };
+    const held = { sends: 0, answer: (() => {}) as (task: unknown) => void, refuse: (() => {}) as (err: Error) => void };
     runtimeFake.send = () => {
       held.sends += 1;
       return new Promise((resolve, reject) => { held.answer = resolve; held.refuse = reject; });
