@@ -89,6 +89,13 @@
 //   reads. It reads the revision it is told to read, when the run's organisation holds it and it is text.
 //   The flow carries the pinned pair `{ artifactId, representationRevisionId }` of what it put to review
 //   from its review step. These points prove the read; they do not prove the approval (see NEXT STAGE).
+//   agent.uploaded-bound-output-stored   a made-up agent and a made-up artifact package, both zip files never
+//                                   published, go down the upload screen's road (`prepareSuppliedArchiveSnapshot`,
+//                                   `installSuppliedCandidate`: the dispatcher, the install pipeline, each kind's
+//                                   handler). The dispatch binds the source the install put on the run mount; at the
+//                                   run's end (`handleWayflowTaskState`) the bound output of the agent's step is
+//                                   stored as an object of the type its manifest declares, its text in the blob
+//                                   store (src/lib/artifacts/run-artifact-materializer.ts) (cinatra#5559)
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -111,9 +118,14 @@
 //   - connector.ui-action THROUGH the action route: the route's authorization
 //     reads the extension access tables, which this harness does not hold; this
 //     stage proves the route's action resolution only.
-//   - the made-up agent RUN TO ITS END (cinatra#5380): the gate's resume, the run
-//     itself and its stored output need a database and the flow runtime
-//     container in one CI job; no current job has both. Also not in this stage:
+//   - the made-up agent RUN TO ITS END (cinatra#5380): the gate's resume and the run
+//     itself need a database and the flow runtime container in one CI job; no
+//     current job has both. The stored output is proven from the runtime's last
+//     answer on (agent.uploaded-bound-output-stored). Also not in this stage:
+//     * an uploaded agent that files its output with the `artifact_materialize` tool
+//       instead of a binding (cinatra#5559): `authorizeToolMaterializeWrite`
+//       (src/lib/artifacts/run-artifact-materializer.ts) still reads the agent's
+//       manifest from the registry;
 //     * the tool offered to a run's model: `restrictStepToolOffers`
 //       (packages/llm/src/index.ts) gets its tool from the run row and its step
 //       policy from the database;
@@ -198,6 +210,13 @@
 //     rule, not a proof of the SQL itself (that needs the database). The bytes are real files under a temporary artifact data root, read by the
 //     real blob store; the run's template row and the registry manifest read
 //     (`resolveRunExtensionContext`) answer for the made-up reader agent's template only.
+//   - the tables of the uploaded run (cinatra#5559), answering for that one point only: the row insert and delete
+//     of `installed_extension`, the agents package's database handle (template, version, run and bound-source
+//     rows), the raw statements of the claim registry, the artifact writer and the ledger, and the two registry
+//     reads of a published manifest, which answer "not found". The statements are the product's own; these tables
+//     store what each one is given, so the SQL itself (its conflicts and its locks) is not proven here. Also
+//     stood in for: the flow runtime (its answer naming the mounted source, its last answer with the end
+//     outputs) and the Redis expiry of the ended run's event stream.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
 // capability registry through the registry's own function before the made-up
 // connector arrives (as a provider already in force would be), so the made-up
@@ -451,6 +470,27 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
         .filter((r) => (filters.status === undefined || r.status === filters.status))
         .filter((r) => (filters.organizationId === undefined || r.organizationId === filters.organizationId))
         .map(copyRow),
+    // The row insert of the upload road (cinatra#5559): the row the dispatcher wrote,
+    // with the store's own defaults (a supplied row has no registry version: 0.0.0).
+    _internalInsertInstalledExtension: async (row: MemRow & { ownerLevel: string; ownerId: string | null }) => {
+      const stored = {
+        ...row,
+        version: row.version ?? (row.source.type === "verdaccio" ? row.source.version : "0.0.0"),
+        isDefault: row.isDefault ?? true,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      };
+      mem.rows.set(row.id, stored);
+      return copyRow(stored);
+    },
+    // The dispatcher takes the row of an install that did not finalize out again.
+    _internalDeleteInstalledExtension: async (id: string) => void mem.rows.delete(id),
+    readInstalledExtensionByIdentity: async (i: { organizationId: string | null; ownerLevel: string; ownerId: string | null; packageName: string }) => {
+      const row = rowsOf(i.packageName).find(
+        (r) => r.organizationId === i.organizationId && r.ownerLevel === i.ownerLevel && (r.ownerId ?? null) === (i.ownerId ?? null),
+      );
+      return row ? copyRow(row) : null;
+    },
     _internalUpdateInstalledExtensionSource: async (id: string, source: Record<string, unknown>) => {
       const row = byId(id);
       row.source = { ...source };
@@ -866,13 +906,227 @@ vi.mock("@/lib/extension-run-package", async (importOriginal) => {
   };
 });
 
+// Database and registry edges of the uploaded run (cinatra#5559). They answer only while
+// `uploadTables.armed` is set, for the length of that one point; every other point gets
+// the real modules. The held tables are small enough that a WHERE is not read: each holds
+// the rows of the one made-up agent and its one run. A raw statement these tables do not
+// know throws, so a new query shape cannot pass silently.
+type HeldRow = Record<string, unknown>;
+const uploadTables = vi.hoisted(() => ({
+  armed: false,
+  // Rows by table name; a column keeps the name its writer gave it.
+  rows: new Map<string, Array<Record<string, unknown>>>(),
+}));
+const held = (table: string): HeldRow[] => {
+  const rows = uploadTables.rows.get(table) ?? [];
+  uploadTables.rows.set(table, rows);
+  return rows;
+};
+// The agents package's drizzle handle: a select answers the held rows, an insert and an
+// update store what the real caller passes.
+vi.mock("../../../packages/agents/src/db", async (importOriginal) => {
+  const actual = await importOriginal<{ db: object }>();
+  const { getTableColumns, getTableName } = await import("drizzle-orm");
+  const { PgDialect } = await import("drizzle-orm/pg-core");
+  type Table = Parameters<typeof getTableName>[0];
+  const project = (table: Table, row: HeldRow, fields?: Record<string, unknown>): HeldRow => {
+    if (!fields) return { ...row };
+    const columns = Object.entries(getTableColumns(table));
+    return Object.fromEntries(
+      Object.entries(fields).map(([as, field]) => {
+        const key = columns.find(([, column]) => column === field)?.[0];
+        return [as, key ? (row[key] ?? null) : null];
+      }),
+    );
+  };
+  const statement = (run: (fields?: Record<string, unknown>) => HeldRow[]) => {
+    let done: HeldRow[] | null = null;
+    let fields: Record<string, unknown> | undefined;
+    const step: Record<string, unknown> = {
+      returning: (f?: Record<string, unknown>) => ((fields = f), step),
+      then: (ok: (rows: HeldRow[]) => unknown, no: (e: unknown) => unknown) =>
+        Promise.resolve().then(() => (done ??= run(fields))).then(ok, no),
+    };
+    for (const word of ["where", "limit", "orderBy", "for", "onConflictDoNothing"]) step[word] = () => step;
+    return step;
+  };
+  const memory = {
+    select: (fields?: Record<string, unknown>) => ({
+      from: (table: Table) => statement(() => held(getTableName(table)).map((row) => project(table, row, fields))),
+    }),
+    insert: (table: Table) => ({
+      values: (value: HeldRow) =>
+        statement((fields) => {
+          const defaults = Object.fromEntries(
+            Object.entries(getTableColumns(table)).map(([key, column]) => [
+              key,
+              column.dataType === "date" && column.notNull ? new Date(0) : column.hasDefault && typeof column.default !== "object" ? column.default : null,
+            ]),
+          );
+          const row = { ...defaults, ...Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) };
+          held(getTableName(table)).push(row);
+          return [project(table, row, fields)];
+        }),
+    }),
+    update: (table: Table) => ({
+      set: (patch: HeldRow) =>
+        statement((fields) =>
+          held(getTableName(table)).map((row) => {
+            Object.assign(row, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
+            return project(table, row, fields);
+          }),
+        ),
+    }),
+    // Raw statements of the write guard: the organisation is there and not archived; its
+    // locks and the run's lease hold nothing here.
+    execute: async (raw: Parameters<InstanceType<typeof PgDialect>["sqlToQuery"]>[0]) => {
+      const { sql } = new PgDialect().sqlToQuery(raw);
+      const rows = sql.includes('public."organization"') ? [{ archivedAt: null, archiveEpoch: 0 }] : [];
+      return { rows, rowCount: rows.length };
+    },
+    transaction: async (body: (tx: unknown) => Promise<unknown>): Promise<unknown> => body(memory),
+  };
+  return {
+    ...actual,
+    db: new Proxy({}, { get: (_t, word) => Reflect.get(uploadTables.armed ? memory : actual.db, word) }),
+  };
+});
+// The raw statements of the claim registry, the artifact writer, the materializer and its ledger.
+function answerStatement(text: string, values: readonly unknown[] = []): { rows: HeldRow[]; rowCount: number } {
+  const sql = text.replace(/\s+/g, " ").trim();
+  const on = (table: string) => sql.includes(`"${table}"`);
+  const answer = (rows: HeldRow[]) => ({ rows, rowCount: rows.length });
+  const add = (table: string, row: HeldRow) => (held(table).push(row), answer([row]));
+  if (sql.startsWith("SELECT pg_advisory_xact_lock")) return answer([]);
+  if (sql.startsWith("INSERT INTO") && on("artifact_type_claims")) {
+    const [id, scope, object_type_id, claim_kind, extension_package, extension_version, install_id, dispositions] = values;
+    return add("artifact_type_claims", {
+      id, scope, object_type_id, claim_kind, extension_package, extension_version, install_id,
+      dispositions, status: "reserved", generation: 1,
+    });
+  }
+  // The claim registry's history, read by nothing here.
+  if (sql.startsWith("INSERT INTO") && on("artifact_claim_events")) return answer([]);
+  // The default claims a dedicated claim puts to sleep: there are none.
+  if (sql.startsWith("WITH claim AS") && sql.includes("dormanted")) return answer([]);
+  if (sql.startsWith("WITH activated AS")) {
+    const claim = held("artifact_type_claims").find((c) => c.id === values[0] && c.status === "reserved");
+    if (claim) claim.status = "active";
+    return answer(claim ? [claim] : []);
+  }
+  if (sql.startsWith("SELECT id, scope, object_type_id") && on("artifact_type_claims")) {
+    const claims = held("artifact_type_claims");
+    if (sql.includes("WHERE id = $1")) return answer(claims.filter((c) => c.id === values[0]));
+    if (sql.includes("extension_package = $2")) return answer(claims.filter((c) => c.scope === values[0] && c.extension_package === values[1]));
+    return answer(claims.filter((c) => c.scope === "platform" || c.scope === values[0]));
+  }
+  // Nothing of the two packages was uninstalled before.
+  if (sql.startsWith("SELECT") && on("artifact_uninstall_operations")) return answer([]);
+  // The claim's activation gate reads the objects already stored under the type.
+  if (sql.startsWith("SELECT o.id, o.org_id, o.data") && on("objects")) return answer(held("objects").filter((o) => o.type === values[0]));
+  // The copy of the agent template the store keeps as an object row; no output of a run.
+  if (sql.startsWith("INSERT INTO") && on("objects")) return answer([{ id: values[0], type: values[1] }]);
+  if (sql.startsWith("WITH resource_op AS")) {
+    const [resource_id, org_id, , mime, size_bytes, , blob_id, storage_key] = values;
+    return add("artifact_blobs", { resource_id, org_id, mime, size_bytes, blob_id, storage_key, is_new: true });
+  }
+  if (sql.startsWith("WITH upserted AS") && on("objects")) {
+    const [id, type, , , data, created_by, org_id] = values;
+    return add("objects", { id, type, data: JSON.parse(String(data)), created_by, org_id });
+  }
+  if (sql.startsWith("INSERT INTO") && on("representation")) {
+    const [id, org_id, artifact_id, resource_id, , run_id] = values;
+    return add("representation", { id, org_id, artifact_id, resource_id, run_id });
+  }
+  // Written beside the object in the same transaction, read by nothing here: the audit row and the claim's assertion.
+  if (sql.startsWith("INSERT INTO") && on("artifact_audit")) return answer([]);
+  if (sql.startsWith("WITH winner AS") && on("semantic_assertion")) return answer([]);
+  if (sql.startsWith("INSERT INTO") && on("artifact_materializations")) {
+    const [id, org_id, run_id, output_id, , path_, extension] = values;
+    return add("artifact_materializations", { id, org_id, run_id, output_id, path: path_, extension, phase: "claimed" });
+  }
+  if (sql.startsWith("WITH finalized AS") && on("artifact_materializations")) {
+    const claim = held("artifact_materializations").find((c) => c.id === values[0] && c.phase === "claimed");
+    if (!claim) throw new Error("the ledger holds no open claim to finalize");
+    Object.assign(claim, { phase: "finalized", artifact_id: values[2], representation_revision_id: values[3] });
+    return answer([{}]);
+  }
+  if (sql.startsWith("SELECT package_name") && on("agent_templates")) {
+    return answer(
+      held("agent_templates").map((t) => ({
+        package_name: t.packageName,
+        package_version: t.packageVersion,
+        has_artifact_bindings: t.hasArtifactBindings,
+        artifact_bindings: t.artifactBindings,
+      })),
+    );
+  }
+  if (sql.startsWith("SELECT owner_level, owner_id") && on("agent_templates")) {
+    return answer(held("agent_templates").map((t) => ({ owner_level: t.ownerLevel, owner_id: t.ownerId })));
+  }
+  if (sql.startsWith("SELECT org_id, package_version, template_id") && on("agent_runs")) {
+    return answer(held("agent_runs").map((r) => ({ org_id: r.orgId, package_version: r.packageVersion, template_id: r.templateId })));
+  }
+  if (sql.startsWith("SELECT project_id") && on("agent_runs")) return answer([{ project_id: null }]);
+  if (sql.startsWith("SELECT policy") && on("agent_run_outward_action_policies")) {
+    return answer(held("agent_run_outward_action_policies").map((p) => ({ policy: p.policy })));
+  }
+  throw new Error(`the tables of the uploaded run do not know this statement: ${sql.slice(0, 200)}`);
+}
+vi.mock("@/lib/postgres-schema-init", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/postgres-schema-init")>();
+  return { ...actual, ensurePostgresSchema: () => (uploadTables.armed ? undefined : actual.ensurePostgresSchema()) };
+});
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/postgres-sync")>();
+  return {
+    ...actual,
+    runPostgresQueriesSync: (input: Parameters<typeof actual.runPostgresQueriesSync>[0]) =>
+      uploadTables.armed
+        ? input.queries.map((q) => answerStatement(q.text, q.values))
+        : actual.runPostgresQueriesSync(input),
+  };
+});
+vi.mock("@/lib/db/pooled", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/db/pooled")>();
+  const pool = { query: async (text: string, values?: unknown[]) => answerStatement(text, values) };
+  return {
+    ...actual,
+    getPooledDb: (options: Parameters<typeof actual.getPooledDb>[0]) =>
+      uploadTables.armed ? (pool as unknown as ReturnType<typeof actual.getPooledDb>) : actual.getPooledDb(options),
+  };
+});
+// Queue edge: the ended run's live event stream (Redis). The root suite's stand-in for the
+// package leaves it out.
+vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  expireRunStream: async () => undefined,
+}));
+// The registry holds nothing of an uploaded, never-published package. The root suite points
+// the bare barrel at a narrow stub; the upload road needs the package's real functions.
+vi.mock("@cinatra-ai/registries", async () => {
+  const actual = await vi.importActual<typeof import("../../../packages/registries/src/index")>(
+    "../../../packages/registries/src/index",
+  );
+  const absent = (packageName: string): never => {
+    throw Object.assign(new Error(`404 Not Found - ${packageName}`), { code: "E404", statusCode: 404 });
+  };
+  return {
+    ...actual,
+    getAgentPackage: async (...args: Parameters<typeof actual.getAgentPackage>) =>
+      uploadTables.armed ? absent(args[0].packageName) : actual.getAgentPackage(...args),
+    getPublishedExtensionSummary: async (...args: Parameters<typeof actual.getPublishedExtensionSummary>) =>
+      uploadTables.armed ? absent(args[0].packageName) : actual.getPublishedExtensionSummary(...args),
+  };
+});
+
 // --- product modules (imported after the edge stubs) -----------------------
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 import { generateExtensionSigningKeyPair, signExtension } from "@/lib/extension-signature";
 import { sriForBytes } from "@/lib/extension-package-store-core";
 // The kind-ending rules of the other install roads (cinatra#5362).
 import { realpath } from "node:fs/promises";
-import { validateSuppliedPackageForKind } from "@/lib/archive-supplied-install";
+import { prepareSuppliedArchiveSnapshot, validateSuppliedPackageForKind } from "@/lib/archive-supplied-install";
 import { __loadOnePackageForTests as loadOneDevPackage } from "@/lib/extensions-dev-watcher";
 import { extensionRegistry } from "@cinatra-ai/extensions";
 import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "@cinatra-ai/extensions/connector-handler";
@@ -957,6 +1211,15 @@ import {
 import { fetchSkillsBySlug } from "../../../packages/agents/src/skill-actions";
 import { registerBundledColocatedSkills } from "../../../packages/skills/src/bundled-skill-registration";
 import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
+// The upload road and the end of an uploaded agent's run (cinatra#5559).
+import { candidateFromPreparedArchive, installSuppliedCandidate } from "@/lib/supplied-package-install";
+import { buildStoredZip } from "../../../packages/agents/src/upload-archive";
+import { bindRunStepToolPolicy, selectWayflowRunStepToolPolicy } from "../../../packages/agents/src/agent-run-serde";
+import {
+  CINATRA_ENDNODE_OUTPUTS_SENTINEL,
+  compileMountedPauseSteps,
+  handleWayflowTaskState,
+} from "../../../packages/agents/src/execution";
 import {
   deriveSkillRegistration,
   resolveDeclaredSkillEdgeForExtensionDir,
@@ -1866,6 +2129,133 @@ function refused(o: ScopedOutcome): { status: number; error: string } {
   return { status: o.status, error: o.error };
 }
 
+// ---------------------------------------------------------------------------
+// THE OUTPUT OF AN UPLOADED AGENT IS STORED AS AN OBJECT (cinatra#5559).
+//
+// Two more made-up packages, never packed for the registry road: an artifact whose one
+// object type accepts markdown, and an agent whose step output `draft` is bound to it.
+// Each is a zip file, as a person drops it on the Upload Extension screen, and goes down
+// the screen's own road: the archive intake, then the one dispatcher.
+// ---------------------------------------------------------------------------
+const UPLOADED_ARTIFACT = `${SCOPE}/${SLUG}-page-artifact`;
+const UPLOADED_TYPE = `${UPLOADED_ARTIFACT}:page`;
+const UPLOADED_AGENT = `${SCOPE}/${SLUG}-page-agent`;
+const UPLOADED_RUN = `${SLUG}-uploaded-run`;
+const UPLOADED_TITLE = "The vellith page";
+const UPLOADED_TEXT = "# The vellith page\n\nThe step of the made-up agent wrote this.\n";
+
+function uploadedArtifactFiles(): PackageFiles {
+  const accepts = { file: { mimeTypes: ["text/markdown"] } };
+  const objectTypes = [{ type: UPLOADED_TYPE, claim: "dedicated" }];
+  return {
+    manifest: { name: UPLOADED_ARTIFACT, version: VERSION, cinatra: { kind: "artifact", artifact: { accepts, objectTypes } } },
+    files: [{ name: "cinatra/artifact.json", content: JSON.stringify({ accepts, objectTypes }) }],
+  };
+}
+
+function uploadedAgentFiles(): PackageFiles {
+  const cinatra = packageFiles("agent").manifest.cinatra as Record<string, unknown>;
+  const text = (title: string) => ({ title, type: "string" });
+  // The output `draft` becomes an artifact of the made-up package, titled by the output `title`.
+  const outputs = [
+    {
+      ...text("draft"),
+      cinatra: { artifact: { extension: UPLOADED_ARTIFACT, contentFrom: "draft", declaredMime: "text/markdown", titleFrom: "title" } },
+    },
+    text("title"),
+  ];
+  const carry = (output: string) => ({
+    component_type: "DataFlowEdge",
+    name: `write.${output}->end.${output}`,
+    source_node: ref("write"),
+    source_output: output,
+    destination_node: ref("end"),
+    destination_input: output,
+  });
+  const flow = {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: `${SLUG}-page-flow`,
+    name: "Vellith Page Agent",
+    description: "A made-up agent whose step writes a page.",
+    metadata: { cinatra: { type: "flow" } },
+    inputs: [],
+    outputs,
+    start_node: ref("start"),
+    nodes: ["start", "write", "end"].map(ref),
+    control_flow_connections: [edge("start", "write"), edge("write", "end")],
+    data_flow_connections: [carry("draft"), carry("title")],
+    $referenced_components: {
+      [`${SLUG}-start`]: {
+        component_type: "StartNode", id: `${SLUG}-start`, name: "start", inputs: [], outputs: [], branches: ["next"],
+        metadata: { cinatra: { required: [], hidden: [] } },
+      },
+      [`${SLUG}-write`]: {
+        component_type: "AgentNode", id: `${SLUG}-write`, name: "write", inputs: [], outputs: [text("draft"), text("title")],
+        metadata: { cinatra: { riskClass: "read_only", description: "The made-up agent writes a page." } },
+        agent: ref("model"),
+      },
+      [`${SLUG}-model`]: {
+        component_type: "Agent", id: `${SLUG}-model`, name: "model", system_prompt: "Write a vellith page.",
+        llm_config: { component_type: "OpenAiConfig", id: `${SLUG}-llm`, model_id: `${SLUG}-model` },
+      },
+      [`${SLUG}-end`]: {
+        component_type: "EndNode", id: `${SLUG}-end`, name: "end", inputs: [text("draft"), text("title")], outputs, branches: [], branch_name: "next",
+      },
+    },
+  };
+  return {
+    manifest: {
+      name: UPLOADED_AGENT,
+      version: VERSION,
+      cinatra: {
+        ...cinatra,
+        fieldRenderers: undefined,
+        tools: undefined,
+        produces: [{ extension: UPLOADED_ARTIFACT, objectTypeId: UPLOADED_TYPE }],
+        dependencies: [
+          { packageName: UPLOADED_ARTIFACT, kind: "artifact", edgeType: "runtime", requirement: "required", versionConstraint: { kind: "exact", version: VERSION } },
+        ],
+      },
+    },
+    files: [{ name: "cinatra/oas.json", content: JSON.stringify(flow) }],
+  };
+}
+
+// The road behind the upload screen's install button, for a workspace install: the archive
+// intake (re-read, the kind's validator, pack, stage), then the one dispatcher.
+async function upload({ manifest, files }: PackageFiles): Promise<void> {
+  const zip = buildStoredZip([
+    { name: "package.json", content: JSON.stringify(manifest) },
+    ...files.map((f) => ({ name: f.name, content: String(f.content) })),
+  ]);
+  const prepared = await prepareSuppliedArchiveSnapshot({ archive: zip });
+  await installSuppliedCandidate({
+    candidate: candidateFromPreparedArchive(prepared),
+    actor: { actorType: "human", source: "ui", userId: "user-made-up", orgId: MEMBER_ORG },
+    rowOwnership: { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null },
+  });
+}
+
+// What the flow runtime answers the dispatch's source question with, for the agent on the
+// run mount: the mounted flow file and the manifest beside it (docker/wayflow/agent_loader.py).
+async function loaderAnswer(url: string | URL | Request): Promise<Response> {
+  const [, vendor, slug] = /\/composed-oas\/([^/]+)\/([^/]+)$/.exec(String(url))!;
+  const dir = path.join(resolveAgentRuntimeMountDir(), vendor!, slug!);
+  const source = readFileSync(path.join(dir, "cinatra", "oas.json"), "utf8");
+  const digest = createHash("sha256").update(source).digest("hex");
+  return Response.json({
+    selectedSourceBinding: {
+      sourceSha256: digest,
+      executedSourceSha256: digest,
+      declarationSourceSha256: digest,
+      declarationSource: source,
+      mountedSourceIsDeclarationSource: true,
+      mountedManifest: readFileSync(path.join(dir, "package.json"), "utf8"),
+    },
+  });
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // --- The kind-ending rules of the other roads (cinatra#5362) ---------------
   // (k1) The upload road runs the kind's own validator over the supplied
@@ -2730,6 +3120,102 @@ const POINTS: Record<string, () => Promise<void>> = {
       await readAsMadeUpAgent({ objectType: ARTIFACT_TYPE, references: [{ artifactId: NOTE_A, representationRevisionId: REV_A1 }] }, false),
     );
     expect(undeclaredBatch.status, "an agent with no artifact dependency, batch").toBe(403);
+  },
+
+  // --- The output of an uploaded agent (cinatra#5559) ------------------------
+  // (u1) The agent and its artifact come in as zip files and were never published. Its run ends with the bound
+  // output of its step, and that output is an object of the type its manifest declares, its text in the blob store.
+  "agent.uploaded-bound-output-stored": async () => {
+    const artifactRoot = path.join(workDir, "artifacts");
+    const env: Record<string, string> = {
+      CINATRA_ARTIFACT_DATA_ROOT: artifactRoot,
+      // No review holds the made-up run's end (a setting a deployment can choose).
+      CINATRA_LIFECYCLE_REVIEW_ORCHESTRATION: "off",
+      WAYFLOW_BASE_URL: "http://wayflow.invalid",
+      CINATRA_BRIDGE_TOKEN: "made-up-bridge-token",
+    };
+    const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+    Object.assign(process.env, env);
+    uploadTables.armed = true;
+    try {
+      await upload(uploadedArtifactFiles());
+      await upload(uploadedAgentFiles());
+      for (const name of [UPLOADED_ARTIFACT, UPLOADED_AGENT]) {
+        expect(rowsOf(name).map((r) => [r.status, r.source.type]), `${name} is installed from the uploaded file`).toEqual([["active", "local"]]);
+      }
+      // The install's claim on the made-up type, written by the install itself.
+      expect(held("artifact_type_claims")).toMatchObject([
+        { object_type_id: UPLOADED_TYPE, extension_package: UPLOADED_ARTIFACT, scope: "platform", status: "active" },
+      ]);
+      const [template] = held("agent_templates");
+      expect(template, "the upload registers the agent").toMatchObject({ packageName: UPLOADED_AGENT });
+
+      // The run, started from the agent's Run link (it pins no package version), at its first dispatch.
+      const run = {
+        id: UPLOADED_RUN,
+        orgId: MEMBER_ORG,
+        templateId: template!.id,
+        runBy: "user-made-up",
+        status: "running",
+        packageVersion: null,
+        sourceType: "agent_builder",
+        a2aContextId: `${SLUG}-context`,
+        a2aTaskId: `${SLUG}-task`,
+        executionAttemptId: `${SLUG}-attempt`,
+      };
+      held("agent_runs").push(run);
+      // The worker's write authority over its run's organisation (who may mint one is not this point's subject).
+      const authority = { orgId: MEMBER_ORG, can: () => true };
+      const policy = await selectWayflowRunStepToolPolicy(
+        { agentUrl: `${env.WAYFLOW_BASE_URL}/agents/${UPLOADED_AGENT.slice(1)}/`, contextId: run.a2aContextId },
+        loaderAnswer as typeof fetch,
+      );
+      await bindRunStepToolPolicy({
+        runId: run.id,
+        orgId: run.orgId,
+        executionAttemptId: run.executionAttemptId,
+        policy,
+        authority,
+        pauseSteps: await compileMountedPauseSteps(policy.mountedSource, UPLOADED_AGENT, policy.mountedManifest),
+      });
+
+      // The flow runtime's last answer: the flow completed with these end outputs.
+      await handleWayflowTaskState({
+        runId: run.id,
+        run: run as unknown as Parameters<typeof handleWayflowTaskState>[0]["run"],
+        fromStatus: "running",
+        authority,
+        task: {
+          id: run.a2aTaskId,
+          contextId: run.a2aContextId,
+          status: { state: "completed", message: { parts: [] } },
+          history: [
+            { role: "agent", parts: [{ kind: "text", text: "done" }] },
+            { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { draft: UPLOADED_TEXT, title: UPLOADED_TITLE } } }] },
+          ],
+        } as Parameters<typeof handleWayflowTaskState>[0]["task"],
+      });
+
+      const [ended] = held("agent_runs") as Array<{ status: string; error?: string | null }>;
+      expect([ended!.status, ended!.error ?? null], "the run ends").toEqual(["completed", null]);
+      expect(held("objects"), "one object, of the type the made-up manifest declares").toMatchObject([
+        { type: UPLOADED_TYPE, org_id: MEMBER_ORG, created_by: "user-made-up", data: { title: UPLOADED_TITLE } },
+      ]);
+      const [object] = held("objects");
+      const [revision] = held("representation");
+      expect(revision).toMatchObject({ artifact_id: object!.id, org_id: MEMBER_ORG, run_id: run.id });
+      const blob = held("artifact_blobs").find((b) => b.resource_id === revision!.resource_id);
+      expect(await readFile(path.join(artifactRoot, String(blob?.storage_key)), "utf8"), "the stored text is the step's output").toBe(UPLOADED_TEXT);
+      expect(held("artifact_materializations")).toMatchObject([
+        { run_id: run.id, output_id: "draft", extension: UPLOADED_ARTIFACT, phase: "finalized", artifact_id: object!.id },
+      ]);
+    } finally {
+      uploadTables.armed = false;
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   },
 };
 

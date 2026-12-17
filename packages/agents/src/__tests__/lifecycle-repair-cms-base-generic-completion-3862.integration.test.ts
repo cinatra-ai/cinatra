@@ -169,7 +169,11 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
   expect(cr.route.kind).toBe("producer_repair");
   expect((await dispatchStore.dispatchPendingProducerRepairs()).dispatched).toBe(1);
   const repairRunId = dispatchStore.repairRunId(cr.repairId);
-  await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='completed' WHERE id=$1`, [repairRunId]);
+  // A finished run has started its first leg (cinatra#5961); no end of the leg is recorded, so its repair stays open.
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='completed', execution_attempt_id=$2, execution_leg=1 WHERE id=$1`,
+    [repairRunId, randomUUID()],
+  );
   return { repairId: cr.repairId, repairRunId, baseArtifactId: base.artifactId };
 }
 

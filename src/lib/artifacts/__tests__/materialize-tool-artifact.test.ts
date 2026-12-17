@@ -7,7 +7,13 @@
  *
  *   npx vitest run src/lib/artifacts/__tests__/materialize-tool-artifact.test.ts
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { materializeSuppliedPackageToStore } from "@/lib/extension-package-store";
+import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
 const {
   poolQueryMock,
@@ -21,7 +27,12 @@ const {
   isWriteAllowedMock,
   resolveBoundArtifactTargetMock,
   enqueueArtifactMatchRunMock,
+  installedRowsMock,
+  installOpMock,
 } = vi.hoisted(() => ({
+  // cinatra#5559: the install rows and the install journal an upload leaves.
+  installedRowsMock: vi.fn(async (): Promise<unknown[]> => []),
+  installOpMock: vi.fn(async (): Promise<unknown> => null),
   poolQueryMock: vi.fn(),
   getAgentPackageMock: vi.fn(),
   listArtifactsMock: vi.fn(),
@@ -49,6 +60,11 @@ vi.mock("@/lib/postgres-config", () => ({
 vi.mock("@/lib/postgres-schema-init", () => ({
   ensurePostgresSchema: vi.fn(),
 }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: installedRowsMock,
+}));
+vi.mock("@/lib/extension-install-ops", () => ({ readInstallOp: installOpMock }));
+vi.mock("@/lib/extension-host-port-grants", () => ({ readGrant: async () => null }));
 vi.mock("@cinatra-ai/registries", () => ({
   getAgentPackage: getAgentPackageMock,
 }));
@@ -141,6 +157,7 @@ const BASE_INPUT = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installedRowsMock.mockResolvedValue([]);
   __resetRunPackageBindingsCacheForTests();
   poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
   getAgentPackageMock.mockResolvedValue({
@@ -957,5 +974,161 @@ describe("cinatra#3035 — the shipped blog pipeline's wiring (writes -> collect
       nodeId: "file_image",
     });
     expect(facts).toEqual({ producesRefs: [{ extension: EXT }], reviewed: true });
+  });
+});
+
+// cinatra#5559: an agent an administrator uploaded is in no registry. The copy
+// its install put in the store is the real one here (the real unpacking, hash
+// and install anchor); only the rows the database holds are given.
+describe("cinatra#5559 - an uploaded agent's write is decided by its installed copy", () => {
+  const AGENT = "@quorvane/vellith-page-agent";
+  const PAGE = "@quorvane/vellith-page-artifact";
+  const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+  const INPUT = { ...BASE_INPUT, packageVersion: null, extension: PAGE, objectTypeId: `${PAGE}:page`, verifiedStepId: "persist_draft" };
+  let root: string;
+  let storeDir: string;
+  let row: Record<string, unknown> & { source: Record<string, unknown> };
+  let flowText: string;
+  /** The digest of the flow the run was dispatched with; null: none recorded. */
+  let dispatched: string | null;
+
+  async function upload(payload: Doc, version = "1.0.0"): Promise<void> {
+    flowText = JSON.stringify(payload);
+    const manifest = {
+      name: AGENT,
+      version,
+      cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", produces: [{ extension: PAGE, objectTypeId: `${PAGE}:page` }] },
+    };
+    const stored = await materializeSuppliedPackageToStore({
+      packageName: AGENT,
+      version,
+      storeRoot: root,
+      expectedKind: "agent",
+      tarball: buildNpmLayoutTarball([
+        ["package.json", Buffer.from(JSON.stringify(manifest))],
+        ["cinatra/oas.json", Buffer.from(flowText)],
+      ]),
+    });
+    storeDir = stored.storeDir;
+    const digest = path.basename(storeDir);
+    row = {
+      id: "install-1", packageName: AGENT, kind: "agent", status: "active", isDefault: true, version: "0.0.0",
+      organizationId: null, ownerLevel: "workspace", ownerId: "__platform__",
+      source: {
+        type: "local", path: "upload.tgz", contentDigest: "a".repeat(64),
+        integrity: stored.integrity, contentHash: stored.contentHash, activeDigest: digest,
+      },
+    };
+    installedRowsMock.mockImplementation(async () => [row]);
+    installOpMock.mockResolvedValue({ phase: "finalized", digest });
+  }
+
+  async function refusal(input: Partial<typeof INPUT> = {}): Promise<string> {
+    const outcome = await materializeToolArtifact({ ...INPUT, ...input });
+    expect(outcome.ok).toBe(false);
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
+    expect(getAgentPackageMock).not.toHaveBeenCalled();
+    return outcome.ok ? "" : outcome.error;
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "uploaded-agent-5559-"));
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", root);
+    await upload(reviewedFlow());
+    dispatched = sha256(flowText);
+    poolQueryMock.mockImplementation(async (text: string) =>
+      text.includes("agent_run_outward_action_policies")
+        ? { rows: dispatched === null ? [] : [{ flow_sha256: dispatched }] }
+        : { rows: [{ package_name: AGENT }] },
+    );
+    // What the registry answers for a package it never held.
+    getAgentPackageMock.mockRejectedValue(Object.assign(new Error("404 Not Found"), { code: "E404" }));
+    resolveBoundArtifactTargetMock.mockImplementation(async (i: { bindingObjectTypeId?: string }) => ({
+      ok: true,
+      target: { objectTypeId: i.bindingObjectTypeId, acceptedFileMimeTypes: ["text/markdown"] },
+    }));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("stores the file as the declared type, without asking the registry", async () => {
+    expect(await materializeToolArtifact(INPUT)).toMatchObject({ ok: true, artifactId: "art-1" });
+    expect(resolveBoundArtifactTargetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ extension: PAGE, producesObjectTypeId: `${PAGE}:page` }),
+    );
+    expect(getAgentPackageMock).not.toHaveBeenCalled();
+  });
+
+  it("counts a write as reviewed exactly when the same flow of a published agent does", async () => {
+    const flows: Array<[Doc, string]> = [
+      [reviewedFlow(), "live_generator"],
+      [flow(["persist_draft"], { persist_draft: writeNode("persist_draft") }, []), "agent_generated"],
+    ];
+    for (const [payload, origin] of flows) {
+      await upload(payload);
+      dispatched = sha256(flowText);
+      createSemanticArtifactMock.mockClear();
+      expect(await materializeToolArtifact(INPUT)).toMatchObject({ ok: true });
+      expect(createSemanticArtifactMock.mock.calls[0][0].originKind).toBe(origin);
+      __resetRunPackageBindingsCacheForTests();
+      installedRowsMock.mockResolvedValue([]);
+      getAgentPackageMock.mockResolvedValueOnce(withPayload(payload));
+      createSemanticArtifactMock.mockClear();
+      expect(await originOf(payload)).toBe(origin);
+    }
+    // A request that names the reviewed step, signed by another, is not reviewed.
+    await upload(reviewedFlow());
+    dispatched = sha256(flowText);
+    createSemanticArtifactMock.mockClear();
+    expect(await materializeToolArtifact({ ...INPUT, verifiedStepId: "other_step" })).toMatchObject({ ok: true });
+    expect(createSemanticArtifactMock.mock.calls[0][0].originKind).toBe("agent_generated");
+  });
+
+  it("refuses a type or an extension its own installed manifest does not declare", async () => {
+    expect(await refusal({ objectTypeId: `${PAGE}:ledger` })).toContain(`object type "${PAGE}:ledger" is not declared`);
+    expect(await refusal({ extension: EXT, objectTypeId: undefined })).toContain("is not declared in");
+  });
+
+  it("refuses a copy whose files were changed after the install, or that is gone", async () => {
+    await writeFile(
+      path.join(storeDir, "package.json"),
+      JSON.stringify({ name: AGENT, version: "1.0.0", cinatra: { produces: [{ extension: EXT }] } }),
+    );
+    expect(await refusal({ extension: EXT, objectTypeId: undefined })).toContain("missing or was changed");
+    await rm(storeDir, { recursive: true, force: true });
+    expect(await refusal()).toContain("missing or was changed");
+  });
+
+  it("refuses when the package was installed again since the run started, or the run recorded no flow", async () => {
+    await upload(flow(["persist_draft"], { persist_draft: writeNode("persist_draft") }, []), "1.1.0");
+    expect(await refusal()).toContain("not the one this run was started with");
+    dispatched = null;
+    expect(await refusal()).toContain("not the one this run was started with");
+  });
+
+  it("refuses an install that is ambiguous, not finalized, of another organization or of another version", async () => {
+    const own = { organizationId: "org-a", ownerLevel: "team" };
+    installedRowsMock.mockResolvedValue([{ ...row, ...own, ownerId: "t1" }, { ...row, ...own, ownerId: "t2" }]);
+    expect(await refusal()).toContain("no single finalized install");
+    installedRowsMock.mockResolvedValue([{ ...row, organizationId: "org-b", ownerLevel: "organization", ownerId: "org-b" }]);
+    expect(await refusal()).toContain("no single finalized install");
+    installedRowsMock.mockResolvedValue([row]);
+    expect(await refusal({ packageVersion: "9.9.9" as never })).toContain("not the version this run pins");
+    installOpMock.mockResolvedValue({ phase: "materialized", digest: path.basename(storeDir) });
+    expect(await refusal()).toContain("no single finalized install");
+  });
+
+  it("refuses a caller that names no run", async () => {
+    expect(await authorizeToolMaterializeWrite({ ...INPUT, runId: undefined })).toMatchObject({ ok: false, error: expect.stringContaining("names no run") });
+  });
+
+  it("reads a registry install as before", async () => {
+    installedRowsMock.mockResolvedValue([{ ...row, source: { type: "verdaccio", version: "1.2.3" } }]);
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+    getAgentPackageMock.mockResolvedValue(withPayload(reviewedFlow()));
+    expect(await materializeToolArtifact(BASE_INPUT)).toMatchObject({ ok: true });
+    expect(getAgentPackageMock).toHaveBeenCalledTimes(1);
   });
 });

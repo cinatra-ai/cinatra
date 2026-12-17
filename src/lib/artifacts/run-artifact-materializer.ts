@@ -507,10 +507,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function loadRunPackageBindings(input: {
-  packageName: string;
-  packageVersion: string | null;
-}): Promise<{
+type RunPackageBindings = {
   bindings: CollectedArtifactBinding[];
   errors: string[];
   produces: string[];
@@ -519,7 +516,12 @@ async function loadRunPackageBindings(input: {
   producesRefs: SemanticArtifactProducesRef[];
   /** cinatra#3035: the nodes whose write an executed marked gate reviews. */
   reviewedWriteNodeIds: ReadonlySet<string>;
-}> {
+};
+
+async function loadRunPackageBindings(input: {
+  packageName: string;
+  packageVersion: string | null;
+}): Promise<RunPackageBindings> {
   const cacheKey =
     input.packageVersion !== null
       ? `${input.packageName}@${input.packageVersion}`
@@ -530,12 +532,10 @@ async function loadRunPackageBindings(input: {
   }
   // Dynamic imports keep the registries surface out of this module's static
   // graph (same posture as resolveProducerAssertionPlan).
-  const [{ getAgentPackage }, producesReader, { loadVerdaccioConfigForReads }] =
-    await Promise.all([
-      import("@cinatra-ai/registries"),
-      import("@cinatra-ai/extensions/agent-produces-reader"),
-      import("@/lib/verdaccio-config"),
-    ]);
+  const [{ getAgentPackage }, { loadVerdaccioConfigForReads }] = await Promise.all([
+    import("@cinatra-ai/registries"),
+    import("@/lib/verdaccio-config"),
+  ]);
   // getAgentPackage's fail-fast DI guard requires an explicit VerdaccioConfig
   // (cinatra#1454). This is a package-manifest READ, so use the READ-side
   // wrapper: it routes the consumer read token on consumer-attached instances
@@ -551,6 +551,15 @@ async function loadRunPackageBindings(input: {
     },
     config,
   );
+  const result = await readPackageBindings(pkg.manifest, pkg.payload);
+  if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, result);
+  return result;
+}
+
+/** What a package's manifest and flow declare: one reading, wherever the two
+ *  came from (the registry, or an uploaded agent's installed copy). */
+async function readPackageBindings(manifest: unknown, payload: unknown): Promise<RunPackageBindings> {
+  const producesReader = await import("@cinatra-ai/extensions/agent-produces-reader");
   // Defensive re-validation of binding↔produces parity at run time (the
   // compile/install gate already enforced it for fresh publishes). The
   // reader's quietly-[] result for an absent/malformed manifest block is
@@ -559,32 +568,109 @@ async function loadRunPackageBindings(input: {
   // a skipped check (codex round 0). The produces set is also the runtime
   // authority for the `artifact_materialize` tool path (cinatra#925), so it
   // is computed (and cached) even when the OAS payload is absent/malformed.
-  const producesRefs = producesReader.readAgentProducesFromPackageManifest(pkg.manifest);
+  const producesRefs = producesReader.readAgentProducesFromPackageManifest(manifest);
   const produces = producesRefs.map((r) => r.extension);
-  const payload = pkg.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    const empty = {
-      bindings: [],
-      errors: [] as string[],
-      produces,
-      producesRefs,
-      reviewedWriteNodeIds: new Set<string>(),
-    };
-    if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, empty);
-    return empty;
+    return { bindings: [], errors: [], produces, producesRefs, reviewedWriteNodeIds: new Set<string>() };
   }
   const collected = collectArtifactBindingsFromOasDocument(
     payload as Record<string, unknown>,
     { produces, producesRefs },
   );
-  const result = {
+  return {
     ...collected,
     produces,
     producesRefs,
     reviewedWriteNodeIds: readReviewedWriteNodeIds(payload as Record<string, unknown>),
   };
-  if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, result);
-  return result;
+}
+
+/**
+ * cinatra#5559: the manifest and flow of an agent an administrator UPLOADED,
+ * read from the copy its install put in the package store. That agent is in no
+ * registry; the install row holds its copy's content hash, outside the store.
+ *
+ * Fail-closed. Once a live install row says the package was uploaded, this copy
+ * is the only answer: a registry package of the same name is not the one this
+ * instance installed. It is refused when the organization has no single
+ * finalized install of it, when the copy is missing or does not match the
+ * recorded hash, when its manifest names another package or another version than
+ * the run pins, and when its flow is not, byte for byte, the one this run was
+ * dispatched with (it was installed again since, or the run recorded none).
+ *
+ * `null`: no live install row of the package is an upload; it is read as before.
+ */
+async function readUploadedAgentPackage(input: {
+  packageName: string;
+  packageVersion: string | null;
+  orgId: string;
+  runId?: string;
+}): Promise<
+  | null
+  | { ok: false; error: string }
+  | { ok: true; manifest: Record<string, unknown>; payload: Record<string, unknown> }
+> {
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
+    (row) => row.status === "active" || row.status === "locked",
+  );
+  // The rows that serve this organization; with none, whatever the instance holds.
+  const serving = live.filter((row) => row.organizationId == null || row.organizationId === input.orgId);
+  const isUpload = ({ source }: (typeof live)[number]): boolean =>
+    (source?.type === "local" || source?.type === "github") && Boolean(source.contentDigest);
+  if (!(serving.length > 0 ? serving : live).some(isUpload)) return null;
+
+  const refuse = (why: string) => ({
+    ok: false as const,
+    error: `the installed copy of the uploaded agent ${input.packageName} cannot be used: ${why}`,
+  });
+  const [{ makeDefaultInstallAnchorResolver }, { resolveExtensionDataRoot }, { collectFileEntries }, storeCore] =
+    await Promise.all([
+      import("@/lib/extension-install-anchor"),
+      import("@/lib/extension-data-root"),
+      import("@/lib/extension-package-store"),
+      import("@/lib/extension-package-store-core"),
+    ]);
+  const anchor = await (await makeDefaultInstallAnchorResolver(input.orgId, "org-then-workspace"))(input.packageName);
+  if (!anchor || anchor.operatorSuppliedOrigin !== true || anchor.kind !== "agent" || !anchor.digest) {
+    return refuse("this organization has no single finalized install of it");
+  }
+  // The files are hashed and then read from the same bytes, so nothing changes
+  // between the check and the read. The collector refuses a symbolic link.
+  const entries = await collectFileEntries(
+    storeCore.storeDigestDirV2(resolveExtensionDataRoot(), "agent", input.packageName, anchor.digest),
+    [storeCore.STORE_SIDECAR_FILENAME],
+  ).catch(() => null);
+  if (entries === null || storeCore.contentHashOfEntries(entries) !== anchor.contentHash) {
+    return refuse("it is missing or was changed after the install");
+  }
+  const bytesOf = (relPath: string) => entries.find((entry) => entry.relPath === relPath)?.bytes ?? new Uint8Array();
+  const flow = bytesOf("cinatra/oas.json");
+  let manifest: unknown;
+  let payload: unknown;
+  try {
+    manifest = JSON.parse(Buffer.from(bytesOf("package.json")).toString("utf8"));
+    payload = JSON.parse(Buffer.from(flow).toString("utf8"));
+  } catch {
+    return refuse("its package.json or cinatra/oas.json cannot be read");
+  }
+  if (!isRecord(manifest) || !isRecord(payload) || manifest.name !== input.packageName) {
+    return refuse("its package.json or cinatra/oas.json is not this agent's");
+  }
+  if (input.packageVersion !== null && manifest.version !== input.packageVersion) {
+    return refuse(`it is not the version this run pins (${input.packageVersion})`);
+  }
+  if (input.runId === undefined) return refuse("the write names no run to check it against");
+  const s = postgresSchema.replaceAll('"', '""');
+  const bound = await pool().query(
+    `SELECT policy->>'sourceSha256' AS flow_sha256 FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
+    [input.runId, input.orgId],
+  );
+  const dispatched = (bound.rows[0] as { flow_sha256?: string | null } | undefined)?.flow_sha256;
+  if (dispatched !== createHash("sha256").update(flow).digest("hex")) {
+    return refuse("its flow is not the one this run was started with");
+  }
+  return { ok: true, manifest, payload };
 }
 
 /** @visibleForTesting */
@@ -1694,6 +1780,12 @@ type ResolvedBoundTarget = Extract<
  * object type. The create path ran these inline; the same-artifact revision
  * (item 0.30) reached the store without them, which made "which extension may
  * this run write" a question only the create path asked.
+ *
+ * WHERE THE DECLARATION IS READ (cinatra#5559). A published agent's is read from
+ * the registry, an uploaded agent's from its installed copy
+ * (`readUploadedAgentPackage`). Both go through the one reading of
+ * `readPackageBindings`, so a write of an uploaded agent counts as reviewed by
+ * exactly the rule that decides it for a published agent.
  */
 export async function authorizeToolMaterializeWrite(input: {
   orgId: string;
@@ -1705,6 +1797,8 @@ export async function authorizeToolMaterializeWrite(input: {
   content: string;
   /** cinatra#3035: the writing node; absent (the append road) reads unreviewed. */
   nodeId?: string;
+  /** cinatra#5559: the writing run. Absent, an uploaded agent's write is refused. */
+  runId?: string;
 }): Promise<
   | { ok: true; target: ResolvedBoundTarget; reviewed: boolean }
   | { ok: false; error: string }
@@ -1716,10 +1810,16 @@ export async function authorizeToolMaterializeWrite(input: {
       error: `run template ${input.templateId} has no package name — cannot resolve cinatra.produces`,
     };
   }
-  const loaded = await loadRunPackageBindings({
+  const uploaded = await readUploadedAgentPackage({
     packageName,
     packageVersion: input.packageVersion,
+    orgId: input.orgId,
+    runId: input.runId,
   });
+  if (uploaded?.ok === false) return uploaded;
+  const loaded = uploaded
+    ? await readPackageBindings(uploaded.manifest, uploaded.payload)
+    : await loadRunPackageBindings({ packageName, packageVersion: input.packageVersion });
   if (!loaded.produces.includes(input.extension)) {
     return {
       ok: false,
@@ -1727,6 +1827,23 @@ export async function authorizeToolMaterializeWrite(input: {
         `extension "${input.extension}" is not declared in ${packageName}'s ` +
         `cinatra.produces ([${loaded.produces.join(", ")}]) — declared ` +
         "production and materialization must agree",
+    };
+  }
+  // The type itself, too, when the installed manifest pins one for this extension.
+  const pinnedTypes = loaded.producesRefs
+    .filter((r) => r.extension === input.extension && r.objectTypeId !== undefined)
+    .map((r) => r.objectTypeId);
+  if (
+    uploaded !== null &&
+    input.objectTypeId !== undefined &&
+    pinnedTypes.length > 0 &&
+    !pinnedTypes.includes(input.objectTypeId)
+  ) {
+    return {
+      ok: false,
+      error:
+        `object type "${input.objectTypeId}" is not declared in ${packageName}'s ` +
+        `cinatra.produces ([${pinnedTypes.join(", ")}])`,
     };
   }
   if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime)) {
@@ -1798,6 +1915,7 @@ export async function materializeToolArtifact(input: {
       objectTypeId: input.objectTypeId,
       mime: input.mime,
       content: input.content,
+      runId: input.runId,
       // cinatra#3035: the review is read only for the verified calling step.
       ...(input.verifiedStepId !== undefined && input.verifiedStepId === input.nodeId
         ? { nodeId: input.nodeId }

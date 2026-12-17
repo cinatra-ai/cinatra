@@ -91,7 +91,8 @@ import { agentBuilderPool, db } from "./db";
 import { agentRuns, agentTemplates, artifactReviewGates, lifecycleRepair } from "./schema";
 import { advanceAgentRun, clearRunLifecycleMomentOrThrow, launchAgentRun } from "./lifecycle-coordinator";
 import { carryDeclaredReviewDecision, markRepairDispatched } from "./lifecycle-repair-store";
-import { RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { RunTransitionError, TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
+import { REPAIR_ENDED_NOTICE_OWED } from "./run-wait-notifier";
 import { stopRunRespectingPauseClaim } from "./run-resume-under-claim";
 
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -902,6 +903,75 @@ async function escalateRepair(repairId: string, reason: string): Promise<boolean
         updatedAt: sql`now()`,
       })
       .where(and(eq(lifecycleRepair.id, repairId), eq(lifecycleRepair.status, "requested")))
+      .returning({ lineageId: lifecycleRepair.lineageId });
+    if (rows.length !== 1) return false;
+    await carryDeclaredReviewDecision(tx, rows[0].lineageId);
+    return true;
+  });
+}
+
+/** The reason an ended repair run's escalation records (behind the sentinel). */
+export const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
+
+/**
+ * cinatra#5961 — escalate a DISPATCHED repair whose repair run's execution is
+ * over (`runExecutionIsOver`) and left nothing the completer can claim. Such a
+ * repair can never get a successor; left `dispatched`, its lineage stayed open
+ * for ever, and the run of a declared review parked behind it never went on.
+ *
+ * ONE transaction:
+ *   1. the repair run is read again and held FOR SHARE, and must still be over by
+ *      the same rule. Every edge into `running` updates that row, so no leg can
+ *      start between this read and the commit; a run that left the state escalates
+ *      nothing;
+ *   2. `stillNothingClaimable` is asked again AFTER that read. The one road that
+ *      records a leg's end (the worker's first dispatch) records it only after
+ *      its handler returned, when the leg's produced work (the outbox rows and
+ *      the segment receipt this claim reads) is written, so an answer that
+ *      landed since the caller's first look is seen, and the repair is left for
+ *      the completer. Not covered, as the record itself does not cover it
+ *      (the column comment in ./schema.ts): a tool call whose request the
+ *      runtime gave up on before it answered may still write after the record;
+ *      no open repair claims such a late write;
+ *   3. CAS `dispatched` -> `escalated`, recording why behind the dispatch
+ *      sentinel and setting `ended_notice = 'owed'`, and in the same commit
+ *      `carryDeclaredReviewDecision` (a declared review's parked run gets a resume
+ *      intent carrying the review's latest decision).
+ * Answers true only when this call escalated the repair.
+ */
+export async function escalateRepairOfEndedRun(
+  repairId: string,
+  stillNothingClaimable: () => Promise<boolean>,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [run] = await tx
+      .select({
+        status: agentRuns.status,
+        executionLegEndedAt: agentRuns.executionLegEndedAt,
+        executionAttemptId: agentRuns.executionAttemptId,
+        executionLeg: agentRuns.executionLeg,
+        producedReviewPark: agentRuns.producedReviewPark,
+        stepResults: agentRuns.stepResults,
+      })
+      .from(agentRuns)
+      .where(eq(agentRuns.id, repairRunId(repairId)))
+      .for("share");
+    if (!run) return false;
+    // The hold's own reader, as the completer reads it (cinatra#5959).
+    const parkedOnItsOwnWork =
+      run.status === "pending_approval" &&
+      (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
+    if (!runExecutionIsOver({ ...run, parkedOnItsOwnWork })) return false;
+    if (!(await stillNothingClaimable())) return false;
+    const rows = await tx
+      .update(lifecycleRepair)
+      .set({
+        status: "escalated",
+        changeSummary: `${DISPATCH_ESCALATION_PREFIX}${REPAIR_RUN_ENDED_WITHOUT_WORK}`,
+        endedNotice: REPAIR_ENDED_NOTICE_OWED,
+        updatedAt: sql`now()`,
+      })
+      .where(and(eq(lifecycleRepair.id, repairId), eq(lifecycleRepair.status, "dispatched")))
       .returning({ lineageId: lifecycleRepair.lineageId });
     if (rows.length !== 1) return false;
     await carryDeclaredReviewDecision(tx, rows[0].lineageId);
