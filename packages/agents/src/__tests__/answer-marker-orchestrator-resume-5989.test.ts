@@ -87,7 +87,6 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(typeof request.message.metadata?.[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
-  // red-first-expect: expected undefined to be 'decision-2'
   it("cinatra#6042: names the run's released decision, and none once a publishing call was started under it", async () => {
     const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
     const named = async () => {

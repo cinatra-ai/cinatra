@@ -25,6 +25,7 @@ describe("agent_run_waiting_conversations — DDL parity (core__0144)", () => {
   it("the bootstrap makes the table after agent_runs, with the migration's statements and the schema name quoted", async () => {
     const bootstrap = buildCreateStoreSchemaQueries('we"ird').map((q) => q.text);
     const own = bootstrap.filter((text) => text.includes("agent_run_waiting_conversations"));
+    expect(own.length).toBeGreaterThan(0);
     expect(own.map((text) => text.replaceAll('"we""ird".', "").replaceAll('"', ""))).toEqual(
       (await load()).waitingConversationsDdlSql,
     );

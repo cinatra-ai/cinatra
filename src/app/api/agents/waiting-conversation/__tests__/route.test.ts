@@ -1,7 +1,8 @@
 // cinatra#5989: who may keep and take a waiting run's conversation, and that nothing of it reaches an error or the log.
 // The store itself is proven on Postgres (packages/agents/src/__tests__/waiting-conversation-store.integration.test.ts).
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -16,14 +17,12 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunByTokenHash: async (hash: string) => RUNS.find((run) => hash === sha256(`token-${run.id}`)) ?? null,
   readAgentRunById: async (id: string) => RUNS.find((run) => run.id === id) ?? null,
 }));
-vi.mock("@cinatra-ai/agents/waiting-conversation-store", () => ({
-  keepWaitingConversation: h.keep,
-  takeWaitingConversation: h.take,
-}));
-
 import type { NextRequest } from "next/server";
 import { guardAppRoute } from "@/lib/auth-route-guard";
-import { POST, PUT } from "../route";
+import type * as Route from "../route";
+
+let POST: typeof Route.POST;
+let PUT: typeof Route.PUT;
 
 const FLOW = "a".repeat(64);
 const SECRET = "a private sentence of the run";
@@ -46,8 +45,14 @@ function request(method: "PUT" | "POST", over: Record<string, string | null> = {
 }
 
 describe("the waiting conversation route", () => {
-  let logged: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => {
+  let logged: ReturnType<typeof vi.spyOn> | undefined;
+  beforeEach(async () => {
+    expect(existsSync(path.resolve(__dirname, "../route.ts"))).toBe(true);
+    vi.doMock("@cinatra-ai/agents/waiting-conversation-store", () => ({
+      keepWaitingConversation: h.keep,
+      takeWaitingConversation: h.take,
+    }));
+    ({ POST, PUT } = await import("../route"));
     vi.stubEnv("CINATRA_BRIDGE_TOKEN", "bridge");
     h.keep.mockReset().mockResolvedValue(true);
     h.take.mockReset().mockResolvedValue({ outcome: "found", conversation: SECRET });
@@ -55,7 +60,7 @@ describe("the waiting conversation route", () => {
   });
   afterEach(() => {
     vi.unstubAllEnvs();
-    logged.mockRestore();
+    logged?.mockRestore();
   });
 
   it("keeps and takes for the run its token names", async () => {
@@ -110,7 +115,7 @@ describe("the waiting conversation route", () => {
       expect(await response.json()).toEqual({ error: "unavailable" });
     }
     expect(logged).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(logged.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify(logged!.mock.calls)).not.toContain(SECRET);
   });
 
   it("the sign-in guard lets the runtime, which has no session, reach this path and nothing below it", async () => {
