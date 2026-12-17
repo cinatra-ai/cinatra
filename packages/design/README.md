@@ -25,12 +25,14 @@ Cinatra design tokens, fonts, and brand assets — the tech-stack-independent fo
 @import "@cinatra-ai/design/index.css";
 ```
 
-That single import wires fonts + tokens + Tailwind v4 theme + canonical utilities in the correct order.
+That single import wires the font names + tokens + Tailwind v4 theme + canonical utilities in the correct order.
+
+The package loads no font file and makes no request to a third party. Serve Inter, Archivo and JetBrains Mono from your own origin (for example with `next/font/local` or your own `@font-face` rules); without the files, the system fallback of each family is drawn.
 
 For finer control, import individual layers:
 
 ```css
-@import "@cinatra-ai/design/fonts.css";      /* Inter / Archivo / JetBrains Mono */
+@import "@cinatra-ai/design/fonts.css";      /* the three font family names; loads no file */
 @import "@cinatra-ai/design/tokens.css";     /* :root / .cinatra / .dark vars */
 @import "@cinatra-ai/design/theme.css";      /* Tailwind v4 @theme inline */
 @import "@cinatra-ai/design/utilities.css";  /* .soft-panel / .divider-etched / ... */
