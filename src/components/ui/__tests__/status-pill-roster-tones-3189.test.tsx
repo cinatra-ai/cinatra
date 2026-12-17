@@ -77,7 +77,6 @@ describe.each(COPIES)("%s: the roster's families for Scheduled and Queued", (_na
 });
 
 // The roster draws Declined with a trash can and Failed with the cross. The
-// application's copy draws them apart only when the open cinatra#4364 lands; the
 // SDK's copy is read here.
 describe("the SDK's StatusPill: Declined and Failed are drawn apart", () => {
   const paths = (status: string) =>
@@ -96,17 +95,18 @@ describe("the SDK's StatusPill: Declined and Failed are drawn apart", () => {
   });
 });
 
-// These eight states of the SDK copy keep their colour families; of the
-// families, only Scheduled and Queued move. (The application copy's other states
-// are graded by status-pill-drawing-conformance.test.tsx.)
+// The colour families of the SDK copy's other eight states, as the roster draws
+// them: hold on the mustard ink, idle and archived on the strong line
+// (cinatra#6006). (The application copy's other states are graded by
+// status-pill-drawing-conformance.test.tsx.)
 describe("the SDK's StatusPill: eight other states keep their colour families", () => {
   const KEPT: Array<[string, string[]]> = [
     ["running", ["text-primary", "bg-primary/10", "border-primary/30"]],
     ["approved", ["text-success", "bg-success/10", "border-success/30"]],
-    ["hold", ["text-warning", "bg-warning/15", "border-warning/30"]],
+    ["hold", ["text-mustard-ink", "bg-warning/16", "border-warning/42"]],
     ["needs-review", ["text-warning", "bg-warning/15", "border-warning/40"]],
-    ["idle", ["text-muted-foreground", "bg-transparent", "border-line"]],
-    ["archived", ["text-muted-foreground", "bg-transparent", "border-line", "opacity-70"]],
+    ["idle", ["text-muted-foreground", "bg-transparent", "border-line-strong"]],
+    ["archived", ["text-muted-foreground", "bg-transparent", "border-line-strong", "opacity-70"]],
     ["failed", ["text-destructive-foreground", "bg-destructive", "border-destructive"]],
     ["declined", ["text-destructive-foreground", "bg-destructive", "border-destructive"]],
   ];
