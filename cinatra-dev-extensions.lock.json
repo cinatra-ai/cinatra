@@ -335,7 +335,7 @@
     {
       "packageName": "@cinatra-ai/media-transcript-agent",
       "repo": "cinatra-ai/media-transcript-agent",
-      "resolvedSha": "dad157fbc8e6809035c734d6f463218e48f257b7"
+      "resolvedSha": "72de9110bb39d656c1597ffa8bb94020686d10a8"
     },
     {
       "packageName": "@cinatra-ai/plane-connector",
