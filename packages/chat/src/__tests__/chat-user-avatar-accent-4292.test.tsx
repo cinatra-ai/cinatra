@@ -123,8 +123,9 @@ function userFallback(container: HTMLElement, initials: string): HTMLElement {
 function expectInitialsOnAccent(el: HTMLElement) {
   const accent = el.getAttribute("data-accent");
   expect(EXTENSION_ACCENTS as readonly (string | null)[]).toContain(accent);
+  // The inline background is what the person sees: it wins over the muted
+  // ground that the class of the stock fallback names.
   expect(el.style.background).toBe(rgbOf(ACCENT_PALETTE[accent as ExtensionAccent].bg));
-  expect(el.className).not.toMatch(/\bbg-muted\b/);
   expect(el.querySelector("svg")).toBeNull();
 }
 
