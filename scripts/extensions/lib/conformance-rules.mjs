@@ -502,6 +502,162 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 ];
 
 // ---------------------------------------------------------------------------
+// The day each rule came to core's main (cinatra#3828), as `YYYY-MM-DD` (UTC):
+// every rule name of this file and of ../conformance-gate.mjs, once. Core's
+// rule for the callers (scripts/ci/extension-suite-gate.mjs) counts 30 days from
+// it: an extension repository's caller may lack a rule that long. The days up to
+// 2026-12-15 were read from core's history. A NEW RULE is written here in the
+// change that brings it, with the day of that change; a rule without a day
+// fails the rule for the callers. A day is not moved later.
+// ---------------------------------------------------------------------------
+export const RULE_DAYS = Object.freeze({
+  "2026-07-06": [
+    "ctx-ports.undocumented-access",
+    "env-ban.direct-process-env-access",
+    "fs-ban.direct-filesystem-access",
+    "hygiene.internal-hostname-reference",
+    "hygiene.private-repo-reference",
+    "imports.core-internal",
+    "imports.deep-dist",
+    "imports.non-sdk-first-party",
+    "imports.undeclared-sdk-subpath",
+    "manifest.agent-missing-oas",
+    "manifest.agent-oas-invalid-json",
+    "manifest.artifact-extraneous-keys",
+    "manifest.artifact-sdk-abi-range-present",
+    "manifest.connector-access-config-format-version",
+    "manifest.connector-access-config-invalid-json",
+    "manifest.connector-access-config-scope-xor",
+    "manifest.connector-missing-access-config",
+    "manifest.connector-sdk-abi-range-advisory",
+    "manifest.missing",
+    "manifest.sdk-abi-range-malformed",
+    "manifest.webhooks-shape",
+    "packlist.forbidden-file",
+    "packlist.no-files-allowlist",
+    "packlist.pack-dry-run-failed",
+  ],
+  "2026-07-15": [
+    "manifest.artifact-ui-abi-version",
+    "manifest.artifact-ui-entry-out-of-scope",
+    "manifest.artifact-ui-entry-uncontained",
+    "manifest.artifact-ui-entry-unresolved",
+    "manifest.artifact-ui-extraneous-key",
+    "manifest.artifact-ui-props-api-version",
+    "manifest.artifact-ui-renderer-ports",
+    "manifest.artifact-ui-renderer-shape",
+    "manifest.artifact-ui-renderers-empty",
+    "manifest.artifact-ui-representations",
+    "manifest.artifact-ui-sdk-abi-range",
+    "manifest.artifact-ui-shape",
+    "manifest.artifact-ui-unknown-slot",
+  ],
+  "2026-07-16": [
+    "manifest.artifact-ui-empty",
+    "manifest.artifact-ui-registry-item-description",
+    "manifest.artifact-ui-registry-item-duplicate-name",
+    "manifest.artifact-ui-registry-item-entry-out-of-scope",
+    "manifest.artifact-ui-registry-item-entry-uncontained",
+    "manifest.artifact-ui-registry-item-entry-unresolved",
+    "manifest.artifact-ui-registry-item-extraneous-key",
+    "manifest.artifact-ui-registry-item-name",
+    "manifest.artifact-ui-registry-item-shape",
+    "manifest.artifact-ui-registry-item-type",
+    "manifest.artifact-ui-registry-items-shape",
+    "manifest.chat-views-abi-version",
+    "manifest.chat-views-duplicate-viewtype",
+    "manifest.chat-views-empty",
+    "manifest.chat-views-entry-extraneous-key",
+    "manifest.chat-views-entry-out-of-scope",
+    "manifest.chat-views-entry-path",
+    "manifest.chat-views-entry-shape",
+    "manifest.chat-views-entry-unresolved",
+    "manifest.chat-views-extraneous-key",
+    "manifest.chat-views-props-api-version",
+    "manifest.chat-views-shape",
+    "manifest.chat-views-viewtype",
+  ],
+  "2026-07-17": [
+    "manifest.llm-provider-abi-version",
+    "manifest.llm-provider-capabilities-extraneous-key",
+    "manifest.llm-provider-capabilities-missing",
+    "manifest.llm-provider-capabilities-shape",
+    "manifest.llm-provider-capability-flag",
+    "manifest.llm-provider-extraneous-key",
+    "manifest.llm-provider-models-allowed",
+    "manifest.llm-provider-models-default",
+    "manifest.llm-provider-models-default-not-allowed",
+    "manifest.llm-provider-models-extraneous-key",
+    "manifest.llm-provider-models-shape",
+    "manifest.llm-provider-native-mcp-approval",
+    "manifest.llm-provider-native-mcp-extraneous-key",
+    "manifest.llm-provider-native-mcp-shape",
+    "manifest.llm-provider-native-mcp-status",
+    "manifest.llm-provider-native-mcp-transports",
+    "manifest.llm-provider-provider",
+    "manifest.llm-provider-shape",
+  ],
+  "2026-07-29": [
+    "manifest.llm-provider-flag-type",
+    "manifest.llm-provider-wizard-subset",
+  ],
+  "2026-08-07": [
+    "manifest.logo-escapes-package",
+    "manifest.logo-malformed",
+    "manifest.logo-not-svg",
+    "manifest.logo-out-of-scope",
+    "manifest.logo-unresolved",
+  ],
+  "2026-08-29": [
+    "manifest.artifact-ui-entry-not-exported",
+    "manifest.artifact-ui-exports-invalid",
+    "manifest.artifact-ui-exports-missing",
+  ],
+  "2026-09-30": [
+    "border.connector-claims-artifact",
+    "border.connector-creates-artifact",
+    "border.connector-declares-produces",
+    "border.connector-floor-stale",
+    "floor.connector-known-finding-cured",
+    "floor.connector-known-finding-stale",
+  ],
+  "2026-11-28": [
+    "manifest.agent-assistant-config-invalid",
+    "manifest.agent-assistant-config-unpublished",
+    "manifest.agent-assistant-executor-exclusive",
+    "manifest.agent-oas-unpublished",
+  ],
+  "2026-11-29": [
+    "roles.artifact-claim-outside-artifact",
+    "roles.artifact-display-outside-artifact",
+    "roles.dashboard-contribution-outside-artifact",
+    "roles.host-run-code-declared-in-agent",
+    "roles.setup-page-export-outside-connector",
+    "roles.setup-page-file-outside-connector",
+    "roles.setup-surface-outside-connector",
+  ],
+  "2026-12-02": [
+    "roles.ui-import-in-agent-skill-or-workflow",
+  ],
+  "2026-12-03": [
+    "baseline.recorded-finding-gone",
+    "imports.sharing-panels-in-extension",
+    "roles.migrations-dir-declared-in-agent",
+  ],
+  "2026-12-15": [
+    "roles.step-screen-component-declared",
+  ],
+  "2026-12-16": [
+    "roles.extension-tool-step",
+    "roles.hitl-declaration-outside-agent",
+    "roles.primitive-copy-in-agent-skill-or-workflow",
+    "roles.program-file-in-agent",
+    "roles.step-screen-component-in-artifact",
+    "roles.ui-dependency-in-agent-skill-or-workflow",
+  ],
+});
+
+// ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
 // parsed package.json and, for the page files, the list of its files (relative

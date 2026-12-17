@@ -6,7 +6,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("../publish-decision-store", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readLatestDecisionForRun: async () => null,
+  // cinatra#6042: the released decision the carrier reads for the run; none but in the one case that sets it.
+  readUnusedReleasedDecisionId: async () => released.decisionId,
 }));
+const released = vi.hoisted(() => ({ decisionId: null as string | null }));
 
 // cinatra#1796 (epic #1620 S13) — the resume-delivery worker.
 //
@@ -1296,12 +1299,24 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       expect(stored).not.toContain(String(value));
     });
 
-    // red-first-expect: expected undefined to be true
     it("cinatra#5989: the delivered answer is marked as an answer, by the real carrier", async () => {
       const { CINATRA_ANSWER_MESSAGE_KEY } = await import("@/lib/agent-run-token");
       expect(await deliverArtifactReviewResumeIntent(intent())).toBe("delivered");
       const sent = sendTaskSpy.mock.calls[0]![0] as { message: { metadata: Record<string, unknown> } };
       expect(sent.message.metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
+    });
+
+    // red-first-expect: expected undefined to be 'decision-2'
+    it("cinatra#6042: the delivered answer names the run's released decision, by the real carrier", async () => {
+      const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
+      released.decisionId = "decision-2";
+      try {
+        expect(await deliverArtifactReviewResumeIntent(intent())).toBe("delivered");
+      } finally {
+        released.decisionId = null;
+      }
+      const sent = sendTaskSpy.mock.calls[0]![0] as { message: { metadata: Record<string, unknown> } };
+      expect(sent.message.metadata[CINATRA_PUBLISH_DECISION_MESSAGE_KEY]).toBe("decision-2");
     });
 
     // red-first-pin: cinatra#5989: a refusal of the delivered answer reaches the handler, which fails the run with the plain reason
