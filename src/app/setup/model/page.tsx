@@ -55,6 +55,8 @@ import { readAnthropicMcpMode } from "@/lib/setup-readiness-saga";
 // committed = the provider LOCK; any pending claim renders the generic
 // read-only state (identifier-free view).
 import { deriveSetupAiStepState } from "@/lib/setup-provider-commit";
+// The white logo tile of the /connectors card: one shared component (cinatra#4517).
+import { ConnectorLogoTile } from "@cinatra-ai/sdk-ui/icons";
 // The generated manifest — the SAME source `/connectors` reads a connector's
 // own declared logo from. The package comes from the provider's LIVE
 // capability registration, so core never names a concrete extension package
@@ -283,18 +285,10 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
                 <span className="flex w-full items-center justify-between gap-2">
                   <span className="flex items-center gap-2.5">
                     {logo ? (
-                      // The /connectors card's logo tile and its rules
+                      // The /connectors card's logo tile, one shared component
                       // (cinatra#5714, spec app-connectors §I): white in every
-                      // palette, navy ink, the declared mark contained and
-                      // never stretched, drawn at the 20px glyph size.
-                      <span
-                        data-slot="connector-logo-tile"
-                        className="flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-logo-tile text-brand-navy"
-                        aria-hidden
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI from the manifest (no remote fetch); Next <Image> is unnecessary */}
-                        <img src={logo} alt="" aria-hidden="true" className="size-5 object-contain" />
-                      </span>
+                      // palette, navy ink, the declared mark contained at 20px.
+                      <ConnectorLogoTile logo={logo} size="step" aria-hidden />
                     ) : null}
                     <span className="text-sm font-semibold text-foreground">{copy.label}</span>
                   </span>
