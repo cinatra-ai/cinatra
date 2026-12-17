@@ -37,6 +37,7 @@ import {
   Field,
   FieldContent,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
   FieldSet,
@@ -558,13 +559,9 @@ export function SchemaConfigConnectorForm({
                     Loading settings…
                   </p>
                 ) : conformanceState === "error" ? (
-                  <p
-                    data-slot="connector-config-tab-error"
-                    role="alert"
-                    className="text-sm text-destructive"
-                  >
+                  <FieldError data-slot="connector-config-tab-error">
                     These settings could not be loaded.
-                  </p>
+                  </FieldError>
                 ) : (
                   renderGroup(tab.fields)
                 )}
