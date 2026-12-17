@@ -848,20 +848,19 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 180,
-        "src/lib/blog/generation.ts": 739,
+        "src/lib/blog/application/use-cases.ts": 173,
+        "src/lib/blog/generation.ts": 631,
         "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 122,
+        "src/lib/blog/integration/blog-content-adapters.ts": 120,
         "src/lib/blog/integration/module.ts": 19,
         "src/lib/blog/integration/register-object-types.ts": 200,
         "src/lib/blog/mcp/client/deterministic-client.ts": 46,
         "src/lib/blog/mcp/handlers.ts": 37,
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/member-post-draft-projection.ts": 163,
-        "src/lib/blog/ports/blog-content.ts": 132,
+        "src/lib/blog/ports/blog-content.ts": 126,
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
       }
@@ -4133,11 +4132,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "src/lib/member-post-draft-writer-provider.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the draft writer provider names a pack-declared type id to write the draft it owns. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/drupal:node",
       "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows. cinatra#4523 removes it."
     },
@@ -5823,11 +5817,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export publishLinkedInDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export runLinkedInDraftPublishJob carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
@@ -5839,31 +5828,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export stopLinkedInDraftGeneration carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export blogLinkedinDraftRunScopeId carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export LinkedinMemberPostDraftProjectionOutcome carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export projectLinkedinMemberPostDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export ProjectLinkedinMemberPostDraftDeps carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export ProjectLinkedinMemberPostDraftInput carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
@@ -6070,46 +6034,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/logging.ts::export saveAnthropicLoggingSettings carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export createLinkedinPostDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LINKEDIN_POST_DRAFT_TYPE_ID carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LINKEDIN_POST_DRAFT_WRITER_CAPABILITY carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriteRequest carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriteResult carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export requireLinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export resolveLinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
