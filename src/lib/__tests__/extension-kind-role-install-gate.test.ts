@@ -16,7 +16,7 @@ import {
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -114,7 +114,7 @@ const CASES: Case[] = [
     rule: ROLE_RULES.stepScreenComponent,
     label: "roles.step-screen-component-declared",
     faulty: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
-    clean: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
+    clean: () => madeUpPackage(base(NAME, "skill")),
   },
   {
     // cinatra#5649, second stage: a step screen component in an artifact package; its views stay.
@@ -298,5 +298,84 @@ describe("install road × the UI imports rule and the program file rule (cinatra
     expect(r.error).toBeInstanceOf(Error);
     expect((r.error as Error).message).toMatch(/does not parse/);
     expect(r.begun).toBe(0);
+  });
+});
+
+// cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
+const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
+  ...["agent", "artifact", "connector", "skill", "workflow"].map((kind) => ({
+    kind,
+    what: "imports the sharing panels",
+    rule: SHARING_PANELS_RULES.sharingPanelsImport,
+    file: "src/panels.mjs",
+    faulty: () => madeUpPackage(base(NAME, kind), { "src/panels.mjs": `import * as p from "${SHARING_PANELS_SPECIFIERS[0]}";\nexport default p;\n` }),
+    // The specifier in a string is no import. An agent ships no program file at all.
+    clean: () => madeUpPackage(base(NAME, kind), kind === "agent" ? {} : { "src/panels.mjs": `export default "${SHARING_PANELS_SPECIFIERS[0]}";\n` }),
+  })),
+  ...["connector", "skill", "workflow"].map((kind) => ({
+    kind,
+    what: "declares a HITL step",
+    rule: MORE_ROLE_RULES.hitlDeclaration,
+    file: "package.json",
+    faulty: () => madeUpPackage(base(NAME, kind, { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
+    clean: () => madeUpPackage(base(NAME, kind)),
+  })),
+  ...["agent", "skill", "workflow"].map((kind) => ({
+    kind,
+    what: "keeps a copy of a design primitive",
+    rule: MORE_ROLE_RULES.primitiveCopy,
+    file: "src/components/ui/button.d.ts",
+    faulty: () => madeUpPackage(base(NAME, kind), { "src/components/ui/button.d.ts": "export {};\n" }),
+    clean: () => madeUpPackage(base(NAME, kind), { "src/button.d.ts": "export {};\n" }),
+  })),
+];
+
+describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
+  // The two rules not refused at install yet: the pinned agents of cinatra#5107 still break them.
+  const NOT_YET: string[] = [MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency];
+
+  it("covers every rule of the two sets, but the two not yet at install", () => {
+    const all = [...Object.values(SHARING_PANELS_RULES), ...Object.values(MORE_ROLE_RULES)].filter((r) => !NOT_YET.includes(r));
+    expect([...new Set(REST_CASES.map((c) => c.rule))].sort()).toEqual(all.sort());
+  });
+
+  for (const c of REST_CASES) {
+    it(`refuses a made-up ${c.kind} that ${c.what}, before any durable step`, async () => {
+      const dir = c.faulty();
+      const r = await install(dir, NAME);
+      expect(r.error).toBeInstanceOf(Error);
+      expect((r.error as Error).message).toContain(`refusing to install ${NAME}`);
+      expect((r.error as Error).message).toContain(`[${c.rule}] ${c.file}`);
+      expect(r.begun).toBe(0);
+      expect(r.gced).toEqual([dir]);
+    });
+
+    it(`installs the same ${c.kind} without the fault (${c.what})`, async () => {
+      const r = await install(c.clean(), NAME);
+      expect(r.error).toBeNull();
+      expect(r.begun).toBe(1);
+    });
+  }
+
+  it("a connector and an artifact keep their own code: src/components/ui and a UI dependency install", async () => {
+    for (const kind of ["connector", "artifact"]) {
+      const dir = madeUpPackage({ ...base(NAME, kind), peerDependencies: { react: "*" } }, { "src/components/ui/button.tsx": 'import React from "react";\nexport const B = () => <b />;\n' });
+      const r = await install(dir, NAME);
+      expect(r.error, kind).toBeNull();
+      expect(r.begun, kind).toBe(1);
+    }
+  });
+
+  it("not yet at install: an agent with a step that calls extension_tool and a UI dependency installs (cinatra#5107)", async () => {
+    const dir = madeUpPackage(
+      { ...base(NAME, "agent", { tools: [{ name: "made_up", module: "./cinatra/tools/made-up.mjs" }] }), peerDependencies: { react: "*" } },
+      {
+        "cinatra/oas.json": JSON.stringify({ steps: [{ id: "run", url: "x", data: { tool: "extension_tool", input: { name: "made_up" } } }] }),
+        "cinatra/tools/made-up.mjs": "export default () => 1;\n",
+      },
+    );
+    const r = await install(dir, NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
   });
 });
