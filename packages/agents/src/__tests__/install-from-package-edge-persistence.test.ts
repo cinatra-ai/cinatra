@@ -207,8 +207,10 @@ describe("installAgentFromPackage — #180 edge persistence on the agent finaliz
     expect(order.indexOf("resolveTargets")).toBeGreaterThan(-1);
     expect(order.indexOf("resolveTargets")).toBeLessThan(order.indexOf("materialize"));
     expect(order.indexOf("resolveTargets")).toBeLessThan(order.indexOf("write:updateAgentTemplate"));
-    // Finalize seam: edges write AFTER the version row landed.
-    expect(order.indexOf("writeEdges")).toBeGreaterThan(order.indexOf("write:createAgentVersion"));
+    // Finalize seam: edges write after the template, and the version row is the
+    // last write, so a failed update leaves none behind (cinatra#5567).
+    expect(order.indexOf("writeEdges")).toBeGreaterThan(order.indexOf("write:updateAgentTemplate"));
+    expect(order.indexOf("write:createAgentVersion")).toBeGreaterThan(order.indexOf("writeEdges"));
     expect(writeEdges).toHaveBeenCalledTimes(1);
     expect(writeEdges).toHaveBeenCalledWith(TARGETS, EDGES);
   });
@@ -229,7 +231,8 @@ describe("installAgentFromPackage — #180 edge persistence on the agent finaliz
     readTemplate.mockResolvedValueOnce({ id: "tpl-race", status: "active" }); // race re-read
     const res = await installAgentFromPackage({ packageName: "@cinatra-ai/pkg" });
     expect(res.templateId).toBe("tpl-race");
-    expect(order.indexOf("writeEdges")).toBeGreaterThan(order.indexOf("write:createAgentVersion"));
+    expect(order.indexOf("writeEdges")).toBeGreaterThan(order.indexOf("write:updateAgentTemplate"));
+    expect(order.indexOf("write:createAgentVersion")).toBeGreaterThan(order.indexOf("writeEdges"));
     expect(writeEdges).toHaveBeenCalledTimes(1);
     expect(writeEdges).toHaveBeenCalledWith(TARGETS, EDGES);
   });

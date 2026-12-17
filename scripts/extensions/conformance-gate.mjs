@@ -87,6 +87,8 @@ import {
   checkMoreRoleRules,
   sharingPanelsImportFindings,
   SHARING_PANELS_SPECIFIERS,
+  checkManifestShape,
+  hostPeerValueImportFindings,
   ScannerError,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -1801,8 +1803,13 @@ const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
  * this check's job to report twice).
  */
 function candidateFile(pkgDir, relNoExt) {
-  const candidates = [relNoExt, ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}${ext}`)];
-  return candidates.find((c) => existsSync(join(pkgDir, c))) ?? null;
+  const candidates = [relNoExt, ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}${ext}`), ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}/index${ext}`)];
+  return candidates.find((c) => isFileAt(pkgDir, c)) ?? null;
+}
+
+/** True for a file; a folder of that name is none (reading it would end the whole check). */
+function isFileAt(pkgDir, rel) {
+  return statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 function resolveServerEntryFile(pkgDir, pkg) {
@@ -1811,7 +1818,7 @@ function resolveServerEntryFile(pkgDir, pkg) {
   const target = pkg.exports?.[entry];
   if (typeof target === "string") {
     const rel = target.replace(/^\.\//, "");
-    return existsSync(join(pkgDir, rel)) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
+    return isFileAt(pkgDir, rel) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
   }
   // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
   // rather than a bare string — resolveDeclaredServerEntry's host-side
@@ -1822,7 +1829,7 @@ function resolveServerEntryFile(pkgDir, pkg) {
     const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
     if (typeof candidate === "string") {
       const rel = candidate.replace(/^\.\//, "");
-      if (existsSync(join(pkgDir, rel))) return rel;
+      if (isFileAt(pkgDir, rel)) return rel;
     }
   }
   // Literal-fallback: `serverEntry` not found in (or package has no)
@@ -2769,6 +2776,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    // cinatra#3828: what the install or the loader refuses in any package (the manifest's
+    // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
+    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).

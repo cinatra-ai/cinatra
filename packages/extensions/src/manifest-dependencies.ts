@@ -301,7 +301,12 @@ export async function readManifestDependencyEdgesFromStore(
 }
 
 /** A canonical-row write target resolved by {@link resolveLiveCanonicalEdgeTargets}. */
-export type CanonicalEdgeTarget = { id: string; packageName: string };
+export type CanonicalEdgeTarget = {
+  id: string;
+  packageName: string;
+  /** The edges the row held at the read, for a caller that has to put them back. */
+  priorEdges?: ExtensionDependency[];
+};
 
 /**
  * READ PHASE: resolve the LIVE (`active | locked`) canonical rows the edges
@@ -337,7 +342,7 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
         (input.organizationId === undefined ||
           (r.organizationId ?? null) === (input.organizationId ?? null)),
     )
-    .map((r) => ({ id: r.id, packageName: r.packageName }));
+    .map((r) => ({ id: r.id, packageName: r.packageName, priorEdges: r.dependencies }));
 }
 
 /**
