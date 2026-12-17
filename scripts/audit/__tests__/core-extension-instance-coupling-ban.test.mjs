@@ -275,6 +275,7 @@ describe("core-extension-instance-coupling-ban gate", () => {
       "src/lib/connectors-registry.server.ts",
       "packages/connectors/src/pages.tsx",
       "src/app/plugins-registry.tsx",
+      "src/app/api/app/setup-status/route.ts",
       "src/app/configuration/llm/apis-page.tsx",
       // The two legacy vendor mounts are drupal-style redirect shells since
       // cinatra#977 (their vendor-specific UI/actions were evicted).
