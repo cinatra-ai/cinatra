@@ -1224,9 +1224,13 @@ export type HostEmailRoutingService = {
   }): Promise<void>;
 };
 
-/** Host-side blog facade impls (image materializer + project store). */
+/**
+ * Host-side blog facade impls. The host publishes only `projectStore`;
+ * `materializeBlogImage` is optional because the host publishes none
+ * (cinatra#4529) and nothing reads it.
+ */
 export type HostBlogRoutingService = {
-  materializeBlogImage: (...args: never[]) => unknown;
+  materializeBlogImage?: (...args: never[]) => unknown;
   projectStore: unknown;
 };
 
@@ -1440,9 +1444,11 @@ export type WordPressContentConverterOutputShape = {
 
 /**
  * The blog facade surface the blog-connector registers for HOST consumers
- * (src/lib/blog/*): draft-payload build, image materialization, and the
- * legacy WP content-converter lookup. Absence degrades the host's blog
- * features per call.
+ * (src/lib/blog/*): draft-payload build, plus two members the host no longer
+ * calls — image materialization (cinatra#4529) and the legacy WP
+ * content-converter lookup (cinatra#4862). Those two are optional, and the host
+ * accepts a provider that has only `buildDraftPayload`. Absence degrades the
+ * host's blog features per call.
  */
 export const BLOG_SYSTEM_CAPABILITY = "blog-system";
 export type BlogSystemProvider = {
@@ -1450,10 +1456,10 @@ export type BlogSystemProvider = {
     input: BlogDraftBuildInput,
     opts?: { connectorId?: string; instanceBlogConnectorId?: string },
   ): Promise<BlogDraftPayload>;
-  materializeBlogImage(
+  materializeBlogImage?(
     input: BlogImageMaterializeInputShape,
   ): Promise<BlogImageMaterializeResultShape>;
-  getWordPressContentConverter(
+  getWordPressContentConverter?(
     wordpressInstanceId: string,
   ):
     | ((input: WordPressContentConverterInputShape) => Promise<WordPressContentConverterOutputShape>)

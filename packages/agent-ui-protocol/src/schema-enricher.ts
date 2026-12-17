@@ -49,7 +49,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Match the sender-field heuristic the migrated pack gmail-sender renderer uses. */
+/** Is this a string field with one of the sender field names (EMAIL_SENDER_FIELD_WHITELIST)? */
 function isWhitelistedSenderProperty(name: string, prop: Record<string, unknown>): boolean {
   const normalized = normalizeEmailSenderFieldName(name);
   if (!EMAIL_SENDER_FIELD_WHITELIST.has(normalized)) return false;

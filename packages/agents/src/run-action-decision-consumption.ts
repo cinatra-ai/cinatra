@@ -54,7 +54,7 @@
 // `enforceMcpBoundary` still refuses every outward call on a run frame. The
 // guarded invocation that calls it before the effect is a later part.
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 
@@ -219,14 +219,19 @@ function readDecisionNode(source: string, stepId: string): string {
  * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
  * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
  * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
- * checks. One function for the consumption and for the bound-value read below (cinatra#4860), so the two never differ.
+ * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. One function for the
+ * consumption and for the bound-value read below (cinatra#4860), so the two never differ.
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
   Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
+  // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
+  // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
+  // clock that wrote the deadline): a call made after it finds no run and uses nothing up.
   const [run] = await tx.select().from(agentRuns)
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), sql`${agentRuns.executionDeadlineAt} > now()`))
+    .for("update");
   if (!run || run.id !== runId || run.orgId !== orgId || run.status !== "running" || !run.executionAttemptId ||
       run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId) {
     refuse("action_run_source_stale");
@@ -338,7 +343,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   if (perItem && !subject) refuse("action_subject_missing");
   const p = proof as VerifiedExecutedRunSource;
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
@@ -561,7 +566,7 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
   if (!subject) return refuse("action_subject_missing");
   const fromRow = Object.fromEntries(readBoundSources(input.fromRow));
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
       // cinatra#5649: an item the run did not make only for a fill whose text comes from the item's pinned revision.

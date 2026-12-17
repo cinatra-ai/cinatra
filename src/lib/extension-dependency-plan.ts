@@ -110,7 +110,11 @@ export class DependencyPlanError extends Error {
       | "UNSUPPORTED_CONSTRAINT"
       | "MEMBER_UNRESOLVABLE"
       | "NONCONFORMANT_METADATA"
-      | "DEPENDENCY_SCOPE",
+      | "DEPENDENCY_SCOPE"
+      // cinatra#4920: raised by the install batch on the finished plan.
+      | "ROOT_KIND_MISMATCH"
+      | "ROOT_KIND_NOT_ALLOWED"
+      | "ACCESS_TARGET_REQUIRED",
     message: string,
   ) {
     super(message);

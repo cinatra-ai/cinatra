@@ -7,9 +7,8 @@
 // and a context ask are core's own lifecycle screens, and only an agent's own
 // step may carry a surface. These tests drive the real run, the real dual
 // dispatch and the real surface adapter; only the publishing of frames is
-// stubbed, to collect them. The renderer bindings the run reads are made up.
-//
-// red-first-expect: expected 3 to be +0
+// stubbed, to collect them. The renderer bindings the run reads are made up, and
+// so is the one mid-run translator: core's own table holds none (cinatra#5849).
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +16,9 @@ import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LIFECYCLE_CARD_KINDS, type LifecycleCardKind } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
-const { published, interrupts, bindings } = vi.hoisted(() => ({
+const { published, interrupts, bindings, coreTranslators } = vi.hoisted(() => ({
+  // The names in core's own mid-run translator table.
+  coreTranslators: [] as string[],
   // The surface frames the run publishes, as publishA2UiEvent receives them.
   published: [] as Array<{ runId: string; message: Record<string, unknown> }>,
   // Every interrupt the run hands a dual dispatch, in order (served back to the park's read-back).
@@ -28,6 +29,7 @@ const { published, interrupts, bindings } = vi.hoisted(() => ({
 
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown> & {
+    A2UI_MID_RUN_TRANSLATOR_KINDS: Record<string, unknown>;
     DualAdapterDispatch: new (...args: unknown[]) => { onInterrupt(...args: unknown[]): void };
   };
   // The real dual dispatch: each interrupt is recorded, then handed to both real halves.
@@ -37,8 +39,12 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
       super.onInterrupt(...args);
     }
   }
+  coreTranslators.push(...Object.keys(actual.A2UI_MID_RUN_TRANSLATOR_KINDS));
   return {
     ...actual,
+    A2UI_MID_RUN_TRANSLATOR_KINDS: {
+      "made-up-output": (surfaceId: string) => [{ version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default" } }],
+    },
     enrichSchemaWithResolvedData: async (schema: unknown) => ({ ...(schema as object) }),
     publishAgUiEvent: async () => undefined,
     publishA2UiEvent: async (runId: string, message: Record<string, unknown>) => {
@@ -137,7 +143,7 @@ const GATE_ID = `wayflow-${TASK}`;
 const ROWS = [{ id: "row-a", title: "Plinth one" }, { id: "row-b", title: "Plinth two" }];
 // A made-up binding of the context selector's kind, and an output translator that publishes a surface.
 const CONTEXT_RENDERER = "@example-org/made-up-context:context-selector";
-const TRANSLATOR = "recipients-output";
+const TRANSLATOR = "made-up-output";
 const CONTEXT_ASK = {
   candidates: [{ artifactId: "a-made-up", representationRevisionId: "r-made-up", semanticAssertionId: "s-made-up" }],
   selectedRefs: [],
@@ -334,6 +340,23 @@ describe("a lifecycle pause publishes no step surface (cinatra#5941)", () => {
     await pause({ candidates: ROWS }, { node: "pick_gate" });
     expect(framesAtGate()).toBe(3);
     expect(interrupts).toHaveLength(1);
+  });
+
+  it("control: the made-up translator publishes for an agent's own step, and core's own table holds none", async () => {
+    expect(coreTranslators).toEqual([]);
+    useBindings([{ id: `${PACKAGE}:output`, kind: "send-confirmation", priority: 80, a2uiTranslator: TRANSLATOR, declaredBy: PACKAGE }]);
+    bindTemplate([{ stepNumber: 1, nodeType: "input_message", requiresApproval: true, hitlOwnedBy: "self", xRenderer: `${PACKAGE}:output` }]);
+    await pause("Ready?");
+    expect(framesAtGate()).toBe(1);
+  });
+
+  it.each(["no-such-output", "constructor"])("a declared translator name %s with no entry in core's table publishes nothing", async (name) => {
+    // red-first-pin: a declared translator name no-such-output with no entry in core's table publishes nothing
+    // red-first-pin: a declared translator name constructor with no entry in core's table publishes nothing
+    useBindings([{ id: `${PACKAGE}:output`, kind: "send-confirmation", priority: 80, a2uiTranslator: name, declaredBy: PACKAGE }]);
+    bindTemplate([{ stepNumber: 1, nodeType: "input_message", requiresApproval: true, hitlOwnedBy: "self", xRenderer: `${PACKAGE}:output` }]);
+    await pause("Ready?");
+    expect(framesAtGate()).toBe(0);
   });
 
   it("a context ask publishes nothing when a translator is bound to the context selector", async () => {

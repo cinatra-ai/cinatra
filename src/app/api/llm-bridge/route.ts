@@ -1303,7 +1303,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       : undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
-  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3).
+  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
+  // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
@@ -1341,9 +1342,23 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // before any provider is reached. The run is the one the token proved, else the
   // one the context-id header names; the step is the verified step above, or none.
   const publishRun = runFromToken ?? runFromContextId;
-  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, holdRelease))) {
+  let claimedDecisionId: string | undefined;
+  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
+    holdRelease(release);
+    claimedDecisionId = claim?.decisionId;
+  }))) {
     return NextResponse.json(
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
+      { status: 403 },
+    );
+  }
+  // cinatra#6042 — a call that took a claim is a publishing step's call. It must carry the verified decision of
+  // exactly that claim, as on the passthrough road, with the same answers; POST releases the claim.
+  if (claimedDecisionId && verifiedPublishDecisionId !== claimedDecisionId) {
+    return NextResponse.json(
+      verifiedPublishDecisionId === undefined
+        ? { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" }
+        : { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
       { status: 403 },
     );
   }

@@ -525,6 +525,16 @@ describe("cinatra#4223 page capture: a failed filing answers a fixed sentence, a
     expect(JSON.stringify(logged.mock.calls)).not.toContain("registry-secret-host");
   });
 
+  it("asks for the run's own declaration, so an uploaded agent's dispatch can answer (cinatra#5559)", async () => {
+    const loadProducesRefs = vi.fn(async () => []);
+    await captureArtifactPage(call, { ...toolDeps(captureSeams([]).deps), loadProducesRefs });
+    expect(loadProducesRefs).toHaveBeenCalledWith({
+      templateId: call.templateId,
+      packageVersion: call.packageVersion,
+      run: { runId: call.runId, orgId: call.orgId },
+    });
+  });
+
   it("the matcher enqueue failing never fails a filed capture", async () => {
     h.enqueueArtifactMatchRun.mockRejectedValueOnce(new Error("queue down"));
     const outcome = await captureArtifactPage(call, toolDeps(captureSeams([]).deps));

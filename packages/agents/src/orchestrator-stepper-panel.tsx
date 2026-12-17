@@ -115,7 +115,7 @@ import {
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
-import { GateContinueHoldContext, RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+import { GateContinueHoldContext, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateRendererFloor } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -930,12 +930,9 @@ function HitlApprovalCard({
     xRenderer: interruptContext.xRenderer,
   };
   // RENDERER SELECTION stays on the placeholder key (cinatra#2541). Which
-  // renderer a gate resolves to is decided by its `x-renderer` id (and, for the
-  // host's heuristic kinds, by the schema + context) — never by the interrupt's
-  // field name. Feeding the real name in here would let a field-name heuristic
-  // (e.g. the gmail-sender whitelist) start CHANGING which component renders a
-  // gate, which is a different behaviour change than fixing a label. Only the
-  // rendered field IDENTITY below carries the real name.
+  // renderer a gate resolves to is decided by its `x-renderer` id (and, for a
+  // kind with a condition of its own, by the context) — never by the interrupt's
+  // field name. Only the rendered field IDENTITY below carries the real name.
   const entry = fieldRendererRegistry.resolve(
     HITL_PLACEHOLDER_FIELD_NAME,
     fieldSchema,
@@ -2213,8 +2210,15 @@ function ReadOnlyHitlReplay(props: {
       ctx,
     );
     const RendererComponent = entry?.renderer;
-    if (RendererComponent) {
-      const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
+    // Where the generic form draws the question, its schema is read as the live
+    // gate reads it (cinatra#4244, cinatra#5988): only the fields the agent
+    // declared. A step that declared none has nothing to draw as a form, and a
+    // bare value is not told apart in the stored answer: both take the
+    // key-value road below.
+    const asked = RendererComponent === SchemaOnlyFloorRenderer ? readSchemaFieldGate(props.schema) : null;
+    if (RendererComponent && (asked === null || asked.kind === "fields")) {
+      const { "x-renderer": _xr, ...renderSchema } =
+        asked !== null ? { "x-renderer": undefined, ...asked.renderSchema } : fieldSchema;
       void _xr;
       return (
         <Card>
@@ -2234,6 +2238,9 @@ function ReadOnlyHitlReplay(props: {
                 value={props.submittedValues}
                 disabled={true}
                 mode="view"
+                // Nothing is sent from an answered question, so no renderer
+                // draws a Continue here (design: a resolved gate is read-only).
+                hideSubmit
                 onChange={() => undefined}
                 context={ctx}
               />
@@ -3635,10 +3642,16 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     // interrupt arrives, so replay can coexist with pending_approval status.
     const entry = liveSubmissionMap.get(replayStepIndex);
     const stepperEntry = stepperSteps.find((s) => s.index === replayStepIndex);
+    // A question the run drew with another renderer than its step names says so
+    // in its stored schema (cinatra#5988, `asOrdinaryQuestion`); the step's
+    // policy entry still names the one the agent asked for.
+    const drawnWith = entry?.schemaSnapshot?.["x-renderer"];
     rightColumn = (
       <ReadOnlyHitlReplay
+        // One step's answer never stands in the fields of another's.
+        key={replayStepIndex}
         submittedValues={entry?.submittedValues ?? null}
-        xRenderer={stepperEntry?.xRenderer}
+        xRenderer={typeof drawnWith === "string" ? drawnWith : stepperEntry?.xRenderer}
         schema={entry?.schemaSnapshot ?? undefined}
         isLoading={replayLoading && !liveSubmissionMap.has(replayStepIndex)}
         error={replayError}
