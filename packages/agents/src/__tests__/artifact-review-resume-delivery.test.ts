@@ -241,6 +241,8 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       // and refuses, in its own transaction, a claim that would clear a
       // produced-review park (S4).
       resumeGate: { a2aTaskId: "task-1", executionAttemptId: null, onParkCleared: expect.any(Function) },
+      // cinatra#5995: the fence hands back the leg it started, for the record of its end.
+      onLegStarted: expect.any(Function),
     });
     expect(handleWayflowTaskStateSpy).toHaveBeenCalledWith(expect.objectContaining({
       fromStatus: "running", pauseClaimToken: "tok", claimedGate: { a2aTaskId: "task-1", executionAttemptId: null },
