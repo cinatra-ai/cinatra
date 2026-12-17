@@ -219,7 +219,8 @@ function readDecisionNode(source: string, stepId: string): string {
  * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
  * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
  * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
- * checks. One function for the consumption and for the bound-value read below (cinatra#4860), so the two never differ.
+ * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. One function for the
+ * consumption and for the bound-value read below (cinatra#4860), so the two never differ.
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
@@ -227,8 +228,12 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   const { orgId, runId, proof: p, toolName, bound } = input;
   const [run] = await tx.select().from(agentRuns)
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
+  // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
+  // the attempt's deadline is read again here, on the locked row: a call made after it uses nothing up.
+  const deadline = run?.executionDeadlineAt ? new Date(run.executionDeadlineAt).getTime() : Number.NaN;
   if (!run || run.id !== runId || run.orgId !== orgId || run.status !== "running" || !run.executionAttemptId ||
-      run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId) {
+      run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId ||
+      !Number.isFinite(deadline) || deadline <= Date.now()) {
     refuse("action_run_source_stale");
   }
   const [binding] = await tx.select().from(agentRunOutwardActionPolicies)

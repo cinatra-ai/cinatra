@@ -150,7 +150,8 @@ const storeDecision = (over: Row) => h.tables.set(agentRunPublishDecisions, [{ .
 
 beforeEach(() => {
   h.tables = new Map<unknown, Row[]>([
-    [agentRuns, [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0 }]],
+    [agentRuns, [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0,
+      executionDeadlineAt: new Date(Date.now() + 3_600_000) }]],
     [agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1", policy }]],
     [agentRunPublishDecisions, [{ ...decision }]],
     [artifactReviewActionConsumptions, []],

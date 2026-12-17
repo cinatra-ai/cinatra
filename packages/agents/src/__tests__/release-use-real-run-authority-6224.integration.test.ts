@@ -190,6 +190,20 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
     }
   });
 
+  it("an authority made before the run's deadline uses nothing up after it, and is used before it", async () => {
+    for (const road of Object.keys(ROADS)) {
+      const [late, inTime] = [await seedRun(), await seedRun()];
+      const [lateAuthority, inTimeAuthority] = [await authorityOf(late), await authorityOf(inTime)];
+      expect(inTimeAuthority, road).toBeDefined();
+      expect((await use(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
+      // The row still reads running; only its attempt's deadline has passed since the authority was made.
+      await admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = now() - interval '1 second' WHERE id = $1`, [late.id]);
+      // red-first-expect: expected 'used' to be 'action_run_source_stale'
+      expect((await use(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
+      expect(await uses(late)).toBe(0);
+    }
+  });
+
   // red-first-pin: a run of another organization, and another run's authority
   it("a run of another organization, and another run's authority", async () => {
     for (const road of Object.keys(ROADS)) {
