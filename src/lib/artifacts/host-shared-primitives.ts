@@ -27,7 +27,7 @@ import {
   type HostDesignPrimitivesModule,
 } from "@cinatra-ai/sdk-extensions/design-primitives-contract";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,6 +36,7 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
@@ -129,6 +130,7 @@ import { Textarea } from "@/components/ui/textarea";
  */
 export const HOST_DESIGN_PRIMITIVES = Object.freeze({
   Alert,
+  AlertAction,
   AlertDescription,
   AlertTitle,
   AlertDialog,
@@ -138,6 +140,7 @@ export const HOST_DESIGN_PRIMITIVES = Object.freeze({
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
@@ -236,6 +239,7 @@ export const HOST_DESIGN_PRIMITIVES_SERVED_VERSION = HOST_DESIGN_PRIMITIVES_CONT
 export {
   // alert
   Alert,
+  AlertAction,
   AlertDescription,
   AlertTitle,
   // alert-dialog
@@ -246,6 +250,7 @@ export {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
