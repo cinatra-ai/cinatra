@@ -117,7 +117,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   answer.state = "completed";
   storeMock.readAgentRunByTaskId.mockResolvedValue(pausedRun());
-  storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent", sourceType: "internal" });
+  storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example/review-resume-agent", sourceType: "internal" });
   claims.claimPause.mockResolvedValue(claimed(true));
   transition.mockImplementation(async (...args: unknown[]) => {
     const meta = args[3] as { onLegStarted?: (n: number) => void } | undefined;
