@@ -278,7 +278,7 @@ describe("the person's affirmative decision for the run's action, used once", ()
     expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1", runId: "run-1",
       orgId: "org-1", stepId: SEND_STEP, toolIdentity: { ...action, decisionNodeId: SEND_STEP }, executedSourceSha256: sha })]);
     // One transaction under the org-write guard; the rows are locked run, binding, decision, then the one insert.
-    expect(h.calls).toEqual(["guard:run.execute", "lock:run:update", "lock:binding:update", "lock:decision:update",
+    expect(h.calls).toEqual(["guard:content.write", "lock:run:update", "lock:binding:update", "lock:decision:update",
       "insert:consumption"]);
   });
 
@@ -935,7 +935,7 @@ describe("the values a bound outward call takes from the released decision (cina
     expect({ ...(values as object) }).toEqual({ heading: "A plain heading", target: "second@example.test" });
     expect(Object.isFrozen(values)).toBe(true);
     expect(consumptions()).toEqual([]);
-    expect(h.calls).toEqual(["guard:run.execute", "lock:run:update", "lock:binding:update", "lock:decision:update"]);
+    expect(h.calls).toEqual(["guard:content.write", "lock:run:update", "lock:binding:update", "lock:decision:update"]);
   });
 
   // The island draws an artifacts row only when every revision in it was made by this run, in the run's organization, for

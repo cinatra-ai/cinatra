@@ -338,7 +338,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   if (perItem && !subject) refuse("action_subject_missing");
   const p = proof as VerifiedExecutedRunSource;
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
@@ -561,7 +561,7 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
   if (!subject) return refuse("action_subject_missing");
   const fromRow = Object.fromEntries(readBoundSources(input.fromRow));
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
       // cinatra#5649: an item the run did not make only for a fill whose text comes from the item's pinned revision.
