@@ -58,7 +58,6 @@ const SELF_HOSTED_BUDGETS = {
     "devperf-invariants": 27,
     "perpetual-core": 55,
     "perpetual-extension-suites": 27,
-    "presence-degraded-build": 25, // hosted: 16.6, the longest healthy run, + 8 (cinatra#6011)
     "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
     "presence-degraded-root-suite-2": 45, // as shard 1
     "presence-degraded-agents-suite": 67, // 20 + 34 agents suite (17 doubled) + 2 listed files + 6 package suites (3 doubled, cinatra#5310) + 5
@@ -78,6 +77,10 @@ const SELF_HOSTED_BUDGETS = {
 // into SELF_HOSTED_BUDGETS. A job on those classes that is in neither list
 // fails the contract by name.
 const STILL_UNSIZED = {
+  // Its 25 minutes fit the hosted runner it runs on today (the longest healthy
+  // run took 16.6). Size it as 20 + 9 + 5 before CI_RUNNER_HEAVY names a
+  // self-hosted class (cinatra#6011).
+  "build-image.yml": ["presence-degraded-build"],
   "crm-migration-gate.yml": ["gate"],
   "design-baselines-refresh.yml": ["refresh"],
   "design-visual-verify.yml": ["pixel-diff"],
