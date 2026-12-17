@@ -127,9 +127,9 @@
 
   /* Muted */
   --dc-muted: var(--muted-foreground);
-  /* Kept at the value it had before `--muted` took the shadcn meaning (the
-     muted ground): this alias always read the muted ink. */
-  --dc-muted-bg: var(--muted-foreground);
+  /* The library paints this token as a pale ground and writes `--dc-muted`
+     on it, so it reads the muted ground, not the muted ink (cinatra#5911). */
+  --dc-muted-bg: var(--muted);
   --dc-muted-border: var(--border);
 
   /* AI gradient — features.enableAI is false in v1, but DC may still
