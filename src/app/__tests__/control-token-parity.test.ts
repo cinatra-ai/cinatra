@@ -78,10 +78,12 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
       expect(declarations(block(css, ".dark")).get("--input-fill")).toBe("var(--line)");
     });
 
-    it(`${label}: --input is the strengthened control token in every palette`, () => {
+    it(`${label}: --input holds the strengthened control value, and --line-control reads it, in every palette`, () => {
       for (const selector of [".cinatra", ".dark"]) {
-        expect(declarations(block(css, selector)).get("--input")).toBe("var(--line-control)");
+        expect(declarations(block(css, selector)).get("--line-control")).toBe("var(--input)");
       }
+      expect(declarations(block(css, ".cinatra")).get("--input")).toBe("var(--line-strong)");
+      expect(declarations(block(css, ".dark")).get("--input")).toBe("oklch(1 0 0 / 40%)");
     });
 
     it(`${label}: the dark control boundary clears the 3:1 non-text floor`, () => {
