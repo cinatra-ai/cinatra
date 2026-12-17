@@ -104,6 +104,9 @@ class _CountingBridge:
         self.transport = httpx.MockTransport(self._answer)
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/agents/waiting-conversation":
+            # cinatra#5989: the service's own call, never a step's. This host keeps nothing.
+            return httpx.Response(404)
         request.read()
         self.requests.append(request)
         if self.script:
