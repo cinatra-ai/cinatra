@@ -159,6 +159,54 @@ describe("cinatra#4920: a failed install names the packages whose rollback faile
     expect((err as Error).message).toContain(`ROLLBACK INCOMPLETE for ${DEP_B}, ${ROOT}`);
   });
 
+  it("a lone root (no batch) whose dispatcher says manual recovery is required is named", async () => {
+    const { deps } = harness({
+      plan: [ROOT],
+      failing: ROOT,
+      failure: () =>
+        new Error(
+          `update of ${ROOT} FAILED and the durable rollback is INCOMPLETE — manual recovery required.`,
+        ),
+      rollbackFails: [],
+    });
+    const err = await failureOf(deps);
+    expect(err).not.toBeInstanceOf(BatchMemberInstallError);
+    expect((err as Error).message).toContain("manual recovery required");
+    expect((err as { rollbackIncomplete?: string[] }).rollbackIncomplete).toEqual([ROOT]);
+  });
+
+  it("a lone root whose placeholder row could not be removed (RECOVERY REQUIRED) keeps its code and is named", async () => {
+    const { deps } = harness({
+      plan: [ROOT],
+      failing: ROOT,
+      failure: () =>
+        Object.assign(
+          new Error(
+            "the install did not commit, but its placeholder install row 'row-1' could not be " +
+              "removed (db down). RECOVERY REQUIRED: that row is live for a package that has nothing behind it.",
+          ),
+          { code: "CANONICAL_ROW_COMPENSATION_FAILED" },
+        ),
+      rollbackFails: [],
+    });
+    const err = await failureOf(deps);
+    expect((err as { code?: string }).code).toBe("CANONICAL_ROW_COMPENSATION_FAILED");
+    expect((err as { rollbackIncomplete?: string[] }).rollbackIncomplete).toEqual([ROOT]);
+  });
+
+  // red-first-pin: a lone root whose failure needs no recovery carries no list
+  it("a lone root whose failure needs no recovery carries no list", async () => {
+    const { deps } = harness({
+      plan: [ROOT],
+      failing: ROOT,
+      failure: () => new Error(`materialize refused ${ROOT}`),
+      rollbackFails: [],
+    });
+    const err = await failureOf(deps);
+    expect((err as Error).message).toBe(`materialize refused ${ROOT}`);
+    expect("rollbackIncomplete" in (err as object)).toBe(false);
+  });
+
   // red-first-pin: a raw error whose rollback finished carries no list
   it("a raw error whose rollback finished carries no list", async () => {
     const { deps } = harness({

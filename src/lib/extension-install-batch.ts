@@ -119,19 +119,26 @@ export class BatchMemberInstallError extends Error {
 }
 
 /**
- * cinatra#4920: ONE shape for "the rollback of these packages failed; they may
- * need manual removal" — a `rollbackIncomplete` list of package names on the
+ * cinatra#4920: ONE shape for "the rollback of these packages did not finish;
+ * they need manual recovery" — a `rollbackIncomplete` list of package names on the
  * error a failed install throws. The batch records it on EVERY error it throws
- * after a member failure: the wrapping `BatchMemberInstallError` and the two
- * errors it rethrows raw (`REQUIRES_REBUILD`, `AGENT_PACKAGE_CONTRACT_VIOLATION`),
- * which keep their own code and type. Callers that turn an error into a result
+ * after a member failure: the wrapping `BatchMemberInstallError`, the two
+ * errors it rethrows raw (`REQUIRES_REBUILD`, `AGENT_PACKAGE_CONTRACT_VIOLATION`)
+ * and the error of a lone root on the root-only fast path, which keep their own
+ * code and type. Callers that turn an error into a result
  * read it structurally (no import needed): an array of strings named
  * `rollbackIncomplete` on the error or on its `cause` chain.
  */
 const ROLLBACK_INCOMPLETE_KEY = "rollbackIncomplete";
 
-/** The dispatcher's own words for a rollback it could not finish (packages/extensions/src/index.ts). */
-const DISPATCHER_ROLLBACK_INCOMPLETE = /manual recovery required/i;
+/**
+ * The dispatcher's own words for a clean-up it could not finish
+ * (packages/extensions/src/index.ts): "manual recovery required" (an update
+ * whose durable rollback is incomplete, a failed compensation after finalize)
+ * and "RECOVERY REQUIRED" (a placeholder row that could not be removed, a
+ * committed row that could not be archived).
+ */
+const DISPATCHER_ROLLBACK_INCOMPLETE = /recovery required/i;
 
 function errorChain(err: unknown): unknown[] {
   const chain: unknown[] = [];
@@ -1414,13 +1421,19 @@ export async function installExtensionWithDependencies(
       // durable update pipeline, not a fresh install. A fresh depless install
       // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
-      await deps.withSagaOwnedFanout(input.packageName, () =>
-        rootIsUpdate
-          ? // #1042 slice-1: the depless root is always `input.packageName`, so
-            // forward the CAS precondition (undefined for manual callers).
-            deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
-          : deps.installMember(root, input.actor),
-      );
+      try {
+        await deps.withSagaOwnedFanout(input.packageName, () =>
+          rootIsUpdate
+            ? // #1042 slice-1: the depless root is always `input.packageName`, so
+              // forward the CAS precondition (undefined for manual callers).
+              deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
+            : deps.installMember(root, input.actor),
+        );
+      } catch (err) {
+        // cinatra#4920: no batch rollback ran, but the dispatcher may report that
+        // its own did not finish; the error leaves with the same list shape.
+        throw recordRollbackIncomplete(err, mergeRollbackIncomplete(root.packageName, err, []));
+      }
       const runtimeWarnings = await maybeReloadAgentRuntime([root]);
       await tellInstaller(runtimeWarnings);
       const rootEntry = { packageName: root.packageName, version: root.version };
@@ -1924,7 +1937,7 @@ export async function installExtensionWithDependencies(
               ? `Rolled back the dependencies this install had added (${compensated.join(", ")}); `
               : `No dependencies needed rollback; `) +
             (rollbackIncomplete.length > 0
-              ? `ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")} — these may need manual removal. `
+              ? `ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")} — these need manual recovery. `
               : ``) +
             `Previously-installed extensions were not touched.`,
           failedMember,

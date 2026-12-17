@@ -48,7 +48,7 @@ function withRollbackIncomplete<T extends { message: string }>(
     rollbackIncomplete,
     message:
       `${result.message} ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")}: ` +
-      `these may need manual removal.`,
+      `these need manual recovery.`,
   };
 }
 
