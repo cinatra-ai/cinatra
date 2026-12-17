@@ -1000,7 +1000,6 @@ describe("the values a bound outward call takes from the released decision (cina
 
   // The record at the item's position must name the item: same position AND its key value is the item's artifact id.
   // A list built in another order than the items (equal length) would send one person's text to another person.
-  // red-first-expect: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("refuses a list row whose record at the item's position names another item (a shifted list)", async () => {
     h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, people: [{ address: "second@example.test", item: "item-2" },
       { address: "first@example.test", item: "item-1" }] })]);
@@ -1009,7 +1008,6 @@ describe("the values a bound outward call takes from the released decision (cina
     expect(consumptions()).toEqual([]);
   });
 
-  // red-first-expect: {"address":"second@example.test"}: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("refuses a record at the item's position whose key value is missing, blank or not a string", async () => {
     for (const second of [{ address: "second@example.test" }, { address: "second@example.test", item: "" },
       { address: "second@example.test", item: "   " }, { address: "second@example.test", item: 2 },
@@ -1025,7 +1023,6 @@ describe("the values a bound outward call takes from the released decision (cina
       .toThrow("action_bound_record_not_item");
   });
 
-  // red-first-expect: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("refuses a list-row source that names no key, and takes a text row without one", async () => {
     expect(await refusal(readInput({ fromRow: { target: { input: "people", field: "address" } } })))
       .toBe("action_bound_record_not_item");
