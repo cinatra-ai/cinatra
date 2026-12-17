@@ -305,7 +305,7 @@ describe("a publish that fails after the approval says so, with its reason", () 
       /^publish-refused: The approval is recorded.*refused this instance's credential/,
     ],
     ["agent_source_publish: fetch failed", /^publish-unreachable: The approval is recorded.*did not answer/],
-    ["agent_source_compile: Flow has no start node", /^publish-files: The approval is recorded.*files could not be prepared/],
+    ["agent_source_compile: Flow has no start node", /^publish-files: The approval is recorded.*files could not be prepared.*use Retry publish.*propose it again/],
     ["agent_source_publish: Package version not found", /^publish-failed: The approval is recorded.*server log/],
     ["package-name collision: '@acme/a-agent' already exists", /^name-collision: .*held at approved/],
     ["package-name collision check failed, so the publish was not attempted: x", /^publish-failed: The approval is recorded/],
@@ -332,11 +332,11 @@ describe("a publish that fails after the approval says so, with its reason", () 
     const missing = { error: "no credential", code: "publish_credential_missing" };
     decideHandler.mockResolvedValue(missing);
     expect(await landedOn(approveAgentCreationRequest(approveForm(SCOPED)))).toMatch(
-      /^publish-credential-missing: Nothing was approved: this instance has no credential/,
+      /^publish-credential-missing: Nothing was approved: this instance has no credential.*set CINATRA_AGENT_REGISTRY_TOKEN, and also CINATRA_AGENT_REGISTRY_URL if no address is set.*Then approve again/,
     );
     retryHandler.mockResolvedValue({ ...missing, request: RECORDED });
     expect(await landedOn(retryPublishAgentCreationRequest(approveForm()))).toMatch(
-      /^publish-no-credential: The approval is recorded.*no credential/,
+      /^publish-no-credential: The approval is recorded.*no credential.*URL if no address is set.*Then use Retry publish/,
     );
   });
 

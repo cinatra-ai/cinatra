@@ -98,7 +98,7 @@ async function resolveDevLocalVerdaccioPublishDestination(
   if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
   try {
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    const fallback = await loadVerdaccioConfigForServer();
+    const fallback = await loadVerdaccioConfigForServer({ write: true });
     if (!fallback.token) return null;
     // Clone so the dev-mode publish-scope override still propagates — exactly
     // the shape the MCP handlers' catch-based fallback builds.
@@ -262,7 +262,7 @@ async function resolveDevLocalVerdaccioInstallEnvironment(
 ): Promise<InstallEnvironment | null> {
   if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
   const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-  const fallback = await loadVerdaccioConfigForServer();
+  const fallback = await loadVerdaccioConfigForServer({ write: true });
   if (!fallback.token) return null;
   const url = fallback.registryUrl;
   const host = new URL(url).host;

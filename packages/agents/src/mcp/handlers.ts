@@ -4295,7 +4295,7 @@ async function handleAgentBuilderGitPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available. Otherwise the
         // fixture-backed fallback silently drops the dev-mode override.
@@ -5375,7 +5375,7 @@ async function publishDeclarativePackage(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         publishConfig = publishScopeOverride
           ? { ...fallback, packageScope: `@${publishScopeOverride}` }
           : fallback;
@@ -5973,7 +5973,7 @@ async function handleAgentBuilderRegistryPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError) {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available.
         registryPublishConfig = registryPublishScopeOverride

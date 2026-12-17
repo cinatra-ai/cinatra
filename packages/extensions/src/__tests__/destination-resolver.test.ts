@@ -112,6 +112,7 @@ describe("resolvePublishDestination", () => {
     );
   });
 
+  // red-first-expect: expected Error: unable to authenticate data to match object
   it("decrypts publish token with AAD 'destination.<id>.publish-token' (resolvePublishDestination)", async () => {
     // Behavioral assertion for destination credential decryption.
     // This test calls resolvePublishDestination with a mocked private destination and

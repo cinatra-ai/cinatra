@@ -101,14 +101,24 @@ function decryptStoredCredential(input: { ciphertext: string; iv: string }): str
  * the decryption to the matching aad string `"vendor.token"` used at
  * encrypt-time. If the metadata row was tampered with (token↔password swap),
  * `decipher.final()` raises before reaching the registry HTTP path.
+ *
+ * `write: true` is for a caller that changes the registry (a publish, a
+ * dist-tag, a removal), which needs a credential. Only such a caller gets the
+ * stored credential for an address set in the environment (cinatra#6177). A
+ * read against that address stays as it was, without a token and under the
+ * scope of the environment, so a stored credential that cannot be used never
+ * stops an install, an update check or a list.
  */
-export async function loadVerdaccioConfigForServer(): Promise<VerdaccioConfig> {
-  return loadVerdaccioConfigAsync(
-    usesRegistryEnvOverride()
-      ? readStoredCredentialForEnvAddress
-      : readPublishRegistryIdentitySnapshot,
-    decryptStoredCredential,
-  );
+export async function loadVerdaccioConfigForServer(
+  options: { write?: boolean } = {},
+): Promise<VerdaccioConfig> {
+  if (usesRegistryEnvOverride()) {
+    return loadVerdaccioConfigAsync(
+      options.write ? readStoredCredentialForEnvAddress : () => null,
+      decryptStoredCredential,
+    );
+  }
+  return loadVerdaccioConfigAsync(readPublishRegistryIdentitySnapshot, decryptStoredCredential);
 }
 
 // -----------------------------------------------------------------------------

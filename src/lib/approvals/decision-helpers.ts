@@ -121,7 +121,7 @@ export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiv
           ok: false,
           kind: "refused",
           code,
-          message: `${error} The approval was not recorded.`,
+          message: `${error} The approval was not recorded. Approve again when this is solved.`,
         }
       : classifyAgentDecideError(error);
   }
@@ -130,7 +130,9 @@ export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiv
     ok: false,
     kind: "refused",
     code: codeAfterApproval ?? publishFailureCode(error),
-    message: `The approval is recorded, but the agent is not published. ${error}`,
+    message:
+      "The approval is recorded, but the agent is not published. " +
+      `Use Retry publish on the page of the request when the cause is solved. ${error}`,
   };
 }
 

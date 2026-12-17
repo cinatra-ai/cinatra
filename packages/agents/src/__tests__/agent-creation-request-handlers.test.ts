@@ -1282,6 +1282,16 @@ describe("agent_creation_request handlers", () => {
           typed("DEPLOYMENT_REGISTRY_CONFIG_NOT_CONFIGURED", "no deployment registry config"),
         );
       }],
+      ["the deployment registry settings contradict each other", "publish_settings_unusable", /ids differ/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_INCOHERENT", "ids differ"),
+        );
+      }],
+      ["the deployment registry settings are incomplete", "publish_settings_unusable", /routingMode missing/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_NOT_AVAILABLE", "routingMode missing"),
+        );
+      }],
       ["a scope override names another namespace", "publish_settings_unusable", /override is @other.*@instance-ns/, () => {
         devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("other");
       }],
@@ -1308,6 +1318,18 @@ describe("agent_creation_request handlers", () => {
         request: { id: "req-1", status: "approved" },
       });
       expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    it("leaves an administrator's own proposal proposed, and names it", async () => {
+      storeMock.createAgentCreationRequest.mockReturnValue(ROW);
+      destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
+      const out = (await handleAgentCreationRequestPropose(
+        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+      )) as { error?: string; code?: string; request?: unknown; requestId?: string };
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ code: "publish_credential_missing", requestId: "req-1", instantGrant: true });
+      expect(out.error).toMatch(/set CINATRA_AGENT_REGISTRY_TOKEN.*saved as request 'req-1' and is not approved/);
+      expect(out.request).toBeUndefined();
     });
 
     it("goes on when the override names the instance's own namespace", async () => {

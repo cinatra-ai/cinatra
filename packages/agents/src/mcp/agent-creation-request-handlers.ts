@@ -259,7 +259,25 @@ export async function handleAgentCreationRequestPropose(
       // written here. Behavior is deliberately UNCHANGED; the required
       // access-scope step is added to the approvals-UI reviewer path only.
       accessDecision: { mode: "instant_grant_default" },
-    })) as { error?: string; structuredContent?: Record<string, unknown> };
+    })) as {
+      error?: string;
+      code?: string;
+      request?: unknown;
+      structuredContent?: Record<string, unknown>;
+    };
+    // Refused before the approval (cinatra#6177): the proposal above is saved
+    // and stays `proposed`, so name it. The answer keeps no `request`, which
+    // means an approval that is recorded.
+    if (grant.code && !grant.request) {
+      return {
+        ...grant,
+        error:
+          `${grant.error} The proposal is saved as request '${row.id}' and is not approved. ` +
+          "An administrator can approve it when this is solved.",
+        requestId: row.id,
+        instantGrant: true,
+      };
+    }
     // On a materialize/publish failure the row stays at `approved`; surface the
     // error to the admin (recoverable via agent_creation_request_retry_publish),
     // mirroring the reviewer decide path's failure contract.
@@ -473,15 +491,19 @@ type PublishBlocker = { code: string; error: string };
 
 const CREDENTIAL_MISSING: PublishBlocker = {
   code: "publish_credential_missing",
-  error: "This instance has no credential for its package registry, so the agent cannot be published.",
+  error:
+    "This instance has no credential for its package registry, so the agent cannot be published. " +
+    "An operator must set CINATRA_AGENT_REGISTRY_TOKEN, and also CINATRA_AGENT_REGISTRY_URL if no address is set, and restart Cinatra.",
 };
 const INSTANCE_UNNAMED: PublishBlocker = {
   code: "publish_instance_unnamed",
-  error: "This instance has no name and namespace yet, so the agent cannot be published.",
+  error:
+    "This instance has no name and namespace yet, so the agent cannot be published. " +
+    "An operator must complete the setup at /setup/name.",
 };
 const settingsUnusable = (reason: string): PublishBlocker => ({
   code: "publish_settings_unusable",
-  error: `A setting of this instance does not allow the agent to be published. ${reason}`,
+  error: `A setting of this instance does not allow the agent to be published. An operator must correct it: ${reason}`,
 });
 
 /** The typed failures of the resolution that no later attempt can pass. */
@@ -507,7 +529,7 @@ async function findPublishBlocker(): Promise<PublishBlocker | null> {
     const config = await resolvePublishDestination("private").catch(async (err: unknown) => {
       if ((err as { code?: unknown } | null)?.code !== "PUBLISH_DESTINATION_NOT_CONFIGURED") throw err;
       const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-      return loadVerdaccioConfigForServer();
+      return loadVerdaccioConfigForServer({ write: true });
     });
     if (!config.token) return CREDENTIAL_MISSING;
 
