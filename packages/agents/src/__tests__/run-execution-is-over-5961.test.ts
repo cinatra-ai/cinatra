@@ -65,7 +65,7 @@ describe("cinatra#5961 — is this run's execution over?", () => {
 
   // red-first-expect: is not a function
   it("a run resumed at least once is never over: its record stays empty, whatever its terminal status", () => {
-    // A resume raises the leg and clears the record; while that leg has recorded no end, the run is not over.
+    // Only the first dispatch writes the record; a resume raises the leg and clears it, and writes nothing.
     for (const status of ["completed", "failed", "stopped"]) {
       expect(runExecutionIsOver({
         status, executionLegEndedAt: null, executionAttemptId: "att-1", executionLeg: 3, parkedOnItsOwnWork: false,

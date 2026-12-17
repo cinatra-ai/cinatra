@@ -41,7 +41,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient:async()=>({sendTask:ports.send,getTask:ports.get}),
   rememberAnsweredGateSubmission:async()=>{},rememberLatestWayflowGateTask:async()=>{},resolveRunIdByWayflowTaskId:async()=>null,
 }));
-vi.mock("../execution", () => ({handleResumedLegTaskState:(...args:unknown[])=>ports.handle(...args)}));
+vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>ports.handle(...args),handleResumedLegTaskState:(...args:unknown[])=>ports.handle(...args)}));
 import { approveReviewTaskInternal } from "../review-task-actions";
 const answer = {slotId:"draftContext",resolutionMode:"accumulate",selectedRefs:[]};
 const task = (state:string,id="next-task",contextId="context") => ({id,contextId,kind:"task",status:{state}});

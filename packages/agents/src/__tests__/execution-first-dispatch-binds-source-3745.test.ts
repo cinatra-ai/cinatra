@@ -857,7 +857,7 @@ describe("cinatra#6074 - a resume records that its leg ended only when every con
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: to include 'the write failed'
+  // red-first-expect: is not a function
   it("a handler that throws: the error passes and nothing is recorded", async () => {
     vi.mocked(storeMock.updateAgentRunA2ATaskId).mockRejectedValue(new Error("the write failed") as never);
     await expect(resume()).rejects.toThrow("the write failed");
