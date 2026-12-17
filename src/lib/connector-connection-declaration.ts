@@ -64,9 +64,11 @@ export async function readDeclaredConnectorConnection(
     console.warn(`[connector-connection-declaration] ${packageName}: not read. ${problems.join(" ")}`);
     return null;
   }
+  const prefixes = raw.mcpPrimitivePrefixes as string[] | undefined;
   const from = raw.consumesConnectionFrom as string | undefined;
   return {
-    mcpPrimitivePrefixes: (raw.mcpPrimitivePrefixes as string[] | undefined) ?? null,
+    // A copy: the caller never holds the list of the record or of the generated map.
+    mcpPrimitivePrefixes: prefixes === undefined ? null : [...prefixes],
     consumesConnectionFrom:
       from === undefined ? null : { packageName: from, connectorKey: connectorKeyFromPackageName(from) },
     connectionConfigurationOnly: (raw.connectionConfigurationOnly as boolean | undefined) ?? null,

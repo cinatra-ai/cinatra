@@ -6,7 +6,7 @@
 // real script, with the generator modules it imports, in a scratch tree.
 import { describe, it, expect, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,15 +19,19 @@ const KEPT = "@example-org/foo-agent";
 const PRUNED_SAME_SHORT_NAME = "@example-org-pruned/foo-agent";
 const PRUNED_ORPHAN = "@example-org-pruned/gone-agent";
 const STALE_UNDECLARED = "@example-org-stale/foo-agent";
+const GENERATOR = "scripts/extensions/generate-extension-manifest.mjs";
+// Copied when the generator imports it; a missing file is then an error of the copy, never skipped.
+const CONNECTION_FIELDS = "scripts/extensions/lib/connector-connection-fields.mjs";
+const generatorSource = readFileSync(path.join(REPO_ROOT, GENERATOR), "utf8");
 const COPIED = [
   "scripts/ci/assert-generated-maps-omit.mjs",
   "scripts/extensions/generated-manifest-files.mjs",
-  "scripts/extensions/generate-extension-manifest.mjs",
+  GENERATOR,
   "scripts/extensions/inventory.mjs",
   "scripts/extensions/agent-binding-kinds.mjs",
   "scripts/extensions/artifact-objecttypes-claims.mjs",
   "scripts/extensions/lib/conformance-rules.mjs",
-  "scripts/extensions/lib/connector-connection-fields.mjs",
+  ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
   "scripts/extensions/build-client-renderer-bundle.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
   "packages/connectors-catalog/src/descriptors.mjs",

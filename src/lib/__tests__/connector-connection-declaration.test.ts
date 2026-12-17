@@ -19,6 +19,7 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 const BUILT_IN = "@made-up/built-in-connector";
+const BUILT_IN_NO_TOOLS = "@made-up/built-in-no-tools-connector";
 const BUILT_IN_WRONG = "@made-up/built-in-wrong-connector";
 
 const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
@@ -37,6 +38,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {
     "@made-up/built-in-connector": { mcpPrimitivePrefixes: ["built_in_"], consumesConnectionFrom: "@other-vendor/mail-connector" },
+    "@made-up/built-in-no-tools-connector": { mcpPrimitivePrefixes: [] },
     "@made-up/built-in-wrong-connector": { mcpPrimitivePrefixes: "built_in_" },
   },
 }));
@@ -254,6 +256,14 @@ describe("the runtime package store", () => {
       connectionConfigurationOnly: true,
     });
   });
+
+  it("the reader hands out a copy of the prefix list, never the list of the record", async () => {
+    const read = await reader();
+    const record = await discover(DECLARED);
+    const handedOut = (await read(NAME, record)) as { mcpPrimitivePrefixes: string[] };
+    handedOut.mcpPrimitivePrefixes.push("added_by_a_caller_");
+    expect(record.connectorConnectionDeclaration).toEqual(DECLARED);
+  });
 });
 
 describe("the reader of a connector built into the image", () => {
@@ -265,6 +275,15 @@ describe("the reader of a connector built into the image", () => {
       connectionConfigurationOnly: null,
     });
     expect(await read("@made-up/unknown-connector")).toBeNull();
+  });
+
+  it("reads an empty prefix list from the generated map as no tools, not as not declared", async () => {
+    const read = await reader();
+    expect(await read(BUILT_IN_NO_TOOLS)).toEqual({
+      mcpPrimitivePrefixes: [],
+      consumesConnectionFrom: null,
+      connectionConfigurationOnly: null,
+    });
   });
 
   it("an installed version that declares nothing is not answered by the built-in one", async () => {
