@@ -22,6 +22,7 @@ type Row = {
   organizationId: string | null;
   kind: string;
   status: string;
+  version?: string;
   source: Record<string, unknown>;
   requiredInProd: boolean;
   dependencies: unknown[];
@@ -360,7 +361,8 @@ describe("the undo gives nobody more than the install they may make", () => {
   };
 
   beforeEach(() => {
-    db.rows = [row("iext-mine", "org-1")];
+    // The same version again: another one is a replacement, which asks first.
+    db.rows = [row("iext-mine", "org-1", { version: "0.2.0" })];
     db.template = { id: "tpl-mine", packageName: PACK };
     placeFiles();
   });
@@ -534,7 +536,8 @@ describe("the undo module: each way an undo can end, and what it says is left", 
 
 describe("over an agent that was already installed", () => {
   beforeEach(() => {
-    db.rows = [row("iext-mine", "org-1")];
+    // The same version again: another one is a replacement, which asks first.
+    db.rows = [row("iext-mine", "org-1", { version: "0.2.0" })];
     placeFiles();
   });
 

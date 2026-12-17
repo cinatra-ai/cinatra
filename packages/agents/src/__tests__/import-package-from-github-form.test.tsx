@@ -208,6 +208,59 @@ describe("the resolved panel installs what the person typed, not the name it res
     // The resolved package name is never sent as the thing to install from.
     expect(JSON.stringify(sent)).not.toContain("@cinatra-ai/web-research-skill");
   });
+
+  // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
+  it("asks before it replaces the installed version, and sends the answer with the same link (cinatra#5567)", async () => {
+    actions.previewSuppliedRepositoryAction.mockResolvedValue({
+      ok: true,
+      preview: {
+        kind: "skill",
+        packageName: "@acme/thing-skill",
+        version: "0.2.0",
+        contentDigest: "a".repeat(64),
+        resolvedSha: SHA,
+        repo: "acme/thing-skill",
+        ref: "main",
+        archiveUrl: "https://codeload.github.com/acme/thing-skill/zip/main",
+      },
+    });
+    actions.installSuppliedRepositoryAction
+      .mockResolvedValueOnce({
+        ok: false,
+        stage: "replace",
+        error: "asked",
+        question: { installedVersion: "0.1.0", uploadedVersion: "0.2.0", contentDigest: "a".repeat(64) },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: "skill",
+        packageName: "@acme/thing-skill",
+        version: "0.2.0",
+        replacedVersion: "0.1.0",
+        observable: { label: "See it in the skills catalog", href: "/skills" },
+      });
+
+    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/acme/thing-skill" },
+    });
+    fireEvent.click(screen.getByTestId("github-upload-submit"));
+    await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(
+        "Replace version 0.1.0 with 0.2.0?",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(routerState.push).toHaveBeenCalledWith("/skills"));
+    const [first, second] = actions.installSuppliedRepositoryAction.mock.calls.map(([input]) => input);
+    expect(second).toEqual({
+      ...first,
+      replace: { installedVersion: "0.1.0", contentDigest: "a".repeat(64) },
+    });
+  });
 });
 
 /**

@@ -41,7 +41,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/lib/cinatra-toast";
-import type { ExtensionScopedInstallAction } from "@cinatra-ai/extensions/screens/extension-install-scope-panel";
 
 import {
   installSuppliedRepositoryAction,
@@ -55,6 +54,7 @@ import {
   type UploadConsentPromptValue,
   type UploadInstallScopeContext,
 } from "./upload-install-scope-panel";
+import { useSuppliedInstall } from "./upload-replace-dialog";
 
 const KIND_LABEL: Record<string, string> = {
   agent: "Agent",
@@ -151,26 +151,22 @@ export function ImportPackageFromGitHubForm({
   // So the action RECORDS the destination and the effect at the top of this
   // component performs the navigation once the transition has committed —
   // outside it, where the router acts.
-  const installAction: ExtensionScopedInstallAction = async ({ accessTarget }) => {
-    if (!preview || !preview.resolvedSha) return;
-    const consent = consentPayload(consentPrompt, consentChecked);
-    const result = await installPackage({
-      repoUrl,
-      ref: preview.ref ?? "",
-      pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
-      accessTarget,
-      ...(consent ? { anthropicUploadConsent: consent } : {}),
-    });
-    if (!result.ok) {
-      toast.error(result.error);
-      return;
-    }
-    for (const warning of result.warnings ?? []) toast.warning(warning);
-    toast.success(
-      `Installed ${result.packageName} ${result.version} — ${result.observable.label.toLowerCase()}`,
-    );
-    setInstalledDestination(result.observable.href);
-  };
+  const { installAction, dialog: replaceDialog } = useSuppliedInstall({
+    packageName: preview?.packageName ?? "",
+    install: async (accessTarget, replace) => {
+      if (!preview || !preview.resolvedSha) return null;
+      const consent = consentPayload(consentPrompt, consentChecked);
+      return installPackage({
+        repoUrl,
+        ref: preview.ref ?? "",
+        pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
+        accessTarget,
+        ...(consent ? { anthropicUploadConsent: consent } : {}),
+        ...(replace ? { replace } : {}),
+      });
+    },
+    onInstalled: setInstalledDestination,
+  });
 
   return (
     <div className="flex flex-col gap-6">
@@ -299,6 +295,8 @@ export function ImportPackageFromGitHubForm({
           }
         />
       )}
+
+      {replaceDialog}
     </div>
   );
 }
