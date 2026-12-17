@@ -46,6 +46,11 @@ export const BINDING_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
 // Role names: kebab-case, host-neutral (a role is NOT a package name).
 export const ROLE_NAME_RE = /^[a-z][a-z0-9-]*$/;
 
+// The kind whose renderer is core's own context step screen (cinatra#5988). The
+// run draws it only for a pause it reads as a context ask
+// (`asOrdinaryQuestion`, packages/agents/src/field-renderer-bindings.server.ts).
+export const CONTEXT_ASK_FIELD_RENDERER_KIND = "context-selector";
+
 // A field-renderer COMPONENT entry (cinatra#1625, epic #1620 S8 — M3): the
 // optional `cinatra.fieldRenderers[].component` declaration by which a claiming
 // extension ships the migrated React renderer for its binding id (own keyspace,

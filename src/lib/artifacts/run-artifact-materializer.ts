@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import {
@@ -585,12 +586,65 @@ async function readPackageBindings(manifest: unknown, payload: unknown): Promise
   };
 }
 
+type InstalledCopy = { manifest: Uint8Array; flow: Uint8Array };
+
+/**
+ * cinatra#5559: the verified readings of ONE tool call. The whole package is read
+ * and hashed to verify it, and one call asks more than once (per list member, and
+ * again for the producer assertion), so those share a reading. A reading is named
+ * by the content hash the install recorded and holds bytes that matched it; it
+ * ends with the call, so the next call meets a missing or changed copy again.
+ */
+const installedCopyReadsOfThisCall = new AsyncLocalStorage<Map<string, Promise<InstalledCopy | null>>>();
+
+/** The two files of an installed copy; `null` when the copy is missing or does
+ *  not match the hash its install recorded. */
+async function readVerifiedInstalledCopy(input: {
+  packageName: string;
+  digest: string;
+  contentHash: string | null | undefined;
+}): Promise<InstalledCopy | null> {
+  const [{ resolveExtensionDataRoot }, { collectFileEntries }, storeCore] = await Promise.all([
+    import("@/lib/extension-data-root"),
+    import("@/lib/extension-package-store"),
+    import("@/lib/extension-package-store-core"),
+  ]);
+  // The files are hashed and then read from the same bytes, so nothing changes
+  // between the check and the read. The collector refuses a symbolic link.
+  const entries = await collectFileEntries(
+    storeCore.storeDigestDirV2(resolveExtensionDataRoot(), "agent", input.packageName, input.digest),
+    [storeCore.STORE_SIDECAR_FILENAME],
+  ).catch(() => null);
+  if (entries === null || storeCore.contentHashOfEntries(entries) !== input.contentHash) return null;
+  const bytesOf = (relPath: string) => entries.find((entry) => entry.relPath === relPath)?.bytes ?? new Uint8Array();
+  return { manifest: bytesOf("package.json"), flow: bytesOf("cinatra/oas.json") };
+}
+
+/** The refusal of a type the installed manifest does not declare for an extension
+ *  whose type it pins; `null` when it declares it, pins none, or none is named. */
+function undeclaredTypeRefusal(
+  packageName: string,
+  producesRefs: readonly SemanticArtifactProducesRef[],
+  write: { extension: string; objectTypeId?: string },
+): string | null {
+  const pinnedTypes = producesRefs
+    .filter((r) => r.extension === write.extension && r.objectTypeId !== undefined)
+    .map((r) => r.objectTypeId);
+  if (write.objectTypeId === undefined || pinnedTypes.length === 0 || pinnedTypes.includes(write.objectTypeId)) {
+    return null;
+  }
+  return (
+    `object type "${write.objectTypeId}" is not declared in ${packageName}'s ` +
+    `cinatra.produces ([${pinnedTypes.join(", ")}])`
+  );
+}
+
 /**
  * cinatra#5559: the manifest and flow of an agent an administrator UPLOADED,
  * read from the copy its install put in the package store. That agent is in no
  * registry; the install row holds its copy's content hash, outside the store.
  *
- * Fail-closed. Once a live install row says the package was uploaded, this copy
+ * Fail-closed. Once a live row that serves the organization says so, this copy
  * is the only answer: a registry package of the same name is not the one this
  * instance installed. It is refused when the organization has no single
  * finalized install of it, when the copy is missing or does not match the
@@ -598,9 +652,14 @@ async function readPackageBindings(manifest: unknown, payload: unknown): Promise
  * the run pins, and when its flow is not, byte for byte, the one this run was
  * dispatched with (it was installed again since, or the run recorded none).
  *
- * `null`: no live install row of the package is an upload; it is read as before.
+ * `null`: no live agent install row that serves this organization is an upload;
+ * the package is read as before.
+ *
+ * Every road that stores an output while the run works asks here: the text tool,
+ * its list form and its revisions, the image tool, and the producer assertion
+ * written with the artifact.
  */
-async function readUploadedAgentPackage(input: {
+export async function readUploadedAgentPackage(input: {
   packageName: string;
   packageVersion: string | null;
   orgId: string;
@@ -612,44 +671,37 @@ async function readUploadedAgentPackage(input: {
 > {
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
   const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
-    (row) => row.status === "active" || row.status === "locked",
+    (row) => row.kind === "agent" && (row.status === "active" || row.status === "locked"),
   );
-  // The rows that serve this organization; with none, whatever the instance holds.
+  // Only the rows that serve this organization: its own and the instance-wide ones.
+  // Another organization's upload never decides. An agent can run without an install
+  // row, and an upload of that name elsewhere would take its writes away.
   const serving = live.filter((row) => row.organizationId == null || row.organizationId === input.orgId);
   const isUpload = ({ source }: (typeof live)[number]): boolean =>
     (source?.type === "local" || source?.type === "github") && Boolean(source.contentDigest);
-  if (!(serving.length > 0 ? serving : live).some(isUpload)) return null;
+  if (!serving.some(isUpload)) return null;
 
   const refuse = (why: string) => ({
     ok: false as const,
     error: `the installed copy of the uploaded agent ${input.packageName} cannot be used: ${why}`,
   });
-  const [{ makeDefaultInstallAnchorResolver }, { resolveExtensionDataRoot }, { collectFileEntries }, storeCore] =
-    await Promise.all([
-      import("@/lib/extension-install-anchor"),
-      import("@/lib/extension-data-root"),
-      import("@/lib/extension-package-store"),
-      import("@/lib/extension-package-store-core"),
-    ]);
+  const { makeDefaultInstallAnchorResolver } = await import("@/lib/extension-install-anchor");
   const anchor = await (await makeDefaultInstallAnchorResolver(input.orgId, "org-then-workspace"))(input.packageName);
   if (!anchor || anchor.operatorSuppliedOrigin !== true || anchor.kind !== "agent" || !anchor.digest) {
     return refuse("this organization has no single finalized install of it");
   }
-  // The files are hashed and then read from the same bytes, so nothing changes
-  // between the check and the read. The collector refuses a symbolic link.
-  const entries = await collectFileEntries(
-    storeCore.storeDigestDirV2(resolveExtensionDataRoot(), "agent", input.packageName, anchor.digest),
-    [storeCore.STORE_SIDECAR_FILENAME],
-  ).catch(() => null);
-  if (entries === null || storeCore.contentHashOfEntries(entries) !== anchor.contentHash) {
-    return refuse("it is missing or was changed after the install");
-  }
-  const bytesOf = (relPath: string) => entries.find((entry) => entry.relPath === relPath)?.bytes ?? new Uint8Array();
-  const flow = bytesOf("cinatra/oas.json");
+  const { digest, contentHash } = anchor;
+  const reads = installedCopyReadsOfThisCall.getStore();
+  const key = JSON.stringify([input.packageName, digest, contentHash]);
+  const read = reads?.get(key) ?? readVerifiedInstalledCopy({ packageName: input.packageName, digest, contentHash });
+  reads?.set(key, read);
+  const copy = await read;
+  if (copy === null) return refuse("it is missing or was changed after the install");
+  const { flow } = copy;
   let manifest: unknown;
   let payload: unknown;
   try {
-    manifest = JSON.parse(Buffer.from(bytesOf("package.json")).toString("utf8"));
+    manifest = JSON.parse(Buffer.from(copy.manifest).toString("utf8"));
     payload = JSON.parse(Buffer.from(flow).toString("utf8"));
   } catch {
     return refuse("its package.json or cinatra/oas.json cannot be read");
@@ -770,17 +822,36 @@ export async function loadRunDerivationContext(input: {
  * it (as `loadRunDerivationContext` does) and the review answer from the
  * registry copy of that SAME immutable version; that read failing leaves the
  * write with the core default review rather than refusing it.
+ *
+ * cinatra#5559: an uploaded agent's picture is decided as its text write is
+ * (`authorizeToolMaterializeWrite`): both answers come from its installed copy,
+ * and `refused` says why that copy does not allow the write.
  */
 export async function loadRunImageWriteFacts(input: {
+  runId: string;
+  orgId: string;
   templateId: string;
   packageVersion: string | null;
   nodeId: string;
-}): Promise<{ producesRefs: SemanticArtifactProducesRef[]; reviewed: boolean }> {
+  extension: string;
+  objectTypeId?: string;
+}): Promise<{ producesRefs: SemanticArtifactProducesRef[]; reviewed: boolean; refused?: string }> {
   const { packageName, executedDeclaration } = await resolveTemplatePackageAndBindingsFlag(
     input.templateId,
     input.packageVersion,
   );
   if (packageName === null) return { producesRefs: [], reviewed: false };
+  const uploaded = await readUploadedAgentPackage({ ...input, packageName });
+  if (uploaded?.ok === false) return { producesRefs: [], reviewed: false, refused: uploaded.error };
+  if (uploaded) {
+    const { producesRefs, reviewedWriteNodeIds } = await readPackageBindings(uploaded.manifest, uploaded.payload);
+    const undeclaredType = undeclaredTypeRefusal(packageName, producesRefs, input);
+    return {
+      producesRefs,
+      reviewed: reviewedWriteNodeIds.has(input.nodeId),
+      ...(undeclaredType !== null ? { refused: undeclaredType } : {}),
+    };
+  }
   if (executedDeclaration !== null) {
     let reviewed = false;
     try {
@@ -1830,22 +1901,8 @@ export async function authorizeToolMaterializeWrite(input: {
     };
   }
   // The type itself, too, when the installed manifest pins one for this extension.
-  const pinnedTypes = loaded.producesRefs
-    .filter((r) => r.extension === input.extension && r.objectTypeId !== undefined)
-    .map((r) => r.objectTypeId);
-  if (
-    uploaded !== null &&
-    input.objectTypeId !== undefined &&
-    pinnedTypes.length > 0 &&
-    !pinnedTypes.includes(input.objectTypeId)
-  ) {
-    return {
-      ok: false,
-      error:
-        `object type "${input.objectTypeId}" is not declared in ${packageName}'s ` +
-        `cinatra.produces ([${pinnedTypes.join(", ")}])`,
-    };
-  }
+  const undeclaredType = uploaded ? undeclaredTypeRefusal(packageName, loaded.producesRefs, input) : null;
+  if (undeclaredType !== null) return { ok: false, error: undeclaredType };
   if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime)) {
     return {
       ok: false,
@@ -1876,7 +1933,17 @@ export async function authorizeToolMaterializeWrite(input: {
   };
 }
 
-export async function materializeToolArtifact(input: {
+export async function materializeToolArtifact(
+  input: Parameters<typeof fileToolArtifact>[0] & {
+    /** cinatra#5559: the readings the members of one list call share. */
+    installedCopyReads?: Map<string, Promise<InstalledCopy | null>>;
+  },
+): Promise<ToolArtifactMaterialization> {
+  const { installedCopyReads, ...filing } = input;
+  return installedCopyReadsOfThisCall.run(installedCopyReads ?? new Map(), () => fileToolArtifact(filing));
+}
+
+async function fileToolArtifact(input: {
   runId: string;
   orgId: string;
   templateId: string;

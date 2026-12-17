@@ -173,12 +173,14 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 // cinatra#5961: the record that the first dispatch's execution leg ended (a spy; the rest of the module is the real
 // one).
 const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
+const bindResumeLeg = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../run-transition", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   recordExecutionLegEnded: recordLegEnded,
+  bindResumeLegToTask: bindResumeLeg,
 }));
 
-import { handleFirstDispatchTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
+import { handleFirstDispatchTaskState, handleResumedLegTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
 
@@ -817,6 +819,71 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
       runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: failedAnswer(),
       authority: { orgId: "org-1" } as never,
     }).catch(() => undefined);
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#6074 - a resumed leg's end: each condition below decides alone, so each has a case that fails without it.
+describe("cinatra#6074 - a resume records that its leg ended only when every condition holds", () => {
+  const answer = (state: string) => ({ id: "task-next", status: { state }, history: [] }) as never;
+  const resume = (over: Record<string, unknown> = {}) => handleResumedLegTaskState({
+    runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answer("failed"),
+    authority: { orgId: "org-1" } as never, pauseClaimToken: "tok-1", resumed: { leg: 8, previousLegEnded: true }, ...over,
+  });
+  beforeEach(() => {
+    recordLegEnded.mockClear();
+    vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue({ written: true } as never);
+  });
+  afterEach(() => {
+    vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue(undefined as never);
+  });
+
+  // red-first-expect: is not a function
+  it("a final answer that was applied records the end of the resumed leg", async () => {
+    await resume();
+    expect(recordLegEnded).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 8 }, expect.anything());
+  });
+
+  // red-first-expect: is not a function
+  it("the leg before it recorded no end: nothing is recorded", async () => {
+    await resume({ resumed: { leg: 8, previousLegEnded: false } });
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("an answer that is not final: nothing is recorded", async () => {
+    await resume({ task: answer("working") });
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("a handler that throws: the error passes and nothing is recorded", async () => {
+    vi.mocked(storeMock.updateAgentRunA2ATaskId).mockRejectedValue(new Error("the write failed") as never);
+    await expect(resume()).rejects.toThrow("the write failed");
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("a valid segment receipt that could not be written: nothing is recorded", async () => {
+    const { persistSegmentReceipt } = await import("../regenerate-segment");
+    vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("not-stored");
+    await resume();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("the claim's token no longer holds the run, so the answer was not applied: nothing is recorded", async () => {
+    vi.mocked(storeMock.updateAgentRunA2ATaskId).mockResolvedValue({ written: false } as never);
+    await resume();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: is not a function
+  it("the run left the claimed gate, so the answer was not applied: nothing is recorded", async () => {
+    bindResumeLeg.mockResolvedValueOnce(false);
+    await resume({ claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
+    expect(bindResumeLeg).toHaveBeenCalledTimes(1);
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 });
