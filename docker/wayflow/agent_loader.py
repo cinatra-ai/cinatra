@@ -72,7 +72,7 @@ import tempfile
 import time
 import urllib.parse as _urlparse
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import uvicorn
 from starlette.applications import Starlette
@@ -886,6 +886,12 @@ _WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
     contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
 )
 
+#: The ApiCallSteps built while a waiting conversation is loaded again (set by
+#: `_load_waiting_conversation` around that load only).
+_REBUILT_API_CALL_STEPS: contextvars.ContextVar[Optional[List[Any]]] = (
+    contextvars.ContextVar("_REBUILT_API_CALL_STEPS", default=None)
+)
+
 #: The keys through which a flow component holds other components, a copy of
 #: the product's nesting keys (NESTING_KEYS in
 #: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
@@ -1073,11 +1079,36 @@ def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
     `raw_text` (the patched ApiCallStep constructor reads the map set here).
     """
     substituted = _substitute_placeholders(raw_text)
-    mark = _WRITTEN_API_NODE_URLS.set(_written_api_node_urls(raw_text))
+    written = MappingProxyType(_written_api_node_urls(raw_text))
+    mark = _WRITTEN_API_NODE_URLS.set(written)
     try:
-        return loader.load_json(substituted), substituted
+        flow = loader.load_json(substituted)
     finally:
         _WRITTEN_API_NODE_URLS.reset(mark)
+    # `_load_waiting_conversation` reads it for the steps built again.
+    setattr(flow, "_cinatra_written_api_node_urls", written)
+    return flow, substituted
+
+
+async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> Any:
+    """Await `load`, a stored conversation's load, and return the conversation.
+
+    The store builds the whole flow again from the conversation's text, so its
+    ApiCallSteps are new objects without a recorded url. Each one records the
+    url the MOUNTED flow wrote for its id, never one from the stored text, and
+    only when its own `url` is still that text with the base URL fill
+    (`_record_written_url`); any other step records that it has none.
+    """
+    built: List[Any] = []
+    mark = _REBUILT_API_CALL_STEPS.set(built)
+    try:
+        conversation = await load
+    finally:
+        _REBUILT_API_CALL_STEPS.reset(mark)
+    written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
+    for step in built:
+        _record_written_url(step, written.get(getattr(step, "id", None)))
+    return conversation
 
 
 def _resolved_path(url: str) -> Optional[str]:
@@ -1407,6 +1438,11 @@ def _patch_api_call_step_bridge_token() -> None:
             written = _WRITTEN_API_NODE_URLS.get()
             if written is not None:
                 _record_written_url(self, written.get(getattr(self, "id", None)))
+            # A step of a waiting conversation gets its id only after this
+            # constructor; `_load_waiting_conversation` records its url then.
+            rebuilt = _REBUILT_API_CALL_STEPS.get()
+            if rebuilt is not None:
+                rebuilt.append(self)
 
         _init_recording_written_url.__cinatra_patched__ = True  # type: ignore[attr-defined]
         _init_recording_written_url.__wrapped__ = _init  # type: ignore[attr-defined]
@@ -2058,14 +2094,20 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 # stored task history get the message without them.
                 params["message"] = _regenerate_segment.redact_segment_request(params.get("message"))
             elif prioritize_task:
-                conversation = await self.storage.load_task_conversation(
-                    task_id=task["id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_task_conversation(
+                        task_id=task["id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
             else:
-                conversation = await self.storage.load_context_conversation(
-                    context_id=task["context_id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_context_conversation(
+                        context_id=task["context_id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
 
             # cinatra#5989: an ANSWER (the host marks every resume) for a context

@@ -3,7 +3,7 @@
 // workflow). Each rule reads ONE package: its manifest and its files.
 // Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +42,7 @@ const pkgOf = (kind, cinatra = {}, extra = {}) => ({
 });
 
 /** The role-rule findings of the whole shared check over a fixture package. */
-function roleFindings(pkg, files = {}) {
+function allRoleFindings(pkg, files = {}) {
   const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
   try {
     const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
@@ -52,6 +52,9 @@ function roleFindings(pkg, files = {}) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** The same without the program file rule, which reads an agent's files and has tests of its own (conformance-program-file-in-agent.test.mjs). */
+const roleFindings = (pkg, files) => allRoleFindings(pkg, files).filter((f) => f.rule !== "roles.program-file-in-agent");
 
 describe("rule: only an artifact declares a display (cinatra.artifact.ui)", () => {
   it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.artifact.ui fails", (kind) => {
@@ -142,7 +145,6 @@ describe("rule: only a connector ships setup page files", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s with a page file it does not publish fails: every file of the tree is read", (kind) => {
     const hits = roleFindings(pkgOf(kind, {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
@@ -152,7 +154,6 @@ describe("rule: only a connector ships setup page files", () => {
   });
   it("a negated glob that leaves the page out of the published files still fails", () => {
     const hits = roleFindings(pkgOf("agent", {}, { files: ["src", "!src/*-page.tsx"] }), { "src/setup-page.tsx": page });
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
   });
@@ -176,7 +177,6 @@ describe("rule: only a connector has setup page exports", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s that exports ./skills-settings-page fails", (kind) => {
     const hits = roleFindings(pkgOf(kind, {}, { exports: { ".": "./src/index.ts", "./skills-settings-page": "./src/index.ts" } }));
-    // red-first-expect: expected +0 to be 1
     expect(hits.length).toBe(1);
     expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
     expect(hits[0].detail).toContain('exports["./skills-settings-page"]');
@@ -193,7 +193,6 @@ describe("rule: only a connector has setup page exports", () => {
   });
   it.each(KINDS.filter((k) => k !== "connector"))("a %s that sets each page subpath to null blocks it: no finding", (kind) => {
     const exportsField = { ".": "./src/index.ts", "./setup-page": null, "./settings-page": null, "./skills-settings-page": null };
-    // red-first-expect: expected [ [ …(2) ], [ …(2) ] ] to deeply equal []
     expect(roleFindings(pkgOf(kind, {}, { exports: exportsField })).map((f) => [f.rule, f.file])).toEqual([]);
   });
   it("exports as a string declares no subpath key and passes for a non-connector", () => {
@@ -294,9 +293,14 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
   it("an agent without a tools entry and a server entry passes", () => {
     expect(hostRunHits(pkgOf("agent", {}, { files: ["cinatra"] }), { "cinatra/oas.json": "{}" })).toEqual([]);
   });
-  // red-first-pin: an agent is judged by its manifest only: a program file it publishes is not read
-  it("an agent is judged by its manifest only: a program file it publishes is not read", () => {
-    expect(hostRunHits(pkgOf("agent"), { "src/made-up.ts": "export default () => 1;\n", "cinatra/tools/made-up.mjs": "export default () => 1;\n" })).toEqual([]);
+  it("this rule reads the manifest only: a program file an agent publishes is a finding of the program file rule", () => {
+    const files = { "src/made-up.ts": "export default () => 1;\n", "cinatra/tools/made-up.mjs": "export default () => 1;\n" };
+    expect(hostRunHits(pkgOf("agent"), files)).toEqual([]);
+    expect(allRoleFindings(pkgOf("agent"), files).map((f) => [f.rule, f.file])).toEqual([
+      ["roles.program-file-in-agent", "cinatra/tools/made-up.mjs"],
+      ["roles.program-file-in-agent", "src/index.ts"],
+      ["roles.program-file-in-agent", "src/made-up.ts"],
+    ]);
   });
   it("an agent with a renderer component fails, and one entry without a component is not counted", () => {
     const renderer = { id: "made-up-agent:review", kind: "made-up", component: { entry: "./src/renderers/review", propsApiVersion: 1 } };
@@ -366,9 +370,9 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
 
 // ---------------------------------------------------------------------------
 // cinatra#5331: an agent, a skill or a workflow imports no UI package. The
-// shared check reads the imports with the TypeScript parser, through the one
-// reading core's own check (scripts/audit/agent-extension-ui-imports-gate.mjs)
-// uses, so both give the same items for the same package.
+// shared check reads the imports with the TypeScript parser. It is the one
+// check of the rule: core runs it over the pinned packs in its conformance
+// workflow, and each extension repository runs it on itself.
 // ---------------------------------------------------------------------------
 
 const UI_IMPORT = "roles.ui-import-in-agent-skill-or-workflow";
@@ -435,22 +439,24 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
   });
   it("the reading is core's one copy: core's checks import it from the shared rules, and the UI package names are typed once, there", async () => {
     const rules = await import("../lib/conformance-rules.mjs");
-    const uiGate = await import("../../audit/agent-extension-ui-imports-gate.mjs");
     const codeGate = await import("../../audit/agent-extension-code-gate.mjs");
     for (const name of ["uiImportSpecifiers", "isUiImportFile", "isUiSpecifier"]) {
       expect(rules[name], name).toBeTypeOf("function");
-      expect(uiGate[name], name).toBe(rules[name]);
     }
     expect(codeGate.UI_PACKAGES).toBe(rules.UI_PACKAGES);
     expect(codeGate.isRolePack).toBe(rules.isRolePack);
     expect(codeGate.isTestFile).toBe(rules.isTestFile);
     expect(codeGate.ScannerError).toBe(rules.ScannerError);
     const rulesSource = readFileSync(join(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
-    const others = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
+    const others = ["scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
     for (const name of rules.UI_PACKAGES) {
       expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
       for (const s of others) expect(s.includes(`"${name}"`), name).toBe(false);
     }
+  });
+  it("this rule is the one check of the UI imports: core keeps no copy of it, its list or its test (cinatra#3828)", () => {
+    const copy = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-ui-imports-gate.baseline.json", "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs"];
+    expect(copy.filter((p) => existsSync(join(REPO_ROOT, p))), "a copy of the UI imports check in core").toEqual([]);
   });
 });
 

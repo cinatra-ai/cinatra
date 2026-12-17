@@ -649,11 +649,37 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text: "the step failed" }] } },
   }) as never;
 
-  // red-first-expect: to be called 1 times
+  // red-first-pin: a final answer records the end of the leg this dispatch started
   it("a final answer records the end of the leg this dispatch started", async () => {
     sendTask.mockImplementationOnce(async () => failedAnswer());
     await run();
     expect(recordLegEnded).toHaveBeenCalledTimes(1);
+    expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
+  });
+
+  it("a final answer whose valid segment receipt could not be written records no end: its work cannot be claimed yet", async () => {
+    const { persistSegmentReceipt } = await import("../regenerate-segment");
+    vi.mocked(persistSegmentReceipt).mockResolvedValueOnce("not-stored");
+    sendTask.mockImplementationOnce(async () => failedAnswer());
+    await run();
+    expect(persistSegmentReceipt).toHaveBeenCalled();
+    expect(recordLegEnded).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a final answer that carries a malformed receipt records the end: it proves no work, now or later
+  // red-first-pin: a final answer that carries two receipts records the end: it proves no work, now or later
+  it.each([
+    ["a malformed receipt", ["nope"]],
+    ["two receipts", [{ step: "a", artifactNode: "b" }, { step: "a", artifactNode: "b" }]],
+  ])("a final answer that carries %s records the end: it proves no work, now or later", async (_name, claims) => {
+    const { persistSegmentReceipt, SEGMENT_RECEIPT_METADATA_KEY } = await import("../regenerate-segment");
+    const history = claims.map((claim) => ({
+      kind: "message", messageId: "m", role: "agent", parts: [], metadata: { [SEGMENT_RECEIPT_METADATA_KEY]: claim },
+    }));
+    sendTask.mockImplementationOnce(async () => ({ ...(failedAnswer() as object), history }) as never);
+    await run();
+    const answers = vi.mocked(persistSegmentReceipt).mock.results.map((r) => r.value);
+    expect(await Promise.all(answers)).toEqual(["dropped"]);
     expect(recordLegEnded).toHaveBeenCalledWith({ runId: RUN_ID, orgId: "org-1", leg: 7 }, expect.anything());
   });
 
@@ -745,7 +771,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     return { pickup };
   }
 
-  // red-first-expect: is not a function
+  // red-first-pin: a completed answer records the end of its handling while the skill autosave it started is still pending
   it("a completed answer records the end of its handling while the skill autosave it started is still pending", async () => {
     // The record's defined meaning (agentRuns.executionLegEndedAt in ./schema.ts): the handling of the leg's answer
     // ended. The autosave is started, not awaited, and may still save a personal skill after the record.
@@ -761,7 +787,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(autosaveSettled).toBe(false);
   });
 
-  // red-first-expect: is not a function
+  // red-first-pin: every writer of produced work in the handler has run before the record
   it("every writer of produced work in the handler has run before the record", async () => {
     const { pickup } = await handleCompleted();
     const { persistStepSnapshots } = await import("../step-snapshots");

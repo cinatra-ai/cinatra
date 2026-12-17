@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
+import * as translators from "../a2ui-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
-  // Mid-run translators are imported here to verify the public translator exports.
-  translateRecipientsOutputToA2Ui,
-  translateDraftsOutputToA2Ui,
-  translateSendOutputToA2Ui,
   A2UI_DEFAULT_CATALOG_ID,
 } from "../a2ui-translator";
 import type { UpdateDataModelMessage, UpdateComponentsMessage } from "../a2ui-messages";
@@ -189,183 +186,11 @@ describe("translateSetupGroupToA2UiMessages", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Tests for 3 mid-run :output translators.
-// ---------------------------------------------------------------------------
-
-type ComponentDef = {
-  id: string;
-  component: string;
-  children?: string[] | { componentId: string; path: string };
-  child?: string;
-  action?: { event: { name: string; context: Record<string, unknown> } };
-  [key: string]: unknown;
-};
-
-function findComponent(msgs: unknown[], componentId: string): ComponentDef | undefined {
-  const updateMsg = msgs[1] as { updateComponents?: { components?: ComponentDef[] } } | undefined;
-  return updateMsg?.updateComponents?.components?.find((c) => c.id === componentId);
-}
-
-describe("A2UI recipients translator: translateRecipientsOutputToA2Ui", () => {
-  const schema = {
-    type: "object",
-    properties: { approved: { type: "boolean" } },
-    required: ["approved"],
-  };
-  const values = {
-    campaignId: "c1",
-    recipients: [{ contactName: "Ada", contactEmail: "ada@acme.com", startupName: "Acme" }],
-  };
-
-  it("emits exactly 3 messages: createSurface + updateComponents + updateDataModel", () => {
-    const msgs = translateRecipientsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    expect(msgs).toHaveLength(3);
-    expect("createSurface" in msgs[0]).toBe(true);
-    const m0 = msgs[0] as { createSurface: { surfaceId: string; catalogId: string } };
-    expect(m0.createSurface.surfaceId).toBe("run-1:hitl:rt-1");
-    expect(m0.createSurface.catalogId).toBe(A2UI_DEFAULT_CATALOG_ID);
-    expect("updateComponents" in msgs[1]).toBe(true);
-    const m1 = msgs[1] as { updateComponents: { surfaceId: string } };
-    expect(m1.updateComponents.surfaceId).toBe("run-1:hitl:rt-1");
-    expect("updateDataModel" in msgs[2]).toBe(true);
-    const m2 = msgs[2] as { updateDataModel: { surfaceId: string } };
-    expect(m2.updateDataModel.surfaceId).toBe("run-1:hitl:rt-1");
-  });
-
-  it("root component is Column with children including title, data-list, actions", () => {
-    const msgs = translateRecipientsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const root = findComponent(msgs, "root");
-    expect(root?.component).toBe("Column");
-    expect(Array.isArray(root?.children)).toBe(true);
-    const children = root?.children as string[];
-    expect(children).toContain("title");
-    expect(children).toContain("data-list");
-    expect(children).toContain("actions");
-  });
-
-  it("Approve Button has action.event.name === 'approve_review_task' with reviewTaskId literal", () => {
-    const msgs = translateRecipientsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-approve");
-    expect(btn?.action?.event.name).toBe("approve_review_task");
-    const ctx = btn?.action?.event.context as Record<string, { literal?: unknown }>;
-    expect(ctx?.reviewTaskId?.literal).toBe("rt-1");
-  });
-
-  it("Reject Button has action.event.name === 'reject_review_task'", () => {
-    const msgs = translateRecipientsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-reject");
-    expect(btn?.action?.event.name).toBe("reject_review_task");
-  });
-
-  it("List component children uses template form {componentId, path} with path='/recipients'", () => {
-    const msgs = translateRecipientsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const list = findComponent(msgs, "data-list");
-    const children = list?.children as { componentId?: string; path?: string } | undefined;
-    expect(typeof children).toBe("object");
-    expect(Array.isArray(children)).toBe(false);
-    expect(children?.path).toBe("/recipients");
-  });
-});
-
-describe("A2UI drafts translator: translateDraftsOutputToA2Ui", () => {
-  const schema = {
-    type: "object",
-    properties: { approved: { type: "boolean" } },
-    required: ["approved"],
-  };
-  const values = {
-    campaignId: "c1",
-    drafts: [{ recipientEmail: "ada@acme.com", subject: "Hi", body: "Hello Ada" }],
-  };
-
-  it("emits exactly 3 messages: createSurface + updateComponents + updateDataModel", () => {
-    const msgs = translateDraftsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    expect(msgs).toHaveLength(3);
-    expect("createSurface" in msgs[0]).toBe(true);
-    const m1 = msgs[1] as { updateComponents: { surfaceId: string } };
-    expect(m1.updateComponents.surfaceId).toBe("run-1:hitl:rt-1");
-    const m2 = msgs[2] as { updateDataModel: { surfaceId: string } };
-    expect(m2.updateDataModel.surfaceId).toBe("run-1:hitl:rt-1");
-  });
-
-  it("root component is Column with children including title, data-list, actions", () => {
-    const msgs = translateDraftsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const root = findComponent(msgs, "root");
-    expect(root?.component).toBe("Column");
-    const children = root?.children as string[];
-    expect(children).toContain("title");
-    expect(children).toContain("data-list");
-    expect(children).toContain("actions");
-  });
-
-  it("Approve Button has action.event.name === 'approve_review_task'", () => {
-    const msgs = translateDraftsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-approve");
-    expect(btn?.action?.event.name).toBe("approve_review_task");
-    const ctx = btn?.action?.event.context as Record<string, { literal?: unknown }>;
-    expect(ctx?.reviewTaskId?.literal).toBe("rt-1");
-  });
-
-  it("Reject Button has action.event.name === 'reject_review_task'", () => {
-    const msgs = translateDraftsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-reject");
-    expect(btn?.action?.event.name).toBe("reject_review_task");
-  });
-
-  it("List component children uses template form {componentId, path} with path='/drafts'", () => {
-    const msgs = translateDraftsOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const list = findComponent(msgs, "data-list");
-    const children = list?.children as { componentId?: string; path?: string } | undefined;
-    expect(typeof children).toBe("object");
-    expect(Array.isArray(children)).toBe(false);
-    expect(children?.path).toBe("/drafts");
-  });
-});
-
-describe("A2UI send translator: translateSendOutputToA2Ui", () => {
-  const schema = {
-    type: "object",
-    properties: { approved: { type: "boolean" } },
-    required: ["approved"],
-  };
-  const values = {
-    campaignId: "c1",
-    recipientCount: 12,
-    draftCount: 12,
-    scheduledAt: "2026-04-18T10:00:00Z",
-  };
-
-  it("emits exactly 3 messages: createSurface + updateComponents + updateDataModel", () => {
-    const msgs = translateSendOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    expect(msgs).toHaveLength(3);
-    expect("createSurface" in msgs[0]).toBe(true);
-    const m1 = msgs[1] as { updateComponents: { surfaceId: string } };
-    expect(m1.updateComponents.surfaceId).toBe("run-1:hitl:rt-1");
-    const m2 = msgs[2] as { updateDataModel: { surfaceId: string } };
-    expect(m2.updateDataModel.surfaceId).toBe("run-1:hitl:rt-1");
-  });
-
-  it("root component is Column with title, summary-card, and actions children", () => {
-    const msgs = translateSendOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const root = findComponent(msgs, "root");
-    expect(root?.component).toBe("Column");
-    const children = root?.children as string[];
-    expect(children).toContain("title");
-    expect(children).toContain("actions");
-  });
-
-  it("Approve Button has action.event.name === 'approve_review_task' with reviewTaskId literal", () => {
-    const msgs = translateSendOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-send");
-    expect(btn?.action?.event.name).toBe("approve_review_task");
-    const ctx = btn?.action?.event.context as Record<string, { literal?: unknown }>;
-    expect(ctx?.reviewTaskId?.literal).toBe("rt-1");
-  });
-
-  it("Cancel Button has action.event.name === 'reject_review_task'", () => {
-    const msgs = translateSendOutputToA2Ui("run-1:hitl:rt-1", schema, values, "rt-1");
-    const btn = findComponent(msgs, "btn-cancel");
-    expect(btn?.action?.event.name).toBe("reject_review_task");
+describe("the translators core holds", () => {
+  it("are generic: a presentation hint and a setup group, none for one family's step (cinatra#5849)", () => {
+    expect(Object.keys(translators).filter((name) => /^translate/.test(name)).sort()).toEqual([
+      "translateHintToA2UiMessages",
+      "translateSetupGroupToA2UiMessages",
+    ]);
   });
 });

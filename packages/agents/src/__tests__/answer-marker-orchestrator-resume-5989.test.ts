@@ -54,7 +54,10 @@ vi.mock("../publish-decision-store", () => ({
   decide: vi.fn(),
   listDueParked: vi.fn(async () => []),
   listSettledWithWaitingRun: vi.fn(async () => []),
+  readUnusedReleasedDecisionId: async () => released.decisionId,
 }));
+// cinatra#6042: the released decision the real carrier reads for the run.
+const released = vi.hoisted(() => ({ decisionId: null as string | null }));
 
 import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 
@@ -76,7 +79,6 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example-org/made-up-agent" });
   });
 
-  // red-first-expect: expected undefined to be true
   it("marks its message, beside the run token the real carrier minted", async () => {
     expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
     expect(sendTask).toHaveBeenCalledTimes(1);
@@ -85,7 +87,24 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(typeof request.message.metadata?.[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
-  // red-first-expect: to deeply equal
+  // red-first-expect: expected undefined to be 'decision-2'
+  it("cinatra#6042: names the run's released decision, and none once a publishing call was started under it", async () => {
+    const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
+    const named = async () => {
+      sendTask.mockClear();
+      storeMock.readAgentRunById.mockResolvedValueOnce({ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a",
+        status: "stopped", a2aContextId: "ctx-1", error: "stopped by operator", executionAttemptId: null });
+      expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
+      const request = (sendTask.mock.calls[0] as unknown[])[0] as { message: { metadata?: Record<string, unknown> } };
+      return request.message.metadata?.[CINATRA_PUBLISH_DECISION_MESSAGE_KEY];
+    };
+    released.decisionId = "decision-2";
+    expect(await named()).toBe("decision-2");
+    // The run was stopped again while its publishing call ran: the store names none (publish-decision-store.test.ts).
+    released.decisionId = null;
+    expect(await named()).toBeUndefined();
+  });
+
   it("a runtime that refused the answer (no conversation) ends the run failed with the plain reason, and announces no start", async () => {
     sendTask.mockResolvedValueOnce({
       id: "task-2", kind: "task", status: { state: "failed" },
