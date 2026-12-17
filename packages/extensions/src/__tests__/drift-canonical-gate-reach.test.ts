@@ -261,6 +261,10 @@ describe("canonical lifecycle status reachability guard", () => {
         // INSERTs are fixture seeding only; the writers touch assistant_audience
         // and assistant_pause, never installed_extension).
         "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+        // Image tool integration test (cinatra#5559): its FIXTURE seeds the
+        // install rows of an uploaded agent into the test's own schema, so the
+        // real tool reads them. Nothing outside the test writes through it.
+        "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(
