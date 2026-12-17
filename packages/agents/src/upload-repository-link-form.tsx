@@ -152,6 +152,7 @@ export function ImportPackageFromGitHubForm({
   // component performs the navigation once the transition has committed —
   // outside it, where the router acts.
   const { installAction, dialog: replaceDialog } = useSuppliedInstall({
+    kind: preview?.kind ?? "",
     packageName: preview?.packageName ?? "",
     install: async (accessTarget, replace) => {
       if (!preview || !preview.resolvedSha) return null;
@@ -232,6 +233,7 @@ export function ImportPackageFromGitHubForm({
             <Input
               id="github-ref"
               placeholder="the repository's default branch"
+              className="placeholder:text-sm"
               value={ref}
               onChange={(event) => {
                 setRef(event.target.value);
@@ -260,12 +262,12 @@ export function ImportPackageFromGitHubForm({
           onCancel={handleCancel}
           header={
             <div className="flex flex-col gap-1" data-testid="upload-resolved-package">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" data-testid="upload-resolved-kind">
                   {KIND_LABEL[preview.kind] ?? preview.kind}
                 </Badge>
                 <p
-                  className="truncate text-sm font-semibold text-foreground"
+                  className="min-w-0 text-sm font-semibold text-foreground wrap-anywhere"
                   data-testid="upload-resolved-name"
                 >
                   {preview.packageName}
@@ -277,7 +279,10 @@ export function ImportPackageFromGitHubForm({
                   {preview.version}
                 </span>
               </div>
-              <p className="font-mono text-micro text-muted-foreground" data-testid="upload-pinned-sha">
+              <p
+                className="font-mono text-micro text-muted-foreground wrap-anywhere"
+                data-testid="upload-pinned-sha"
+              >
                 {preview.repo} pinned at {preview.resolvedSha}
               </p>
               <p

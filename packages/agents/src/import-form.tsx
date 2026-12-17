@@ -183,6 +183,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
   // component performs the navigation once the transition has committed —
   // outside it, where the router acts.
   const { installAction, dialog: replaceDialog } = useSuppliedInstall({
+    kind: preview?.kind ?? "",
     packageName: preview?.packageName ?? "",
     install: async (accessTarget, replace) => {
       if (!preview) return null;
@@ -263,12 +264,12 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
           onCancel={handleCancel}
           header={
             <div className="flex flex-col gap-1" data-testid="upload-resolved-package">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" data-testid="upload-resolved-kind">
                   {KIND_LABEL[preview.kind] ?? preview.kind}
                 </Badge>
                 <p
-                  className="truncate text-sm font-semibold text-foreground"
+                  className="min-w-0 text-sm font-semibold text-foreground wrap-anywhere"
                   data-testid="upload-resolved-name"
                 >
                   {preview.packageName}

@@ -69,6 +69,11 @@ export function UploadExtensionScreenBody({
       <PageHeader
         label="Extensions"
         title="Upload Extension"
+        // The smallest title size on a phone, so that the action beside it stays
+        // whole and inside the page.
+        titleContent={
+          <span className="block text-page-title-sm sm:text-page-title-lg">Upload Extension</span>
+        }
         actions={
           <Button asChild variant="outline">
             <Link href="/configuration/marketplace" data-conformance-id="back-to-marketplace">

@@ -29,6 +29,7 @@ type Question = Replace & { uploadedVersion: string; accessTarget: AccessTarget 
  * question when the server asks one, the toasts, and the place to go next.
  */
 export function useSuppliedInstall(input: {
+  kind: string;
   packageName: string;
   /** Calls the tab's own server action; null when there is nothing to install. */
   install: (
@@ -78,6 +79,12 @@ export function useSuppliedInstall(input: {
     });
   };
 
+  // Only an agent has runs.
+  const kept =
+    input.kind === "agent"
+      ? "Who can use it, its settings and its runs stay as they are."
+      : "Who can use it and its settings stay as they are.";
+
   const dialog = (
     <AlertDialog
       open={question !== null}
@@ -92,9 +99,9 @@ export function useSuppliedInstall(input: {
               Replace version {question.installedVersion} with {question.uploadedVersion}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {input.packageName} {question.installedVersion} is installed. Who can use it, its
-              settings and its runs stay as they are. If {question.uploadedVersion} cannot be
-              installed, {question.installedVersion} stays installed.
+              {input.packageName} {question.installedVersion} is installed. {kept} If{" "}
+              {question.uploadedVersion} cannot be installed, {question.installedVersion} stays
+              installed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

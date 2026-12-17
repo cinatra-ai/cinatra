@@ -335,3 +335,46 @@ test("a made-up artifact is uploaded, upgraded, archived and removed", async ({ 
   await remove(page, "artifact");
   expect((await stored(ARTIFACT)).rows).toEqual([]);
 });
+
+test("the upload screen fits a 360 px wide window", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 900 });
+  await page.goto("/configuration/extensions/upload");
+  await waitForHydration(page);
+  const right = (selector: string) =>
+    page.locator(selector).evaluate((node) => node.getBoundingClientRect().right);
+  // The tab strip ends at the page gutter; the header action ends there too.
+  const gutter = await right('[data-conformance-id="upload-extension-screen"] [role="tabpanel"]:not([hidden])');
+  expect(await right('[data-conformance-id="back-to-marketplace"]')).toBeLessThanOrEqual(gutter + 0.5);
+
+  // The placeholder of the second field of the GitHub tab is read whole.
+  await page.getByRole("tab", { name: "GitHub" }).click();
+  const spare = await page.locator("#github-ref").evaluate((node) => {
+    const field = node as HTMLInputElement;
+    const { fontWeight, fontSize, fontFamily } = getComputedStyle(field, "::placeholder");
+    const { paddingLeft, paddingRight } = getComputedStyle(field);
+    const pen = document.createElement("canvas").getContext("2d")!;
+    pen.font = `${fontWeight} ${fontSize} ${fontFamily}`;
+    const room = field.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    return room - pen.measureText(field.placeholder).width;
+  });
+  expect(spare).toBeGreaterThanOrEqual(0);
+  await page.getByRole("tab", { name: "File" }).click();
+
+  // The whole name of a chosen package is read.
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "package.zip", mimeType: "application/zip", buffer: artifactZip(OLD) });
+  const name = page.getByTestId("upload-resolved-name");
+  await expect(name).toHaveText(ARTIFACT);
+  expect(await name.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+
+  // A resolved repository package, on the page that draws one without a download.
+  await page.goto("/design-fixtures/conformance/upload");
+  await waitForHydration(page);
+  const panel = page.locator('[data-surface-id="upload-resolved-install-panel"]');
+  for (const reading of ["upload-resolved-name", "upload-pinned-sha", "upload-resolved-source"]) {
+    const line = panel.getByTestId(reading);
+    await expect(line).toBeVisible();
+    expect(await line.evaluate((node) => node.scrollWidth <= node.clientWidth), reading).toBe(true);
+  }
+});
