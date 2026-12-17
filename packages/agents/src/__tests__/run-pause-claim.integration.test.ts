@@ -16,7 +16,9 @@
  *     the settle or after the send lease expired;
  *   - an entry into pending_approval raises the generation and clears a claim;
  *   - the change-request end mark gates a stop at its generation;
- *   - the setup resume is refused under a live claim.
+ *   - the setup resume is refused under a live claim;
+ *   - cinatra#5983: the sender-alive keeper of the publish card's Allow
+ *     changes no stop: the lease's expiry is untouched.
  *
  * Red at 675c2bfc: ../run-pause-claim does not exist and the status seam has no
  * claim rules.
@@ -359,6 +361,68 @@ describe.skipIf(!HAS_DB)("cinatra#4245 the pause claim (real database)", () => {
     await store.transitionRunStatus(claimed, "pending_approval", "stopped", undefined, SESSION);
     expect(await read(claimed)).toMatchObject({ status: "stopped", token: null, phase: null });
     expect(await claims.releasePauseClaim({ runId: claimed, orgId: ORG, token: "tok-c" }, SESSION)).toBe("lost");
+  });
+
+  /** cinatra#5983: the send lease's expiry and the sender-alive time, exactly as stored. */
+  async function aliveAndLease(id: string) {
+    const { rows } = await pool(
+      `SELECT pause_claim_expires_at::text AS expires, pause_send_alive_at::text AS alive,
+              EXTRACT(EPOCH FROM (now() - pause_send_alive_at))::float8 AS age
+         FROM ${T()} WHERE id = $1`,
+      [id],
+    );
+    return rows[0] as { expires: string | null; alive: string | null; age: number | null };
+  }
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("cinatra#5983: no behaviour change: with the sender-alive keeper running, a stop is still refused, and the keeper never moves the lease's expiry", async () => {
+    const id = await seedRun("pending_approval", 4);
+    await claims.claimPause({ runId: id, orgId: ORG, generation: 4 }, SESSION, { token: "tok-alive" });
+    await store.transitionRunStatus(id, "pending_approval", "running", { pauseFence: { token: "tok-alive", generation: 4 } }, SESSION);
+    const fenced = await aliveAndLease(id);
+    expect((await read(id)).left).toBeGreaterThan(claims.PAUSE_SEND_LEASE_SECONDS - 10);
+    const keeper = claims.keepSenderAlive({ runId: id, orgId: ORG, token: "tok-alive" }, SESSION, { everyMs: 50 });
+    try {
+      await wait(400);
+      const kept = await aliveAndLease(id);
+      expect(kept.alive, "the keeper wrote no alive time").not.toBeNull();
+      expect(kept.expires, "the keeper moved the lease's expiry").toBe(fenced.expires);
+      await expect(store.transitionRunStatus(id, "running", "stopped", undefined, SESSION)).rejects.toMatchObject({
+        code: "pause_resume_in_flight",
+      });
+      expect(await read(id)).toMatchObject({ status: "running", phase: "sending", token: "tok-alive" });
+    } finally {
+      keeper.stop();
+    }
+  });
+
+  it("cinatra#5983: the keeper writes the alive time while its token is sending; after a stop cleared the token it finds no row and writes nothing", async () => {
+    const id = await seedRun("running", 5);
+    await setClaim(id, "tok-keep", "sending", 600);
+    const keeper = claims.keepSenderAlive({ runId: id, orgId: ORG, token: "tok-keep" }, SESSION, { everyMs: 50 });
+    try {
+      await wait(400);
+      const written = await aliveAndLease(id);
+      expect(written.alive, "the keeper wrote no alive time").not.toBeNull();
+      expect(written.age).toBeLessThan(5);
+    } finally {
+      keeper.stop();
+    }
+    // A write already in flight at the stop only finishes.
+    await wait(300);
+    // The send lease ran out (the sender is gone): the stop lands and clears the token.
+    await setClaim(id, "tok-keep", "sending", -1);
+    await store.transitionRunStatus(id, "running", "stopped", undefined, SESSION);
+    const stopped = await aliveAndLease(id);
+    expect(await read(id)).toMatchObject({ status: "stopped", token: null, phase: null });
+    // A keeper of that token that starts later finds no row: it writes nothing.
+    const late = claims.keepSenderAlive({ runId: id, orgId: ORG, token: "tok-keep" }, SESSION, { everyMs: 50 });
+    try {
+      await wait(300);
+      expect((await aliveAndLease(id)).alive, "a keeper whose token is gone wrote the alive time").toBe(stopped.alive);
+    } finally {
+      late.stop();
+    }
   });
 
   it("an entry into pending_approval raises the generation, clears a claim and writes the task", async () => {

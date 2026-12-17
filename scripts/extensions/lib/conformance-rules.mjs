@@ -655,6 +655,15 @@ export const RULE_DAYS = Object.freeze({
     "roles.step-screen-component-in-artifact",
     "roles.ui-dependency-in-agent-skill-or-workflow",
   ],
+  "2026-12-17": [
+    "imports.host-peer-value-import",
+    "manifest.artifact-descriptor-invalid",
+    "manifest.config-schema-invalid",
+    "manifest.dependencies-malformed",
+    "manifest.first-party-dependency",
+    "manifest.requested-host-ports-unknown",
+    "manifest.server-entry-unresolved",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -1481,7 +1490,8 @@ export function uiImportFindings(pkg, files, readText) {
 //     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
 //     whole (materialize-agent-package.ts), and core takes an extension from
 //     its repository's commit, so it can load an unpublished file of `src/`;
-//   - every other file the package publishes (npm's own list); outside these
+//   - every other file the package publishes (npm's own list in CI; the install
+//     road reads a whole tree with `agentFilesShippedFromTree`); outside these
 //     three folders the product carries only the root files its materializer
 //     names, which are content.
 // A shipped file is a finding unless it is content by the closed list CONTENT
@@ -1503,6 +1513,96 @@ export const PROGRAM_FILE_RULES = Object.freeze({
 
 /** The folders of an agent the host reads from the repository's commit, published or not. */
 export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
+
+// The files of a WHOLE REPOSITORY TREE an agent ships (cinatra#5421). CI asks
+// npm for the published files. The install road runs no npm and may hold the
+// whole repository (an install from a repository or an uploaded archive), so
+// this reads the manifest's `files` itself. It errs to one side only: what it
+// cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
+//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//     pattern other than a trailing `/*` or `/**`, ships every file; an entry
+//     with a leading `!` and an ignore file take nothing out. Names npm never
+//     publishes (NEVER_PUBLISHED) do not count;
+//   - a string of package.json names it, or names its folder with `./`;
+//   - it lies in a `node_modules` folder (code names such a file by its package);
+//   - code that counts names it: a string of it is a relative path to the file
+//     or its folder, or ends with the file's name. Read again for each file found.
+// LIMIT: a name put together at run time from parts that name no file or folder.
+const NEVER_PUBLISHED = /(?:^|\/)\.npmrc$|^(?:yarn\.lock|bun\.lockb?)$/i;
+
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+function filesFieldReader(pkg) {
+  const field = pkg?.files;
+  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  const entries = field
+    .filter((e) => !e.startsWith("!"))
+    .map((e) => e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "").replace(/\/+$/, "").toLowerCase());
+  if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
+  return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
+}
+
+/** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
+function filesNamedBy(text, dir, files) {
+  const value = text.split(/[?#]/)[0].split("*")[0];
+  const bare = value.replace(/^(?:\.{0,2}\/)+/, "");
+  const byName = /\.[^./]+$/.test(bare) ? files.filter((f) => f === bare || f.endsWith(`/${bare}`)) : [];
+  if (!/^\.{1,2}\//.test(value)) return byName;
+  const parts = [];
+  for (const p of `${dir}/${value}`.split("/")) {
+    if (p === "..") parts.pop();
+    else if (p !== "" && p !== ".") parts.push(p);
+  }
+  // A cut pattern or a template's start names the folder it stands in.
+  if (value !== text && !value.endsWith("/")) parts.pop();
+  const at = parts.join("/");
+  const stem = at.replace(/\.[cm]?jsx?$/, "");
+  return [...byName, ...files.filter((f) => at === "" || f === at || f.startsWith(`${at}/`) || (CODE_FILE_RE.test(f) && [at, stem].includes(f.replace(CODE_FILE_RE, ""))))];
+}
+
+/** Every string of the code file `rel`; a template with a substitution gives its start, marked as cut. */
+function stringsOfCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const out = [];
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) out.push(node.text);
+    else if (ts.isTemplateExpression(node)) {
+      out.push(`${node.head.text}*`);
+      for (const span of node.templateSpans) out.push(span.literal.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return out;
+}
+
+/** The files of `files` (a whole repository tree, regular files) that the agent package `pkg` ships; `readText(rel)` reads one. */
+export function agentFilesShippedFromTree(pkg, files, readText) {
+  const published = filesFieldReader(pkg);
+  const counts = (rel) => AGENT_HOST_READ_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || rel.split("/").includes("node_modules") || (!NEVER_PUBLISHED.test(rel) && published(rel));
+  const shipped = new Set(files.filter(counts));
+  // A test file is followed only when something names it.
+  const queue = [...shipped].filter((rel) => !isTestFile(rel));
+  const followed = new Set();
+  const take = (text, dir) => {
+    for (const rel of filesNamedBy(text, dir, files)) {
+      shipped.add(rel);
+      if (!followed.has(rel)) queue.push(rel);
+    }
+  };
+  const manifestStrings = (value, key) => {
+    if (typeof value === "string") take(["main", "module", "bin"].includes(key) && !/^\.{0,2}\//.test(value) ? `./${value}` : value, "");
+    else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) manifestStrings(v, key === "bin" ? key : k);
+  };
+  manifestStrings({ ...pkg, files: null }, "");
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (followed.has(rel)) continue;
+    followed.add(rel);
+    if (!CODE_FILE_RE.test(rel) || DECLARATION_FILE_RE.test(rel)) continue;
+    for (const text of stringsOfCode(rel, readText(rel))) take(text, rel.split("/").slice(0, -1).join("/"));
+  }
+  return files.filter((rel) => shipped.has(rel));
+}
 
 /**
  * RULE: a package of kind `agent` (or one that holds an agent definition, see
@@ -1792,4 +1892,856 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
     }
   }
   return found;
+}
+
+// ---------------------------------------------------------------------------
+// What the install or the loader refuses in a package of any kind (cinatra#3828).
+// Until now only the check script that each extension repository copied read
+// these, in more than 20 versions. Each rule reads one package; none names an
+// extension. The product's own refusal stays the authority:
+//   - manifest.dependencies-malformed: `cinatra.dependencies`, when present, is
+//     what `parseManifestDependencyEdges` (packages/extensions/src/
+//     manifest-dependencies.ts) takes: an array of well-formed entries, each
+//     package once, none the package itself.
+//   - manifest.requested-host-ports-unknown: `cinatra.requestedHostPorts` is an
+//     array of names from HOST_PORT_NAMES.
+//   - manifest.server-entry-unresolved: `cinatra.serverEntry` names a file of
+//     the package as `resolveDeclaredServerEntry` (packages/sdk-extensions/src/
+//     runtime-loader.ts) reads it. A TypeScript source is no finding: the
+//     release builds the entry.
+//   - manifest.first-party-dependency: `package.json` depends on no first-party
+//     package but the two SDK packages and the modules the host serves.
+//   - manifest.config-schema-invalid: a connector with
+//     `uiSurface: "schema-config"` carries a valid `cinatra.configSchema`.
+//   - manifest.artifact-descriptor-invalid: an artifact carries the descriptor
+//     its install handler takes (packages/extensions/src/artifact-handler.ts),
+//     its object type claims included. `cinatra.artifact.ui` has its own rules.
+//   - imports.host-peer-value-import: no file the server entry loads at run time
+//     imports a host peer as a value; a type-only import is erased and passes.
+// Stated limits: a `cinatra/project-template.json` is read by the install only;
+// a specifier put together at run time is not seen.
+// ---------------------------------------------------------------------------
+
+export const MANIFEST_SHAPE_RULES = Object.freeze({
+  dependencies: "manifest.dependencies-malformed",
+  requestedHostPorts: "manifest.requested-host-ports-unknown",
+  serverEntry: "manifest.server-entry-unresolved",
+  firstPartyDependency: "manifest.first-party-dependency",
+  configSchema: "manifest.config-schema-invalid",
+  artifactDescriptor: "manifest.artifact-descriptor-invalid",
+  hostPeerValueImport: "imports.host-peer-value-import",
+});
+
+const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
+const DEPENDENCY_REQUIREMENTS = Object.freeze(["required", "optional"]);
+const DEPENDENCY_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
+const DEPENDENCY_SKILL_ROLES = Object.freeze(["matcher", "authoring"]);
+const VERSION_CONSTRAINT_VALUE = Object.freeze({ "semver-range": "range", exact: "version", "git-ref": "ref" });
+
+function nonEmptyStr(v) {
+  return typeof v === "string" && v.length > 0;
+}
+
+/** The problems of one `cinatra.dependencies` entry; the rules of `validateExtensionDependencyShape`. */
+export function dependencyEntryProblems(dep, ownName) {
+  if (!isPlainObject(dep)) return ["it is not an object"];
+  const problems = [];
+  if (!nonEmptyStr(dep.packageName)) problems.push("packageName must be a non-empty string");
+  else if (dep.packageName === ownName) problems.push("a package cannot depend on itself");
+  if (!DEPENDENCY_EDGE_TYPES.includes(dep.edgeType)) problems.push(`edgeType must be one of ${DEPENDENCY_EDGE_TYPES.join(", ")}`);
+  if (!DEPENDENCY_REQUIREMENTS.includes(dep.requirement)) problems.push(`requirement must be one of ${DEPENDENCY_REQUIREMENTS.join(", ")}`);
+  if (dep.kind !== undefined && !DEPENDENCY_KINDS.includes(dep.kind)) problems.push(`kind, when present, must be one of ${DEPENDENCY_KINDS.join(", ")}`);
+  if (dep.role !== undefined) {
+    if (!DEPENDENCY_SKILL_ROLES.includes(dep.role)) problems.push(`role, when present, must be one of ${DEPENDENCY_SKILL_ROLES.join(", ")}`);
+    else if (dep.kind !== "skill") problems.push('role is only allowed with kind "skill"');
+  }
+  const vc = dep.versionConstraint;
+  const field = isPlainObject(vc) && hasOwn(VERSION_CONSTRAINT_VALUE, vc.kind) ? VERSION_CONSTRAINT_VALUE[vc.kind] : null;
+  if (field === null) problems.push(`versionConstraint.kind must be one of ${Object.keys(VERSION_CONSTRAINT_VALUE).join(", ")}`);
+  else if (!nonEmptyStr(vc[field])) problems.push(`versionConstraint.${field} must be a non-empty string`);
+  return problems;
+}
+
+/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once. */
+export function dependenciesFindings(pkg) {
+  const deps = pkg.cinatra.dependencies;
+  if (deps === undefined) return [];
+  const found = (detail) => finding(MANIFEST_SHAPE_RULES.dependencies, "package.json", detail);
+  if (!Array.isArray(deps)) return [found("cinatra.dependencies must be an array; a package without dependencies writes [].")];
+  const seen = new Set();
+  return deps.flatMap((dep, i) => {
+    const problems = dependencyEntryProblems(dep, pkg.name);
+    if (nonEmptyStr(dep?.packageName)) {
+      if (seen.has(dep.packageName)) problems.push(`${dep.packageName} is declared twice`);
+      seen.add(dep.packageName);
+    }
+    return problems.length ? [found(`cinatra.dependencies[${i}] is malformed: ${problems.join("; ")}. An install refuses it.`)] : [];
+  });
+}
+
+/** RULE: `cinatra.requestedHostPorts`, when present, names host ports the SDK has (`hostPortNames`, read live). */
+export function requestedHostPortsFindings(pkg, hostPortNames) {
+  const ports = pkg.cinatra.requestedHostPorts;
+  if (ports === undefined) return [];
+  const found = (detail) => finding(MANIFEST_SHAPE_RULES.requestedHostPorts, "package.json", detail);
+  if (!Array.isArray(ports)) return [found("cinatra.requestedHostPorts must be an array of host port names.")];
+  return ports.filter((p) => !hostPortNames.has(p)).map((p) => found(`cinatra.requestedHostPorts names the unknown port ${JSON.stringify(p)}. The ports are: ${[...hostPortNames].join(", ")}.`));
+}
+
+/** The relative target of an `exports` key as the loader picks it; null for a form it does not take. */
+function loaderExportsTarget(exportsMap, key) {
+  const entry = exportsMap[key];
+  const target = isPlainObject(entry) ? (entry.import ?? entry.default ?? entry.require) : entry;
+  return typeof target === "string" && target.startsWith("./") ? target : null;
+}
+
+/** `cinatra.serverEntry` as the loader resolves it: `{ rel }` (a path of the package), `{ problem }`, or null without one. */
+export function declaredServerEntry(pkg) {
+  const entry = pkg.cinatra?.serverEntry;
+  if (absent(entry)) return null;
+  if (!nonEmptyStr(entry)) return { problem: "it must be a non-empty string" };
+  const declared = isPlainObject(pkg.exports) && hasOwn(pkg.exports, entry);
+  const target = declared ? loaderExportsTarget(pkg.exports, entry) : entry;
+  if (target === null) return { problem: 'its exports key has no target the loader takes (a "./" path, or one under import, default or require)' };
+  const rel = target.replace(/^\.\//, "");
+  if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) return { problem: `${JSON.stringify(target)} leaves the package` };
+  return { rel: normalizePackagePath(rel) };
+}
+
+/** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
+function normalizePackagePath(path) {
+  const out = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (out.pop() === undefined) return null;
+  }
+  return out.join("/");
+}
+
+/** RULE: a declared server entry names a code file of the package. `files` are its regular files. */
+export function serverEntryFileFindings(pkg, files) {
+  const entry = declaredServerEntry(pkg);
+  if (entry === null) return [];
+  const problem =
+    entry.problem ??
+    (!files.includes(entry.rel) ? `the package holds no file ${JSON.stringify(entry.rel)}` : !CODE_FILE_RE.test(entry.rel) ? `${JSON.stringify(entry.rel)} is no code file` : null);
+  if (problem === null) return [];
+  return [finding(MANIFEST_SHAPE_RULES.serverEntry, "package.json", `cinatra.serverEntry ${JSON.stringify(pkg.cinatra.serverEntry)} cannot be loaded: ${problem}.`)];
+}
+
+const FIRST_PARTY_PREFIX = "@cinatra-ai/";
+const SDK_PACKAGE_NAMES = Object.freeze(["sdk-extensions", "sdk-ui"].map((name) => FIRST_PARTY_PREFIX + name));
+
+/** RULE: `package.json` depends on no first-party package but the SDK packages and the modules the host serves (`hostModules`). */
+export function firstPartyDependencyFindings(pkg, hostModules) {
+  const allowed = new Set([...SDK_PACKAGE_NAMES, ...hostModules, pkg.name]);
+  const names = ["dependencies", "peerDependencies", "optionalDependencies"].flatMap((field) => (isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []));
+  return [...new Set(names)]
+    .filter((name) => name.startsWith(FIRST_PARTY_PREFIX) && !allowed.has(name))
+    .sort()
+    .map((name) => finding(MANIFEST_SHAPE_RULES.firstPartyDependency, "package.json", `package.json depends on ${name}. An extension depends only on ${SDK_PACKAGE_NAMES.join(" and ")}; a dependency on another extension is declared in cinatra.dependencies.`, name));
+}
+
+/** RULE: a connector whose setup page is a declared form carries a valid form. */
+export function configSchemaFindings(pkg) {
+  if (kindOf(pkg) !== CONNECTOR_KIND || pkg.cinatra.uiSurface !== "schema-config") return [];
+  return validateConfigSchema(pkg.cinatra.configSchema).map((e) => finding(MANIFEST_SHAPE_RULES.configSchema, "package.json", `cinatra.configSchema: ${e}.`));
+}
+
+const ARTIFACT_FORMS = Object.freeze(["file", "connectorRef", "dashboard"]);
+const ARTIFACT_MIME_LIST = Object.freeze({ file: "mimeTypes", connectorRef: "resolvedMimeTypes" });
+const ARTIFACT_SKILL_FACETS = Object.freeze(["authoring", "matchers", "validators", "enrichers"]);
+const ARTIFACT_TEMPLATE_KEYS = Object.freeze(["id", "form", "mimeType", "path", "default"]);
+const ARTIFACT_DESCRIPTOR_KEYS = Object.freeze(["accepts", "satisfies", "templates", "skills", "agentDependencies", "matcherConfidenceThreshold", "ui", "objectTypes"]);
+const isStringList = (v) => Array.isArray(v) && v.every(nonEmptyStr);
+const isSkillId = (v) => nonEmptyStr(v) && !/\.md$/i.test(v) && !/^\.{0,2}\//.test(v);
+const unknownKeys = (obj, allowed, at) => Object.keys(obj).filter((k) => !allowed.includes(k)).map((k) => `${at} has the unknown key ${JSON.stringify(k)}`);
+
+/** The problems of a `cinatra.artifact` block; the rules of the install handler's descriptor schema. */
+export function artifactDescriptorProblems(a) {
+  if (!isPlainObject(a)) return ["it must be an object"];
+  const problems = unknownKeys(a, ARTIFACT_DESCRIPTOR_KEYS, "the descriptor");
+  if (!isPlainObject(a.accepts)) problems.push("accepts must be an object");
+  else {
+    problems.push(...unknownKeys(a.accepts, ARTIFACT_FORMS, "accepts"));
+    if (!ARTIFACT_FORMS.some((form) => a.accepts[form] !== undefined)) problems.push(`accepts must name one of ${ARTIFACT_FORMS.join(", ")}`);
+    for (const [form, list] of Object.entries(ARTIFACT_MIME_LIST)) {
+      const value = a.accepts[form];
+      if (value === undefined) continue;
+      if (!isPlainObject(value) || !isStringList(value[list]) || value[list].length === 0) problems.push(`accepts.${form} must hold a non-empty list ${list}`);
+      else problems.push(...unknownKeys(value, [list], `accepts.${form}`));
+    }
+    if (a.accepts.dashboard !== undefined && a.accepts.dashboard !== true) problems.push("accepts.dashboard must be true");
+  }
+  for (const key of ["satisfies", "agentDependencies"]) if (a[key] !== undefined && !isStringList(a[key])) problems.push(`${key} must be a list of non-empty strings`);
+  if (a.templates !== undefined && !Array.isArray(a.templates)) problems.push("templates must be a list");
+  for (const [i, t] of (Array.isArray(a.templates) ? a.templates : []).entries()) {
+    const at = `templates[${i}]`;
+    if (!isPlainObject(t)) {
+      problems.push(`${at} must be an object`);
+      continue;
+    }
+    problems.push(...unknownKeys(t, ARTIFACT_TEMPLATE_KEYS, at));
+    for (const key of ["id", "mimeType", "path"]) if (!nonEmptyStr(t[key])) problems.push(`${at}.${key} must be a non-empty string`);
+    if (!ARTIFACT_FORMS.includes(t.form)) problems.push(`${at}.form must be one of ${ARTIFACT_FORMS.join(", ")}`);
+    if (t.default !== undefined && typeof t.default !== "boolean") problems.push(`${at}.default must be true or false`);
+  }
+  if (a.skills !== undefined) {
+    if (!isPlainObject(a.skills)) problems.push("skills must be an object");
+    else {
+      problems.push(...unknownKeys(a.skills, ARTIFACT_SKILL_FACETS, "skills"));
+      for (const facet of ARTIFACT_SKILL_FACETS) {
+        const ids = a.skills[facet];
+        if (ids !== undefined && !(Array.isArray(ids) && ids.every(isSkillId))) problems.push(`skills.${facet} must be a list of skill ids, not file paths`);
+      }
+    }
+  }
+  const floor = a.matcherConfidenceThreshold;
+  if (floor !== undefined && !(typeof floor === "number" && floor >= 0 && floor <= 1)) problems.push("matcherConfidenceThreshold must be a number from 0 to 1");
+  return problems;
+}
+
+/** RULE: an artifact carries a valid descriptor, its object type claims included. */
+export function artifactDescriptorFindings(pkg) {
+  if (kindOf(pkg) !== ARTIFACT_KIND) return [];
+  const { artifact } = pkg.cinatra;
+  const problems = absent(artifact) ? ["an artifact must declare one"] : [...artifactDescriptorProblems(artifact), ...validateArtifactObjectTypeClaims(pkg.name, pkg.cinatra)];
+  return problems.map((p) => finding(MANIFEST_SHAPE_RULES.artifactDescriptor, "package.json", `cinatra.artifact: ${p}.`));
+}
+
+/** The manifest rules above over one package. Without a `cinatra` block the finding `manifest.missing` stands alone. */
+export function checkManifestShape(pkg, files, { hostPortNames, hostDesignPrimitivesModule, hostDashboardCompositionModule }) {
+  if (!isPlainObject(pkg?.cinatra)) return [];
+  return [
+    ...dependenciesFindings(pkg),
+    ...requestedHostPortsFindings(pkg, hostPortNames),
+    ...serverEntryFileFindings(pkg, files),
+    ...firstPartyDependencyFindings(pkg, [hostDesignPrimitivesModule, hostDashboardCompositionModule]),
+    ...configSchemaFindings(pkg),
+    ...artifactDescriptorFindings(pkg),
+  ];
+}
+
+/** The packages the host keeps to itself: a loaded extension cannot resolve them (`HOST_PEERS` in scripts/audit/host-peer-value-import-ban.mjs). */
+export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra-ai/mcp-client"]);
+
+/**
+ * The specifiers `text` (the code file `rel`) loads at run time: an import or
+ * re-export that is not type-only as a whole (`import { type X }` still loads
+ * the module), `import x = require()`, `import()` and `require()`.
+ */
+export function runtimeModuleSpecifiers(rel, text) {
+  const ts = loadTypeScriptParser();
+  const found = new Set();
+  const take = (node) => {
+    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  };
+  const isRequire = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require") ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node)) {
+      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node)) {
+      if (!node.isTypeOnly) take(node.moduleSpecifier);
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      if (!node.isTypeOnly) take(node.moduleReference.expression);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return [...found].sort();
+}
+
+const RUNTIME_EXTENSIONS = Object.freeze([".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"]);
+
+/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
+function packageFileOf(pkg, files, from, spec) {
+  let path = null;
+  if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
+  else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {
+    const target = loaderExportsTarget(pkg.exports, `.${spec.slice(pkg.name.length)}`);
+    path = target === null ? null : normalizePackagePath(target);
+  }
+  if (path === null) return null;
+  // A TypeScript source names the built file: `./x.js` is `./x.ts` or `./x.tsx` before the build.
+  const sources = /\.[mc]?jsx?$/.test(path) ? [path.replace(/js(x?)$/, "ts$1"), path.replace(/js$/, "tsx")] : [];
+  return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
+}
+
+/** RULE: no file the server entry loads at run time, followed through the package's own files, imports a host peer as a value. */
+export function hostPeerValueImportFindings(pkg, files, readText) {
+  const entry = isPlainObject(pkg?.cinatra) ? declaredServerEntry(pkg) : null;
+  const all = new Set(files);
+  if (!entry?.rel || !all.has(entry.rel)) return [];
+  const queue = [entry.rel];
+  const found = [];
+  for (const rel of queue) {
+    if (!CODE_FILE_RE.test(rel)) continue;
+    for (const spec of runtimeModuleSpecifiers(rel, readText(rel))) {
+      if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
+        found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec));
+      }
+      const next = packageFileOf(pkg, all, rel, spec);
+      if (next !== null && !queue.includes(next)) queue.push(next);
+    }
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------------------
+// The declared setup form (`cinatra.configSchema`). The generator of core's
+// extension manifest uses this one copy.
+// ---------------------------------------------------------------------------
+
+// A plain-JS shape validator that MIRRORS the authoritative TS parser
+// `parseSchemaConfig` (src/lib/extension-schema-config.ts) closely enough to
+// FAIL the manifest generation when a connector declares
+// `cinatra.uiSurface:"schema-config"` with a malformed `cinatra.configSchema`.
+// This is a generation-time gate, not the runtime renderer's validation: the
+// dispatch route still calls the real `parseSchemaConfig` for the fail-closed
+// verdict it renders from. Returns an array of error strings ([] = valid).
+//
+// The .mjs build script cannot import the TS parser, so this duplicates its
+// CORE rules (non-empty fields, known kind, per-kind required keys, key/actionId
+// regex, duplicate-key detection, flat repeatable-list item fields). Kept
+// deliberately conservative — any divergence errs toward REJECTING at
+// generation, which is the safe direction (a connector with a malformed schema
+// never reaches the manifest).
+const SCHEMA_CONFIG_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+const SCHEMA_CONFIG_FIELD_KINDS = new Set([
+  "text",
+  "secret",
+  "nango-connect",
+  "repeatable-list",
+  "status-probe",
+  "copyable-credential",
+  "named-action",
+  // cinatra#658 (PR-4) extended vocabulary.
+  "select",
+  "record-list",
+  "banner",
+  "advisory",
+  // cinatra#782 field-kind expansion (openai): action-sourced select options,
+  // boolean toggles, numeric inputs, free-form string lists.
+  "dynamic-select-options",
+  "boolean",
+  "number",
+  "free-list",
+]);
+// Exact per-kind key allowlists — mirror src/lib/extension-schema-config.ts so a
+// smuggled executable/HTML carrier key is REJECTED at generation too (fail-closed
+// pure-data invariant). Keep these in lockstep with the TS parser.
+export const SCHEMA_CONFIG_FIELD_KEYS = {
+  text: new Set(["kind", "key", "label", "placeholder", "required", "description"]),
+  secret: new Set(["kind", "key", "label", "required", "description"]),
+  "nango-connect": new Set(["kind", "label", "providerConfigKey", "description"]),
+  "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
+  "status-probe": new Set(["kind", "label", "actionId", "description"]),
+  "copyable-credential": new Set(["kind", "key", "label", "description"]),
+  "named-action": new Set(["kind", "label", "actionId", "confirm", "role", "description"]),
+  select: new Set(["kind", "key", "label", "options", "defaultValue", "description"]),
+  "record-list": new Set([
+    "kind", "label", "listActionId", "deleteActionId", "emptyState", "emptyStateDetail",
+    "itemTitleKey", "itemSubtitleKey", "itemBadges", "description",
+  ]),
+  banner: new Set(["kind", "label", "variants"]),
+  advisory: new Set(["kind", "label", "tone", "probeActionId", "whenReady", "whenNotReady", "description"]),
+  "dynamic-select-options": new Set([
+    "kind", "key", "label", "optionsAction", "defaultValue", "placeholder", "description",
+  ]),
+  boolean: new Set(["kind", "key", "label", "defaultValue", "description"]),
+  number: new Set([
+    "kind", "key", "label", "min", "max", "step", "defaultValue", "placeholder", "required", "description",
+  ]),
+  "free-list": new Set(["kind", "key", "label", "itemLabel", "placeholder", "description"]),
+};
+const SCHEMA_CONFIG_ROOT_KEYS = new Set([
+  "title",
+  "description",
+  "fields",
+  "tabs",
+  // The opt-in hydration read-action declaration (the SDK contract key
+  // CONFIG_HYDRATION_SCHEMA_KEY; parity-pinned against the host parser +
+  // SDK constant by schema-config-root-vocabulary-parity.test.ts).
+  "hydrateAction",
+]);
+const SCHEMA_CONFIG_BADGE_VARIANTS = new Set([
+  "outline", "secondary", "destructive", "success", "warning", "info", "ghost", "muted",
+]);
+const SCHEMA_CONFIG_BANNER_TONES = new Set([
+  "default", "destructive", "warning", "success", "info",
+]);
+function finiteNum(v) {
+  return typeof v === "number" && Number.isFinite(v);
+}
+function rejectUnknownConfigKeys(raw, allowed, at, errors) {
+  let ok = true;
+  for (const k of Object.keys(raw)) {
+    if (!allowed.has(k)) {
+      errors.push(`${at}: unexpected key ${JSON.stringify(k)}`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
+  const allowed = SCHEMA_CONFIG_FIELD_KEYS[kind];
+  if (allowed && !rejectUnknownConfigKeys(raw, allowed, at, errors)) {
+    return;
+  }
+  if (!nonEmptyStr(raw.label)) {
+    errors.push(`${at}: missing "label"`);
+    return;
+  }
+  const needsKey =
+    kind === "text" || kind === "secret" || kind === "copyable-credential" ||
+    kind === "repeatable-list" || kind === "select" ||
+    kind === "dynamic-select-options" || kind === "boolean" ||
+    kind === "number" || kind === "free-list";
+  if (needsKey) {
+    if (!nonEmptyStr(raw.key) || !SCHEMA_CONFIG_KEY_RE.test(raw.key)) {
+      errors.push(`${at}: invalid or missing "key"`);
+      return;
+    }
+    if (seenKeys.has(raw.key)) {
+      errors.push(`${at}: duplicate key "${raw.key}"`);
+      return;
+    }
+    seenKeys.add(raw.key);
+  }
+  if (kind === "nango-connect" && !nonEmptyStr(raw.providerConfigKey)) {
+    errors.push(`${at}: nango-connect requires "providerConfigKey"`);
+  }
+  if ((kind === "status-probe" || kind === "named-action") && (!nonEmptyStr(raw.actionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.actionId))) {
+    errors.push(`${at}: ${kind} requires a valid "actionId"`);
+  }
+  if (kind === "repeatable-list") {
+    const items = raw.itemFields;
+    if (!Array.isArray(items) || items.length === 0) {
+      errors.push(`${at}: repeatable-list requires a non-empty "itemFields"`);
+      return;
+    }
+    const itemSeen = new Set();
+    items.forEach((item, j) => {
+      const itemAt = `${at}.itemFields[${j}]`;
+      if (!isPlainObject(item) || (item.kind !== "text" && item.kind !== "secret")) {
+        errors.push(`${itemAt}: must be a flat text or secret field`);
+        return;
+      }
+      validateConfigSchemaField(item.kind, item, itemAt, errors, itemSeen);
+    });
+  }
+  if (kind === "select") {
+    const options = raw.options;
+    if (!Array.isArray(options) || options.length === 0) {
+      errors.push(`${at}: select requires a non-empty "options"`);
+      return;
+    }
+    const seenValues = new Set();
+    options.forEach((opt, j) => {
+      const optAt = `${at}.options[${j}]`;
+      if (!isPlainObject(opt) || !rejectUnknownConfigKeys(opt, new Set(["value", "label", "adminOnly"]), optAt, errors)) {
+        if (isPlainObject(opt)) return;
+        errors.push(`${optAt}: must be an object`);
+        return;
+      }
+      if (!nonEmptyStr(opt.value) || !nonEmptyStr(opt.label)) {
+        errors.push(`${optAt}: requires string "value" and "label"`);
+        return;
+      }
+      if (seenValues.has(opt.value)) {
+        errors.push(`${optAt}: duplicate value ${JSON.stringify(opt.value)}`);
+        return;
+      }
+      seenValues.add(opt.value);
+    });
+    if (nonEmptyStr(raw.defaultValue) && !seenValues.has(raw.defaultValue)) {
+      errors.push(`${at}: defaultValue is not one of "options"`);
+    }
+  }
+  if (kind === "record-list") {
+    if (!nonEmptyStr(raw.listActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.listActionId)) {
+      errors.push(`${at}: record-list requires a valid "listActionId"`);
+    }
+    if (raw.deleteActionId !== undefined && (!nonEmptyStr(raw.deleteActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.deleteActionId))) {
+      errors.push(`${at}: record-list "deleteActionId" must be a valid action id`);
+    }
+    if (!nonEmptyStr(raw.emptyState)) errors.push(`${at}: record-list requires "emptyState"`);
+    // cinatra#3231 — the optional Empty-state detail (helper + action label).
+    // Mirrors the TS parser: object, allowlisted keys, non-empty strings, and
+    // at least one of the two.
+    if (raw.emptyStateDetail !== undefined) {
+      const dAt = `${at}.emptyStateDetail`;
+      const d = raw.emptyStateDetail;
+      if (!isPlainObject(d)) {
+        errors.push(`${dAt}: must be an object`);
+      } else if (rejectUnknownConfigKeys(d, new Set(["helper", "actionLabel"]), dAt, errors)) {
+        if (d.helper !== undefined && !nonEmptyStr(d.helper)) errors.push(`${dAt}: "helper" must be a non-empty string`);
+        if (d.actionLabel !== undefined && !nonEmptyStr(d.actionLabel)) errors.push(`${dAt}: "actionLabel" must be a non-empty string`);
+        if (d.helper === undefined && d.actionLabel === undefined) errors.push(`${dAt}: requires "helper" and/or "actionLabel"`);
+      }
+    }
+    if (!nonEmptyStr(raw.itemTitleKey)) errors.push(`${at}: record-list requires "itemTitleKey"`);
+    const badges = raw.itemBadges;
+    if (!Array.isArray(badges)) {
+      errors.push(`${at}: record-list requires an "itemBadges" array`);
+    } else {
+      badges.forEach((b, j) => {
+        const bAt = `${at}.itemBadges[${j}]`;
+        // cinatra#2368: `showsValue` is the opt-in that makes a badge render the
+        // ROW's own value at `key` instead of the static `label` — mirrors the
+        // authoritative parser in src/lib/extension-schema-config.ts.
+        if (
+          !isPlainObject(b) ||
+          !rejectUnknownConfigKeys(b, new Set(["key", "label", "variant", "showsValue"]), bAt, errors)
+        ) {
+          if (isPlainObject(b)) return;
+          errors.push(`${bAt}: must be an object`);
+          return;
+        }
+        if (!nonEmptyStr(b.key) || !nonEmptyStr(b.label)) errors.push(`${bAt}: requires "key" and "label"`);
+        if (b.showsValue !== undefined && typeof b.showsValue !== "boolean") {
+          errors.push(`${bAt}: "showsValue" must be a boolean`);
+        }
+        if (!nonEmptyStr(b.variant) || !SCHEMA_CONFIG_BADGE_VARIANTS.has(b.variant)) {
+          errors.push(`${bAt}: invalid badge variant ${JSON.stringify(b.variant)}`);
+        }
+      });
+    }
+  }
+  if (kind === "banner") {
+    const variants = raw.variants;
+    if (!Array.isArray(variants) || variants.length === 0) {
+      errors.push(`${at}: banner requires a non-empty "variants"`);
+    } else {
+      const seenNames = new Set();
+      variants.forEach((v, j) => {
+        const vAt = `${at}.variants[${j}]`;
+        if (!isPlainObject(v) || !rejectUnknownConfigKeys(v, new Set(["name", "tone", "message"]), vAt, errors)) {
+          if (isPlainObject(v)) return;
+          errors.push(`${vAt}: must be an object`);
+          return;
+        }
+        if (!nonEmptyStr(v.name) || !SCHEMA_CONFIG_KEY_RE.test(v.name)) {
+          errors.push(`${vAt}: requires a valid "name"`);
+        } else if (seenNames.has(v.name)) {
+          errors.push(`${vAt}: duplicate variant name ${JSON.stringify(v.name)}`);
+        } else {
+          seenNames.add(v.name);
+        }
+        if (!nonEmptyStr(v.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(v.tone)) errors.push(`${vAt}: invalid tone`);
+        if (!nonEmptyStr(v.message)) errors.push(`${vAt}: requires a "message"`);
+      });
+    }
+  }
+  if (kind === "advisory") {
+    if (!nonEmptyStr(raw.probeActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.probeActionId)) {
+      errors.push(`${at}: advisory requires a valid "probeActionId"`);
+    }
+    if (!nonEmptyStr(raw.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(raw.tone)) errors.push(`${at}: advisory requires a valid "tone"`);
+    if (!nonEmptyStr(raw.whenReady) || !nonEmptyStr(raw.whenNotReady)) errors.push(`${at}: advisory requires "whenReady" and "whenNotReady"`);
+  }
+  if (kind === "dynamic-select-options") {
+    if (!nonEmptyStr(raw.optionsAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.optionsAction)) {
+      errors.push(`${at}: dynamic-select-options requires a valid "optionsAction"`);
+    }
+  }
+  if (kind === "boolean") {
+    if (raw.defaultValue !== undefined && typeof raw.defaultValue !== "boolean") {
+      errors.push(`${at}: boolean "defaultValue" must be a boolean`);
+    }
+  }
+  if (kind === "number") {
+    for (const prop of ["min", "max", "step", "defaultValue"]) {
+      if (raw[prop] !== undefined && !finiteNum(raw[prop])) {
+        errors.push(`${at}: number "${prop}" must be a finite number`);
+      }
+    }
+    if (finiteNum(raw.step) && raw.step <= 0) errors.push(`${at}: number "step" must be greater than 0`);
+    if (finiteNum(raw.min) && finiteNum(raw.max) && raw.min > raw.max) {
+      errors.push(`${at}: number "min" must be <= "max"`);
+    }
+    if (
+      finiteNum(raw.defaultValue) &&
+      ((finiteNum(raw.min) && raw.defaultValue < raw.min) || (finiteNum(raw.max) && raw.defaultValue > raw.max))
+    ) {
+      errors.push(`${at}: number "defaultValue" is outside [min, max]`);
+    }
+  }
+  // free-list: only key + label (both already validated above); no extra rules.
+}
+// Exact key allowlist for a tab GROUP (fail-closed, mirrors
+// src/lib/extension-schema-config.ts's TAB_KEY_ALLOWLIST): a tab carries ONLY an
+// `id`, a `label`, and a nested `fields` array — never an executable/HTML carrier
+// key. The reserved Help-last ORDERING is a render-time concern (the runtime
+// parseSchemaConfig sorts the reserved help tab last); the generator emits
+// `configSchema` verbatim, so here it validates STRUCTURE only.
+const SCHEMA_CONFIG_TAB_KEYS = new Set(["id", "label", "fields"]);
+
+// Validate a raw field array into `errors`, threading `seenKeys` so a field key
+// stays unique across the whole surface (the base `fields` AND every tab share
+// one flat submit namespace). Mirrors parseFieldList in
+// src/lib/extension-schema-config.ts. Extracted so the base list and each tab's
+// `fields` run the identical per-field validation.
+function validateConfigSchemaFieldList(rawFields, atPrefix, errors, seenKeys) {
+  rawFields.forEach((field, i) => {
+    const at = `${atPrefix}[${i}]`;
+    if (!isPlainObject(field)) {
+      errors.push(`${at}: must be an object`);
+      return;
+    }
+    if (typeof field.kind !== "string" || !SCHEMA_CONFIG_FIELD_KINDS.has(field.kind)) {
+      errors.push(`${at}: unknown field kind ${JSON.stringify(field.kind)}`);
+      return;
+    }
+    validateConfigSchemaField(field.kind, field, at, errors, seenKeys);
+  });
+}
+
+// Validate the optional `tabs` root key (cinatra#1239). Fail-closed: rejects a
+// non-array, unknown per-tab keys, an invalid/missing `id` or `label`, an empty
+// `fields`, and duplicate tab ids; field keys thread through `seenKeys` so they
+// stay unique across the whole surface. Mirrors parseTabs in
+// src/lib/extension-schema-config.ts (minus the render-time Help-last sort).
+function validateConfigSchemaTabs(raw, errors, seenKeys) {
+  if (!Array.isArray(raw)) {
+    errors.push("configSchema.tabs must be an array");
+    return;
+  }
+  const seenTabIds = new Set();
+  raw.forEach((tab, i) => {
+    const at = `tabs[${i}]`;
+    if (!isPlainObject(tab)) {
+      errors.push(`${at}: must be an object`);
+      return;
+    }
+    // Fail-closed: reject any key outside the tab allowlist FIRST.
+    if (!rejectUnknownConfigKeys(tab, SCHEMA_CONFIG_TAB_KEYS, at, errors)) return;
+    if (!nonEmptyStr(tab.id) || !SCHEMA_CONFIG_KEY_RE.test(tab.id)) {
+      errors.push(`${at}: invalid or missing "id"`);
+      return;
+    }
+    if (seenTabIds.has(tab.id)) {
+      errors.push(`${at}: duplicate tab id ${JSON.stringify(tab.id)}`);
+      return;
+    }
+    seenTabIds.add(tab.id);
+    if (!nonEmptyStr(tab.label)) {
+      errors.push(`${at}: missing "label"`);
+      return;
+    }
+    if (!Array.isArray(tab.fields) || tab.fields.length === 0) {
+      errors.push(`${at}: tab requires a non-empty "fields" array`);
+      return;
+    }
+    validateConfigSchemaFieldList(tab.fields, `${at}.fields`, errors, seenKeys);
+  });
+}
+export function validateConfigSchema(raw) {
+  if (!isPlainObject(raw)) return ["configSchema must be an object"];
+  const errors = [];
+  rejectUnknownConfigKeys(raw, SCHEMA_CONFIG_ROOT_KEYS, "configSchema", errors);
+  if (!Array.isArray(raw.fields) || raw.fields.length === 0) {
+    errors.push("configSchema.fields must be a non-empty array");
+    return errors;
+  }
+  // The opt-in hydration read-action declaration. Fail-closed like the host
+  // parser (parseSchemaConfig): present-but-malformed is a validation error,
+  // never a silent degrade. Same actionId grammar as every other declared
+  // action id; identical error string to the host parser.
+  if (
+    raw.hydrateAction !== undefined &&
+    (!nonEmptyStr(raw.hydrateAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.hydrateAction))
+  ) {
+    errors.push(`configSchema: "hydrateAction" must be a valid actionId string`);
+  }
+  const seenKeys = new Set();
+  validateConfigSchemaFieldList(raw.fields, "fields", errors, seenKeys);
+  // Optional tab groups (cinatra#1239). Validated with the SAME `seenKeys` so a
+  // field key is unique across the base `fields` AND every tab. Absent → the
+  // surface stays flat (back-compat). Mirrors parseSchemaConfig's tabs pass.
+  if (raw.tabs !== undefined) {
+    validateConfigSchemaTabs(raw.tabs, errors, seenKeys);
+  }
+  return errors;
+}
+
+// ---------------------------------------------------------------------------
+// The object type claims of an artifact. The generator uses this one copy.
+// ---------------------------------------------------------------------------
+
+// Generation-time validation of `cinatra.artifact.objectTypes` claims
+// (cinatra#1432). STRUCTURAL RESTATEMENT of the canonical TS rules — the
+// generator is plain .mjs and cannot import the TS policy leaf
+// (`packages/objects/src/claims.ts`), so the vocabulary is restated here,
+// value-identical (the agent-binding-kinds.mjs precedent). Do not change one
+// without the other:
+//   - entry shape:      artifactObjectTypeClaimManifestSchema (claims.ts)
+//   - schema-source:    validateObjectTypeClaimSchemaSources  (claims.ts)
+// FAIL-CLOSED at generation: an invalid claim is a generation error, so
+// nothing invalid can ever become byte-pinned exempt generated data.
+
+/** Mirrors CLAIMED_OBJECT_TYPE_ID_RE (claims.ts). */
+export const CLAIMED_OBJECT_TYPE_ID_RE = /^@[\w-]+\/[\w-]+:[\w-]+$/;
+
+const CLAIM_KINDS = new Set(["dedicated", "default"]);
+const CLAIM_PROJECTIONS = new Set(["raw", "artifact-safe", "none"]);
+const CLAIM_SNAPSHOT_POLICIES = new Set(["content", "metadata", "none"]);
+const CLAIM_SENSITIVITIES = new Set(["normal", "sensitive"]);
+// Mirrors ARTIFACT_MUTABILITY_CLASSES (claims.ts, cinatra#1449).
+const MUTABILITY_CLASSES = new Set(["draftable", "record", "external"]);
+const DISPOSITION_KEYS = new Set([
+  "projection",
+  "pinnable",
+  "snapshotPolicy",
+  "redactionPolicyVersion",
+  "sensitivity",
+  "mutability",
+]);
+const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
+
+/** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
+export function claimedTypeRegisteringPackage(objectTypeId) {
+  const idx = objectTypeId.indexOf(":");
+  if (idx <= 0) return null;
+  const pkg = objectTypeId.slice(0, idx);
+  return /^@[\w-]+\/[\w-]+$/.test(pkg) ? pkg : null;
+}
+
+/**
+ * Validate one package's `cinatra.artifact.objectTypes` declaration.
+ * @param {string} packageName
+ * @param {unknown} cinatra the package's whole `cinatra` manifest block
+ * @returns {string[]} errors (empty = valid or no claims declared)
+ */
+export function validateArtifactObjectTypeClaims(packageName, cinatra) {
+  const errors = [];
+  const artifact =
+    cinatra && typeof cinatra === "object" ? cinatra.artifact : undefined;
+  const claims =
+    artifact && typeof artifact === "object" ? artifact.objectTypes : undefined;
+  if (claims === undefined) return errors;
+  const p = (msg) => `${packageName}: ${msg}`;
+  if (!Array.isArray(claims) || claims.length === 0) {
+    return [p("cinatra.artifact.objectTypes must be a non-empty array of claim entries")];
+  }
+  const rawDeps = cinatra && typeof cinatra === "object" ? cinatra.dependencies : undefined;
+  const declaredDeps = new Set(
+    Array.isArray(rawDeps)
+      ? rawDeps
+          .map((d) =>
+            d && typeof d === "object" && typeof d.packageName === "string"
+              ? d.packageName
+              : null,
+          )
+          .filter((n) => n != null)
+      : [],
+  );
+  const seen = new Set();
+  for (const entry of claims) {
+    if (entry == null || typeof entry !== "object" || Array.isArray(entry)) {
+      errors.push(p("objectTypes entry must be an object"));
+      continue;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!CLAIM_ENTRY_KEYS.has(key)) {
+        errors.push(p(`objectTypes entry has unknown key '${key}'`));
+      }
+    }
+    if (typeof entry.type !== "string" || !CLAIMED_OBJECT_TYPE_ID_RE.test(entry.type)) {
+      errors.push(
+        p(`objectTypes entry 'type' must be a namespaced id (@scope/package:local-id), got ${JSON.stringify(entry.type)}`),
+      );
+      continue;
+    }
+    if (seen.has(entry.type)) {
+      errors.push(p(`duplicate objectTypes claim for '${entry.type}'`));
+    }
+    seen.add(entry.type);
+    if (!CLAIM_KINDS.has(entry.claim)) {
+      errors.push(
+        p(`objectTypes claim '${entry.type}': 'claim' must be 'dedicated' or 'default'`),
+      );
+    }
+    if (entry.dispositions !== undefined) {
+      const d = entry.dispositions;
+      if (d == null || typeof d !== "object" || Array.isArray(d)) {
+        errors.push(p(`objectTypes claim '${entry.type}': dispositions must be an object`));
+      } else {
+        for (const key of Object.keys(d)) {
+          if (!DISPOSITION_KEYS.has(key)) {
+            errors.push(p(`objectTypes claim '${entry.type}': dispositions has unknown key '${key}'`));
+          }
+        }
+        if (!CLAIM_PROJECTIONS.has(d.projection)) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': dispositions.projection must be raw | artifact-safe | none`),
+          );
+        }
+        if (d.pinnable !== undefined && typeof d.pinnable !== "boolean") {
+          errors.push(p(`objectTypes claim '${entry.type}': dispositions.pinnable must be a boolean`));
+        }
+        if (d.projection === "none" && d.pinnable === true) {
+          // Never-projected rows cannot be pinned (claims.ts union rule).
+          errors.push(
+            p(`objectTypes claim '${entry.type}': a never-projected claim (projection 'none') cannot be pinnable`),
+          );
+        }
+        if (d.snapshotPolicy !== undefined && !CLAIM_SNAPSHOT_POLICIES.has(d.snapshotPolicy)) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': dispositions.snapshotPolicy must be content | metadata | none`),
+          );
+        }
+        if (d.sensitivity !== undefined && !CLAIM_SENSITIVITIES.has(d.sensitivity)) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': dispositions.sensitivity must be normal | sensitive`),
+          );
+        }
+        if (
+          d.redactionPolicyVersion !== undefined &&
+          (typeof d.redactionPolicyVersion !== "string" || d.redactionPolicyVersion.length === 0)
+        ) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': dispositions.redactionPolicyVersion must be a non-empty string`),
+          );
+        }
+        // Per-claim mutability class (cinatra#1449). Optional; the enum mirrors
+        // ARTIFACT_MUTABILITY_CLASSES (claims.ts). One cross-field invariant on
+        // the union: an `external` claim points at live third-party-canonical
+        // content and is never pinnable — pin the immutable snapshot record
+        // instead. (projection:'none' already forces pinnable:false; this closes
+        // the raw / artifact-safe external case, matching the TS superRefine.)
+        if (d.mutability !== undefined && !MUTABILITY_CLASSES.has(d.mutability)) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': dispositions.mutability must be draftable | record | external`),
+          );
+        }
+        if (d.mutability === "external" && d.pinnable === true) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': external mutability requires pinnable:false — pin the snapshot record, not the live pointer`),
+          );
+        }
+      }
+    }
+    if (entry.schema !== undefined) {
+      if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
+        errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
+      }
+      continue; // inline schema satisfies the schema-source rule
+    }
+    // Schema-source rule (AC-4): no inline schema → self-registered or a
+    // declared dependency on the registering extension.
+    const registrant = claimedTypeRegisteringPackage(entry.type);
+    if (registrant !== packageName && !declaredDeps.has(registrant)) {
+      errors.push(
+        p(
+          `objectTypes claim '${entry.type}' has no schema source: ship a JSON Schema in the claim ` +
+            `or declare a cinatra.dependencies entry on the type-registering extension '${registrant}'`,
+        ),
+      );
+    }
+  }
+  return errors;
 }
