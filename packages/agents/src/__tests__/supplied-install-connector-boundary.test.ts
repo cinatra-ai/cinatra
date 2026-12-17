@@ -77,6 +77,7 @@ const store = vi.hoisted(() => ({
   ),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     store.readInstalledExtensionByIdentity(...(a as [])),
 }));

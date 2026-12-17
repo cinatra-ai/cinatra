@@ -1,0 +1,9 @@
+{
+  "seq": "0143",
+  "file": "core/core__0143_lifecycle-repair-ended-notice.mjs",
+  "summary": "The notice a repair owes when its run ended with nothing (cinatra#5961). ONE additive nullable column: lifecycle_repair.ended_notice text. 'owed' is written in the same commit that escalates a repair because its run ended with nothing claimable; 'sent' in the same statement as the notification row that tells the reviewed run's initiator; 'none' when the reviewed run names no one to tell. null = no such notice (every other repair, and every row older than the column). No backfill, no default, no constraint: every existing row reads NULL. up runs outside a transaction with lock_timeout 5 s (set first, reset last), so an ALTER queued behind a long reader fails (55P03) and replays instead of stalling the table; the add itself is catalog-only. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (the ended_notice line in src/lib/artifacts/artifact-review-gate-schema.ts), shipped in the SAME change. down() drops the column and what it holds. SEQ 0143: it follows core__0142 (cinatra#5961, the first-leg record), the highest sequence on main.",
+  "destructive": false,
+  "tables": [
+    "lifecycle_repair"
+  ]
+}

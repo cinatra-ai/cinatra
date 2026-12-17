@@ -398,7 +398,9 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // It does NOT mean the run is terminal (a paused run's first leg has ended
   // too), and it does NOT cover a worker that died or a send that failed or
   // timed out: then no answer was handled and the column stays NULL.
-  // Nothing reads it yet; no behaviour for a person changes.
+  // One reader: the repair completer (`runExecutionIsOver`, run-status.ts,
+  // cinatra#5961) escalates a repair whose run's execution is over with nothing
+  // claimable; an empty record reads as "may still write".
   // Migration: migrations/core/core__0142 (operator twin of the
   // src/lib/drizzle-store.ts bootstrap lines).
   executionLeg: integer("execution_leg"),
@@ -1257,6 +1259,12 @@ export const lifecycleRepair = cinatraSchema.table("lifecycle_repair", {
   regenerateNodeId:                text("regenerate_node_id"),
   sourceArtifactId:                text("source_artifact_id"),
   sourceRepresentationRevisionId:  text("source_representation_revision_id"),
+  // cinatra#5961 (core__0143): the notice a repair escalated because its run
+  // ended with nothing owes the reviewed run's initiator. 'owed' is written in
+  // the escalation's own commit; 'sent' in the same statement as the
+  // notification row; 'none' when the reviewed run names no one to tell.
+  // NULL: no such notice (every other repair, and every row older than it).
+  endedNotice:                     text("ended_notice"),
 }, (t) => ({
   gateUniq:    uniqueIndex("lifecycle_repair_gate_uniq").on(t.gateId),
   lineageIdx:  index("lifecycle_repair_lineage_idx").on(t.lineageId),

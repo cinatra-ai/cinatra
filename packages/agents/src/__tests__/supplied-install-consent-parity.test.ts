@@ -73,6 +73,7 @@ const road = vi.hoisted(() => ({
 vi.mock("@/lib/supplied-package-install", () => road);
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: vi.fn(async () => ({
     id: "iext-1",
     kind: supplied.kind,
