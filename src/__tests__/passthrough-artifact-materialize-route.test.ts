@@ -16,6 +16,7 @@ const {
   buildActorContextFromRunMock,
   collectAllPrimitiveHandlersMock,
   materializeToolArtifactMock,
+  authorizeMock,
   callClaim,
 } = vi.hoisted(() => ({
   isAuthorizedMock: vi.fn(() => true),
@@ -33,6 +34,7 @@ const {
   })),
   collectAllPrimitiveHandlersMock: vi.fn(async () => ({})),
   materializeToolArtifactMock: vi.fn(),
+  authorizeMock: vi.fn(),
   // cinatra#4762: the decision the call check claims for the call, or null when it claims none.
   callClaim: { decisionId: null as string | null },
 }));
@@ -62,6 +64,7 @@ vi.mock("@cinatra-ai/llm/actor-context", () => ({
 }));
 vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
   materializeToolArtifact: materializeToolArtifactMock,
+  authorizeToolMaterializeWrite: authorizeMock,
 }));
 // cinatra#4860: a publishing call carries the runtime's signed source-bound pair and publish decision; the run
 // store's source check and the run-authority mint those headers reach are test doubles (the rest stays real).
@@ -257,6 +260,21 @@ describe("POST /api/agents/passthrough — artifact_materialize", () => {
   });
 });
 
+describe("POST /api/agents/passthrough — artifact_materialize appends a revision", () => {
+  it("asks the write authorization for the BOUND run, so an uploaded agent's installed copy can be checked (cinatra#5559)", async () => {
+    authorizeMock.mockResolvedValue({ ok: false, error: "refused here" });
+    const res = await POST(
+      post(materializeBody({ artifactId: "art-1", baseRepresentationRevisionId: "rep-1", runId: "run-smuggled" })),
+    );
+    expect(await res.json()).toEqual({ error: "refused here" });
+    expect(res.status).toBe(400);
+    expect(authorizeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", orgId: "org-a", templateId: "tpl-1", extension: EXT }),
+    );
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/agents/passthrough — a released publishing artifact_materialize (cinatra#4762)", () => {
   // What the create writes its produced event under: the claim of the frame the materializer runs in.
   const claimSeen = async () => {
@@ -335,6 +353,8 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
         title: item.heading,
         mime: "text/markdown",
         content: item.text,
+        // cinatra#5559: the readings of an uploaded agent's files the members share.
+        installedCopyReads: expect.any(Map),
       })),
     );
   });
