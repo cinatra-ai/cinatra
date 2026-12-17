@@ -124,11 +124,6 @@
     },
     {
       "rule": "core-page-imports-vendor-named-module",
-      "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
-      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
-    },
-    {
-      "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
     },
@@ -848,20 +843,19 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 180,
-        "src/lib/blog/generation.ts": 739,
+        "src/lib/blog/application/use-cases.ts": 173,
+        "src/lib/blog/generation.ts": 631,
         "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 122,
+        "src/lib/blog/integration/blog-content-adapters.ts": 120,
         "src/lib/blog/integration/module.ts": 19,
         "src/lib/blog/integration/register-object-types.ts": 200,
         "src/lib/blog/mcp/client/deterministic-client.ts": 46,
         "src/lib/blog/mcp/handlers.ts": 37,
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/member-post-draft-projection.ts": 163,
-        "src/lib/blog/ports/blog-content.ts": 132,
+        "src/lib/blog/ports/blog-content.ts": 126,
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
       }
@@ -1115,11 +1109,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::apollo, linkedin, openai, wordpress, youtube (object keys)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1585,16 +1574,6 @@
       "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::extension-authoring-skill (@cinatra-ai/extension-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -3983,71 +3962,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/member-post-draft-writer-provider.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the draft writer provider names a pack-declared type id to write the draft it owns. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:received-reply",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
@@ -5693,11 +5607,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export publishLinkedInDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export runLinkedInDraftPublishJob carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
@@ -5709,31 +5618,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export stopLinkedInDraftGeneration carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export blogLinkedinDraftRunScopeId carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export LinkedinMemberPostDraftProjectionOutcome carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export projectLinkedinMemberPostDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export ProjectLinkedinMemberPostDraftDeps carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/member-post-draft-projection.ts::export ProjectLinkedinMemberPostDraftInput carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
@@ -5940,46 +5824,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/logging.ts::export saveAnthropicLoggingSettings carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export createLinkedinPostDraft carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LINKEDIN_POST_DRAFT_TYPE_ID carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LINKEDIN_POST_DRAFT_WRITER_CAPABILITY carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriteRequest carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export LinkedinPostDraftWriteResult carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export requireLinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/member-post-draft-writer-provider.ts::export resolveLinkedinPostDraftWriter carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",

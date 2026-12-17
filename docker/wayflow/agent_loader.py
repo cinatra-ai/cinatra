@@ -5310,9 +5310,19 @@ def _insert_publish_gates(doc: Any, label: str) -> List[Dict[str, Any]]:
 
 
 def _mount_one_sync(
-    loader: Any, vendor: str, slug: str, oas_path: Path, fingerprint: str, base_url: str
+    loader: Any,
+    vendor: str,
+    slug: str,
+    oas_path: Path,
+    fingerprint: str,
+    base_url: str,
+    kept_storage: Any = None,
 ) -> MountedAgent:
     """Build A2AServer + sub_app + Mount synchronously. No lifespan entered.
+
+    `kept_storage` is the store of an earlier mount of the SAME flow
+    (cinatra#5989, `MountedAgentRegistry._kept_storage_for`): the new server
+    then knows the runs that wait in it. None: a new, empty store.
 
     Raises on any error — the caller decides whether to log + skip or
     propagate (used by both startup and reload paths).
@@ -5515,6 +5525,9 @@ def _mount_one_sync(
         print(f"[agent_loader] WARNING: {label}: segment source not attached; Regenerate segments unavailable")
 
     server = A2AServer()
+    if kept_storage is not None:
+        # Before serve_agent and get_app, which hand it to the worker and the app.
+        server._storage = kept_storage
     mount_url = f"{base_url}/agents/{vendor}/{slug}/"
     server.serve_agent(agent, url=mount_url)
 
@@ -5711,6 +5724,11 @@ class MountedAgentRegistry:
 
     DEFERRED_CLOSE_SECONDS: float = 5.0
 
+    #: cinatra#5989: how long the store of a removed agent is kept in memory for
+    #: the same flow to come back (an agent that is installed again is absent
+    #: from disk for a moment, and a reload can run in that moment).
+    REMOVED_STORAGE_KEPT_SECONDS: float = 900.0
+
     def __init__(
         self,
         parent_app: Starlette,
@@ -5731,6 +5749,8 @@ class MountedAgentRegistry:
         self._active: Dict[str, MountedAgent] = {}
         # Startup-time mount failures (carried into /.health).
         self._startup_failed: List[str] = []
+        # cinatra#5989: label -> (fingerprint, store) of removed agents.
+        self._kept_storage: Dict[str, Tuple[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._last_reload_at: Optional[str] = None
         self._base_routes: List[Any] = []
@@ -5779,7 +5799,32 @@ class MountedAgentRegistry:
         """Shut down the lifecycle lane (closes all active lifespans). Called from parent_lifespan shutdown."""
         async with self._lock:
             self._active.clear()
+            self._kept_storage.clear()
         await self._lane.shutdown()
+
+    # ------------------------------------------------------------------
+    # The store of a removed agent (cinatra#5989)
+    # ------------------------------------------------------------------
+
+    def _keep_storage(self, agent: MountedAgent) -> None:
+        """Keep a removed agent's store, with the runs that wait in it, for a
+        limited time."""
+        kept = (agent.fingerprint, agent.server._storage)
+        self._kept_storage[agent.label] = kept
+
+        def _drop() -> None:
+            # A later removal of the same label has a time limit of its own.
+            if self._kept_storage.get(agent.label) is kept:
+                del self._kept_storage[agent.label]
+
+        asyncio.get_running_loop().call_later(self.REMOVED_STORAGE_KEPT_SECONDS, _drop)
+
+    def _kept_storage_for(self, label: str, fingerprint: str) -> Any:
+        """The kept store when the flow that comes back is byte for byte the
+        removed one, else None: a waiting conversation holds its own copy of the
+        flow, so under a changed flow it would run the old one."""
+        kept = self._kept_storage.get(label)
+        return kept[1] if kept is not None and kept[0] == fingerprint else None
 
     # ------------------------------------------------------------------
     # Reload
@@ -5842,10 +5887,17 @@ class MountedAgentRegistry:
                     continue
                 try:
                     new_agent = _mount_one_sync(
-                        self._loader, vendor, slug, oas_path, fingerprint, self._base_url
+                        self._loader,
+                        vendor,
+                        slug,
+                        oas_path,
+                        fingerprint,
+                        self._base_url,
+                        kept_storage=self._kept_storage_for(label, fingerprint),
                     )
                     await _enter_lifespan(self._lane, new_agent)
                     self._active[label] = new_agent
+                    self._kept_storage.pop(label, None)
                     added.append(label)
                 except Exception as exc:  # noqa: BLE001
                     failed.append(
@@ -5903,6 +5955,7 @@ class MountedAgentRegistry:
                 if label in present_labels:
                     continue
                 prior = self._active.pop(label)
+                self._keep_storage(prior)
                 agents_to_close.append(prior)
                 removed.append(label)
 

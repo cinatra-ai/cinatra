@@ -9,18 +9,6 @@
       "count": 29,
       "owner": "the claiming artifact extension of each id (@cinatra-ai/email-artifacts, @cinatra-ai/linkedin-artifacts, @cinatra-ai/drupal-artifacts)"
     },
-    "src/lib/email-correlation-queries.ts": {
-      "count": 9,
-      "owner": "@cinatra-ai/email-outreach-agent"
-    },
-    "src/lib/member-post-draft-writer-provider.ts": {
-      "count": 6,
-      "owner": "@cinatra-ai/blog-linkedin-writer-agent"
-    },
-    "src/lib/object-history/retention-policy.ts": {
-      "count": 6,
-      "owner": "the claiming artifact extension of each id (declares its own retention)"
-    },
     "src/lib/register-email-providers.ts": {
       "count": 15,
       "owner": "@cinatra-ai/email-delivery-agent (sent-email and received-reply records) and @cinatra-ai/email-connector (routing)"

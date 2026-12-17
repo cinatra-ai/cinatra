@@ -90,7 +90,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../execution", () => ({ handleWayflowTaskState }));
+vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";

@@ -711,6 +711,8 @@ async function runInstallPipelineCore(
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
+    // cinatra#5421: a supplied package (a repository, an uploaded archive) is placed whole.
+    wholeTree: operatorSuppliedOrigin === true,
   });
 
   // Classify the in-process import trust tier (vendor-agnostic). The host

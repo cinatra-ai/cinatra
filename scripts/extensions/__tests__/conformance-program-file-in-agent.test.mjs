@@ -1,12 +1,15 @@
 // An agent ships no program file, declared or not (cinatra#3828,
 // `programFileInAgentFindings`). Every package is made up.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import * as conformanceRules from "../lib/conformance-rules.mjs";
+
+const { programFileInAgentFindings } = conformanceRules;
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const RULE = "roles.program-file-in-agent";
@@ -134,4 +137,42 @@ describe("an agent ships no program file", () => {
       expect(rules.isContent(name), name).toBe(true);
     }
   });
+});
+
+// cinatra#5421: the install road may hold a whole repository tree and runs no npm. Its reading of the
+// shipped files gives the verdict CI gives with npm's own list.
+describe("the shipped files read from a whole tree without npm", () => {
+  const tree = {
+    "cinatra/a.md": "a\n", "src/in.ts": "1;\n", "lib/a.mjs": "1;\n", "lib/deep/b.mjs": "1;\n", "Tools/c.mjs": "1;\n",
+    "run.mjs": "1;\n", ".npmrc": "x=1\n", "yarn.lock": "#\n", "tests/run.mjs": "1;\n", "nested/lib/d.mjs": "1;\n",
+  };
+  const readings = (options) => {
+    const root = packageOf({ ...options, tree });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const all = ["package.json", "README.md", "cinatra/oas.json", ...Object.keys(tree)];
+    expect(conformanceRules.agentFilesShippedFromTree, "the rules read the shipped files of a tree").toBeTypeOf("function");
+    const shipped = conformanceRules.agentFilesShippedFromTree(pkg, all, (rel) => readFileSync(join(root, rel), "utf8"));
+    const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
+    return {
+      ci: result.blocking.filter((f) => f.rule === RULE).map((f) => f.file).sort(),
+      install: programFileInAgentFindings(pkg, shipped.map((rel) => ({ rel, link: false }))).map((f) => f.file).sort(),
+    };
+  };
+
+  it.each([
+    [["cinatra"]], [["cinatra/"]], [["./cinatra", "./lib"]], [["/cinatra", "/lib/"]], [["cinatra", "lib/**"]], [["cinatra", "lib/*"]],
+    [["cinatra", "lib/deep"]], [["cinatra", "run.mjs"]], [["cinatra", "Tools"]],
+  ])("the same verdict as CI for files %j", (files) => {
+    const r = readings({ files });
+    expect(r.install).toEqual(r.ci);
+  }, TIMEOUT);
+
+  it.each([[["cinatra", "*.mjs"]], [["cinatra", "{lib,tests}"]], [["cinatra", "lib", "!lib/deep"]], [["."]], [["cinatra", "**/b.mjs"]]])(
+    "never less than CI for files %j",
+    (files) => {
+      const r = readings({ files });
+      expect(r.ci.filter((f) => !r.install.includes(f))).toEqual([]);
+    },
+    TIMEOUT,
+  );
 });
