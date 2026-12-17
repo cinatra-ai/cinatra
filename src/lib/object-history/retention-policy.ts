@@ -12,8 +12,9 @@ import type { RetentionPolicy } from "./types";
 
 // Object type -> policy. Keys are dotted lower-case object types as used
 // in cinatra.objects.type column. When a type is not present in this map,
-// the default is `indefinite`. Adding a new versioned object type without
-// adding a declaration here MUST fail the retention-completeness gate;
+// the default is `indefinite`; a type an extension declares needs no entry
+// here and is never named in this table (cinatra#4523). The retention gate
+// checks that every entry is a valid policy and that the default stays valid;
 // see scripts/audit/retention-policy-gate.mjs.
 const RETENTION_POLICIES: Record<string, RetentionPolicy> = {
   // Default declaration: every versioned object type ships `indefinite` in
@@ -51,21 +52,6 @@ const RETENTION_POLICIES: Record<string, RetentionPolicy> = {
   "@cinatra-ai/campaigns:campaign": { kind: "indefinite" },
   "@cinatra-ai/campaigns:context": { kind: "indefinite" },
   "@cinatra-ai/campaigns:recipients": { kind: "indefinite" },
-  "@cinatra-ai/email:sender-identity": { kind: "indefinite" },
-  "@cinatra-ai/email:sent-email": { kind: "indefinite" },
-  "@cinatra-ai/email:received-reply": { kind: "indefinite" },
-  "@cinatra-ai/email:thread": { kind: "indefinite" },
-  // Email work-product types host-registered for the @cinatra-ai/email-artifacts
-  // pack (body [draftable], recipient [snapshot]) — cinatra#1454.
-  "@cinatra-ai/email:body": { kind: "indefinite" },
-  "@cinatra-ai/email:recipient": { kind: "indefinite" },
-  // LinkedIn member post-draft [draftable], host-registered for the
-  // @cinatra-ai/linkedin-artifacts pack — cinatra#1457.
-  "@cinatra-ai/linkedin:post-draft": { kind: "indefinite" },
-  // The former Drupal node-pointer host id, kept registered as a retired,
-  // read-only tombstone for its stored rows (cinatra#4366); the pack's own
-  // pointer type gets the default.
-  "@cinatra-ai/drupal:node": { kind: "indefinite" },
   // Namespaced types registered in production via objectTypeRegistry.register
   // with a fully-qualified @cinatra-ai/<ns>:<id> identifier — surfaced by
   // scripts/audit/retention-policy-gate.mjs.

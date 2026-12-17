@@ -4122,66 +4122,6 @@
     },
     {
       "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:received-reply",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
