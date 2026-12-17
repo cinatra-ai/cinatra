@@ -316,6 +316,64 @@ function readChoiceGateText(doc: unknown): {
 }
 
 /**
+ * cinatra#6050: what keeps a choice's retry value from asking for the list again,
+ * or undefined. The value is an answer like any other to the flow, so the flow
+ * itself must send it back: the gate's one next node is a BranchingNode that
+ * reads the gate's own answer, maps the value to a branch no other answer takes
+ * (never the default one), and that branch leads to a node that fills the
+ * choice's rows and from there to the gate again. Otherwise Try again would
+ * reach the next node as if it were a pick, or ask the same question again
+ * without reading the list.
+ */
+function findChoiceRetryGap(
+  root: Record<string, unknown>,
+  components: Record<string, unknown>,
+  gateId: string,
+  choice: CompiledChoiceDeclaration & { retryValue: string },
+): string | undefined {
+  const list = (key: string) => (Array.isArray(root[key]) ? (root[key] as Array<Record<string, unknown>>) : []);
+  const refOf = (v: unknown) => (v as { $component_ref?: string } | null | undefined)?.$component_ref;
+  const control = list("control_flow_connections").map((e) => ({ from: refOf(e.from_node), to: refOf(e.to_node), branch: e.from_branch }));
+  const data = list("data_flow_connections").map((e) => ({ from: refOf(e.source_node), output: e.source_output, to: refOf(e.destination_node), input: e.destination_input }));
+  const reachedFrom = (start: string | undefined): Set<string> => {
+    const seen = new Set<string>();
+    const open = [start];
+    while (open.length > 0) {
+      const id = open.pop();
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      // The gate ends the way: what runs after it belongs to the next answer.
+      if (id !== gateId) for (const e of control) if (e.from === id) open.push(e.to);
+    }
+    return seen;
+  };
+
+  const next = control.filter((e) => e.from === gateId).map((e) => e.to);
+  const branching = next.length === 1 && next[0] !== undefined && hasOwn(components, next[0]) ? next[0] : undefined;
+  const node = branching === undefined ? undefined : (components[branching] as { component_type?: unknown; mapping?: unknown } | null);
+  if (branching === undefined || node?.component_type !== "BranchingNode") {
+    return "is not read by a branching step: the one node after this gate must be a BranchingNode";
+  }
+  const answer = (components[gateId] as { outputs?: Array<{ title?: unknown }> }).outputs?.[0]?.title;
+  const read = data.filter((e) => e.to === branching);
+  if (read.length === 0 || read.some((e) => e.from !== gateId || e.output !== answer)) {
+    return `is not read by a branching step: "${branching}" must take its value from this gate's own answer, and from nothing else`;
+  }
+  const mapping = node.mapping !== null && typeof node.mapping === "object" ? (node.mapping as Record<string, unknown>) : {};
+  const branch = hasOwn(mapping, choice.retryValue) ? mapping[choice.retryValue] : undefined;
+  if (typeof branch !== "string" || branch === "default") {
+    return `is routed by no branch: the mapping of "${branching}" must give the value a branch of its own`;
+  }
+  const targets = control.filter((e) => e.from === branching && e.branch === branch).map((e) => e.to);
+  const filling = data.filter((e) => e.to === gateId && e.input === choice.rowsFrom).map((e) => e.from);
+  const again = targets.length === 1 ? reachedFrom(targets[0]) : new Set<string>();
+  if (!filling.some((id) => id !== undefined && again.has(id) && reachedFrom(id).has(gateId))) {
+    return `does not ask for the list again: branch "${branch}" of "${branching}" must lead to the node that fills "${choice.rowsFrom}" and from there back to this gate`;
+  }
+  return undefined;
+}
+
+/**
  * cinatra#5666: the `$component_ref` values at the root flow's own positions:
  * `nodes[]`, `control_flow_connections[].from_node` / `.to_node` and
  * `data_flow_connections[].source_node` / `.destination_node`.
@@ -2380,6 +2438,9 @@ export async function compileOasAgentJson(opts: {
         // gate's own message, which it renders only for a gate with this flag.
         return { ok: false, error: `${where("CHOICE_GATE_INPUTS_NOT_SURFACED")} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)` };
       }
+      const { retryValue } = read.value;
+      const retryGap = retryValue === undefined ? undefined : findChoiceRetryGap(parsed, localRefs, gateId, { ...read.value, retryValue });
+      if (retryGap !== undefined) return { ok: false, error: `${where("CHOICE_RETRY_NOT_ROUTED")}.retryValue ${retryGap}` };
       choiceByNode.set(key, { choice: read.value, gateNode: gateId });
     }
   }

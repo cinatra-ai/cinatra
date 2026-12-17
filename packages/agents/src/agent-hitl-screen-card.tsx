@@ -135,6 +135,7 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
@@ -1611,8 +1612,10 @@ export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmen
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
  * the picked row ids and their titles, read from the pressed action alone
- * (`choiceGateAnswerFromAction`), as a step approval. Null: the action carries
- * no selection and nothing is sent. "refused": the selection cannot be read;
+ * (`choiceGateAnswerFromAction`), as a step approval. A failed read's Try again
+ * answers with exactly the value the step declares for it (cinatra#6050); it
+ * carries no pending attachment, which stays for the answer. Null: the action
+ * carries neither and nothing is sent. "refused": the selection cannot be read;
  * nothing is sent and the line for a view that cannot be drawn takes the
  * surface's place.
  */
@@ -1623,7 +1626,10 @@ export function gateSurfaceAnswer(args: {
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
 }): GateSurfaceSend | "refused" | null {
   const { action, gate } = args;
-  if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return null;
+  if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
+    const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
+    return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+  }
   const answer = choiceGateAnswerFromAction(action);
   if (answer === null) return "refused";
   const { payload } = buildChatGateSubmitPayload({
