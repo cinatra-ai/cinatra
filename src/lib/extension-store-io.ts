@@ -37,6 +37,7 @@ import {
   consumesDeclarationOfManifestText,
   type ConsumesDeclaration,
 } from "@/lib/extension-declared-consumes";
+import { connectorConnectionDeclarationOf } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 
 /** A discovered V2 store record: the sdk record + the path-derived kind, and
  *  (cinatra#4894) the manifest's raw `cinatra.consumes` declaration, which the
@@ -49,6 +50,10 @@ export type PackageStoreRecordV2 = PackageStoreRecord & {
    *  present only when the manifest declares one. The loader hands it to the
    *  host context, which records the declaration of the activated connector. */
   llmProviderDeclaration?: unknown;
+  /** cinatra#5317: the tool prefix and connection fields a connector's manifest
+   *  declares, values as written, present only when it declares one of them. Read
+   *  by `readDeclaredConnectorConnection` (connector-connection-declaration.ts). */
+  connectorConnectionDeclaration?: Record<string, unknown>;
 };
 
 /** cinatra#5115: the RAW `cinatra.llmProvider` block of one manifest's text,
@@ -176,11 +181,14 @@ async function collectSlugDirRecords(
     }
     const consumesDeclaration = consumesDeclarationOfManifestText(manifestText);
     const llmProviderDeclaration = llmProviderDeclarationOfManifestText(manifestText);
+    // `recordFromManifest` above has already parsed this text; the kind is the store path's.
+    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(kind, JSON.parse(manifestText).cinatra);
     out.push({
       ...rec,
       kind,
       ...(consumesDeclaration ? { consumesDeclaration } : {}),
       ...(llmProviderDeclaration !== undefined ? { llmProviderDeclaration } : {}),
+      ...(connectorConnectionDeclaration ? { connectorConnectionDeclaration } : {}),
     });
   }
 }

@@ -268,6 +268,12 @@ export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unkno
   "@cinatra-ai/openai-connector": {"abiVersion":2,"provider":"openai","capabilities":{"function_tools":true,"media_input":false,"native_mcp":{"status":"native","approval":"approval_required"}},"models":{"default":"gpt-5.5","allowed":["gpt-5.5","gpt-5.4","gpt-5.4-mini","gpt-5","gpt-5-mini","gpt-4.1","gpt-4.1-mini","gpt-4o","gpt-4o-mini"]},"defaultCapable":true,"wizardEligible":true},
 };
 
+// connector → the tool prefix and connection fields its manifest declares
+// (only connectors that declare one), cinatra#5317. Read by
+// src/lib/connector-connection-declaration.ts.
+export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {
+};
+
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —
 // unguarded import, absence fails loudly) | "guardedOptional" (loader
