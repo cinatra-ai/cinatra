@@ -49,9 +49,10 @@ import "server-only";
 //
 // The sharing panels rule and the other role rules (`checkMoreRoleRules`) run here
 // too (cinatra#5421): a package of any kind that imports the sharing panels, a
-// skill, a workflow or a connector that declares a HITL step, and an agent, a
-// skill or a workflow that keeps copies of the product's design primitives are
-// refused. NOT YET AT INSTALL of these: a flow step that calls `extension_tool`
+// skill, a workflow or a connector that declares a HITL step, an agent, a skill
+// or a workflow that keeps copies of the product's design primitives, and a
+// skill or a workflow that keeps a screen file (`.tsx` or `.jsx`, cinatra#3828)
+// are refused. NOT YET AT INSTALL of these: a flow step that calls `extension_tool`
 // (it stands with the tool module it runs, above) and a dependency on a UI
 // package (cinatra#5107 removes the last ones).
 //

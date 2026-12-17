@@ -79,6 +79,7 @@ import {
   setupPageExportFindings,
   loadTypeScriptParser,
   checkAgentKindRoles,
+  extensionKindFindings,
   uiImportFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
@@ -2759,6 +2760,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828, second step: the agent role rule (an agent declares no
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
+    // cinatra#3828: the manifest names a known kind (without a `cinatra` block `manifest.missing` stands).
+    ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
   ];
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
@@ -2777,8 +2780,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
-    // cinatra#3828: the four role rules core's own check read until now (extension tool steps,
-    // UI dependencies, HITL declarations outside an agent, design primitive copies).
+    // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
+    // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));

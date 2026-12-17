@@ -385,6 +385,19 @@ export async function readPausePolicyTemplate(
   return readAgentTemplateById(run.templateId).catch(() => null);
 }
 
+/** The one road of this module to the park seam (cinatra#5988). Each caller says
+ *  whether the run read its pause as a context ask; a pause that is none is an
+ *  ordinary question, whatever renderer the agent's step or field names. */
+function parkAtHumanGate({ asksForContext, ...options }: ParkRunOnHumanGateOptions & { readonly asksForContext: boolean }) {
+  return parkRunOnHumanGate({
+    ...options,
+    buildArtifact: async () => {
+      const artifact = await options.buildArtifact();
+      return asksForContext ? artifact : asOrdinaryQuestion(artifact);
+    },
+  });
+}
+
 /** cinatra#3089: the installer's own compile applied to the source the loader mounted (its bytes, digest-checked by
  *  selectWayflowRunStepToolPolicy). The path names no directory (nothing exists under /dev/null), so no sibling
  *  manifest is read from the install directory, which a reinstall may already have rewritten; the steps are compiled
@@ -567,8 +580,9 @@ import {
 // use, and only then transitions the run into `pending_approval`; an
 // unmaterializable gate lands the run `failed` with a named error instead of
 // stranding it in a phantom wait.
-import { parkRunOnHumanGate } from "./human-gate-park";
+import { parkRunOnHumanGate, type ParkRunOnHumanGateOptions } from "./human-gate-park";
 import {
+  asOrdinaryQuestion,
   buildA2UiMidRunTranslatorResolver,
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
@@ -3276,9 +3290,10 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // lost its artifact strands the run exactly as hard on the second visit as
     // on the first.
     const wayflowGateId = `wayflow-${task.id}`;
-    const parkOutcome = await parkRunOnHumanGate({
+    const parkOutcome = await parkAtHumanGate({
       runId,
       gateLabel: `WayFlow gate ${wayflowGateId}`,
+      asksForContext: gateAsksForContext,
       alreadyParked: fromStatus === "pending_approval",
       buildArtifact: async () => ({
         schema: await enrichSchemaWithResolvedData(
@@ -4693,9 +4708,10 @@ async function runAgentBuilderExecutionJobInner(
     // (cinatra#2928). Set by `persistArtifact` below, read by `parkRun` after
     // its CAS wins — the two callbacks are the only writer and the only reader.
     let parkedGateRef: string | null = null;
-    await parkRunOnHumanGate({
+    await parkAtHumanGate({
       runId,
       gateLabel: `setup field '${fieldName}'`,
+      asksForContext: false,
       alreadyParked: false,
       buildArtifact: async () => {
         // Wrap in an object-schema envelope so the enricher can match the field
@@ -4839,9 +4855,10 @@ async function runAgentBuilderExecutionJobInner(
     // (cinatra#2928). Set by `persistArtifact` below, read by `parkRun` after
     // its CAS wins — the two callbacks are the only writer and the only reader.
     let parkedGateRef: string | null = null;
-    await parkRunOnHumanGate({
+    await parkAtHumanGate({
       runId,
       gateLabel: `grouped setup (${pendingFields.length} required fields: ${pendingFields.join(", ")})`,
+      asksForContext: false,
       alreadyParked: false,
       buildArtifact: async () => {
         const enrichedGroupedSchema = await enrichSchemaWithResolvedData(

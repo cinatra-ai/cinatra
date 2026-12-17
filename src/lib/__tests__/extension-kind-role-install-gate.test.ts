@@ -238,6 +238,19 @@ describe("install road × the effective kind (cinatra#3828)", () => {
     expect(r.begun).toBe(0);
   });
 
+  // red-first-pin: an older published agent whose manifest names no kind still installs, and a program file in it is still refused
+  it("an older published agent whose manifest names no kind still installs, and a program file in it is still refused", async () => {
+    const manifest = { name: NAME, version: "1.0.0", cinatra: { packageType: "agent" } };
+    const clean = madeUpPackage(manifest, { "cinatra/oas.json": "{}\n" });
+    const ok = await install(clean, NAME, { expectedKind: "agent", deps: storeKinds(clean) });
+    expect(ok.error).toBeNull();
+    expect(ok.begun).toBe(1);
+    const faulty = madeUpPackage(manifest, { "cinatra/oas.json": "{}\n", "cinatra/tools/run.mjs": "export default () => 1;\n" });
+    const refused = await install(faulty, NAME, { expectedKind: "agent", deps: storeKinds(faulty) });
+    expect((refused.error as Error | null)?.message).toContain("[roles.program-file-in-agent] cinatra/tools/run.mjs");
+    expect(refused.begun).toBe(0);
+  });
+
   it("the same manifest installed as a connector installs: the kind is the install's", async () => {
     const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
     const r = await install(dir, NAME, { expectedKind: "connector", deps: storeKinds(dir) });
@@ -327,6 +340,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     file: "src/components/ui/button.d.ts",
     faulty: () => madeUpPackage(base(NAME, kind), { "src/components/ui/button.d.ts": "export {};\n" }),
     clean: () => madeUpPackage(base(NAME, kind), { "src/button.d.ts": "export {};\n" }),
+  })),
+  // cinatra#3828: the same code in a plain program file is no screen file.
+  ...[["skill", "src/view.tsx"], ["workflow", "src/view.jsx"]].map(([kind, file]) => ({
+    kind,
+    what: "keeps a screen file",
+    rule: MORE_ROLE_RULES.screenFile,
+    file,
+    faulty: () => madeUpPackage(base(NAME, kind), { [file]: "export const v = 1;\n" }),
+    clean: () => madeUpPackage(base(NAME, kind), { "src/view.mjs": "export const v = 1;\n" }),
   })),
 ];
 

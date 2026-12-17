@@ -298,7 +298,8 @@ describe("one key per crossing of the setup page exports rule and the UI imports
   it("control: each crossing recorded under its own key is known and the package conforms", async () => {
     const keys = [exportKey("./setup-page"), exportKey("./settings-page"), uiKey(VIEW_FILE, "react"), uiKey(VIEW_FILE, "react-dom/client")];
     const shipped = { [VIEW_FILE]: TWO_UI, "src/setup-page.js": "export default {};\n", "src/settings-page.js": "export default {};\n" };
-    const r = await run({ exports: BOTH_EXPORTS, shipped }, keys);
+    // the skill's `.tsx` file is a crossing of its own rule, recorded beside them
+    const r = await run({ exports: BOTH_EXPORTS, shipped }, [...keys, `roles.screen-file-in-skill-or-workflow::${VIEW_FILE}`]);
     expect(r.known).toEqual([...keys].sort());
     expect(r.result.blocking).toEqual([]);
     expect(r.result.conform).toBe(true);
@@ -415,12 +416,11 @@ describe("the list in the run", () => {
   });
 
   // A run reads only its own package's entries. The pinned packages, both locks
-  // read by `pinnedPacks` of the agent code gate (the set core's removed copy of
-  // the UI imports check read), are the packages a list entry may name.
-  // red-first-expect: m.knownFindingsOutsidePinned is not a function
+  // read by `pinnedPacks`, are the packages a list entry may name.
+  // red-first-expect: pinnedPacks is not a function
   it("every package the list records is a pinned package; a made-up package that is not pinned fails", async () => {
     const m = await gate();
-    const { pinnedPacks } = await import("../../audit/agent-extension-code-gate.mjs");
+    const { pinnedPacks } = await import("../../audit/lib/assert-extensions-cloned.mjs");
     const pinned = pinnedPacks(REPO_ROOT).map((p) => p.name);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
     expect(m.knownFindingsOutsidePinned(list, pinned), "a recorded package that is not pinned: remove its entries from the list").toEqual([]);
