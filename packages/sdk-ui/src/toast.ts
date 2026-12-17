@@ -1,7 +1,7 @@
 "use client";
 
 import { createElement, type ReactNode } from "react";
-import { CircleAlert, Copy } from "lucide-react";
+import { CircleAlert, Copy, type LucideProps } from "lucide-react";
 import { toast as sonnerToast, type ExternalToast } from "sonner";
 
 /**
@@ -204,11 +204,14 @@ export function buildOptions(
  * `i` of the info icon.
  */
 function defaultToastIcon() {
-  return createElement(CircleAlert, {
+  // The icon's prop type has no `data-` name, and an object literal in the
+  // call is checked for unknown names. A typed constant carries the attribute.
+  const props: LucideProps & { "data-toast-glyph": string } = {
     className: "size-4 text-muted-foreground",
     "aria-hidden": "true",
     "data-toast-glyph": "",
-  });
+  };
+  return createElement(CircleAlert, props);
 }
 
 function untypedOptions(message: ToastMessage, options?: CinatraToastOptions): ExternalToast {
