@@ -97,6 +97,16 @@ export type AgentPublishPrimitiveError = {
 };
 
 /**
+ * The primitives' codes for a publish that is proven impossible, each with the
+ * refusal code to use when the approval is already recorded.
+ */
+const CODE_AFTER_APPROVAL_BY_BLOCKER: Record<string, string> = {
+  publish_credential_missing: "publish_no_credential",
+  publish_instance_unnamed: "publish_no_instance_name",
+  publish_settings_unusable: "publish_settings",
+};
+
+/**
  * Classifier for the decide and retry-publish primitives' failures
  * (cinatra#6177). With a `request` in the answer the approval IS recorded, so
  * the failure is the publish's and is never reported as an undecided request;
@@ -104,13 +114,13 @@ export type AgentPublishPrimitiveError = {
  */
 export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiveError): Refusal {
   const { error, code, request } = failure;
-  const credentialMissing = code === "publish_credential_missing";
+  const codeAfterApproval = code ? CODE_AFTER_APPROVAL_BY_BLOCKER[code] : undefined;
   if (!request) {
-    return credentialMissing
+    return code && codeAfterApproval
       ? {
           ok: false,
           kind: "refused",
-          code: "publish_credential_missing",
+          code,
           message: `${error} The approval was not recorded.`,
         }
       : classifyAgentDecideError(error);
@@ -119,7 +129,7 @@ export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiv
   return {
     ok: false,
     kind: "refused",
-    code: credentialMissing ? "publish_no_credential" : publishFailureCode(error),
+    code: codeAfterApproval ?? publishFailureCode(error),
     message: `The approval is recorded, but the agent is not published. ${error}`,
   };
 }

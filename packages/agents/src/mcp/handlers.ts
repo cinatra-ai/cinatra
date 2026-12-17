@@ -73,6 +73,7 @@ import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 // Agent-source on-disk path resolution + vendor-segment derivation (extracted
 // from this file to stay under the file-size ratchet; cinatra#537 path-safety).
 import {
+  originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
   resolveAgentOasPathForRead,
@@ -4397,8 +4398,8 @@ async function handleAgentBuilderGitPublish(
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.
-      // single source of truth: scope comes from gitPublishConfig.packageScope,
-      // which reflects the dev-mode vendorScopeOverride when set.
+      // cinatra#6177 — the scope is the one the package was published under, not
+      // a differing scope from the environment.
       try {
         await updateAgentTemplateOrigin(result.packageName, {
           packageName: result.packageName,
@@ -4406,7 +4407,7 @@ async function handleAgentBuilderGitPublish(
           destinationId: destination === "private"
             ? (gitPublishConfig as { destinationId?: string }).destinationId ?? null
             : null,
-          scope: gitPublishConfig.packageScope,
+          scope: originScopeOfPublishedAgent(result.packageName, gitPublishConfig.packageScope),
           visibility: destination,
           registryUrl: gitPublishConfig.registryUrl,
           importedFrom: {

@@ -65,6 +65,18 @@ describe("loadVerdaccioConfigForServer", () => {
     );
   });
 
+  it("gives a stored credential that does not decrypt a code of its own", async () => {
+    const { decryptSecret } = await import("@/lib/instance-secrets");
+    vi.mocked(decryptSecret).mockImplementationOnce(() => {
+      throw new Error("unable to authenticate data");
+    });
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    await expect(loadVerdaccioConfigForServer()).rejects.toMatchObject({
+      code: "REGISTRY_SETTINGS_UNUSABLE",
+      message: expect.stringContaining("unable to authenticate data"),
+    });
+  });
+
   // cinatra#6177 — the address is set in the environment, the credential is not.
   describe("with the registry address in the environment", () => {
     const ADDRESS = "https://registry.example.test";

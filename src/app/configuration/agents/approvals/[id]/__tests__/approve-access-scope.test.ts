@@ -339,6 +339,27 @@ describe("a publish that fails after the approval says so, with its reason", () 
       /^publish-no-credential: The approval is recorded.*no credential/,
     );
   });
+
+  it("an instance without a name, and a setting that does not allow a publish, read the same way", async () => {
+    for (const [code, before, after] of [
+      [
+        "publish_instance_unnamed",
+        /^publish-instance-unnamed: Nothing was approved: this instance has no name and namespace/,
+        /^publish-no-instance-name: The approval is recorded.*no name and namespace/,
+      ],
+      [
+        "publish_settings_unusable",
+        /^publish-settings-unusable: Nothing was approved: a setting of this instance/,
+        /^publish-settings: The approval is recorded.*a setting of this instance/,
+      ],
+    ] as const) {
+      const blocked = { error: "the reason", code };
+      decideHandler.mockResolvedValue(blocked);
+      expect(await landedOn(approveAgentCreationRequest(approveForm(SCOPED)))).toMatch(before);
+      retryHandler.mockResolvedValue({ ...blocked, request: RECORDED });
+      expect(await landedOn(retryPublishAgentCreationRequest(approveForm()))).toMatch(after);
+    }
+  });
 });
 
 describe("reject is unaffected by the scope requirement", () => {

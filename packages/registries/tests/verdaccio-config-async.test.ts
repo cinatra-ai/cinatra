@@ -133,12 +133,30 @@ describe("loadVerdaccioConfigAsync with the address in the environment", () => {
     expect(config.packageScope).toBe("@example-namespace");
   });
 
-  // red-first-expect: expected null to be 'decrypted-token'
-  it("keeps a scope that is set in the environment", async () => {
-    process.env.CINATRA_AGENT_REGISTRY_SCOPE = "@chosen";
-    const config = await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub);
-    expect(config.token).toBe("decrypted-token");
-    expect(config.packageScope).toBe("@chosen");
+  // The stored credential belongs to the instance's namespace; a scope in the
+  // environment describes the credential in the environment.
+  it("takes the scope from where the credential comes from", async () => {
+    for (const scope of ["@example-namespace", "@chosen"]) {
+      process.env.CINATRA_AGENT_REGISTRY_SCOPE = scope;
+      delete process.env.CINATRA_AGENT_REGISTRY_TOKEN;
+      expect(await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).toMatchObject({
+        token: "decrypted-token",
+        packageScope: "@example-namespace",
+      });
+      process.env.CINATRA_AGENT_REGISTRY_TOKEN = "env-token";
+      expect(await loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).toMatchObject({
+        token: "env-token",
+        packageScope: scope,
+      });
+    }
+  });
+
+  it("gives a malformed value in the environment a code of its own", async () => {
+    process.env.CINATRA_AGENT_REGISTRY_URL = "not an address";
+    await expect(loadVerdaccioConfigAsync(stored(ADDRESS), decryptTokenStub)).rejects.toMatchObject({
+      code: "REGISTRY_SETTINGS_UNUSABLE",
+      message: expect.stringContaining("CINATRA_AGENT_REGISTRY_URL must be an absolute"),
+    });
   });
 
   // red-first-expect: expected null to be 'decrypted-token'

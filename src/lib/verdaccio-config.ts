@@ -18,6 +18,7 @@
 import "server-only";
 import {
   loadVerdaccioConfigAsync,
+  RegistrySettingsUnusableError,
   type InstanceIdentitySnapshot,
   type VerdaccioConfig,
 } from "@cinatra-ai/registries";
@@ -73,6 +74,20 @@ function readPublishRegistryIdentitySnapshot(): InstanceIdentitySnapshot | null 
   };
 }
 
+/** A credential that does not decrypt stays unusable until an operator acts, so
+ *  the failure carries a code of its own (cinatra#6177). */
+function decryptStoredCredential(input: { ciphertext: string; iv: string }): string {
+  try {
+    return decryptSecret(input, "vendor.token");
+  } catch (cause) {
+    throw new RegistrySettingsUnusableError(
+      "The stored registry credential cannot be decrypted: " +
+        (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    );
+  }
+}
+
 /**
  * Returns a fully-resolved Verdaccio config wired with the host-app's
  * identity reader and secret decryptor.
@@ -92,7 +107,7 @@ export async function loadVerdaccioConfigForServer(): Promise<VerdaccioConfig> {
     usesRegistryEnvOverride()
       ? readStoredCredentialForEnvAddress
       : readPublishRegistryIdentitySnapshot,
-    (input) => decryptSecret(input, "vendor.token"),
+    decryptStoredCredential,
   );
 }
 

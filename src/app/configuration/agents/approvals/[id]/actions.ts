@@ -54,9 +54,13 @@ const FLASH_CODE_BY_REFUSAL: Record<string, string> = {
   not_admin: "unauthorized",
   // cinatra#6177 — refused BEFORE the approval was recorded.
   publish_credential_missing: "publish-credential-missing",
+  publish_instance_unnamed: "publish-instance-unnamed",
+  publish_settings_unusable: "publish-settings-unusable",
   // cinatra#6177 — the approval IS recorded and the publish failed; each code
   // carries its reason. All of them leave the Retry publish panel on the page.
   publish_no_credential: "publish-no-credential",
+  publish_no_instance_name: "publish-no-instance-name",
+  publish_settings: "publish-settings",
   publish_refused: "publish-refused",
   publish_unreachable: "publish-unreachable",
   publish_files: "publish-files",

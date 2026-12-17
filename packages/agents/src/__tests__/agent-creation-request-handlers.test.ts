@@ -152,6 +152,14 @@ const registryConfigMock = vi.hoisted(() => ({
   loadVerdaccioConfigForServer: vi.fn(async () => ({ token: null as string | null })),
 }));
 vi.mock("@/lib/verdaccio-config", () => registryConfigMock);
+const devExtensionsMock = vi.hoisted(() => ({
+  readEffectivePublishScopeOverride: vi.fn(() => null as string | null),
+}));
+vi.mock("@/lib/dev-extensions", () => devExtensionsMock);
+const identityMock = vi.hoisted(() => ({
+  readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "instance-ns" })),
+}));
+vi.mock("@/lib/instance-identity-store", () => identityMock);
 
 import {
   handleAgentCreationRequestPropose,
@@ -1252,6 +1260,60 @@ describe("agent_creation_request handlers", () => {
         request: { id: "req-1", status: "approved" },
       });
       expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    // Every other cause that stays until somebody changes the instance.
+    const typed = (code: string, message: string) => Object.assign(new Error(message), { code });
+    const PROVEN: Array<[string, string, RegExp, () => void]> = [
+      ["the instance has no identity", "publish_instance_unnamed", /no name and namespace/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+        registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+          typed("INSTANCE_NAMESPACE_NOT_CONFIGURED", "Instance namespace is not configured."),
+        );
+      }],
+      ["a registry setting is malformed", "publish_settings_unusable", /URL must be absolute/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(notConfigured());
+        registryConfigMock.loadVerdaccioConfigForServer.mockRejectedValueOnce(
+          typed("REGISTRY_SETTINGS_UNUSABLE", "URL must be absolute"),
+        );
+      }],
+      ["production has no deployment registry settings", "publish_settings_unusable", /no deployment registry config/, () => {
+        destinationMock.resolvePublishDestination.mockRejectedValueOnce(
+          typed("DEPLOYMENT_REGISTRY_CONFIG_NOT_CONFIGURED", "no deployment registry config"),
+        );
+      }],
+      ["a scope override names another namespace", "publish_settings_unusable", /override is @other.*@instance-ns/, () => {
+        devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("other");
+      }],
+    ];
+
+    it.each(PROVEN)("records no approval when %s", async (_case, code, reason, arrange) => {
+      arrange();
+      const out = await approve();
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+      expect(out).toMatchObject({ code, error: expect.stringMatching(reason) });
+      expect(out.request).toBeUndefined();
+    });
+
+    it.each(PROVEN)("tells a retry the reason when %s", async (_case, code, reason, arrange) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+      arrange();
+      const out = await handleAgentCreationRequestRetryPublish(
+        req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
+      );
+      expect(out).toMatchObject({
+        code,
+        error: expect.stringMatching(reason),
+        request: { id: "req-1", status: "approved" },
+      });
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    it("goes on when the override names the instance's own namespace", async () => {
+      devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("instance-ns");
+      await approve();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
     });
   });
 });

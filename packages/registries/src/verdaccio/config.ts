@@ -7,10 +7,11 @@ import type { InstanceIdentitySnapshot, VerdaccioConfig } from "../types";
 // `@cinatra-ai/registries/.../config` for symmetry with the async loader.
 import {
   InstanceNamespaceNotConfiguredError,
+  RegistrySettingsUnusableError,
   VerdaccioUnexpectedResponseError,
 } from "./errors";
 
-export { InstanceNamespaceNotConfiguredError, VerdaccioUnexpectedResponseError };
+export { InstanceNamespaceNotConfiguredError, RegistrySettingsUnusableError, VerdaccioUnexpectedResponseError };
 
 const DEFAULT_REGISTRY_URL = "http://127.0.0.1:4873";
 const DEFAULT_REGISTRY_UI_URL = "http://127.0.0.1:4873";
@@ -155,9 +156,9 @@ const PROD_DEFAULT_REGISTRY_URL = "https://registry.cinatra.ai";
  *      the stored identity read: its credential is used when the address stored
  *      with it equals the one in the environment after the same normalisation,
  *      and is otherwise neither decrypted nor sent (cinatra#6177). The scope is
- *      then `"@" + instanceNamespace` unless `CINATRA_AGENT_REGISTRY_SCOPE` is
- *      set: a publish that composes its name from the scope would otherwise put
- *      this instance's package under the build default's namespace.
+ *      then always `"@" + instanceNamespace`, the namespace setup registered
+ *      that credential for. `CINATRA_AGENT_REGISTRY_SCOPE` describes the
+ *      credential in the environment and does not count for the stored one.
  *   2. Else `readIdentity()` is invoked. `null` → throw
  *      `InstanceNamespaceNotConfiguredError`.
  *   3. Else build the config:
@@ -186,9 +187,10 @@ export async function loadVerdaccioConfigAsync(
     try {
       envConfig = loadVerdaccioConfig();
     } catch (e) {
-      throw new Error(
+      throw new RegistrySettingsUnusableError(
         `loadVerdaccioConfigAsync env-override path failed: ${e instanceof Error ? e.message : String(e)} ` +
           "(set or unset CINATRA_AGENT_REGISTRY_URL / CINATRA_AGENT_REGISTRY_TOKEN to fall back to identity-row source)",
+        { cause: e },
       );
     }
     if (envConfig.token) return envConfig;
@@ -199,9 +201,7 @@ export async function loadVerdaccioConfigAsync(
     }
     return {
       ...envConfig,
-      packageScope: process.env.CINATRA_AGENT_REGISTRY_SCOPE?.trim()
-        ? envConfig.packageScope
-        : "@" + stored.instanceNamespace,
+      packageScope: "@" + stored.instanceNamespace,
       token: decryptToken({ ciphertext: stored.tokenCiphertext, iv: stored.tokenIv }),
     };
   }
