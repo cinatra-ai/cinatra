@@ -224,7 +224,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (cinatra#5568). On an instance with a namespace of its own, a made-up agent
      is written, checked, compiled and published with the `agent_source_*` tools
      through `/api/mcp`, and then started from `/agents` and run to its end,
-     each read under the instance's namespace.
+     each read under the instance's namespace. The tool calls carry the
+     administrator's browser session beside the token; a client with only the
+     token is not proven there.
    - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
      uploaded connector asks for, granted by the operator (cinatra#5546); the
      stored object of a bound output (cinatra#5559); and the made-up tool

@@ -34,6 +34,9 @@
  *     development instance it registers at the fixed address 127.0.0.1:4873,
  *     which two jobs on one machine cannot share.
  *
+ * WHAT IT DOES NOT SHOW: an assistant that holds only the token. The tool calls
+ * also carry the administrator's browser session, and the role is read there.
+ *
  * The agent has no model step, so its run needs no model provider.
  */
 import { execFileSync } from "node:child_process";
@@ -119,7 +122,7 @@ async function startRegistry(): Promise<Registry> {
 
 /** The versions the registry holds under a package name; empty when none. */
 async function registryVersions(registryUrl: string, packageName: string): Promise<string[]> {
-  const res = await fetch(`${registryUrl}/${packageName.replace("/", "%2f")}`);
+  const res = await fetch(`${registryUrl}/${packageName.replaceAll("/", "%2f")}`);
   if (res.status === 404) return [];
   expect(res.status, `the registry's read of ${packageName}`).toBe(200);
   return Object.keys(((await res.json()) as { versions?: Record<string, unknown> }).versions ?? {});
