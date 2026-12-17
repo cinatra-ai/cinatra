@@ -95,6 +95,9 @@ import step_snapshot as _step_snapshot
 # in the image; see regenerate_segment.py for the contract).
 import regenerate_segment as _regenerate_segment
 
+# cinatra#5989: the paused conversation of a waiting run, kept by the host.
+import waiting_conversation as _waiting_conversation
+
 try:  # pragma: no cover — exercised inside the Docker image only
     from wayflowcore.agentserver import A2AServer  # type: ignore[import-not-found]
     from wayflowcore.agentspec import AgentSpecLoader  # type: ignore[import-not-found]
@@ -190,11 +193,13 @@ CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__"
 #: src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
 CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__"
 
-#: cinatra#5989: the data-part key and the one code of a refused answer, read by
-#: the host's handler (packages/agents/src/execution.ts refusedAnswerReason).
-#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL and CONVERSATION_UNKNOWN_REFUSAL there.
+#: cinatra#5989: the data-part key and the two codes of a refused answer, read by
+#: the host (src/lib/agent-run-token.ts refusedAnswerReason).
+#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL, CONVERSATION_UNKNOWN_REFUSAL and
+#: FLOW_CHANGED_REFUSAL there.
 CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__"
 CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown"
+FLOW_CHANGED_REFUSAL = "flow_changed"
 
 
 def _is_answer_message(message: Any) -> bool:
@@ -209,7 +214,7 @@ def _is_answer_message(message: Any) -> bool:
     return isinstance(metadata, dict) and metadata.get(CINATRA_ANSWER_MESSAGE_KEY) is True
 
 
-def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
+def _answer_refusal(task_id: str, code: str) -> Dict[str, Any]:
     """The one agent message a refused answer's task is stored with (cinatra#5989)."""
     return {
         "kind": "message",
@@ -218,7 +223,7 @@ def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
         "parts": [
             {
                 "kind": "data",
-                "data": {CINATRA_TASK_REFUSAL_SENTINEL: CONVERSATION_UNKNOWN_REFUSAL},
+                "data": {CINATRA_TASK_REFUSAL_SENTINEL: code},
             }
         ],
     }
@@ -877,7 +882,7 @@ _HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
 #: The paths of those routes, lower case, for `_resolved_path`.
 _HOST_ROUTE_PATHS = frozenset(
     url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
-)
+) | {_waiting_conversation.HOST_PATH}  # cinatra#5989: the service's own call, never a flow's
 
 #: The written `url` of each ApiNode id of the flow text being loaded (set by
 #: `_load_flow_text` around the load only). An id whose nodes write different
@@ -1098,6 +1103,8 @@ async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> An
     url the MOUNTED flow wrote for its id, never one from the stored text, and
     only when its own `url` is still that text with the base URL fill
     (`_record_written_url`); any other step records that it has none.
+    The text never holds a step's `sensitive_headers` either: each step gets the
+    mounted flow's again (cinatra#5989).
     """
     built: List[Any] = []
     mark = _REBUILT_API_CALL_STEPS.set(built)
@@ -1108,7 +1115,44 @@ async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> An
     written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
     for step in built:
         _record_written_url(step, written.get(getattr(step, "id", None)))
+    if built:
+        sensitive = _waiting_conversation.sensitive_headers_by_step(
+            assistant, _substitute_placeholders
+        ) or {}
+        for step in built:
+            if getattr(step, "id", None) in sensitive:
+                step.sensitive_headers = dict(sensitive[step.id])
     return conversation
+
+
+async def _take_waiting_conversation(
+    assistant: Any, conversation: Any, tools_dict: Dict[str, Any], task: Dict[str, Any]
+) -> Tuple[Any, str]:
+    """An answer arrived: take the run's conversation from the host, whether or
+    not this process still knows it, so it is kept only while the run waits
+    (cinatra#5989). Return the conversation to go on in (this process's own when
+    it has one) and the refusal code when there is none."""
+    outcome, text = await _waiting_conversation.take(
+        assistant,
+        run_token=_WAYFLOW_RUN_TOKEN.get(),
+        context_id=task.get("context_id", "") or "",
+        task_id=str(task["id"]),
+    )
+    if conversation is not None or text is None:
+        return conversation, (
+            FLOW_CHANGED_REFUSAL if outcome == "changed" else CONVERSATION_UNKNOWN_REFUSAL
+        )
+    try:
+        conversation = await _load_waiting_conversation(
+            _waiting_conversation.load(text, tools_dict), assistant
+        )
+    except Exception as exc:
+        # The type only: a load error's message can quote the conversation.
+        print(
+            f"[agent_loader] kept conversation not loaded "
+            f"({type(exc).__name__}) task={task['id']}"
+        )
+    return conversation, CONVERSATION_UNKNOWN_REFUSAL
 
 
 def _resolved_path(url: str) -> Optional[str]:
@@ -2110,11 +2154,18 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     self.assistant,
                 )
 
+            _refusal_code = CONVERSATION_UNKNOWN_REFUSAL
+            if _segment_request is None and _is_answer_message(params.get("message")):
+                conversation, _refusal_code = await _take_waiting_conversation(
+                    self.assistant, conversation, tools_dict, task
+                )
+
             # cinatra#5989: an ANSWER (the host marks every resume) for a context
-            # this runtime has no conversation for is refused here, before
-            # anything below could start the flow from its beginning: the
-            # runtime restarted, or the agent was installed again, while the run
-            # waited, and its conversation lived only in memory. The task is
+            # neither this runtime nor the host has a conversation for is refused
+            # here, before anything below could start the flow from its
+            # beginning: the runtime restarted, or the agent was installed
+            # again, while the run waited, and its conversation was not kept, or
+            # the flow that asked is not the one mounted now. The task is
             # stored failed with one agent message carrying the refusal code; the
             # host turns that into the run's failure reason. ONLY "no
             # conversation" is refused: a conversation that exists but is not
@@ -2135,7 +2186,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 await self.storage.update_task(
                     task["id"],
                     state="failed",
-                    new_messages=[_conversation_unknown_refusal(str(task["id"]))],
+                    new_messages=[_answer_refusal(str(task["id"]), _refusal_code)],
                 )
                 return
 
@@ -2331,6 +2382,18 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 if _snap_recorder is not None:
                     _step_snapshot.attach_step_snapshots(
                         new_a2a_messages, _snap_recorder.snapshots(), str(task["id"])
+                    )
+
+                # cinatra#5989: the host keeps the conversation of a run that
+                # stops at a question, before anyone can answer it.
+                if _segment_request is None and task_state == "input-required":
+                    await _waiting_conversation.keep(
+                        self.assistant,
+                        conversation,
+                        run_token=_run_token or "",
+                        context_id=task.get("context_id", "") or "",
+                        task_id=str(task["id"]),
+                        fill=_substitute_placeholders,
                     )
 
                 # cinatra#4264 B1b: a segment's conversation holds the

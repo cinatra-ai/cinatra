@@ -437,6 +437,12 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
 
+/** The longest the host keeps a waiting run's conversation (cinatra#5989,
+ *  waiting-conversation-store.ts). An answer after it ends the run with the
+ *  plain restart reason when the runtime restarted in the meantime; a runtime
+ *  that did not restart needs no row. */
+export const WAITING_CONVERSATION_MAX_AGE_DAYS = 30;
+
 /** `pending_approval → running` under a live `claimed` lease of this token at
  *  this generation (seam rule 3). */
 export type PauseFence = { readonly token: string; readonly generation: number };

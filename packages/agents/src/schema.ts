@@ -1289,6 +1289,22 @@ export const agentRunStepSnapshots = cinatraSchema.table("agent_run_step_snapsho
   pk: primaryKey({ columns: [t.runId, t.nodeId] }),
 }));
 
+/** cinatra#5989 (core__0144): the paused conversation of a run that waits at a
+ * question, as the flow runtime serialized it, encrypted. Kept only while the
+ * run waits (waiting-conversation-store.ts); removed with the run. */
+export const agentRunWaitingConversations = cinatraSchema.table("agent_run_waiting_conversations", {
+  runId:      text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  orgId:      text("org_id").notNull(),
+  contextId:  text("context_id").notNull(),
+  taskId:     text("task_id").notNull(),
+  flowSha256: text("flow_sha256").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  iv:         text("iv").notNull(),
+  createdAt:  timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  createdIdx: index("agent_run_waiting_conversations_created_idx").on(t.createdAt),
+}));
+
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors
  * run_selected_skill_revisions (the ACCEPTED half). */

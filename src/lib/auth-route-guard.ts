@@ -64,6 +64,7 @@ const PUBLIC_AGENT_CAPABILITY_PATHS = GENERATED_WIDGET_STREAM_CAPABILITY_PATHS;
 const EMBED_ASSISTANT_PATH = "/embed/assistant";
 
 const PUBLIC_EXACT_PATHS = [
+  "/api/agents/waiting-conversation", // The flow runtime keeps and takes a waiting run's conversation (cinatra#5989) — bridge-token auth plus the run's own run token and conversation id, all enforced inside. EXACT path, never a prefix.
   "/favicon.ico",
   "/sign-in",
   "/sign-up",

@@ -37,9 +37,9 @@ import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 // above — packages/agents already reaches into src/lib/org-write/* directly.
 import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-authority-mint";
 import { db } from "./db";
-import { agentRunPublishDecisions, agentRuns } from "./schema";
+import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -581,6 +581,18 @@ async function settleLeaseInTx(
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
+  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
+  await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+}
+
+/** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
+ *  Here and not in waiting-conversation-store.ts: the job registry is on every route's module graph, this file too. */
+export async function dropOldWaitingConversations(): Promise<number> {
+  const rows = await db
+    .delete(agentRunWaitingConversations)
+    .where(sql`${agentRunWaitingConversations.createdAt} < now() - make_interval(days => ${WAITING_CONVERSATION_MAX_AGE_DAYS})`)
+    .returning({ runId: agentRunWaitingConversations.runId });
+  return rows.length;
 }
 
 // ---------------------------------------------------------------------------

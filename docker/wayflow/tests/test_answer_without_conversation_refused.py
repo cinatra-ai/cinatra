@@ -21,6 +21,7 @@ from agent_loader import (
     CINATRA_ANSWER_MESSAGE_KEY,
     CINATRA_TASK_REFUSAL_SENTINEL,
     CONVERSATION_UNKNOWN_REFUSAL,
+    FLOW_CHANGED_REFUSAL,
     _patch_a2a_storage_scrub_run_token,
     _patch_wayflow_flow_skip_pre_execute,
 )
@@ -85,11 +86,12 @@ def _refusal_codes(task: Dict[str, Any]) -> List[Any]:
 
 
 def test_the_keys_are_the_hosts_keys() -> None:
-    # MUST equal src/lib/agent-run-token.ts CINATRA_ANSWER_MESSAGE_KEY and packages/agents/src/execution.ts
-    # CINATRA_TASK_REFUSAL_SENTINEL / CONVERSATION_UNKNOWN_REFUSAL.
+    # MUST equal src/lib/agent-run-token.ts CINATRA_ANSWER_MESSAGE_KEY, CINATRA_TASK_REFUSAL_SENTINEL,
+    # CONVERSATION_UNKNOWN_REFUSAL and FLOW_CHANGED_REFUSAL.
     assert CINATRA_ANSWER_MESSAGE_KEY == "__cinatra_answer__"
     assert CINATRA_TASK_REFUSAL_SENTINEL == "__cinatra_task_refusal__"
     assert CONVERSATION_UNKNOWN_REFUSAL == "conversation_unknown"
+    assert FLOW_CHANGED_REFUSAL == "flow_changed"
 
 
 @pytest.mark.asyncio
