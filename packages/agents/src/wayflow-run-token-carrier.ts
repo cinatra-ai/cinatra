@@ -3,6 +3,7 @@ import {
   CINATRA_ANSWER_MESSAGE_KEY,
   CINATRA_RUN_TOKEN_MESSAGE_KEY,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
+  CINATRA_PUBLISH_DECISION_MESSAGE_KEY,
 } from "@/lib/agent-run-token";
 import { setAgentRunTokenHash } from "./store";
 import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
@@ -100,6 +101,12 @@ export type ResumeRunTokenMetadata = { [key: string]: unknown };
  * conversation for the run's context (it restarted, or the agent was installed
  * again, while the run waited) refuses an answer instead of starting the flow
  * from its beginning.
+ *
+ * cinatra#6042: and for the same reason it names the publish decision a person
+ * already released for this attempt, while no publishing call was started under
+ * it. The name grants nothing: the call check reads the decision itself and
+ * refuses on its own (publishCallAllowed); the name only says which given answer
+ * the leg's calls run under.
  */
 export async function mintResumeRunTokenMetadata(
   runId: string,
@@ -112,7 +119,22 @@ export async function mintResumeRunTokenMetadata(
   const attempt = claimed
     ? await confirmClaimedExecutionAttemptForRun(runId, claimed.executionAttemptId)
     : await readExecutionAttemptMetadataForRun(runId);
-  return { ...snapshotNodes, ...attempt, [CINATRA_RUN_TOKEN_MESSAGE_KEY]: runToken.token, [CINATRA_ANSWER_MESSAGE_KEY]: true };
+  const decision = await readPublishDecisionMetadataForRun(runId);
+  return { ...snapshotNodes, ...attempt, ...decision, [CINATRA_RUN_TOKEN_MESSAGE_KEY]: runToken.token, [CINATRA_ANSWER_MESSAGE_KEY]: true };
+}
+
+/** cinatra#6042: the released, unused publish decision of the run's current attempt, or no key. A read fault names none
+ *  (logged): a publishing call of the leg is then refused as one that names no decision, never served wider. */
+async function readPublishDecisionMetadataForRun(runId: string): Promise<Record<string, string>> {
+  try {
+    const { readUnusedReleasedDecisionId } = await import("./publish-decision-store");
+    const decisionId = await readUnusedReleasedDecisionId(runId);
+    return decisionId === null ? {} : { [CINATRA_PUBLISH_DECISION_MESSAGE_KEY]: decisionId };
+  } catch (err) {
+    // No run id, as in every log line about a publish decision (publish-decision-actions.ts).
+    console.warn(`[publish-decision] a resume could not read the run's released decision: ${err instanceof Error ? err.name : "error"}`);
+    return {};
+  }
 }
 
 /**

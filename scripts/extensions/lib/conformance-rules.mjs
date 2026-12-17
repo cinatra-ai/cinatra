@@ -502,6 +502,162 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
 ];
 
 // ---------------------------------------------------------------------------
+// The day each rule came to core's main (cinatra#3828), as `YYYY-MM-DD` (UTC):
+// every rule name of this file and of ../conformance-gate.mjs, once. Core's
+// rule for the callers (scripts/ci/extension-suite-gate.mjs) counts 30 days from
+// it: an extension repository's caller may lack a rule that long. The days up to
+// 2026-12-15 were read from core's history. A NEW RULE is written here in the
+// change that brings it, with the day of that change; a rule without a day
+// fails the rule for the callers. A day is not moved later.
+// ---------------------------------------------------------------------------
+export const RULE_DAYS = Object.freeze({
+  "2026-07-06": [
+    "ctx-ports.undocumented-access",
+    "env-ban.direct-process-env-access",
+    "fs-ban.direct-filesystem-access",
+    "hygiene.internal-hostname-reference",
+    "hygiene.private-repo-reference",
+    "imports.core-internal",
+    "imports.deep-dist",
+    "imports.non-sdk-first-party",
+    "imports.undeclared-sdk-subpath",
+    "manifest.agent-missing-oas",
+    "manifest.agent-oas-invalid-json",
+    "manifest.artifact-extraneous-keys",
+    "manifest.artifact-sdk-abi-range-present",
+    "manifest.connector-access-config-format-version",
+    "manifest.connector-access-config-invalid-json",
+    "manifest.connector-access-config-scope-xor",
+    "manifest.connector-missing-access-config",
+    "manifest.connector-sdk-abi-range-advisory",
+    "manifest.missing",
+    "manifest.sdk-abi-range-malformed",
+    "manifest.webhooks-shape",
+    "packlist.forbidden-file",
+    "packlist.no-files-allowlist",
+    "packlist.pack-dry-run-failed",
+  ],
+  "2026-07-15": [
+    "manifest.artifact-ui-abi-version",
+    "manifest.artifact-ui-entry-out-of-scope",
+    "manifest.artifact-ui-entry-uncontained",
+    "manifest.artifact-ui-entry-unresolved",
+    "manifest.artifact-ui-extraneous-key",
+    "manifest.artifact-ui-props-api-version",
+    "manifest.artifact-ui-renderer-ports",
+    "manifest.artifact-ui-renderer-shape",
+    "manifest.artifact-ui-renderers-empty",
+    "manifest.artifact-ui-representations",
+    "manifest.artifact-ui-sdk-abi-range",
+    "manifest.artifact-ui-shape",
+    "manifest.artifact-ui-unknown-slot",
+  ],
+  "2026-07-16": [
+    "manifest.artifact-ui-empty",
+    "manifest.artifact-ui-registry-item-description",
+    "manifest.artifact-ui-registry-item-duplicate-name",
+    "manifest.artifact-ui-registry-item-entry-out-of-scope",
+    "manifest.artifact-ui-registry-item-entry-uncontained",
+    "manifest.artifact-ui-registry-item-entry-unresolved",
+    "manifest.artifact-ui-registry-item-extraneous-key",
+    "manifest.artifact-ui-registry-item-name",
+    "manifest.artifact-ui-registry-item-shape",
+    "manifest.artifact-ui-registry-item-type",
+    "manifest.artifact-ui-registry-items-shape",
+    "manifest.chat-views-abi-version",
+    "manifest.chat-views-duplicate-viewtype",
+    "manifest.chat-views-empty",
+    "manifest.chat-views-entry-extraneous-key",
+    "manifest.chat-views-entry-out-of-scope",
+    "manifest.chat-views-entry-path",
+    "manifest.chat-views-entry-shape",
+    "manifest.chat-views-entry-unresolved",
+    "manifest.chat-views-extraneous-key",
+    "manifest.chat-views-props-api-version",
+    "manifest.chat-views-shape",
+    "manifest.chat-views-viewtype",
+  ],
+  "2026-07-17": [
+    "manifest.llm-provider-abi-version",
+    "manifest.llm-provider-capabilities-extraneous-key",
+    "manifest.llm-provider-capabilities-missing",
+    "manifest.llm-provider-capabilities-shape",
+    "manifest.llm-provider-capability-flag",
+    "manifest.llm-provider-extraneous-key",
+    "manifest.llm-provider-models-allowed",
+    "manifest.llm-provider-models-default",
+    "manifest.llm-provider-models-default-not-allowed",
+    "manifest.llm-provider-models-extraneous-key",
+    "manifest.llm-provider-models-shape",
+    "manifest.llm-provider-native-mcp-approval",
+    "manifest.llm-provider-native-mcp-extraneous-key",
+    "manifest.llm-provider-native-mcp-shape",
+    "manifest.llm-provider-native-mcp-status",
+    "manifest.llm-provider-native-mcp-transports",
+    "manifest.llm-provider-provider",
+    "manifest.llm-provider-shape",
+  ],
+  "2026-07-29": [
+    "manifest.llm-provider-flag-type",
+    "manifest.llm-provider-wizard-subset",
+  ],
+  "2026-08-07": [
+    "manifest.logo-escapes-package",
+    "manifest.logo-malformed",
+    "manifest.logo-not-svg",
+    "manifest.logo-out-of-scope",
+    "manifest.logo-unresolved",
+  ],
+  "2026-08-29": [
+    "manifest.artifact-ui-entry-not-exported",
+    "manifest.artifact-ui-exports-invalid",
+    "manifest.artifact-ui-exports-missing",
+  ],
+  "2026-09-30": [
+    "border.connector-claims-artifact",
+    "border.connector-creates-artifact",
+    "border.connector-declares-produces",
+    "border.connector-floor-stale",
+    "floor.connector-known-finding-cured",
+    "floor.connector-known-finding-stale",
+  ],
+  "2026-11-28": [
+    "manifest.agent-assistant-config-invalid",
+    "manifest.agent-assistant-config-unpublished",
+    "manifest.agent-assistant-executor-exclusive",
+    "manifest.agent-oas-unpublished",
+  ],
+  "2026-11-29": [
+    "roles.artifact-claim-outside-artifact",
+    "roles.artifact-display-outside-artifact",
+    "roles.dashboard-contribution-outside-artifact",
+    "roles.host-run-code-declared-in-agent",
+    "roles.setup-page-export-outside-connector",
+    "roles.setup-page-file-outside-connector",
+    "roles.setup-surface-outside-connector",
+  ],
+  "2026-12-02": [
+    "roles.ui-import-in-agent-skill-or-workflow",
+  ],
+  "2026-12-03": [
+    "baseline.recorded-finding-gone",
+    "imports.sharing-panels-in-extension",
+    "roles.migrations-dir-declared-in-agent",
+  ],
+  "2026-12-15": [
+    "roles.step-screen-component-declared",
+  ],
+  "2026-12-16": [
+    "roles.extension-tool-step",
+    "roles.hitl-declaration-outside-agent",
+    "roles.primitive-copy-in-agent-skill-or-workflow",
+    "roles.program-file-in-agent",
+    "roles.step-screen-component-in-artifact",
+    "roles.ui-dependency-in-agent-skill-or-workflow",
+  ],
+});
+
+// ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
 // may declare or ship. Each rule is a pure function over ONE package: its
 // parsed package.json and, for the page files, the list of its files (relative
@@ -1325,7 +1481,8 @@ export function uiImportFindings(pkg, files, readText) {
 //     `walkPackageFiles`), its materializer copies `cinatra/` and `skills/`
 //     whole (materialize-agent-package.ts), and core takes an extension from
 //     its repository's commit, so it can load an unpublished file of `src/`;
-//   - every other file the package publishes (npm's own list); outside these
+//   - every other file the package publishes (npm's own list in CI; the install
+//     road reads a whole tree with `agentFilesShippedFromTree`); outside these
 //     three folders the product carries only the root files its materializer
 //     names, which are content.
 // A shipped file is a finding unless it is content by the closed list CONTENT
@@ -1347,6 +1504,96 @@ export const PROGRAM_FILE_RULES = Object.freeze({
 
 /** The folders of an agent the host reads from the repository's commit, published or not. */
 export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
+
+// The files of a WHOLE REPOSITORY TREE an agent ships (cinatra#5421). CI asks
+// npm for the published files. The install road runs no npm and may hold the
+// whole repository (an install from a repository or an uploaded archive), so
+// this reads the manifest's `files` itself. It errs to one side only: what it
+// cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
+//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//     pattern other than a trailing `/*` or `/**`, ships every file; an entry
+//     with a leading `!` and an ignore file take nothing out. Names npm never
+//     publishes (NEVER_PUBLISHED) do not count;
+//   - a string of package.json names it, or names its folder with `./`;
+//   - it lies in a `node_modules` folder (code names such a file by its package);
+//   - code that counts names it: a string of it is a relative path to the file
+//     or its folder, or ends with the file's name. Read again for each file found.
+// LIMIT: a name put together at run time from parts that name no file or folder.
+const NEVER_PUBLISHED = /(?:^|\/)\.npmrc$|^(?:yarn\.lock|bun\.lockb?)$/i;
+
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+function filesFieldReader(pkg) {
+  const field = pkg?.files;
+  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  const entries = field
+    .filter((e) => !e.startsWith("!"))
+    .map((e) => e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "").replace(/\/+$/, "").toLowerCase());
+  if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
+  return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
+}
+
+/** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
+function filesNamedBy(text, dir, files) {
+  const value = text.split(/[?#]/)[0].split("*")[0];
+  const bare = value.replace(/^(?:\.{0,2}\/)+/, "");
+  const byName = /\.[^./]+$/.test(bare) ? files.filter((f) => f === bare || f.endsWith(`/${bare}`)) : [];
+  if (!/^\.{1,2}\//.test(value)) return byName;
+  const parts = [];
+  for (const p of `${dir}/${value}`.split("/")) {
+    if (p === "..") parts.pop();
+    else if (p !== "" && p !== ".") parts.push(p);
+  }
+  // A cut pattern or a template's start names the folder it stands in.
+  if (value !== text && !value.endsWith("/")) parts.pop();
+  const at = parts.join("/");
+  const stem = at.replace(/\.[cm]?jsx?$/, "");
+  return [...byName, ...files.filter((f) => at === "" || f === at || f.startsWith(`${at}/`) || (CODE_FILE_RE.test(f) && [at, stem].includes(f.replace(CODE_FILE_RE, ""))))];
+}
+
+/** Every string of the code file `rel`; a template with a substitution gives its start, marked as cut. */
+function stringsOfCode(rel, text) {
+  const ts = loadTypeScriptParser();
+  const out = [];
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) out.push(node.text);
+    else if (ts.isTemplateExpression(node)) {
+      out.push(`${node.head.text}*`);
+      for (const span of node.templateSpans) out.push(span.literal.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parseCodeFile(ts, rel, text, rel));
+  return out;
+}
+
+/** The files of `files` (a whole repository tree, regular files) that the agent package `pkg` ships; `readText(rel)` reads one. */
+export function agentFilesShippedFromTree(pkg, files, readText) {
+  const published = filesFieldReader(pkg);
+  const counts = (rel) => AGENT_HOST_READ_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || rel.split("/").includes("node_modules") || (!NEVER_PUBLISHED.test(rel) && published(rel));
+  const shipped = new Set(files.filter(counts));
+  // A test file is followed only when something names it.
+  const queue = [...shipped].filter((rel) => !isTestFile(rel));
+  const followed = new Set();
+  const take = (text, dir) => {
+    for (const rel of filesNamedBy(text, dir, files)) {
+      shipped.add(rel);
+      if (!followed.has(rel)) queue.push(rel);
+    }
+  };
+  const manifestStrings = (value, key) => {
+    if (typeof value === "string") take(["main", "module", "bin"].includes(key) && !/^\.{0,2}\//.test(value) ? `./${value}` : value, "");
+    else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) manifestStrings(v, key === "bin" ? key : k);
+  };
+  manifestStrings({ ...pkg, files: null }, "");
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (followed.has(rel)) continue;
+    followed.add(rel);
+    if (!CODE_FILE_RE.test(rel) || DECLARATION_FILE_RE.test(rel)) continue;
+    for (const text of stringsOfCode(rel, readText(rel))) take(text, rel.split("/").slice(0, -1).join("/"));
+  }
+  return files.filter((rel) => shipped.has(rel));
+}
 
 /**
  * RULE: a package of kind `agent` (or one that holds an agent definition, see

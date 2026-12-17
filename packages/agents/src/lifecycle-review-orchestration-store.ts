@@ -1788,6 +1788,10 @@ export async function sweepLifecycleGateMaintenance(opts?: {
   //    successor gate. Since leg 7 this one completer takes every repair; the
   //    CMS bridge's completion step that ran before it is gone.
   await completeProducerRepairs(summary);
+  // 6. The owed notices of repairs escalated because their run ended with
+  //    nothing (cinatra#5961): each sweep writes those still owed, so one lost to
+  //    a process exit or a notifier fault is written by a later pass.
+  await sendOwedRepairEndedNotices();
 
   return summary;
 }
@@ -1825,6 +1829,21 @@ async function completeProducerRepairs(summary: GateMaintenanceSummary): Promise
   } catch (err) {
     console.error(
       `[lifecycle-review-orchestration] producer repair completion drain failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
+/** Run the owed-notice pass (cinatra#5961). Best-effort, like the completer: a
+ * failure never aborts the maintenance pass, and every notice stays owed. */
+async function sendOwedRepairEndedNotices(): Promise<void> {
+  try {
+    const { sendOwedRepairEndedNotices: send } = await import("./lifecycle-repair-producer-completion-store");
+    await send();
+  } catch (err) {
+    console.error(
+      `[lifecycle-review-orchestration] repair-ended notice pass failed: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );

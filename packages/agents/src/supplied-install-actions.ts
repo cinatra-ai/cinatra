@@ -36,7 +36,6 @@ import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
   resolveInstallAccessTargetContract,
-  isWorkspaceRowAnchor,
   type InstallAccessTarget,
 } from "@cinatra-ai/extensions/install-access-target";
 import {
@@ -636,6 +635,26 @@ async function installAtScope(
     const preRow = await readInstalledExtensionByIdentity(identity as never);
     const hadLiveRowBefore =
       preRow != null && (preRow.status === "active" || preRow.status === "locked");
+    // What stood before, so an undo takes back this install and nothing else.
+    const { incompleteUndoMessage, readBeforeSuppliedInstall, undoSuppliedInstall } = await import(
+      "./supplied-install-undo"
+    );
+    const before = await readBeforeSuppliedInstall(candidate);
+    // The undo acts as the person installing, with the platform role their own
+    // session carries: the authority of the install it undoes, and no more.
+    const undoInstall = async () => {
+      const { isPlatformAdmin } = await import("@/lib/auth-session");
+      return undoSuppliedInstall({
+        identity,
+        version: candidate.version,
+        provenance: candidate.provenance,
+        actor: {
+          ...actor,
+          ...(isPlatformAdmin(session) ? { platformRole: "platform_admin" as const } : {}),
+        },
+        before,
+      });
+    };
 
     // The catalog as it stands BEFORE this install, so the consent closure below
     // is what THIS install added and not the whole catalog. Taken under the same
@@ -758,26 +777,22 @@ async function installAtScope(
           refusalDetail,
         );
         // A row that was already live before this install is never rolled
-        // back — this road's existing rule, unchanged. What is NOT said is
-        // that the previous version survived: the dispatcher has already run,
-        // so the bytes on disk are this upload's (convergence finding).
+        // back — this road's existing rule, unchanged. The flow runtime is not
+        // asked to reload: there is no registered agent to serve, so it keeps
+        // what it has until a later install succeeds.
         if (hadLiveRowBefore) {
           return {
             ok: false,
             error: `${refusal} A version of it was already installed, so nothing was uninstalled — check it on the installed-extensions list before retrying.`,
           };
         }
-        const rolledBack = await rollbackFreshSuppliedInstall({
-          identity,
-          packageName: candidate.packageName,
-          version: candidate.version,
-          workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
-        });
+        const undo = await undoInstall();
         return {
           ok: false,
-          error: rolledBack
-            ? `${refusal} The install was rolled back, so nothing was left installed.`
-            : `${refusal} The install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.`,
+          error:
+            undo === "undone"
+              ? `${refusal} The install was rolled back, so nothing was left installed.`
+              : `${refusal} ${incompleteUndoMessage(undo)}`,
         };
       }
     }
@@ -817,6 +832,8 @@ async function installAtScope(
         "[supplied-install-actions] install-time access write failed:",
         accessErr instanceof Error ? accessErr.message : accessErr,
       );
+      // Over a live row the installed version stays, with its previous access, and
+      // the flow runtime is not asked to reload: it keeps serving what it has.
       if (hadLiveRowBefore) {
         return {
           ok: false,
@@ -825,18 +842,14 @@ async function installAtScope(
           stage: "access-partial",
         };
       }
-      const rolledBack = await rollbackFreshSuppliedInstall({
-        identity,
-        packageName: candidate.packageName,
-        version: candidate.version,
-        workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
-      });
+      const undo = await undoInstall();
       return {
         ok: false,
-        error: rolledBack
-          ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
-          : "The access scope could not be saved and the install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.",
-        stage: rolledBack ? "access" : "access-partial",
+        error:
+          undo === "undone"
+            ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
+            : `The access scope could not be saved. ${incompleteUndoMessage(undo)}`,
+        stage: undo === "undone" || undo === "undone-shared" ? "access" : "access-partial",
       };
     }
 
@@ -1015,12 +1028,6 @@ async function notServedReason(
 }
 
 /**
- * Undo a FRESH supplied install whose access write failed. Follows the anchor,
- * exactly as the store road's compensation does: an org-anchored row goes through
- * the package-scoped uninstall, a workspace-anchored (org-NULL) row through the
- * row-scoped inverse the org-pinned resolver cannot address.
- */
-/**
  * An operator's answer never carries a server filesystem path (convergence
  * finding, cinatra#3534). The agent loader reads a pack by absolute path, so
  * its own refusals — a missing document, an unreadable one — quote that path in
@@ -1028,41 +1035,6 @@ async function notServedReason(
  */
 function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
-}
-
-async function rollbackFreshSuppliedInstall(input: {
-  identity: {
-    organizationId: string | null;
-    ownerLevel: string;
-    ownerId: string | null;
-    packageName: string;
-  };
-  packageName: string;
-  version: string;
-  workspaceAnchored: boolean;
-}): Promise<boolean> {
-  try {
-    const { readInstalledExtensionByIdentity } = await import(
-      "@cinatra-ai/extensions/canonical-store"
-    );
-    const row = await readInstalledExtensionByIdentity(input.identity as never);
-    if (!row) return true;
-    const { extensionRegistry } = await import("@cinatra-ai/extensions");
-    await extensionRegistry.uninstall(
-      row.kind,
-      { registryUrl: "", packageName: input.packageName, version: input.version } as never,
-      { actorType: "system", source: "ui" } as never,
-    );
-    const after = await readInstalledExtensionByIdentity(input.identity as never);
-    return after == null || (after.status !== "active" && after.status !== "locked");
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error(
-      "[supplied-install-actions] rollback of a fresh supplied install FAILED — recovery required:",
-      err instanceof Error ? err.message : err,
-    );
-    return false;
-  }
 }
 
 /** The typed `REQUIRES_REBUILD` state a connector handler raises. */
