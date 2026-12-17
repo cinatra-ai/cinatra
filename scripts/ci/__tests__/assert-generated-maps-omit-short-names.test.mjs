@@ -26,6 +26,7 @@ const COPIED = [
   "scripts/extensions/inventory.mjs",
   "scripts/extensions/agent-binding-kinds.mjs",
   "scripts/extensions/artifact-objecttypes-claims.mjs",
+  "scripts/extensions/lib/conformance-rules.mjs",
   "scripts/extensions/build-client-renderer-bundle.mjs",
   "scripts/audit/connector-access-config-gate.mjs",
   "packages/connectors-catalog/src/descriptors.mjs",
