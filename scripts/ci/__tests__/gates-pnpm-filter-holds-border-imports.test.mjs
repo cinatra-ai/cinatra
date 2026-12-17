@@ -168,8 +168,9 @@ const repoFiles = {
 // fails, so a new load is read again.
 const COMMONJS_READ_BY_HAND = {
   "scripts/extensions/lib/conformance-rules.mjs": {
+    // The third reference loads nothing: it is the `require` condition of an `exports` map.
     loads: "the package `typescript`, through createRequire(import.meta.url)(PARSER_PACKAGE)",
-    references: 2,
+    references: 3,
   },
 };
 
