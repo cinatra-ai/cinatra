@@ -54,7 +54,7 @@
 // `enforceMcpBoundary` still refuses every outward call on a run frame. The
 // guarded invocation that calls it before the effect is a later part.
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 
@@ -226,14 +226,14 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
   Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
-  const [run] = await tx.select().from(agentRuns)
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
-  // the attempt's deadline is read again here, on the locked row: a call made after it uses nothing up.
-  const deadline = run?.executionDeadlineAt ? new Date(run.executionDeadlineAt).getTime() : Number.NaN;
+  // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
+  // clock that wrote the deadline): a call made after it finds no run and uses nothing up.
+  const [run] = await tx.select().from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), sql`${agentRuns.executionDeadlineAt} > now()`))
+    .for("update");
   if (!run || run.id !== runId || run.orgId !== orgId || run.status !== "running" || !run.executionAttemptId ||
-      run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId ||
-      !Number.isFinite(deadline) || deadline <= Date.now()) {
+      run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId) {
     refuse("action_run_source_stale");
   }
   const [binding] = await tx.select().from(agentRunOutwardActionPolicies)

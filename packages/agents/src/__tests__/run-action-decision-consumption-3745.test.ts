@@ -262,8 +262,7 @@ beforeEach(() => {
   h.lockRuns = false; h.runLock = { exclusive: false, shared: 0, waiting: [] }; h.commits = [];
   h.afterDecisionRead = null; h.parkHold = null;
   h.tables = new Map<unknown, Row[]>([
-    [agentRuns, [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0,
-      executionDeadlineAt: new Date(Date.now() + 3_600_000) }]],
+    [agentRuns, [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0 }]],
     [agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1", policy }]],
     [agentRunPublishDecisions, [decision()]],
     [artifactReviewActionConsumptions, []],

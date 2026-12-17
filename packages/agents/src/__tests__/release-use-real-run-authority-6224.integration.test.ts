@@ -204,6 +204,27 @@ describe.skipIf(!HAS_DB)("what stays refused, on every road, and uses nothing up
     }
   });
 
+  it("the database's clock decides the deadline, whatever the app's clock says", async () => {
+    for (const road of Object.keys(ROADS)) {
+      const [late, inTime] = [await seedRun(), await seedRun()];
+      const [lateAuthority, inTimeAuthority] = [await authorityOf(late), await authorityOf(inTime)];
+      await admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = now() - interval '1 second' WHERE id = $1`, [late.id]);
+      const real = Date.now();
+      try {
+        // The app's clock two hours behind the database: the deadline has still passed.
+        vi.useFakeTimers({ toFake: ["Date"], now: real - 7_200_000 });
+        // red-first-expect: expected 'used' to be 'action_run_source_stale'
+        expect((await use(road, late, { authority: lateAuthority })).answer, road).toBe("action_run_source_stale");
+        // Two hours ahead: a call one hour before the deadline is still in time.
+        vi.setSystemTime(real + 7_200_000);
+        expect((await use(road, inTime, { authority: inTimeAuthority })).answer, road).toBe("used");
+      } finally {
+        vi.useRealTimers();
+      }
+      expect([await uses(late), await uses(inTime)]).toEqual([0, 1]);
+    }
+  });
+
   // red-first-pin: a run of another organization, and another run's authority
   it("a run of another organization, and another run's authority", async () => {
     for (const road of Object.keys(ROADS)) {
