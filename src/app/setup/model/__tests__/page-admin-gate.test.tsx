@@ -69,8 +69,8 @@ vi.mock("@/lib/setup-readiness-saga", () => ({
 vi.mock("@/lib/setup-provider-commit", () => ({
   deriveSetupAiStepState: () => deriveSetupAiStepState(),
 }));
-vi.mock("@/lib/generated/extensions.server", () => ({
-  STATIC_EXTENSION_MANIFEST: {},
+vi.mock("@/components/connector-brand-icons", () => ({
+  connectorBrandIcon: () => null,
 }));
 vi.mock("@/app/setup/model/readiness-state", () => ({
   SETUP_CREDENTIAL_SAVE_STEP_ID: "credential-save",
