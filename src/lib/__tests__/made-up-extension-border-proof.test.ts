@@ -117,7 +117,17 @@
 //                                   model answers with the value in it, and the run ends completed with that value
 //                                   in its stored result (`handleWayflowTaskState`). The flow runtime's last answer
 //                                   is written by the test: it carries the step's answer to the end node, which the
-//                                   flow runtime does in a real run, and that carry is not proven here
+//                                   flow runtime does in a real run; that carry is run by the Python test named next
+//   THE OTHER HALF of "the run goes on with the tool's result" is a test of the flow runtime's own suite,
+//   docker/wayflow/tests/test_bridge_declared_failure_no_retry.py, test
+//   `test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run` (run by
+//   .github/workflows/validate-agents.yml, job validate-wayflow-mount). It mounts a made-up flow (a model step that
+//   declares a tool, a second step that takes the model step's answer, the end) through the loader and the pinned
+//   runtime library, carries the answer to the second step's request and to the end outputs, and scripts only the
+//   host's answers to the bridge calls. Where one ends and the other begins: this suite ends at the model's answer
+//   and the run's stored result, with the flow runtime's last answer written by hand; that test begins at the host's
+//   answer to the model step's bridge call and ends at the runtime's end outputs. The route over HTTP lies between
+//   them and neither runs it, so no test shows the route answering the runtime's request with the tool's value
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -3685,8 +3695,8 @@ const POINTS: Record<string, () => Promise<void>> = {
   // (`runSkillAwareDeterministicLlmTask`), the run's end (`handleWayflowTaskState`: its terminal write).
   // Stood in: the model (it chooses the call and writes its answer from the result it read), the transport
   // (an in-memory pair, not HTTP), the flow runtime (the test writes its last answer, carrying the step's
-  // answer to the end node, as the flow's data edge does; that carry is not proven here, and no later step of
-  // the flow runs), and the database (the held tables, which store what the terminal write hands them).
+  // answer to the end node, as the flow's data edge does; the Python test named in the header runs that carry,
+  // and a later step that uses the answer, in the real runtime; no later step runs here), and the database (the held tables, which store what the terminal write hands them).
   // red-first-pin: agent.model-step-tool-answer-is-stored-with-the-run — passes
   "agent.model-step-tool-answer-is-stored-with-the-run": async () => {
     let toolText: string | undefined;

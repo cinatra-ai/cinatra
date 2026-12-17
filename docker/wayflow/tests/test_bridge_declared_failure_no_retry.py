@@ -42,6 +42,18 @@ After that, a mounted flow is asked and answered through the runtime's own HTTP
 app: each answer rebuilds the waiting flow from its stored text, and a step of
 the rebuilt flow calls the host as the mounted step does, but only with the url
 its flow was mounted with.
+
+The last test (cinatra#5560) runs a made-up flow, start -> model step -> a second
+step that uses the model step's answer -> end, through the same mounted app. It is
+the flow-runtime half of "the run goes on with the tool's result"; its other half
+is the core test src/lib/__tests__/made-up-extension-border-proof.test.ts, points
+`agent.model-step-calls-connector-tool` and
+`agent.model-step-tool-answer-is-stored-with-the-run`, which runs the TypeScript
+product up to the model's answer and the run's stored result. Where one ends and the
+other begins: that test hands the model the connector tool's result and stores the
+run's end-node outputs, and scripts the flow runtime between them; this test runs the
+flow runtime and scripts the host's answer to each bridge call. Neither runs the route
+(src/app/api/llm-bridge/route.ts) over HTTP with the runtime's request.
 """
 
 from __future__ import annotations
@@ -1129,6 +1141,7 @@ class _Mounted:
         self._client = client
         self.context_id = "resumed-step-ctx"
         self.sent = 0
+        self.result: Dict[str, Any] = {}
         (self.label, agent), = app.state.registry._active.items()
         self.store = agent.server._storage
 
@@ -1164,7 +1177,8 @@ class _Mounted:
             },
         )
         assert answer.status_code == 200, answer.text
-        return answer.json()["result"]["status"]["state"]
+        self.result = answer.json()["result"]
+        return self.result["status"]["state"]
 
     def edit_stored_conversation(self, old: str, new: str) -> None:
         """Change the text the next answer builds the flow from."""
@@ -1314,3 +1328,123 @@ def test_an_address_that_an_answer_completes_gets_no_cinatra_header(
     (sent,) = bridge.requests
     assert str(sent.url) == APP_BASE_URL + "/api/llm-bridge"
     assert _cinatra_headers(sent) == []
+
+
+# ---------------------------------------------------------------------------
+# The run goes on with a model step's answer (cinatra#5560)
+#
+# The other half of this chain is src/lib/__tests__/made-up-extension-border-proof.test.ts
+# (points `agent.model-step-calls-connector-tool` and
+# `agent.model-step-tool-answer-is-stored-with-the-run`): there the TypeScript product
+# offers a made-up connector's tool to a model step, the model calls it and answers with its
+# value, and the run's terminal write stores that value. That test scripts the flow runtime
+# between the model's answer and the stored result. THIS test runs that part for real: the
+# loader and the runtime library mount a made-up flow the way the product mounts an agent, and
+# carry the model step's answer to a later step and to the end. Only the host's answer to each
+# bridge call is a stand-in (the `bridge` fixture's transport); no HTTP server runs, so the route
+# (src/app/api/llm-bridge/route.ts) and its reading of `metadata.cinatra.tools` are not run here.
+#
+# REAL here: the loader's reading and patching of the flow (the declared output schema, the
+# bridge token and step headers), the parent app and A2A server, the pinned wayflowcore's
+# ApiCallStep with its own HTTP client, the data edges between steps and to the end node,
+# and the end-node outputs part the runtime hands the host (`__cinatra_endnode_outputs__`).
+# STOOD IN: the host's answers to the two bridge calls. The first has the shape the route
+# answers for a step that declares an output: the model's JSON answer, returned as it is
+# (src/app/api/llm-bridge/route.ts:2526-2535); the value is the one the core test's connector
+# tool returns (`vellith:hello`). The tool call itself happens inside the host, so nothing of it
+# shows in this flow; the declaration `metadata.cinatra.tools` rides the step node untouched.
+# ---------------------------------------------------------------------------
+
+MODEL_ANSWER = "vellith:hello"
+SECOND_ANSWER = "told the reader"
+MODEL_STEP = "vellith-ask"
+NEXT_STEP = "vellith-tell"
+
+
+def _model_step_chain_flow(cut_edge: bool = False) -> Dict[str, Any]:
+    """start -> model step -> a second step that uses its answer -> end.
+
+    The model step declares a connector's tool in `metadata.cinatra.tools` and an
+    output `answer`; the second step is a bridge call whose body (`user`) is that
+    answer; the end node outputs the model step's answer and the second step's reply.
+    `cut_edge` leaves out the data edge that carries the answer to the second step.
+    """
+    text = lambda title: {"title": title, "type": "string"}  # noqa: E731
+    ref = lambda name: {"$component_ref": name}  # noqa: E731
+
+    def control(a: str, b: str) -> Dict[str, Any]:
+        return {"component_type": "ControlFlowEdge", "name": f"{a}>{b}", "from_node": ref(a), "to_node": ref(b)}
+
+    def carry(source: str, destination: str, title: str) -> Dict[str, Any]:
+        return {"component_type": "DataFlowEdge", "name": f"{source}.{title}>{destination}.{title}",
+                "source_node": ref(source), "source_output": title,
+                "destination_node": ref(destination), "destination_input": title}
+
+    ask = {
+        "component_type": "ApiNode", "id": MODEL_STEP, "name": "ask", "url": LLM_BRIDGE, "http_method": "POST",
+        "data": {"system": "Answer with the tool's value.", "user": "Say hello.", "agent_id": "vellith-relay-agent",
+                 "toolbox_ids": ["cinatra-mcp"]},
+        "inputs": [], "outputs": [text("answer")],
+        "metadata": {"cinatra": {"tools": ["vellith_echo"]}},
+    }
+    tell = {
+        "component_type": "ApiNode", "id": NEXT_STEP, "name": "tell", "url": LLM_BRIDGE, "http_method": "POST",
+        "data": {"system": "Tell the reader.", "user": "{{ answer }}", "agent_id": "vellith-relay-agent",
+                 "toolbox_ids": ["cinatra-mcp"]},
+        "inputs": [text("answer")], "outputs": [text("reply")],
+    }
+    edges = [carry("ask", "end", "answer"), carry("tell", "end", "reply")]
+    if not cut_edge:
+        edges.insert(0, carry("ask", "tell", "answer"))
+    return {
+        "agentspec_version": "26.1.0", "component_type": "Flow", "id": "vellith-chain", "name": "vellith-chain",
+        "inputs": [], "outputs": [text("answer"), text("reply")],
+        "start_node": ref("start"), "nodes": [ref("start"), ref("ask"), ref("tell"), ref("end")],
+        "control_flow_connections": [control("start", "ask"), control("ask", "tell"), control("tell", "end")],
+        "data_flow_connections": edges,
+        "$referenced_components": {
+            "start": {"component_type": "StartNode", "id": "start", "name": "S", "inputs": []},
+            "ask": ask,
+            "tell": tell,
+            "end": {"component_type": "EndNode", "id": "end", "name": "E",
+                    "inputs": [text("answer"), text("reply")], "outputs": [text("answer"), text("reply")]},
+        },
+    }
+
+
+def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The end-node outputs the runtime handed the host with a finished task: the one data
+    part of the task's history under the sentinel key."""
+    import agent_loader
+
+    found = [
+        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        for message in result.get("history", [])
+        for part in message.get("parts", [])
+        if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
+    ]
+    assert len(found) == 1, result
+    return found[0]
+
+
+def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
+    bridge: _CountingBridge, mounted: Any
+) -> None:
+    # The host answers the model step with the model's JSON answer, as the route returns it
+    # (src/app/api/llm-bridge/route.ts:2526-2535), and the second step with its own.
+    bridge.script = [(200, {"answer": MODEL_ANSWER}), (200, {"reply": SECOND_ANSWER})]
+    run = mounted(_model_step_chain_flow())
+
+    assert run.send("start") == "completed"
+
+    first, second = bridge.requests
+    # The model step's request is the bridge call of the step the flow declared the tool on: it
+    # names that step (the route reads the step's declaration by this id) and asks for the
+    # declared output's shape, so the host answers JSON that holds `answer`.
+    assert first.headers["X-Cinatra-Step-Node"] == MODEL_STEP
+    assert json.loads(first.content)["output_schema"]["required"] == ["answer"]
+    # The second call's body carries exactly the model step's answer.
+    assert second.headers["X-Cinatra-Step-Node"] == NEXT_STEP
+    assert json.loads(second.content)["user"] == MODEL_ANSWER
+    # The end of the run holds the model step's answer, and the second step's reply.
+    assert _end_outputs(run.result) == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
