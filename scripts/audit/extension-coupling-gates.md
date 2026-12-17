@@ -219,6 +219,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      stored with the run. Not proven there: the made-up tool offered to a run
      and called (cinatra#5560) and the stored object of a bound output
      (cinatra#5559).
+   - `tests/e2e/extensions-upload/source-tools-agent-run.spec.ts`, same job and
+     the same flow runtime, with a package registry the test starts itself
+     (cinatra#5568). On an instance with a namespace of its own, a made-up agent
+     is written, checked, compiled and published with the `agent_source_*` tools
+     through `/api/mcp`, and then started from `/agents` and run to its end,
+     each read under the instance's namespace.
    - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
      uploaded connector asks for, granted by the operator (cinatra#5546); the
      stored object of a bound output (cinatra#5559); and the made-up tool
