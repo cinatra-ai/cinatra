@@ -195,11 +195,15 @@ describe("a host rule outside a layer on a component slot", () => {
   });
 
   it("holds no list entry for a stock component, and no entry without a rule", () => {
+    // One list of faults and one comparison: the test asserts also when the
+    // list of entries is empty.
+    const faults: string[] = [];
     for (const [slot, file] of Object.entries(UNSCOPED)) {
-      expect(owners.get(slot), `the slot ${slot} belongs to ${file}`).toBe(file);
-      expect(["differs", "own"], `${file} is the stock file: give its host rules the retro scope`).toContain(stock.components[file]?.state);
-      expect(unscoped.has(slot), `no unscoped host rule selects ${slot}: remove the entry`).toBe(true);
+      if (owners.get(slot) !== file) faults.push(`the slot ${slot} belongs to ${owners.get(slot)}, not to ${file}`);
+      if (!["differs", "own"].includes(stock.components[file]?.state)) faults.push(`${file} is the stock file: give its host rules the retro scope`);
+      if (!unscoped.has(slot)) faults.push(`no unscoped host rule selects ${slot}: remove the entry`);
     }
+    expect(faults).toEqual([]);
   });
 
   it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {

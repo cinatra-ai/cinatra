@@ -84,10 +84,23 @@ test.describe("notifications bell (badge + link, spec §IV)", () => {
         .getByRole("link", { name: /^Notifications/ })
         .locator(".absolute");
       await expect(themedBadge, `${theme}: badge visible`).toBeVisible();
-      await expect(themedBadge, `${theme}: digit always white`).toHaveCSS(
-        "color",
-        "rgb(255, 255, 255)",
-      );
+      // The browser paints the colour on a canvas, so that each way to write
+      // white (`rgb(255, 255, 255)`, `lab(100 0 0)` from `oklch(1 0 0)`) reads
+      // as the same pixel.
+      await expect
+        .poll(
+          () =>
+            themedBadge.evaluate((el) => {
+              const canvas = document.createElement("canvas");
+              canvas.width = canvas.height = 1;
+              const context = canvas.getContext("2d")!;
+              context.fillStyle = getComputedStyle(el).color;
+              context.fillRect(0, 0, 1, 1);
+              return Array.from(context.getImageData(0, 0, 1, 1).data);
+            }),
+          { message: `${theme}: digit always white` },
+        )
+        .toEqual([255, 255, 255, 255]);
       await expect(themedBadge, `${theme}: solid spec red fill`).toHaveCSS(
         "background-color",
         "rgb(201, 52, 28)",
