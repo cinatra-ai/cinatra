@@ -217,8 +217,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      trigger is chosen on the run page, its schema-only gate is drawn by the
      generic form and answered, and the run completes with its end outputs
      stored with the run. Not proven there: the made-up tool offered to a run
-     and called (cinatra#5560) and the stored object of a bound output
-     (cinatra#5559).
+     and called (cinatra#5560). The stored object of a bound output is proven in
+     the made-up extension proof (`agent.uploaded-bound-output-stored`).
    - `tests/e2e/extensions-upload/source-tools-agent-run.spec.ts`, same job and
      the same flow runtime, with a package registry the test starts itself
      (cinatra#5568). On an instance with a namespace of its own, a made-up agent
@@ -228,9 +228,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      administrator's browser session beside the token; a client with only the
      token is not proven there.
    - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
-     uploaded connector asks for, granted by the operator (cinatra#5546); the
-     stored object of a bound output (cinatra#5559); and the made-up tool
-     offered to a run and called (cinatra#5560).
+     uploaded connector asks for, granted by the operator (cinatra#5546);
+     and the made-up tool offered to a run and called (cinatra#5560).
 4. **Core's own tests and boot pass with only the required extensions
    present.**
    - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
