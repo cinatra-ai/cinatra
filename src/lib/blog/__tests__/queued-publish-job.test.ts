@@ -9,6 +9,8 @@
  */
 // red-first-pin: a queued row publishes the stored copy once and records the post
 // red-first-pin: a queued row whose draft is gone publishes nothing
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -78,6 +80,13 @@ describe("the older publish job (cinatra#4529)", () => {
   it("nothing can queue a new publish job: the function that did is gone", () => {
     // red-first-expect: to be false
     expect("publishLinkedInDraft" in generation).toBe(false);
+  });
+
+  it("the second copy's writer is gone: neither of its two modules exists", () => {
+    // red-first-expect: to deeply equal
+    const modules = ["lib/blog/member-post-draft-projection", "lib/member-post-draft-writer-provider"];
+    const src = path.resolve(__dirname, "../../..");
+    expect(modules.filter((name) => existsSync(path.join(src, `${name}.ts`)))).toEqual([]);
   });
 
   it("a queued row publishes the stored copy once and records the post", async () => {
