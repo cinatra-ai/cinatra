@@ -68,7 +68,8 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 const skills = vi.hoisted(() => ({
   upsertSkill: vi.fn(),
-  deleteAgentSkillsForSlugs: vi.fn(async () => ({ deletedIds: [] })),
+  deleteAgentSkillsForSlugs: vi.fn(async (_slugs: string[], _keepIds?: string[]) => ({ deletedIds: [] })),
+  readSkillsCatalog: vi.fn(async () => ({ skillPackages: [], skills: [] })),
 }));
 vi.mock("@cinatra-ai/skills", () => ({
   ...skills,
@@ -128,7 +129,13 @@ beforeEach(() => {
     },
     dependencies: [],
   };
-  agents.installAgentFromPackage.mockResolvedValue({ templateId: "tpl-1" });
+  // As the installer does: over an installed agent it registers the skills itself.
+  agents.installAgentFromPackage.mockImplementation(
+    async (input: { whileReversible?: () => Promise<void> }) => {
+      await input.whileReversible?.();
+      return { templateId: "tpl-1" };
+    },
+  );
   skills.upsertSkill.mockRejectedValue(new Error("skill store error"));
   extensionRegistry._resetForTesting();
   extensionRegistry.register(createAgentExtensionHandler());
@@ -139,7 +146,9 @@ afterEach(() => rmSync(state.root, { recursive: true, force: true }));
 function expectInstalledAgentInPlace() {
   expect(state.row).toMatchObject({ status: "active", source: { contentDigest: "a".repeat(64) } });
   expect(state.template).toMatchObject({ id: "tpl-1", packageVersion: "1.0.0" });
-  expect(skills.deleteAgentSkillsForSlugs).not.toHaveBeenCalled();
+  expect(agents.deleteAgentTemplate).not.toHaveBeenCalled();
+  // Skills go only by a call that names the ones to keep.
+  for (const call of skills.deleteAgentSkillsForSlugs.mock.calls) expect(call).toHaveLength(2);
   expect(existsSync(path.join(agentDir(), "package.json"))).toBe(true);
 }
 
@@ -177,15 +186,6 @@ describe("what is still taken back", () => {
 
     expect(state.template).toBeNull();
     expect(skills.deleteAgentSkillsForSlugs).toHaveBeenCalledTimes(1);
-    expect(existsSync(agentDir())).toBe(false);
-  });
-
-  it("a template at another version is taken back as before", async () => {
-    state.template = { id: "tpl-1", packageName: PACK, packageVersion: "0.9.0" };
-
-    await expect(upload("1.0.0")).rejects.toThrow("skill store error");
-
-    expect(agents.deleteAgentTemplate).toHaveBeenCalledWith("tpl-1");
     expect(existsSync(agentDir())).toBe(false);
   });
 });

@@ -474,6 +474,8 @@ export type InstallAgentPackageWithDependenciesInput = {
    * same-scope dedupe-upward still executes, cross-scope refuses.
    */
   actor?: InstallActorRoleBag;
+  /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
+  whileReversible?: () => Promise<void>;
 };
 
 export type InstallAgentPackageWithDependenciesResult = {
@@ -657,6 +659,7 @@ async function _installAgentPackageWithDependenciesImpl(
           ? { anchorOrgId: input.anchorOrgId }
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
+        ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple
         // (member.rowOwnership === the derived root tuple — the planner forces
         // it), so the input owner tier is forwarded verbatim to every
