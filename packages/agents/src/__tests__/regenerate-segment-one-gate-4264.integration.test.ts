@@ -335,10 +335,11 @@ async function modelRegenerateDispatch(ctx: RepairContext) {
     [REGENERATE_RECORD.startOutput]: FEEDBACK,
     lifecycleRepairRequest: { ...delivered, findings: [], regenerateInput: REGENERATE_RECORD },
   });
-  const updated = await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET input_params=$2 WHERE id=$1`, [
-    ctx.repairRunId,
-    inputParams,
-  ]);
+  // The run started its first leg (cinatra#5961): a run that wrote work has an attempt, and a crash leaves no end of the leg.
+  const updated = await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET input_params=$2, execution_attempt_id=$3, execution_leg=1 WHERE id=$1`,
+    [ctx.repairRunId, inputParams, randomUUID()],
+  );
   expect(updated.rowCount).toBe(1);
   // The form the completer reads as the run's own record of its dispatch.
   expect(

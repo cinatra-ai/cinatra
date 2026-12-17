@@ -9,7 +9,9 @@
 // Every text is drawn as a text node, never as markup. It is mounted for a
 // gate's choice surface (cinatra#5785) through `GateSurfaceMount` of the step
 // card's module (`agent-hitl-screen-card.tsx`), the one mount a screen that
-// shows a run's paused step uses (today the chat run card).
+// shows a run's paused step uses (today the run panel only). There the
+// surface fills the card's body and the card draws its own Continue below it
+// (`floor`, cinatra#5943): the surface supplies only the answer.
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -81,6 +83,18 @@ export type A2UiSurfaceRendererProps = {
    * be drawn.
    */
   conformanceId?: string;
+  /**
+   * The host's control floor (cinatra#5943). A surface drawn as the body of a
+   * step's card carries no send control of its own: the surface's own send
+   * button is not drawn, and the host draws its floor here, under the surface,
+   * from what the surface reports: `held` (the answer cannot be sent: no pick
+   * yet below the minimum, an input that holds a value it cannot be answered
+   * with, an empty list, a failed read, or a surface with more than one send
+   * action, which the floor never reduces to one) and `press` (sends the surface's
+   * current answer once, as its own button would have). A button inside the
+   * failed read's alert (its Try again) is still the surface's.
+   */
+  floor?: (state: { held: boolean; press: () => void }) => ReactNode;
 };
 
 /** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
@@ -158,6 +172,12 @@ function pickersOf(node: A2UiSurfaceNode): Picker[] {
   return node.component === "Button" ? pickersOf(node.child) : [];
 }
 
+// The surface's buttons, in the order they are drawn.
+function buttonsOf(node: A2UiSurfaceNode): NodeOf<"Button">[] {
+  if (node.component === "Button") return [node];
+  return node.component === "Column" ? node.children.flatMap(buttonsOf) : [];
+}
+
 // A button's child is a Text (the reader refuses any other), so this walk never enters a button.
 function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
   if (node.component === "CheckBox" || node.component === "TextField" || node.component === "DateTimeInput") return [node];
@@ -202,6 +222,10 @@ type DrawContext = {
   setValue: <F extends A2UiFieldNode>(f: F, next: F["value"]) => void;
   /** Whether some input holds a value it cannot be answered with: computed once per render, shared by every button. */
   fieldsHeld: boolean;
+  /** A button's send: held while its action could not be answered, and its press. */
+  sendOf: (node: NodeOf<"Button">) => { held: boolean; press: () => void };
+  /** The host draws the control floor (`floor`): the surface's own send button is not drawn. */
+  hostFloor: boolean;
   /** The problem of an input's value the person gave, from the same judgement; null for a value from the model. */
   shownProblem: (f: A2UiFieldNode) => string | null;
   failedRead: boolean;
@@ -246,7 +270,7 @@ function fieldFrame(node: NodeOf<"TextField" | "DateTimeInput">, elementId: stri
  */
 type Drawers = { readonly [K in A2UiDefaultComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode };
 export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
-  Column: (node, { model, failedRead, choiceSurface, questionRow, draw }) => {
+  Column: (node, { model, failedRead, choiceSurface, questionRow, draw, hostFloor }) => {
     if (failedRead && node === model.root) {
       // A list that could not be read (spec: run-list-step-error): the
       // question, then the host's message as an alert in the empty message's
@@ -265,12 +289,15 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
               {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
             </AlertDescription>
           </Alert>
-          <div className="flex justify-end border-t border-line pt-3">
-            <Button type="button" variant="default" disabled>
-              {A2UI_FAILED_READ_CONTINUE_TEXT}
-              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+          {/* Where the host draws the floor, its Continue stands here, unavailable. */}
+          {hostFloor ? null : (
+            <div className="flex justify-end border-t border-line pt-3">
+              <Button type="button" variant="default" disabled>
+                {A2UI_FAILED_READ_CONTINUE_TEXT}
+                <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
         </div>
       );
     }
@@ -298,23 +325,14 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       </Tag>
     );
   },
-  Button: (node, { model, disabled, onAction, refuseFrames, pickers, selectionOf, fields, valueOf, fieldsHeld, choiceSurface, draw, inAlert }) => {
-    // The pickers whose selection this button's action reads.
-    const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
-    const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
-    const press = () => {
-      const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));
-      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), values);
-      if (!result.ok) {
-        refuseFrames();
-        return;
-      }
-      const context = Object.fromEntries(result.context.map((e) => [e.key, e.value]));
-      onAction(result.fields.length === 0 ? { name: result.name, context } : { name: result.name, context, fields: Object.fromEntries(result.fields.map((f) => [f.path, f.value])) });
-    };
+  Button: (node, { disabled, sendOf, hostFloor, choiceSurface, draw, inAlert }) => {
+    // Where the host draws the floor, the surface's own send is not drawn: the
+    // host's Continue sends it (cinatra#5943). A Try again in the alert stays.
+    if (hostFloor && !inAlert) return null;
+    const { held, press } = sendOf(node);
     const control = (
       // Held while a picker is below its minimum or an input holds a value it cannot be answered with.
-      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short || fieldsHeld} onClick={press}>
+      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || held} onClick={press}>
         {draw(node.child, true)}
         {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
       </Button>
@@ -452,7 +470,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
 /** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
 const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
 
-export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
+export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId, floor }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
@@ -508,6 +526,33 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const choiceSurface = fields.length === 0 && (model.data.read === "ok" || failedRead);
   const severalPicks = model.data.selection === "several" || pickers.some((p) => p.multiple);
 
+  // A button's send, judged once for its drawing and for the host's floor: held
+  // while a picker it reads is below its minimum or an input holds a value it
+  // cannot be answered with; the press resolves its action through the reader
+  // (a refused action marks these frames refused) and hands it on.
+  const sendOf = (node: NodeOf<"Button">): { held: boolean; press: () => void } => {
+    const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
+    const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
+    const press = () => {
+      const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));
+      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), values);
+      if (!result.ok) {
+        setRefusedFrames(frames);
+        return;
+      }
+      const context = Object.fromEntries(result.context.map((e) => [e.key, e.value]));
+      onAction(result.fields.length === 0 ? { name: result.name, context } : { name: result.name, context, fields: Object.fromEntries(result.fields.map((f) => [f.path, f.value])) });
+    };
+    return { held: short || fieldsHeld, press };
+  };
+  const hostFloor = floor !== undefined;
+  // The surface's send: its one button outside a failed read's alert. None (an
+  // empty list, a failed read) holds the host's floor, and so do two or more:
+  // the floor sends one answer and never picks one of several sends for the
+  // person (cinatra#5943). Held is the floor's existing unavailable state.
+  const sends = failedRead ? [] : buttonsOf(model.root);
+  const floorState = sends.length === 1 ? sendOf(sends[0]!) : { held: true, press: () => {} };
+
   // The list step's question row: the declared question in bold 14px with the
   // waiting pill beside it (spec: the `rundetail` header of run-list-step-*).
   const questionRow = (question: Extract<A2UiSurfaceNode, { component: "Text" }>): ReactNode => (
@@ -538,6 +583,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
       valueOf,
       setValue,
       fieldsHeld,
+      sendOf,
+      hostFloor,
       shownProblem,
       failedRead,
       choiceSurface,
@@ -552,6 +599,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   return (
     <div data-a2ui-surface="drawn" data-conformance-id={conformanceId}>
       {draw(model.root, false)}
+      {floor === undefined ? null : <div className="mt-3">{floor(floorState)}</div>}
     </div>
   );
 }

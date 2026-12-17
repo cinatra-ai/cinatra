@@ -5698,7 +5698,6 @@ describe("core/extension border — vendor-short-name-decision-in-core-code", ()
 // decision rules of stages 1 and 2 in the other source kinds (`.jsx` with the screen rule; `.mts`,
 // `.cts`, `.js`, `.mjs`, `.cjs` with the code rule). A made-up vendor only; a missing function shows as
 // a line of the compared list, so on a tree without the reading every case fails by assertion.
-// red-first-expect: expected false to be true
 describe("core/extension border — vendor-short-name-lookup-in-core", () => {
   const RULE = "vendor-short-name-lookup-in-core";
   const CODE_RULE = "vendor-short-name-decision-in-core-code";
@@ -5770,6 +5769,39 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
       "export const f = (k: string) => ({ quill: 1 } as Record<string, number>)[k];",
       'export const g = (table: Record<string, number>) => table["notes"] + table[0];',
       'export const h = (stored: string) => ["quill", "local"].indexOf(stored) >= 0;',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("reads the callee of .includes through every wrapper and optional chaining", () => {
+    const text = [
+      'export const a1 = (stored: string) => ["quill", "local"].includes!(stored);',
+      'export const a2 = (picked: string) => (["quill", "local"].includes)(picked);',
+      'export const a3 = (chosen: string) => (["quill", "local"].includes as (s: string) => boolean)(chosen);',
+      'export const a4 = (held: string) => (["quill", "local"].includes satisfies (s: string) => boolean)(held);',
+      'export const a5 = (given: string) => (<(s: string) => boolean>["quill", "local"].includes)(given);',
+      'export const a6 = (value: string) => ["quill", "local"]?.includes!(value);',
+      'export const a7 = (taken: string) => (((["quill", "local"].includes!)))(taken);',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs stored (includes)`,
+      `${RULE} 2 quill vs picked (includes)`,
+      `${RULE} 3 quill vs chosen (includes)`,
+      `${RULE} 4 quill vs held (includes)`,
+      `${RULE} 5 quill vs given (includes)`,
+      `${RULE} 6 quill vs value (includes)`,
+      `${RULE} 7 quill vs taken (includes)`,
+    ]);
+  });
+
+  it("still passes the wrapped look-alikes: no vendor name, a tag argument, a named list, other calls", () => {
+    const text = [
+      'export const a1 = (stored: string) => ["notes", "local"].includes!(stored) || (["notes", "local"].includes)(stored);',
+      'export const a2 = (sourceKind: string) => ["quill", "local"].includes!(sourceKind) || (["quill", "local"].includes)(sourceKind);',
+      'export const a3 = (stored: string, list: string[]) => list.includes!(stored) || (list.includes)(stored);',
+      'export const a4 = (stored: string) => ["quill", "local"].indexOf!(stored) >= 0 || (["quill", "local"].indexOf)(stored) >= 0;',
+      'export const a5 = (o: { includes: (s: string) => boolean }, stored: string) => o.includes!(stored) || (o.includes as (s: string) => boolean)(stored);',
+      'export const a6 = (pick: (s: string) => boolean) => (pick)("quill") || pick!("quill");',
     ].join("\n");
     expect(read(text)).toEqual([]);
   });
@@ -5851,7 +5883,6 @@ describe("core/extension border — vendor-short-name-lookup-in-core", () => {
 // `.includes` on any receiver, in a core file of any source kind). A made-up vendor only; a missing
 // function shows as a line of the compared list, so on a tree without the reading every case fails by
 // assertion.
-// red-first-expect: not a function
 describe("core/extension border — vendor-short-name-includes-in-core", () => {
   const RULE = "vendor-short-name-includes-in-core";
   const LOOKUP_RULE = "vendor-short-name-lookup-in-core";
@@ -5898,6 +5929,42 @@ describe("core/extension border — vendor-short-name-includes-in-core", () => {
       'export type G = { quill: number }["quill"];',
       'export const h = (find: (n: string) => unknown) => find("quill");',
       'const name = "x";',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("reads the callee of .includes through every wrapper and optional chaining", () => {
+    const text = [
+      'export const a1 = (providers: string[]) => providers.includes!("quill");',
+      'export const a2 = (enabled: string[]) => (enabled.includes)("quill");',
+      'export const a3 = (names: string[]) => (names.includes as (s: string) => boolean)("quill");',
+      'export const a4 = (active: string[]) => (active.includes satisfies (s: string) => boolean)("quill");',
+      'export const a5 = (chosen: string[]) => (<(s: string) => boolean>chosen.includes)("quill");',
+      'export const a6 = (o: { enabled?: string[] }) => o.enabled?.includes!("quill");',
+      'export const a7 = (h: string) => (h.toLowerCase().includes)(`quill`);',
+      'export const a8 = (held: string[]) => (((held.includes!)))(("quill" as const));',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs providers (includes argument)`,
+      `${RULE} 2 quill vs enabled (includes argument)`,
+      `${RULE} 3 quill vs names (includes argument)`,
+      `${RULE} 4 quill vs active (includes argument)`,
+      `${RULE} 5 quill vs chosen (includes argument)`,
+      `${RULE} 6 quill vs o.enabled (includes argument)`,
+      `${RULE} 7 quill vs h.toLowerCase() (includes argument)`,
+      `${RULE} 8 quill vs held (includes argument)`,
+    ]);
+  });
+
+  it("still passes the wrapped look-alikes: a word that is no vendor name, a tag receiver, other calls", () => {
+    const text = [
+      'export const a1 = (names: string[]) => names.includes!("notes") || (names.includes)("quillish");',
+      'export const a2 = (source: { type: string }) => source.type.includes!("quill") || (source.type.includes)("quill");',
+      'export const a3 = (sourceKind: string) => (sourceKind as string).includes!("quill") || (sourceKind.includes)("quill");',
+      'export const a4 = (granted: Set<string>) => granted.has!("quill") || (granted.has)("quill");',
+      'export const a5 = (list: string[]) => (list.indexOf as (s: string) => number)("quill") >= 0;',
+      'export const a6 = (find: (n: string) => unknown) => (find)("quill") ?? find!("quill");',
+      'export const a7 = (names: string[], name: string) => names.includes!(name) || (names.includes)(name);',
     ].join("\n");
     expect(read(text)).toEqual([]);
   });
@@ -5951,7 +6018,6 @@ describe("core/extension border — vendor-short-name-includes-in-core", () => {
 // or `.some` lookup, in a core file of any source kind). Made-up vendors and ports only; a missing
 // function shows as a line of the compared list, so on a tree without the reading every case fails by
 // assertion.
-// red-first-expect: not a function
 describe("core/extension border — vendor-short-name-call-in-core", () => {
   const RULE = "vendor-short-name-call-in-core";
   type Vendor = { packages: string[]; host: string };

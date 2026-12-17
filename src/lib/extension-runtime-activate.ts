@@ -362,6 +362,11 @@ export type HotUpdateRollbackDeps = {
    * tell a CLEAN rollback (every step OK) from a PARTIAL one (≥1 step failed).
    */
   restoreDurableAnchor: () => Promise<DurableRestoreOutcome>;
+  /**
+   * Delete the failed NEW store dir. The pipeline owns the rule: the dir is kept
+   * when another installation may use it (cinatra#6094).
+   */
+  discardNewStoreDir: () => Promise<void>;
 };
 
 export type HotUpdateActivateResult = {
@@ -536,12 +541,21 @@ export async function hotUpdateWithDurableRollback(
   // digest is the sole live registration.
   await teardownPartialNewRegistration(packageName, storeRoot, newStoreDir, grantedPorts);
 
-  // (d-iii) restore the OLD store dir(s) from quarantine AND GC the failed NEW digest
-  // dir, so AFTER the rollback only the OLD digest is discoverable — otherwise the
-  // OLD re-activation (d-iv) would trip the loader's duplicate-name gate (OLD + NEW
-  // both present for one package). The durable anchor now points to OLD, so the NEW
-  // dir is dead weight; removing it keeps the post-rollback store single-digest.
-  await gcStoreDirBestEffort(newStoreDir);
+  // (d-iii) restore the OLD store dir(s) from quarantine AND discard the failed NEW
+  // digest dir this attempt placed: beside the OLD one it would confuse the run
+  // environment and take a place in the reaper's retention window. A NEW dir that
+  // another installation may use is KEPT (cinatra#6094). The loader still does not
+  // load it here: the durable anchor points to OLD again, and the loader picks only
+  // the anchor's digest (a legacy anchor without a digest is refused while two
+  // dirs exist, as at every boot).
+  try {
+    await rollbackDeps.discardNewStoreDir();
+  } catch (err) {
+    console.warn(
+      `[extension-runtime-activate] could not GC failed NEW store dir "${newStoreDir}" during rollback (non-fatal):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
   // Fold the on-disk store restore into the rollback completeness verdict: if the
   // OLD digest's store dir could not be restored from quarantine, the rollback is
   // NOT clean (the old version may be undiscoverable on disk) → the caller surfaces
@@ -792,20 +806,6 @@ async function teardownPartialNewRegistration(
   } catch (err) {
     console.warn(
       `[extension-runtime-activate] could not destroy partial-new "${packageName}" module (non-fatal):`,
-      err instanceof Error ? err.message : err,
-    );
-  }
-}
-
-/** Hard-GC a single store dir + its sibling `.tgz` (best-effort). */
-async function gcStoreDirBestEffort(storeDir: string): Promise<void> {
-  const { rm } = await import("node:fs/promises");
-  try {
-    await rm(storeDir, { recursive: true, force: true });
-    await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
-  } catch (err) {
-    console.warn(
-      `[extension-runtime-activate] could not GC failed NEW store dir "${storeDir}" during rollback (non-fatal):`,
       err instanceof Error ? err.message : err,
     );
   }

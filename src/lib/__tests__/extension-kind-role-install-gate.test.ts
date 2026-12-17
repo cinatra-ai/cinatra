@@ -2,11 +2,11 @@
 // (scripts/extensions/lib/conformance-rules.mjs `checkKindRoles`) on the
 // package it is about to install. For each rule: a made-up extension that
 // breaks it is refused before any durable step, with the rule's own message,
-// and the same extension without the fault installs. The agent role rule
-// (host-run code in an agent) is a next stage (#5107) and does not refuse yet.
+// and the same extension without the fault installs. cinatra#3828 adds the agent
+// role rules, judged by the effective kind.
 
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,7 +16,7 @@ import {
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, ROLE_RULES } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -39,7 +39,7 @@ function madeUpPackage(manifest: Record<string, unknown>, files: Record<string, 
   return dir;
 }
 
-async function install(storeDir: string, name: string) {
+async function install(storeDir: string, name: string, more: { expectedKind?: string; deps?: Partial<InstallPipelineDeps> } = {}) {
   const calls = { begun: 0, gced: [] as string[] };
   const deps: InstallPipelineDeps = {
     ...makeTestInstallPipelineDeps(),
@@ -51,10 +51,11 @@ async function install(storeDir: string, name: string) {
     gcStoreDir: async (dir) => {
       calls.gced.push(dir);
     },
+    ...more.deps,
   };
   let error: unknown = null;
   try {
-    await installExtensionFromRegistry({ packageName: name, version: "1.0.0", orgId: null }, deps);
+    await installExtensionFromRegistry({ packageName: name, version: "1.0.0", orgId: null, ...(more.expectedKind ? { expectedKind: more.expectedKind as never } : {}) }, deps);
   } catch (err) {
     error = err;
   }
@@ -115,6 +116,13 @@ const CASES: Case[] = [
     faulty: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
     clean: () => madeUpPackage(base(NAME, "skill", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
   },
+  {
+    // cinatra#5649, second stage: a step screen component in an artifact package; its views stay.
+    rule: ROLE_RULES.stepScreenComponentInArtifact,
+    label: "roles.step-screen-component-in-artifact",
+    faulty: () => madeUpPackage(base(NAME, "artifact", { fieldRenderers: [{ id: "made-up:review", kind: "made-up", component: { entry: "./src/review", propsApiVersion: 1 } }] })),
+    clean: () => madeUpPackage(base(NAME, "artifact", { fieldRenderers: [{ id: "made-up:review", kind: "made-up" }] })),
+  },
 ];
 
 describe("install road × kind role rules (cinatra#5304)", () => {
@@ -123,7 +131,6 @@ describe("install road × kind role rules (cinatra#5304)", () => {
   });
 
   it("the step screen component rule is a kind role rule the install road runs (cinatra#5649)", () => {
-    // red-first-expect: the rule is one of the kind role rules: expected undefined to be 'roles.step-screen-component-declared'
     expect(ROLE_RULES.stepScreenComponent, "the rule is one of the kind role rules").toBe("roles.step-screen-component-declared");
   });
 
@@ -131,7 +138,6 @@ describe("install road × kind role rules (cinatra#5304)", () => {
     it(`refuses a made-up extension that breaks ${c.label ?? c.rule}, before any durable step`, async () => {
       const dir = c.faulty();
       const r = await install(dir, NAME);
-      // red-first-expect: expected null to be an instance of Error
       expect(r.error).toBeInstanceOf(Error);
       expect((r.error as Error).message).toContain(`[${c.rule}]`);
       expect((r.error as Error).message).toContain(NAME);
@@ -156,10 +162,141 @@ describe("install road × kind role rules (cinatra#5304)", () => {
     expect(r.begun).toBe(1);
   });
 
-  it("next stage: an agent that declares a tool module is not refused by this gate yet (#5107)", async () => {
-    const dir = madeUpPackage(base(NAME, "agent", { tools: [{ name: "made_up", module: "./tools/made-up.mjs" }] }));
+});
+
+// cinatra#3828: the agent role rules at install. Each crossing the rules read, in a made-up agent.
+const AGENT_CASES: { what: string; rule: string; cinatra: Record<string, unknown> }[] = [
+  { what: "a server entry", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { serverEntry: "./register" } },
+  { what: "chat views", rule: AGENT_ROLE_RULES.hostRunCode, cinatra: { views: { abiVersion: 1, entries: [] } } },
+  { what: "a migrations directory", rule: AGENT_ROLE_RULES.migrationsDir, cinatra: { migrationsDir: "./migrations" } },
+];
+
+describe("install road × agent role rules (cinatra#3828)", () => {
+  it("covers every agent role rule CI runs", () => {
+    expect([...new Set(AGENT_CASES.map((c) => c.rule))].sort()).toEqual(Object.values(AGENT_ROLE_RULES).sort());
+  });
+
+  for (const c of AGENT_CASES) {
+    it(`refuses a made-up agent that declares ${c.what}, before any durable step`, async () => {
+      const dir = madeUpPackage(base(NAME, "agent", c.cinatra));
+      const r = await install(dir, NAME);
+      expect(r.error).toBeInstanceOf(Error);
+      expect((r.error as Error).message).toContain(`[${c.rule}]`);
+      expect((r.error as Error).message).toContain(NAME);
+      expect(r.begun).toBe(0);
+      expect(r.gced).toEqual([dir]);
+    });
+  }
+
+  it("not yet at install: an agent's tool module and its renderer component install, as the product still runs both (cinatra#5571, cinatra#5290)", async () => {
+    const cinatra = {
+      tools: [{ name: "made_up", module: "./tools/made-up.mjs" }],
+      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./src/pick", propsApiVersion: 1 } }],
+    };
+    const r = await install(madeUpPackage(base(NAME, "agent", cinatra)), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("installs the made-up agent with its definition and no host-run code", async () => {
+    const r = await install(madeUpPackage(base(NAME, "agent", { fieldRenderers: [{ id: "made-up:pick", kind: "made-up" }] }), { "cinatra/oas.json": "{}\n" }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("the agent rules concern agents: a connector with a server entry, a tool and a migrations directory installs", async () => {
+    const dir = madeUpPackage(base(NAME, "connector", { serverEntry: "./register", tools: [{ name: "made_up", module: "./tools/made-up.mjs" }], migrationsDir: "./migrations" }));
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
+  });
+});
+
+// cinatra#3828: the rules judge the kind the product treats the package as. The
+// materializer stub keeps the store's kind refusals (extension-package-store.ts,
+// KIND RESOLUTION): a manifest kind that contradicts the expected kind, and a
+// package with neither, are refused there, before the gate.
+describe("install road × the effective kind (cinatra#3828)", () => {
+  const MIGRATIONS = { migrationsDir: "./migrations" };
+  const storeKinds = (storeDir: string) => ({
+    materialize: async (i: { packageName: string; expectedKind?: string }) => {
+      const declared = (JSON.parse(readFileSync(join(storeDir, "package.json"), "utf8")) as { cinatra?: { kind?: unknown } }).cinatra?.kind;
+      const declaredKind = typeof declared === "string" ? declared : undefined;
+      if (i.expectedKind && declaredKind && declaredKind !== i.expectedKind) {
+        throw new Error(`[package-store] ${i.packageName}: manifest cinatra.kind "${declaredKind}" contradicts the caller's expected kind "${i.expectedKind}"; refusing.`);
+      }
+      if (!(i.expectedKind ?? declaredKind)) throw new Error(`[package-store] ${i.packageName}: no extension kind; refusing.`);
+      return { storeDir, digest: "dgst", integrity: INTEGRITY, contentHash: "ch" };
+    },
+  });
+
+  it("an agent whose manifest names no kind, installed as an agent, is judged as an agent and refused", async () => {
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
+    const r = await install(dir, NAME, { expectedKind: "agent", deps: storeKinds(dir) });
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(`[${AGENT_ROLE_RULES.migrationsDir}]`);
+    expect(r.begun).toBe(0);
+  });
+
+  it("the same manifest installed as a connector installs: the kind is the install's", async () => {
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
+    const r = await install(dir, NAME, { expectedKind: "connector", deps: storeKinds(dir) });
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("a manifest kind that contradicts the install's, and no kind at all, end as the store's refusal before the gate", async () => {
+    const both = madeUpPackage(base(NAME, "skill", MIGRATIONS));
+    const r1 = await install(both, NAME, { expectedKind: "agent", deps: storeKinds(both) });
+    expect((r1.error as Error)?.message).toMatch(/\[package-store\].*contradicts the caller's expected kind/);
+    expect(r1.begun).toBe(0);
+    const none = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: {} });
+    const r2 = await install(none, NAME, { deps: storeKinds(none) });
+    expect((r2.error as Error)?.message).toMatch(/\[package-store\].*no extension kind/);
+    expect(r2.begun).toBe(0);
+  });
+});
+
+// cinatra#3828: the UI imports rule and the program file rule at install.
+describe("install road × the UI imports rule and the program file rule (cinatra#3828)", () => {
+  it("refuses a skill whose code imports a UI package, with the rule named", async () => {
+    const dir = madeUpPackage(base(NAME, "skill"), { "src/view.ts": 'import React from "react";\nexport const v = React;\n' });
+    const r = await install(dir, NAME);
+    expect((r.error as Error)?.message).toContain("[roles.ui-import-in-agent-skill-or-workflow]");
+    expect(r.begun).toBe(0);
+  });
+
+  it("a connector may import a UI package and installs", async () => {
+    const r = await install(madeUpPackage(base(NAME, "connector"), { "src/view.tsx": 'import React from "react";\nexport const V = () => <div />;\n' }), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("refuses an agent that ships a program file, declared or not", async () => {
+    const dir = madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n", "cinatra/tools/run.mjs": "export default () => 1;\n" });
+    const r = await install(dir, NAME);
+    expect((r.error as Error)?.message).toContain("[roles.program-file-in-agent]");
+    expect(r.begun).toBe(0);
+  });
+
+  it("the files a declared tool module and renderer component name install with them; another program file beside them is refused", async () => {
+    const cinatra = {
+      tools: [{ name: "made_up", module: "./tools/tally.mjs" }],
+      fieldRenderers: [{ id: "made-up:pick", kind: "made-up", component: { entry: "./renderers/pick", propsApiVersion: 1 } }],
+    };
+    const files = { "cinatra/oas.json": "{}\n", "tools/tally.mjs": "export const t = 1;\n", "renderers/pick.ts": "export default function P() { return null; }\n" };
+    const ok = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, files), NAME);
+    expect(ok.error).toBeNull();
+    expect(ok.begun).toBe(1);
+    const extra = await install(madeUpPackage({ ...base(NAME, "agent", cinatra), files: ["cinatra", "tools", "renderers"] }, { ...files, "tools/other.mjs": "export {};\n" }), NAME);
+    expect((extra.error as Error)?.message).toContain("[roles.program-file-in-agent] tools/other.mjs");
+    expect(extra.begun).toBe(0);
+  });
+
+  it("a code file that does not parse refuses the install, never passes it", async () => {
+    const r = await install(madeUpPackage(base(NAME, "workflow"), { "src/broken.ts": "export const = ;\n" }), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toMatch(/does not parse/);
+    expect(r.begun).toBe(0);
   });
 });

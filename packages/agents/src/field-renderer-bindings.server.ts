@@ -167,14 +167,16 @@ export function resolveRendererIdForKind(kind: string): string | undefined {
 /**
  * Build the A2UI mid-run translator resolver the host injects into
  * A2UiAdapter: full xRenderer ID -> the manifest-declared translator KIND ->
- * the neutral translator primitive owned by agent-ui-protocol.
+ * the neutral translator primitive owned by agent-ui-protocol. The name is any
+ * string a package wrote: only an OWN key of the table is a translator, and the
+ * table is empty today (cinatra#5849).
  */
 export function buildA2UiMidRunTranslatorResolver(): MidRunTranslatorResolver {
   return (xRenderer) => {
     const binding = getMergedFieldRendererBindings().find(
       (b) => b.id === xRenderer && b.a2uiTranslator !== undefined,
     );
-    if (!binding?.a2uiTranslator) return undefined;
-    return A2UI_MID_RUN_TRANSLATOR_KINDS[binding.a2uiTranslator];
+    const name = binding?.a2uiTranslator;
+    return name !== undefined && Object.hasOwn(A2UI_MID_RUN_TRANSLATOR_KINDS, name) ? A2UI_MID_RUN_TRANSLATOR_KINDS[name] : undefined;
   };
 }

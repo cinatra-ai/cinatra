@@ -1,9 +1,9 @@
-// cinatra#5649: the shared conformance check refuses a step screen component in a package of most kinds. An
+// cinatra#5649: the shared conformance check refuses a step screen component in a package of any kind. An
 // agent's step is never drawn by a screen component an extension ships: core draws it from the data the step
-// emits. The rule reads the manifest's `cinatra.fieldRenderers` array, the entries that carry a `component`,
-// in a package of every kind but `agent` (its own rule reads the same entries) and `artifact` (not read yet: the
-// next stage, stated in the rule). It does not read `cinatra.artifact.ui`. Fixture packages carry made-up names
-// on purpose: no rule names an extension.
+// emits, and an artifact package carries only views of artifacts. The rule reads the manifest's
+// `cinatra.fieldRenderers` array, the entries that carry a `component`, in a package of every kind: an agent
+// keeps its own rule (it reads the same entries), an artifact has a rule id of its own (second stage). It does
+// not read `cinatra.artifact.ui`. Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,7 +45,6 @@ function gateFindings(pkg, rule) {
 
 describe("rule: a package of most kinds declares no step screen component (cinatra#5649)", () => {
   it.each(READ_KINDS)("a %s with a renderer component fails, keyed by the renderer's id", (kind) => {
-    // red-first-expect: the rule is exported: expected 'undefined' to be 'function'
     expect(typeof stepScreenComponentFindings, "the rule is exported").toBe("function");
     const hits = stepScreenComponentFindings(pkgOf(kind, { fieldRenderers: [RENDERER("@example-org/made-up-agent:review"), { id: "@example-org/made-up-agent:plain", kind: "made-up" }] }));
     expect(hits.map((f) => [f.rule, f.file, f.item])).toEqual([[ROLE_RULES.stepScreenComponent, "package.json", 'cinatra.fieldRenderers["@example-org/made-up-agent:review"]']]);
@@ -97,9 +96,40 @@ describe("rule: a package of most kinds declares no step screen component (cinat
     const ui = { artifact: { ui: { renderer: { entry: "./src/view", propsApiVersion: 1 } } } };
     for (const kind of READ_KINDS) expect(stepScreenComponentFindings(pkgOf(kind, ui)), kind).toEqual([]);
   });
-  it("the artifact kind is not read yet: a renderer component in an artifact is the stated next stage", () => {
-    expect(stepScreenComponentFindings(pkgOf("artifact", { fieldRenderers: [RENDERER("made-up:x")] }))).toEqual([]);
+  it("an artifact with a renderer component fails under the artifact rule id, keyed by the renderer's id", () => {
+    const hits = stepScreenComponentFindings(pkgOf("artifact", { fieldRenderers: [RENDERER("@example-org/made-up-agent:review"), { id: "@example-org/made-up-agent:plain", kind: "made-up" }] }));
+    expect(hits.map((f) => [f.rule, f.file, f.item])).toEqual([[ROLE_RULES.stepScreenComponentInArtifact, "package.json", 'cinatra.fieldRenderers["@example-org/made-up-agent:review"]']]);
+    expect(hits[0].detail).toContain('a step screen component for the renderer "@example-org/made-up-agent:review"');
+    expect(hits[0].detail).toContain("an artifact package carries only views of artifacts (cinatra.artifact.ui)");
   });
+  it("the artifact rule id is its own: neither the rule of the other kinds nor the agent rule", () => {
+    expect(ROLE_RULES.stepScreenComponentInArtifact).toBe("roles.step-screen-component-in-artifact");
+    expect(ROLE_RULES.stepScreenComponentInArtifact).not.toBe(ROLE_RULES.stepScreenComponent);
+    expect(ROLE_RULES.stepScreenComponentInArtifact).not.toBe(AGENT_ROLE_RULES.hostRunCode);
+  });
+  it("an artifact with several components gives one finding each; one whose cinatra.fieldRenderers is not an array has a finding of a form not read yet", () => {
+    const several = stepScreenComponentFindings(pkgOf("artifact", { fieldRenderers: [RENDERER("made-up:a"), RENDERER("made-up:b", { component: null })] }));
+    expect(several.map((f) => [f.rule, f.item])).toEqual([
+      [ROLE_RULES.stepScreenComponentInArtifact, 'cinatra.fieldRenderers["made-up:a"]'],
+      [ROLE_RULES.stepScreenComponentInArtifact, 'cinatra.fieldRenderers["made-up:b"]'],
+    ]);
+    const notArray = stepScreenComponentFindings(pkgOf("artifact", { fieldRenderers: { made_up: {} } }));
+    expect(notArray.map((f) => [f.rule, f.item])).toEqual([[ROLE_RULES.stepScreenComponentInArtifact, "cinatra.fieldRenderers"]]);
+    expect(notArray[0].detail).toContain("is not an array (a form not read yet, never a pass)");
+  });
+  it("an artifact that declares cinatra.artifact.ui beside a renderer component fails for the component only", () => {
+    const pkg = pkgOf("artifact", { artifact: { ui: { renderer: { entry: "./src/view", propsApiVersion: 1 } } }, fieldRenderers: [RENDERER("made-up:x")] });
+    expect(stepScreenComponentFindings(pkg).map((f) => f.item)).toEqual(['cinatra.fieldRenderers["made-up:x"]']);
+  });
+  it.each(["agent", "artifact", "connector", "skill", "workflow"])(
+    "a package of kind %s with a renderer component has exactly one finding of the shared rules",
+    (kind) => {
+      const pkg = pkgOf(kind, { fieldRenderers: [RENDERER("made-up:x")] });
+      const hits = [...checkKindRoles(pkg, []), ...checkAgentKindRoles(pkg)].filter((f) => f.item === 'cinatra.fieldRenderers["made-up:x"]');
+      const expected = kind === "agent" ? AGENT_ROLE_RULES.hostRunCode : kind === "artifact" ? ROLE_RULES.stepScreenComponentInArtifact : ROLE_RULES.stepScreenComponent;
+      expect(hits.map((f) => [f.rule, f.file])).toEqual([[expected, "package.json"]]);
+    },
+  );
   it("an agent keeps its own rule: this rule gives no finding for it and the agent rule's finding is as before", () => {
     const agent = pkgOf("agent", { fieldRenderers: [RENDERER("made-up:x")] });
     expect(stepScreenComponentFindings(agent)).toEqual([]);
@@ -127,5 +157,17 @@ describe("rule: a package of most kinds declares no step screen component (cinat
   it("the whole shared check gives an artifact with a renderer component no finding of this rule", () => {
     const { blocking, known } = gateFindings(pkgOf("artifact", { fieldRenderers: [RENDERER("made-up:x")] }), ROLE_RULES.stepScreenComponent);
     expect([...blocking, ...known]).toEqual([]);
+  });
+  it("the whole shared check fails an artifact with a renderer component under the artifact rule, and reports no record of it as known", () => {
+    const { blocking, known } = gateFindings(pkgOf("artifact", { fieldRenderers: [RENDERER("made-up:x")] }), ROLE_RULES.stepScreenComponentInArtifact);
+    expect(known).toEqual([]);
+    expect(blocking.map((f) => [f.file, f.item])).toEqual([["package.json", 'cinatra.fieldRenderers["made-up:x"]']]);
+  });
+  it("the whole shared check gives an artifact that only declares cinatra.artifact.ui no finding of either rule", () => {
+    const ui = { artifact: { ui: { renderer: { entry: "./src/view", propsApiVersion: 1 } } } };
+    for (const rule of [ROLE_RULES.stepScreenComponent, ROLE_RULES.stepScreenComponentInArtifact]) {
+      const { blocking, known } = gateFindings(pkgOf("artifact", ui), rule);
+      expect([...blocking, ...known], rule).toEqual([]);
+    }
   });
 });

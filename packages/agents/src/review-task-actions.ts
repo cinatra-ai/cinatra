@@ -1341,7 +1341,8 @@ export async function prepareWayflowResume(
   const { mintResumeRunTokenMetadata } = await import("./wayflow-run-token-carrier");
   const metadata = await mintResumeRunTokenMetadata(runId);
   // cinatra#3745: a publish release names the decision it released, so the runtime can sign the calls of that visit
-  // with it (the s3 value beside the source-bound pair). Any other resume names none.
+  // with it (the s3 value beside the source-bound pair). Any other resume carries what the mint read (cinatra#6042): the
+  // same decision while no publishing call was started under it, else none.
   return {
     client,
     metadata: options.publishDecisionId

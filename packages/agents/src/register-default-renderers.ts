@@ -107,8 +107,8 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     holdsContinueUntilPicked?: true;
     /**
      * Optional custom condition factory for kinds whose match logic goes
-     * beyond strict ID equality (e.g. gmail-sender's context gating +
-     * field-name whitelist heuristic). Receives the full match-ID set
+     * beyond strict ID equality (e.g. gmail-sender's context gating).
+     * Receives the full match-ID set
      * (binding ID + bare aliases); the factory owns everything else.
      */
     makeCondition?: (matchIds: readonly string[]) => FieldRendererCondition;
@@ -177,8 +177,8 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // @cinatra-ai/email-artifacts (src/renderers/gmail-sender.tsx). The host still
   // OWNS the activation — the bareAlias + the makeGmailSenderCondition factory
   // (now in ./gmail-sender-condition) — so the migrated binding registers as the
-  // extension wrapper yet keeps its context gating + field-name whitelist
-  // heuristic. A not-in-build binding of this kind degrades to the floor here.
+  // extension wrapper yet keeps its context gating. A not-in-build binding of
+  // this kind degrades to the floor here.
   "gmail-sender": {
     renderer: SchemaOnlyFloorRenderer,
     credentialSafe: true,

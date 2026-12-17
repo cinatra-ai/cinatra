@@ -45,7 +45,7 @@ export type InstallPipelineDeps = {
    */
   resolveIntegrity: (packageName: string, version: string) => Promise<{ integrity: string; registryUrl: string; sha256?: string; signature?: string | null; resolvedVersion?: string; materializationPlan?: unknown }>;
   /** Materialize the verified tarball into the store (SRI-checked before write). */
-  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string }>;
+  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; /** The dir was in the store before this attempt (cinatra#6094). */ reused?: boolean }>;
   /** Read the materialized package's declared requestedHostPorts. */
   readRequestedPorts: (storeDir: string) => Promise<string[]>;
   /**
@@ -286,6 +286,8 @@ export type InstallPipelineDeps = {
      * the caller must NOT report a clean rollback.
      */
     restoreDurableAnchor: () => Promise<{ complete: boolean; reason?: string }>;
+    /** Delete the failed NEW dir, unless another installation may use it (cinatra#6094). */
+    discardNewStoreDir: () => Promise<void>;
   }) => Promise<{ activated: boolean; rolledBack?: boolean; rollbackComplete?: boolean; reason?: string }>;
   /**
    * HOT-UPDATE pre-finalize probe (BEST-EFFORT EARLY-OUT ONLY; NOT
@@ -330,10 +332,14 @@ export type InstallPipelineDeps = {
    * untrusted-install gate, and a rejected activation probe (for a fresh install
    * as well as an update), so failed bytes never linger on disk to trip the boot
    * duplicate-name gate against an intact previous install. Never called when the
-   * materialized dir IS the live install's dir. Best-effort. Optional (the
-   * default factory wires `rm`).
+   * materialized dir IS the live install's dir. The pipeline wraps it
+   * (`withOwnStoreDirDisposal`, cinatra#6094), so it also never runs for
+   * a dir this attempt reused or another live install uses. Best-effort. Optional
+   * (the default factory wires `rm`).
    */
   gcStoreDir: (storeDir: string) => Promise<void>;
+  /** Whether a live install row of ANY organization uses this directory (cinatra#6094). */
+  isStoreDirInUse?: (input: { packageName: string; orgId: string | null; storeDir: string }) => Promise<boolean>;
   /**
    * Read the materialized manifest's dependency edges (#180) — the DUAL-READ
    * helper over the SRI-verified bytes (`cinatra.dependencies` canonical-wins;
