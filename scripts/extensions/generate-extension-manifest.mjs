@@ -59,6 +59,7 @@ import {
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
 // extension's own repository meets the same verdict as this generator.
@@ -171,6 +172,15 @@ export function emitLlmProviderDeclarations(records) {
     .filter((r) => r.llmProviderDeclaration !== undefined)
     .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.llmProviderDeclaration)},`)
     .join("\n");
+}
+
+// The generated `package → declared tool prefix and connection fields` map body
+// (cinatra#5317): only the connectors that declare one of the fields are listed.
+export function emitConnectorConnectionDeclarations(records) {
+  return records
+    .filter((r) => r.connectorConnectionDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.connectorConnectionDeclaration)},\n`)
+    .join("");
 }
 
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
@@ -1399,6 +1409,13 @@ export async function buildManifest() {
     if (uiErrors.length > 0) {
       throw new Error(`[extension-manifest] invalid schema-config declaration:\n  - ${uiErrors.join("\n  - ")}`);
     }
+    // FAIL-CLOSED (cinatra#5317): the install road refuses the same value with the
+    // same sentence (one shared rule).
+    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(x.kind, cin);
+    const connectionProblems = connectorConnectionProblems(connectorConnectionDeclaration, x.name);
+    if (connectionProblems.length > 0) {
+      throw new Error(`[extension-manifest] ${x.name}:\n  - ${connectionProblems.join("\n  - ")}`);
+    }
     // FAIL-CLOSED (#118): host migrations are a STORE-install capability — the
     // host applies `cinatra.migrationsDir` modules only for trusted-signed
     // store records (runtime loader / install pipeline). A bundled workspace
@@ -1501,6 +1518,10 @@ export async function buildManifest() {
       // own core-side map (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS), never
       // on the SDK record type; the host parses it when the adapter registers.
       llmProviderDeclaration: llmProviderDeclarationOf(cin),
+      // The declared tool prefix and connection fields (cinatra#5317), judged
+      // above — emitted as their own core-side map
+      // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
+      connectorConnectionDeclaration,
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -2515,6 +2536,11 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `// the activated connector (src/lib/extension-host-context.ts).\n` +
     `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
     `${emitLlmProviderDeclarations(records)}\n};\n\n` +
+    `// connector → the tool prefix and connection fields its manifest declares\n` +
+    `// (only connectors that declare one), cinatra#5317. Read by\n` +
+    `// src/lib/connector-connection-declaration.ts.\n` +
+    `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
+    `${emitConnectorConnectionDeclarations(records)}};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +

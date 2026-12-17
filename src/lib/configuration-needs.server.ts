@@ -36,6 +36,7 @@ import {
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { connectorKeyFromPackageName } from "@/lib/connector-connection-declaration";
 import {
   summarizeConfigurationNeeds,
   type ConfigurationNeedsSummary,
@@ -45,16 +46,6 @@ import type {
   ExtensionDependency,
   ExtensionKind,
 } from "@cinatra-ai/extensions/canonical-types";
-
-/**
- * `@scope/slug` → `slug`. Catalog packageIds are `<scope>/<slug>` (the slug is
- * the workspace short name), so the connector descriptor keyed by slug is
- * recoverable from any dependency's package name.
- */
-function slugFromPackageName(packageName: string): string {
-  const slash = packageName.lastIndexOf("/");
-  return slash >= 0 ? packageName.slice(slash + 1) : packageName;
-}
 
 /**
  * A required (non-peer) dependency edge that must be present to run — the SAME
@@ -147,7 +138,9 @@ async function resolveConfigurationNeedsBatch(
     const edges: { packageName: string; slug: string; packageId: string; displayName: string }[] = [];
     for (const dep of target.dependencies) {
       if (!isRequiredEdge(dep)) continue; // optional/peer never gates the agent
-      const slug = slugFromPackageName(dep.packageName);
+      // Catalog packageIds are `<scope>/<slug>`, so the descriptor keyed by slug
+      // is recoverable from any dependency's package name.
+      const slug = connectorKeyFromPackageName(dep.packageName);
       const descriptor = getConnectorDescriptorBySlug(slug);
       if (!descriptor) continue; // not a catalog connector — no setup surface
       if (seen.has(descriptor.packageId)) continue;
