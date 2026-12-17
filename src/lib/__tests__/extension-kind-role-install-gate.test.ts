@@ -238,6 +238,7 @@ describe("install road × the effective kind (cinatra#3828)", () => {
     expect(r.begun).toBe(0);
   });
 
+  // red-first-pin: an older published agent whose manifest names no kind still installs, and a program file in it is still refused
   it("an older published agent whose manifest names no kind still installs, and a program file in it is still refused", async () => {
     const manifest = { name: NAME, version: "1.0.0", cinatra: { packageType: "agent" } };
     const clean = madeUpPackage(manifest, { "cinatra/oas.json": "{}\n" });

@@ -417,7 +417,7 @@ describe("the list in the run", () => {
 
   // A run reads only its own package's entries. The pinned packages, both locks
   // read by `pinnedPacks`, are the packages a list entry may name.
-  // red-first-expect: m.knownFindingsOutsidePinned is not a function
+  // red-first-expect: pinnedPacks is not a function
   it("every package the list records is a pinned package; a made-up package that is not pinned fails", async () => {
     const m = await gate();
     const { pinnedPacks } = await import("../../audit/lib/assert-extensions-cloned.mjs");

@@ -155,8 +155,9 @@
 // against the base branch (the last describe block, through the shared floor
 // base guard of scripts/audit/lib/floor-base-guard.mjs). One exception: a
 // point that the base copy of this file does not have is new in this change,
-// and its entry is its seed, not growth. An entry for a point the base already
-// has is growth and fails.
+// and its entry is its seed, not growth (the rule a new class of a floor
+// follows in scripts/audit/agent-extension-code-gate.mjs `listGrowth`). An
+// entry for a point the base already has is growth and fails.
 //
 // WHAT IS STUBBED — only outer edges; every decision on the install and consume
 // road is the production function:
