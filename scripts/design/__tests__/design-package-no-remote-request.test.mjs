@@ -1,5 +1,5 @@
 // The design package makes no request to a third party (cinatra#4729).
-// A consumer that imports `@cinatra-ai/design/index.css` gets
+// A consumer that imports the `index.css` of the package gets
 // every style sheet under packages/design/src, so one remote `@import` or one
 // remote `url()` in any of them sends the address of each visitor to that host.
 // This test reads the real files; the root unit suite carries it.
