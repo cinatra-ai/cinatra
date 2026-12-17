@@ -539,3 +539,63 @@ async def test_draft_overrides_published_preserves_prior_mount(
         # preserved).
         card2 = await client.get(f"/agents/{label}/.well-known/agent-card.json")
         assert card2.status_code == 200, card2.text[:200]
+
+
+# red-first-expect: an agent opened after a replaced one was closed
+@pytest.mark.asyncio
+async def test_lane_closes_a_replaced_agent_while_its_replacement_is_open() -> None:
+    """cinatra#5567: replacing an agent must not stop every later reload.
+
+    A replaced agent's lifespan is closed while its replacement's is open. With
+    one task for all lifespans that close raised, because the cancel scopes of
+    one task are exited in reverse order only, and the runtime then completed no
+    further reload until it restarted. The lifespans here hold a running task
+    group, as the served agents' own lifespans do.
+    """
+    import asyncio as _asyncio
+    import contextlib as _contextlib
+    from types import SimpleNamespace
+
+    import anyio
+
+    import agent_loader as _loader
+
+    closed: list[str] = []
+
+    def agent(name: str) -> Any:
+        @_contextlib.asynccontextmanager
+        async def lifespan(_app: Any):
+            async with anyio.create_task_group() as group:
+                await group.start(_ready_then_wait)
+                yield
+                group.cancel_scope.cancel()
+            closed.append(name)
+
+        router = SimpleNamespace(lifespan_context=lifespan)
+        return SimpleNamespace(
+            label=name, stack=None, sub_app=SimpleNamespace(router=router)
+        )
+
+    async def _ready_then_wait(*, task_status: Any) -> None:
+        task_status.started()
+        await anyio.sleep_forever()
+
+    async def outcome(step: Any) -> str:
+        done, _ = await _asyncio.wait({_asyncio.ensure_future(step)}, timeout=5)
+        if not done:
+            return "never returned"
+        error = done.pop().exception()
+        return "ok" if error is None else f"{type(error).__name__}: {error}"
+
+    lane = _loader._LifecycleLane()  # noqa: SLF001
+    await lane.start()
+    old, new, later = agent("old"), agent("new"), agent("later")
+    assert await outcome(lane.enter(old)) == "ok"
+    assert await outcome(lane.enter(new)) == "ok"
+    steps = [await outcome(lane.exit(old)), await outcome(lane.enter(later))]
+    assert steps == ["ok", "ok"], (
+        f"an agent opened after a replaced one was closed: {steps}"
+    )
+    assert closed == ["old"]
+    await lane.shutdown()
+    assert closed == ["old", "later", "new"]

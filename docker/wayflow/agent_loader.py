@@ -5612,141 +5612,101 @@ def _mount_one_sync(
 
 
 class _LifecycleLane:
-    """Single-task owner for all child A2AApp lifespan enter/exit operations.
+    """Owner of all child A2AApp lifespans: ONE TASK PER AGENT.
 
     Why this exists:
-        wayflowcore's A2AApp lifespan uses anyio internally. anyio binds
-        cancel scopes to the task that enters them — exiting from a
-        different task raises
-        `RuntimeError: Attempted to exit cancel scope in a different task`.
-        A naive design (enter from request handler task, defer close to a
-        new asyncio.create_task) hits this. We funnel all enters and exits
-        through ONE long-lived task so every cancel scope is opened and
-        closed in the same task.
+        wayflowcore's A2AApp lifespan uses anyio internally, and anyio asks two
+        things of a cancel scope: it is exited in the task that entered it, and
+        the scopes of one task are exited in reverse order of their entry. A
+        request handler that enters and a later task that exits breaks the
+        first. One shared task for all agents breaks the second as soon as an
+        agent that is not the newest one is replaced or removed: the exit
+        raises, and every later enter in that task waits forever, so no reload
+        completes until the runtime restarts (cinatra#5567). So each agent's
+        lifespan is entered, kept open and exited inside a task of its own.
 
     Public surface:
-        - await lane.start()           — spawn the worker
+        - await lane.start()           — allow enters
         - await lane.enter(agent)      — open the lifespan; agent.stack set on success
         - await lane.exit(agent)       — close the lifespan; agent.stack set to None
-        - await lane.shutdown()        — close any remaining stacks (parent shutdown)
+        - await lane.shutdown()        — close any remaining lifespans (parent shutdown)
 
-    Errors from enter/exit propagate to the caller via the result Future.
+    Errors from enter/exit propagate to the caller.
     """
 
-    _SENTINEL_SHUTDOWN = object()
-
     def __init__(self) -> None:
-        self._queue: Optional[asyncio.Queue] = None
-        self._task: Optional[asyncio.Task] = None
-        # Stacks are tracked by IDENTITY of the MountedAgent object, not by
-        # label. Two MountedAgents for the same label (the "changed" reload
-        # path) get independent stack records, so closing the prior agent's
-        # stack never reaches into the new agent's stack.
-        self._stacks: Dict[int, contextlib.AsyncExitStack] = {}
+        # The context the lane was started in. Every lifespan runs in a copy of
+        # it, never in the context of the reload request that mounted the agent.
+        self._context: Optional[contextvars.Context] = None
+        # Tracked by IDENTITY of the MountedAgent object, not by label. Two
+        # MountedAgents for the same label (the "changed" reload path) get
+        # independent records, so closing the prior agent never reaches into
+        # the new one. The record is the owning task and its close signal.
+        self._stacks: Dict[int, Tuple[asyncio.Task, asyncio.Event]] = {}
 
     async def start(self) -> None:
-        if self._task is not None:
-            return
-        self._queue = asyncio.Queue()
-        ready = asyncio.Event()
-        self._task = asyncio.create_task(self._run(ready))
-        await ready.wait()
+        if self._context is None:
+            self._context = contextvars.copy_context()
 
     async def shutdown(self) -> None:
-        if self._task is None or self._queue is None:
-            return
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put(("shutdown", None, fut))
-        await fut
-        await self._task
-        self._task = None
-        self._queue = None
+        self._context = None
+        # Close every remaining lifespan in reverse insertion order.
+        for stack_key in list(self._stacks.keys())[::-1]:
+            try:
+                await self._close(stack_key)
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[agent_loader] lane shutdown: aclose failed "
+                    f"for {stack_key}: {type(exc).__name__}: {exc}"
+                )
 
     async def enter(self, agent: "MountedAgent") -> None:
-        await self._dispatch("enter", agent)
+        if self._context is None:
+            raise RuntimeError("_LifecycleLane not started")
+        opened: asyncio.Future = asyncio.get_running_loop().create_future()
+        closing = asyncio.Event()
+        task = asyncio.create_task(
+            self._own(agent, opened, closing), context=self._context.copy()
+        )
+        self._stacks[id(agent)] = (task, closing)
+        try:
+            await opened
+        except BaseException:
+            self._stacks.pop(id(agent), None)
+            closing.set()
+            raise
 
     async def exit(self, agent: "MountedAgent") -> None:
-        await self._dispatch("exit", agent)
+        await self._close(id(agent))
+        agent.stack = None
 
-    async def _dispatch(self, op: str, agent: "MountedAgent") -> None:
-        if self._queue is None:
-            raise RuntimeError("_LifecycleLane not started")
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put((op, agent, fut))
-        await fut
+    async def _close(self, stack_key: int) -> None:
+        record = self._stacks.pop(stack_key, None)
+        if record is None:
+            return
+        task, closing = record
+        closing.set()
+        await task
 
-    async def _run(self, ready: asyncio.Event) -> None:
-        assert self._queue is not None
-        ready.set()
+    @staticmethod
+    async def _own(
+        agent: "MountedAgent", opened: asyncio.Future, closing: asyncio.Event
+    ) -> None:
+        """Hold ONE agent's lifespan open, from its enter to its exit."""
         try:
-            while True:
-                op, agent, fut = await self._queue.get()
-                if op == "shutdown":
-                    # Close every remaining stack in reverse insertion order.
-                    for stack_key in list(self._stacks.keys())[::-1]:
-                        stack = self._stacks.pop(stack_key, None)
-                        if stack is None:
-                            continue
-                        try:
-                            await stack.aclose()
-                        except Exception as exc:  # noqa: BLE001
-                            print(
-                                f"[agent_loader] lane shutdown: aclose failed "
-                                f"for {stack_key}: {type(exc).__name__}: {exc}"
-                            )
-                    if not fut.done():
-                        fut.set_result(None)
-                    return
-                if op == "enter":
-                    try:
-                        stack = contextlib.AsyncExitStack()
-                        child_ctx = agent.sub_app.router.lifespan_context(
-                            agent.sub_app
-                        )
-                        await stack.enter_async_context(child_ctx)
-                        # Key by agent identity, not label, so two
-                        # MountedAgents for the same label (changed reload
-                        # path) get independent records.
-                        self._stacks[id(agent)] = stack
-                        agent.stack = stack
-                        if not fut.done():
-                            fut.set_result(None)
-                    except BaseException as exc:
-                        # Cleanup any partial stack.
-                        try:
-                            await stack.aclose()  # type: ignore[possibly-undefined]
-                        except Exception:
-                            pass
-                        if not fut.done():
-                            fut.set_exception(exc)
-                elif op == "exit":
-                    try:
-                        stack = self._stacks.pop(id(agent), None)
-                        if stack is not None:
-                            await stack.aclose()
-                        agent.stack = None
-                        if not fut.done():
-                            fut.set_result(None)
-                    except Exception as exc:  # noqa: BLE001
-                        if not fut.done():
-                            fut.set_exception(exc)
-                else:
-                    if not fut.done():
-                        fut.set_exception(
-                            RuntimeError(f"_LifecycleLane: unknown op {op!r}")
-                        )
-        except asyncio.CancelledError:
-            # Parent shutdown without graceful drain — close remaining stacks
-            # best-effort still inside this task.
-            for stack_key in list(self._stacks.keys())[::-1]:
-                stack = self._stacks.pop(stack_key, None)
-                if stack is None:
-                    continue
-                try:
-                    await stack.aclose()
-                except Exception:
-                    pass
-            raise
+            async with contextlib.AsyncExitStack() as stack:
+                await stack.enter_async_context(
+                    agent.sub_app.router.lifespan_context(agent.sub_app)
+                )
+                agent.stack = stack
+                if not opened.done():
+                    opened.set_result(None)
+                await closing.wait()
+        except BaseException as exc:
+            # A failed enter is the caller's; a failed exit is the closer's.
+            if opened.done():
+                raise
+            opened.set_exception(exc)
 
 
 async def _enter_lifespan(lane: _LifecycleLane, agent: "MountedAgent") -> None:
@@ -5765,8 +5725,8 @@ async def _deferred_close_via_lane(
     """Sleep then ask the lane to exit each agent's lifespan.
 
     Used after a reload route swap so in-flight requests against the
-    now-replaced sub-app can complete cleanly. All actual stack closes
-    happen in the lane task, avoiding the cross-task cancel-scope error.
+    now-replaced sub-app can complete cleanly. Each close happens in the
+    task that opened that agent's lifespan (see `_LifecycleLane`).
     """
     try:
         await asyncio.sleep(delay_seconds)
@@ -6034,7 +5994,7 @@ class MountedAgentRegistry:
 
             # Schedule deferred cleanup AFTER the swap so old mounts are no
             # longer reachable from new requests. The lane runs the actual
-            # aclose() in its own task (avoids cross-task cancel-scope error).
+            # aclose() in the task that opened the agent's lifespan.
             if agents_to_close:
                 asyncio.create_task(
                     _deferred_close_via_lane(
