@@ -158,13 +158,19 @@ export type ArtifactImageToolDeps = {
    * produces refs the write is authorized against, and whether a marked review
    * gate that executes after the write `nodeId` makes reviews it. A reviewed
    * first picture takes the intermediate origin, as a reviewed mid-run text
-   * write does — that gate is its review.
+   * write does — that gate is its review. `refused` (cinatra#5559): the run's
+   * agent was uploaded and its installed copy does not allow this write; the
+   * sentence says why.
    */
   loadWriteFacts: (input: {
+    runId: string;
+    orgId: string;
     templateId: string;
     packageVersion: string | null;
     nodeId: string;
-  }) => Promise<{ producesRefs: readonly SemanticArtifactProducesRef[]; reviewed: boolean }>;
+    extension: string;
+    objectTypeId?: string;
+  }) => Promise<{ producesRefs: readonly SemanticArtifactProducesRef[]; reviewed: boolean; refused?: string }>;
   resolveOwnership: (input: {
     templateId: string;
     runId: string;
@@ -306,10 +312,17 @@ export async function generateArtifactImage(
     // resolves to exactly one declared object type.
     // ------------------------------------------------------------------
     const writeFacts = await deps.loadWriteFacts({
+      runId: input.runId,
+      orgId: input.orgId,
       templateId: input.templateId,
       packageVersion: input.packageVersion,
       nodeId: input.nodeId,
+      extension: input.extension,
+      ...(input.objectTypeId !== undefined ? { objectTypeId: input.objectTypeId } : {}),
     });
+    if (writeFacts.refused !== undefined) {
+      return { ok: false, reason: "write_refused", error: `${writeFacts.refused}; no picture was made` };
+    }
     const producesRefs = writeFacts.producesRefs;
     const declared = producesRefs.map((r) => r.extension);
     if (!declared.includes(input.extension)) {

@@ -511,6 +511,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
+    // cinatra#5983: the keeper of a send's alive time. Each write is ONE
+    // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
+    // org-scoped), only while the caller's token is still in phase
+    // `sending`. Only the publish card's Allow starts it, so only it imports this.
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "keepSenderAlive",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/publish-decision-actions.ts"],
+  },
+  {
     // The change request's end mark: it writes the claim columns (and heals
     // a2a_task_id) of ONE run row, on the guarded transaction its only caller
     // opens with guardedRunWrite (run.execute) for that run's org, together with

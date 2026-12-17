@@ -773,6 +773,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           "@/lib/artifacts/run-artifact-materializer"
         );
         const authorized = await authorizeToolMaterializeWrite({
+          runId: run.id,
           orgId: run.orgId,
           templateId: run.templateId,
           packageVersion: run.packageVersion,
