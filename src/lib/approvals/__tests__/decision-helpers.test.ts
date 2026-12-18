@@ -140,7 +140,6 @@ describe("classifyAgentDecideError", () => {
 
 // cinatra#6177 — a `request` in the failure means the approval is recorded.
 describe("decideAgentCreationRequest — a failed publish is not an undecided request", () => {
-  // red-first-expect: expected { ok: false, kind: 'transient', …(2) } to match object { ok: false, kind: 'refused'
   it("names the recorded approval and keeps the publish's own reason", async () => {
     decideHandler.mockReset();
     decideHandler.mockResolvedValue({

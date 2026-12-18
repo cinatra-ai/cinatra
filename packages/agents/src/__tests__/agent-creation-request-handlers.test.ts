@@ -1226,7 +1226,6 @@ describe("agent_creation_request handlers", () => {
       storeMock.readAgentCreationRequestById.mockReturnValue(ROW);
     });
 
-    // red-first-expect: expected "vi.fn()" to not be called at all, but actually been called 1 times
     it("refuses the approval before it is recorded", async () => {
       for (const absent of [
         () => destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null }),
@@ -1252,7 +1251,6 @@ describe("agent_creation_request handlers", () => {
       expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
     });
 
-    // red-first-expect: expected { Object (error) } to match object { …(2) }
     it("tells a retry the same, with the recorded request, and publishes nothing", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
       destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
