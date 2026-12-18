@@ -291,7 +291,9 @@ describe("resolveInstallEnvironment — topology A (scope-based)", () => {
       "@cinatra-ai/extensions/destination-resolver"
     );
 
-    await expect(resolveInstallEnvironment("@acme/test-agent")).rejects.toBeInstanceOf(
+    // cinatra#6316: a package under the instance's OWN scope falls back to the
+    // instance's own registry (destination-resolver.test.ts); another scope still refuses.
+    await expect(resolveInstallEnvironment("@other-vendor/test-agent")).rejects.toBeInstanceOf(
       PublishDestinationNotConfiguredError,
     );
   });

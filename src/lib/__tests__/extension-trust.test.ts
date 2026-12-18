@@ -213,7 +213,7 @@ describe("the operator-supplied road is an activation origin of the same standin
 // packages there); marketplace packages keep the signature rule; every other
 // registry stays refused.
 describe("classifyExtensionTrust — the instance's own local registry (cinatra#6316)", () => {
-  const LOCAL = { host: "verdaccio.local:4873", scope: "@acme-instance" };
+  const LOCAL = { host: "verdaccio.local:4873", scope: "@acme-instance", publishedByThisInstance: true };
   const local = (over: Partial<TrustInput> = {}): TrustInput =>
     base({
       packageName: "@acme-instance/writer",
@@ -242,6 +242,14 @@ describe("classifyExtensionTrust — the instance's own local registry (cinatra#
     expect(v.reason).toMatch(/not a trusted activation host/);
   });
 
+  it("refuses a local package whose bytes this instance did not publish (review r1, note a)", () => {
+    // Any account can publish to the shipped registry, under any scope: only the
+    // instance's own publish record admits the unsigned bytes.
+    const v = classifyExtensionTrust(local({ instanceLocalRegistry: { ...LOCAL, publishedByThisInstance: false } }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
   it("refuses another scope served by the local registry (a proxied public package)", () => {
     const v = classifyExtensionTrust(local({ packageName: "@someone-else/writer" }));
     expect(v.trusted).toBe(false);
@@ -259,7 +267,7 @@ describe("classifyExtensionTrust — the instance's own local registry (cinatra#
     const v = classifyExtensionTrust(
       local({
         registryUrl: REGISTRY,
-        instanceLocalRegistry: { host: "registry.cinatra.ai", scope: "@acme-instance" },
+        instanceLocalRegistry: { host: "registry.cinatra.ai", scope: "@acme-instance", publishedByThisInstance: true },
       }),
     );
     expect(v.trusted).toBe(false);

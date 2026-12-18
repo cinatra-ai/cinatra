@@ -207,6 +207,9 @@ const { mockInstallExtensionWithDependencies } = vi.hoisted(() => ({
   mockInstallExtensionWithDependencies: vi.fn(async () => ({})),
 }));
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
 vi.mock("@/lib/extension-install-batch", () => ({
   installExtensionWithDependencies: mockInstallExtensionWithDependencies,
 }));

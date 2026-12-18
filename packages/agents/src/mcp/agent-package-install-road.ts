@@ -39,19 +39,39 @@ export function refuseSkillMdInAgentPackage(
  * shared install road, then give its template the publisher and the published
  * status the direct install gave it. Throws what the road throws (an identity
  * conflict included).
+ *
+ * Before the install it records the publish (name, version, the integrity of
+ * the bytes this instance sent): the install pipeline admits an unsigned
+ * package from the local registry only when it resolves exactly those bytes
+ * (`instance-local-publishes.ts`). With no integrity nothing is recorded and
+ * the pipeline refuses the unsigned package, as it refuses any other.
+ *
+ * A package that already has a live install row is installed as an UPDATE
+ * (the edit-and-republish case): a plain install over a live row is "already
+ * installed" to the dispatcher and would keep the old version.
  */
 export async function installPublishedAgentThroughPipeline(input: {
   packageName: string;
   packageVersion: string;
+  integrity: string | undefined;
   publisherUserId: string | undefined;
   publisherOrgId: string | undefined;
 }): Promise<void> {
-  const { packageName, packageVersion, publisherUserId, publisherOrgId } = input;
+  const { packageName, packageVersion, integrity, publisherUserId, publisherOrgId } = input;
+  if (integrity) {
+    const { recordInstanceLocalPublish } = await import("@/lib/instance-local-publishes");
+    recordInstanceLocalPublish({ packageName, version: packageVersion, integrity });
+  }
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const live = (await readInstalledExtensionsByPackageName(packageName)).some(
+    (row) => row.status === "active" || row.status === "locked",
+  );
   await import("@cinatra-ai/extensions/handler-bootstrap");
   const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
   await installExtensionWithDependencies({
     packageName,
     version: packageVersion,
+    ...(live ? { rootAction: "update" as const } : {}),
     actor: {
       actorType: "human",
       source: "ui",

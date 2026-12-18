@@ -101,17 +101,19 @@ export type TrustInput = {
    */
   operatorSuppliedOrigin?: boolean;
   /**
-   * The instance's OWN local registry (cinatra#6316): its host and the
-   * instance's own package scope. Only an administrator of this instance puts
-   * packages there (an approved proposal, an admin's own publish), so a package
-   * resolved from that host UNDER that scope answers the ORIGIN factor without a
-   * signature and reaches `trusted-bootstrap`. The scope is part of the rule
-   * because a local registry may proxy a public one, whose other packages are
-   * not the instance's own. A host that is also a trusted activation host (the
-   * marketplace) never takes this road: marketplace packages keep the signature
-   * rule. Omitted / null → no local registry (fail-closed).
+   * The instance's OWN local registry (cinatra#6316): its host, the instance's
+   * own package scope, and whether THIS instance recorded publishing exactly
+   * the resolved bytes (name, version, sha512 SRI). A package resolved from that
+   * host, under that scope, whose bytes this instance itself published, answers
+   * the ORIGIN factor without a signature and reaches `trusted-bootstrap`. The
+   * publish record is what makes the admission independent of who else can
+   * publish to the registry (any account can on the shipped one) and of a
+   * public registry it proxies; the scope keeps other names out as well. A host
+   * that is also a trusted activation host (the marketplace) never takes this
+   * road: marketplace packages keep the signature rule. Omitted / null → no
+   * local registry (fail-closed).
    */
-  instanceLocalRegistry?: { host: string; scope: string } | null;
+  instanceLocalRegistry?: { host: string; scope: string; publishedByThisInstance?: boolean } | null;
 };
 
 export type TrustVerdict = {
@@ -148,7 +150,8 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   signatureVerified === false                      → untrusted (tampered / wrong key)
  *   signatureVerified === true                       → trusted-signed
  *   else && operatorSuppliedOrigin                   → trusted-bootstrap (the supplied road's own standing)
- *   else && the instance's own registry + own scope  → trusted-bootstrap (cinatra#6316; never a trusted activation host)
+ *   else && the instance's own registry + own scope + bytes it published
+ *                                                    → trusted-bootstrap (cinatra#6316; never a trusted activation host)
  *   else && allowMarketplaceBootstrapTrust           → trusted-bootstrap (Window-1 parity)
  *   else                                             → untrusted ('signature required')
  */
@@ -179,6 +182,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   const instanceLocal =
     !operatorSupplied &&
     local !== null &&
+    local.publishedByThisInstance === true &&
     host !== null &&
     !allow.includes(host) &&
     host === local.host.toLowerCase() &&
@@ -224,7 +228,7 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
       tier: "trusted-bootstrap",
       trusted: true,
       reason:
-        "the instance's own local registry and package scope (integrity + persisted decision; unsigned — no privileged capability)",
+        "the instance's own local registry, its own scope, bytes this instance published (integrity + persisted decision; unsigned — no privileged capability)",
     };
   }
   if (input.allowMarketplaceBootstrapTrust) {

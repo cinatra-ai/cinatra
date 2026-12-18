@@ -12,8 +12,9 @@
 //      Fail-closed: a malformed/empty config yields `[]` (everything untrusted).
 //      The instance's own registry is a SEPARATE, narrower input (cinatra#6316,
 //      maintainer decision): `instanceLocalRegistry()` below admits only packages
-//      under the instance's own scope on that host, unsigned at most to
-//      `trusted-bootstrap`; it never joins this allowlist.
+//      under the instance's own scope on that host whose exact bytes this
+//      instance recorded publishing, unsigned at most to `trusted-bootstrap`;
+//      it never joins this allowlist.
 //
 //   2. `allowMarketplaceBootstrapTrust()` — the single transition lever. It is
 //      FAIL-CLOSED by default: an unsigned, integrity-verified, persisted-decision
@@ -58,27 +59,45 @@ export function trustedActivationHosts(): string[] {
   return host ? [host] : [];
 }
 
+/** What the install pipeline asks about the package it resolved (cinatra#6316). */
+export type InstanceLocalRegistryProbe = { packageName: string; version: string; integrity: string };
+
+/** The instance's own local registry, as the trust check reads it (cinatra#6316). */
+export type InstanceLocalRegistry = { host: string; scope: string; publishedByThisInstance: boolean };
+
 /**
  * The instance's OWN local registry for the trust check (cinatra#6316): the host
  * of the registry this instance publishes to and reads its own packages from
  * (`loadVerdaccioConfigForServer`, the same config the install pipeline resolves
- * and fetches with), and the instance's own package scope (the identity's
- * vendor segment, the scope its agents are published under).
+ * and fetches with — an operator's `CINATRA_AGENT_REGISTRY_URL`, when set, is
+ * that registry, whatever host it names), the instance's own package scope (the
+ * identity's vendor segment, the scope its agents are published under), and
+ * whether THIS instance recorded publishing exactly these bytes (name, version
+ * and the resolved sha512 SRI; `instance-local-publishes.ts`).
  *
- * Install-time only, NOT boot-safe: it reads the instance identity. Fail-closed:
- * no identity, no namespace, the first-party scope, or any failure → `null`
- * (no local registry). Never a hard-coded host.
+ * Install-time only, NOT boot-safe: it reads the instance identity and the
+ * publish record. Fail-closed → `null` (no local registry): the deployment
+ * registry config cannot be read (the marketplace host could not be told
+ * apart), the local host IS the marketplace host, no identity, no namespace,
+ * the first-party scope, or any failure. Never a hard-coded host.
  */
-export async function instanceLocalRegistry(): Promise<{ host: string; scope: string } | null> {
+export async function instanceLocalRegistry(
+  probe: InstanceLocalRegistryProbe,
+): Promise<InstanceLocalRegistry | null> {
   try {
+    const marketplaceHost = registryHostOf(loadDeploymentRegistryConfig().publicRegistryUrl);
+    if (!marketplaceHost) return null;
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     const { FIRST_PARTY_PACKAGE_SCOPE } = await import("@cinatra-ai/registries");
     const host = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+    if (!host || host === marketplaceHost) return null;
     const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
     const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
-    if (!host || !segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
-    return { host, scope: `@${segment}` };
+    if (!segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
+    const { readInstanceLocalPublishIntegrity } = await import("@/lib/instance-local-publishes");
+    const recorded = readInstanceLocalPublishIntegrity(probe.packageName, probe.version);
+    return { host, scope: `@${segment}`, publishedByThisInstance: recorded !== null && recorded === probe.integrity };
   } catch {
     return null;
   }
