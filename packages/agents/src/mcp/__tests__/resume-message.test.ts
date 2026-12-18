@@ -38,7 +38,7 @@ describe("resumeMessageFromInput", () => {
 
   it("is what agent_run_resume sends", () => {
     const source = readFileSync(path.resolve(__dirname, "../handlers.ts"), "utf8");
-    expect(source).toMatch(/= resumeMessageFromInput\(userResponse, approvalNote\);/);
+    expect(source).toMatch(/= resumeMessageFromInput\(answer\.userResponse, answer\.approvalNote\);/);
     expect(source).not.toMatch(/resumeText = "\[Approved by operator\]"/);
   });
 });
