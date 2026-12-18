@@ -3136,10 +3136,13 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # Dev-mode (Turbopack) compiles each route segment cold on first hit (the
     # permissions page alone took ~60s). With route pre-warming below the suite
-    # fits comfortably. The cap is 1.3x the longest successful run measured on
-    # main and pull request runs (20.3 min, 2026-12-18 measurement), rounded up
-    # to the next 5 minutes.
-    timeout-minutes: 30
+    # fits comfortably. The cap is the longest successful setup (16.4 min), the
+    # 10-minute shell timeout around the suite plus its 60s kill-after, and 5
+    # minutes for the uploads, rounded up to the next 5 minutes (2026-12-18
+    # measurement of main and pull request runs). The longest successful whole
+    # job was 20.3 min. The shell timeout stays below the cap so a hung suite
+    # still exits and the uploads run.
+    timeout-minutes: 35
     services:
       postgres:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
@@ -3356,11 +3359,11 @@ jobs:
         # build needs.
         #
         # Step-level cap: catch a memory-thrash HANG fast instead of eating the
-        # 45-min job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
+        # job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
         # ~10-15 min (the app grew past the old ~8-min assumption, so a 15-min cap
         # FALSE-cancelled legitimately-slow-but-healthy builds on contended runners
-        # — observed here as a flaky e2e). 20 keeps headroom under the 45-min job
-        # cap for server-wait + the ~13-min Playwright budget while still failing a
+        # — observed here as a flaky e2e). 20 keeps headroom under the 35-min job
+        # cap for server-wait + the 10-min Playwright budget while still failing a
         # true hang well before the job cap.
         timeout-minutes: 20
         env:
@@ -3408,7 +3411,8 @@ jobs:
         # E2E_REUSE_SERVER=1 tells the rbac config to reuse our already-booted
         # dev server even in CI (keeps the github reporter + retries enabled).
         #
-        # Wrapped in `timeout` (SIGTERM at 13m, SIGKILL 60s later) so a hung
+        # Wrapped in `timeout` (SIGTERM at 10m, SIGKILL 60s later; 1.3x the longest
+        # successful suite step, 4.0 min, rounded up to the next 5 minutes) so a hung
         # suite can't burn the whole job AND — crucially — the step always
         # exits 0 so the artifact-upload steps below run as ordinary steps. A
         # job-level cancellation/timeout skips even `always()` cleanup, which
@@ -3422,7 +3426,7 @@ jobs:
           E2E_REUSE_SERVER: "1"
         run: |
           set +e
-          timeout --kill-after=60 780 pnpm test:e2e:rbac
+          timeout --kill-after=60 600 pnpm test:e2e:rbac
           code=$?
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "playwright exited with ${code}"
@@ -3480,13 +3484,16 @@ jobs:
     # The flow drives two full held turns. The FIRST `POST /api/chat` compiles the
     # chat route graph cold before the pre-router dispatches at all — minutes on a
     # contended runner, with nothing in `agent_runs` while it happens. The cap is
-    # 1.3x the longest successful run measured on main and pull request runs
-    # (21.6 min, 2026-12-18 measurement), rounded up to the next 5 minutes. It is
-    # below the suite's own 40-minute globalTimeout (which bounds the whole run,
-    # webServer boot included) and the 45-minute shell timeout below, so the job
-    # cap now ends a hung run first. That is intended: a lost runner should fail
-    # fast.
-    timeout-minutes: 30
+    # the longest successful setup (4.9 min), the 25-minute shell timeout around
+    # the suite plus its 60s kill-after, and 5 minutes for the uploads, rounded up
+    # to the next 5 minutes (2026-12-18 measurement of main and pull request
+    # runs). The shell timeout is 1.3x the longest successful suite step (15.7
+    # min), rounded up to the next 5 minutes. Both are below the suite's own
+    # 40-minute globalTimeout (which bounds the whole run, webServer boot
+    # included), so the shell timeout ends a hung run first, and it stays below
+    # the job cap so the uploads still run. That is intended: a lost runner should
+    # fail fast.
+    timeout-minutes: 40
     services:
       # Conditional images, the required-check idiom this workflow already uses:
       # a docs-only run must reach its green stub without provisioning sidecars.
@@ -3673,8 +3680,8 @@ jobs:
       # ceiling that overshoots itself four-fold is a scheduling report, not a
       # database report. At 07:47:52Z the step was CANCELLED mid-command with
       # every later step skipped — the uploads and even the `Post` steps — which
-      # is a reclaimed runner, not a timeout: the job's 50-minute cap and the
-      # 45-minute shell `timeout` were both still minutes away.
+      # is a reclaimed runner, not a timeout: the job's cap (then 50 minutes) and
+      # the shell `timeout` (then 45 minutes) were both still minutes away.
       #
       # None of that is particular to this suite, and both siblings already say
       # so in their own comments. `e2e-rbac` above adds a swapfile because
@@ -3744,7 +3751,7 @@ jobs:
         env:
           E2E_CHAT_HITL_PORT: "3126"
           E2E_CHAT_HITL_BASE_URL: http://localhost:3126
-        # SIGTERM at 45m, SIGKILL 60s later, and the step ALWAYS exits 0 so the
+        # SIGTERM at 25m, SIGKILL 60s later, and the step ALWAYS exits 0 so the
         # artifact uploads below run as ordinary steps — a job-level cancellation
         # skips even `always()` cleanup, which is how earlier rounds lost their
         # diagnostics. The captured code is asserted at the end.
@@ -3766,7 +3773,7 @@ jobs:
             done
           ) &
           ticker=$!
-          timeout --kill-after=60 2700 pnpm test:e2e:chat-hitl-held-turn
+          timeout --kill-after=60 1500 pnpm test:e2e:chat-hitl-held-turn
           code=$?
           kill "${ticker}" 2>/dev/null
           wait "${ticker}" 2>/dev/null

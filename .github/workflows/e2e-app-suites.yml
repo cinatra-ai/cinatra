@@ -384,7 +384,12 @@ jobs:
     # build-image docs-only green-STUB so a docs-only PR reports green.
     if: ${{ needs.detect.outputs.skip_notifications != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    timeout-minutes: 30
+    # The longest successful setup (19.9 min), the 5-minute shell timeout around
+    # the suite plus its 60s kill-after, and 5 minutes for the uploads, rounded up
+    # to the next 5 minutes (2026-12-18 measurement of main and pull request
+    # runs). The longest successful whole job was 22.6 min. The shell timeout
+    # stays below the cap so a hung suite still exits and the uploads run.
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:18
@@ -564,7 +569,9 @@ jobs:
           E2E_REUSE_SERVER: "1"
         run: |
           set +e
-          timeout --kill-after=60 780 pnpm test:e2e:notifications
+          # 1.3x the longest successful suite step (2.9 min), rounded up to the
+          # next 5 minutes.
+          timeout --kill-after=60 300 pnpm test:e2e:notifications
           code=$?
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "playwright exited with ${code}"
@@ -614,12 +621,15 @@ jobs:
     # merge_group and manual run. A docs-only or draft pull request skips it.
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    # The measured worst setup phase on a loaded pool (20 minutes), the
-    # production build's own 20-minute cap, 5 minutes for the server to answer,
-    # 5 minutes for the flow runtime image and its start, the 32-minute shell
-    # timeout around the suite (its own globalTimeout is 30 minutes,
-    # tests/e2e/config/extensions-upload.config.ts) and a 3-minute margin.
-    timeout-minutes: 35
+    # The longest successful setup (19.1 min; 2026-12-18 measurement of main and
+    # pull request runs), the 10-minute shell timeout around the suite plus its
+    # 60s kill-after, and 5 minutes for the uploads, rounded up to the next 5
+    # minutes. The shell timeout is 1.3x the longest successful suite step (7.2
+    # min), rounded up to the next 5 minutes; it is below the suite's own
+    # 30-minute globalTimeout (tests/e2e/config/extensions-upload.config.ts), so
+    # it ends a hung run first, and below the job cap so the uploads still run.
+    # The longest successful whole job was 24.9 min.
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:18
@@ -935,7 +945,7 @@ jobs:
           E2E_REUSE_SERVER: "1"
         run: |
           set +e
-          timeout --kill-after=60 1920 pnpm test:e2e:extensions-upload
+          timeout --kill-after=60 600 pnpm test:e2e:extensions-upload
           code=$?
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "playwright exited with ${code}"
