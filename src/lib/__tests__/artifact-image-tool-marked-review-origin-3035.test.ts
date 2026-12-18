@@ -134,9 +134,12 @@ describe("cinatra#3035 — the origin of a first picture filed mid-run", () => {
     // One reading, asked for THIS node's write, supplies both answers.
     expect(loadWriteFacts).toHaveBeenCalledTimes(1);
     expect(loadWriteFacts).toHaveBeenCalledWith({
+      runId: "run-1",
+      orgId: "org-1",
       templateId: "tpl-1",
       packageVersion: "1.0.0",
       nodeId: "node-1",
+      extension: EXTENSION,
     });
     expect(createSemanticArtifactMock).toHaveBeenCalledTimes(1);
     expect(createSemanticArtifactMock.mock.calls[0]?.[0]).toMatchObject({

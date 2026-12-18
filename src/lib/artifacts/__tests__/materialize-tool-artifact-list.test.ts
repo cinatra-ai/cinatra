@@ -75,6 +75,10 @@ vi.mock("@/lib/postgres-config", () => ({
   postgresSchema: "public",
 }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: vi.fn() }));
+// cinatra#5559: no install row of the package, so its declaration is read from the registry.
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: async () => [],
+}));
 vi.mock("@cinatra-ai/registries", () => ({ getAgentPackage: getAgentPackageMock }));
 vi.mock("@/lib/verdaccio-config", () => ({
   loadVerdaccioConfigForReads: vi.fn(async () => ({ registryUrl: "http://registry.test", token: "t" })),

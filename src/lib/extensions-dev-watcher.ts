@@ -259,9 +259,104 @@ export async function healArtifactInstallRecordForLoadedPackage(
   }
 }
 
+// INSTALL-RECORD HEAL for a loaded `kind:"skill"` package (cinatra#5197).
+//
+// A skill package that LOADS from the in-tree extension tree (for example one
+// pinned only in the dev lock) but has NO canonical `installed_extension` row
+// is loaded into the catalog yet not install-active, so an agent that requires
+// it is refused at start ("requires ... which is not installed"). Repair the
+// record the way the artifact heal above does: the SAME repair
+// (`healMissingInstallRecord`), so the same trust source (the on-disk
+// `package.json` must prove the name and kind), and the same refusals — an
+// existing row is never touched, so an archived row is never re-activated and
+// an organization-only install is never broadened — and the existing
+// `CINATRA_DISABLE_INSTALL_RECORD_HEAL` kill switch applies. A skill has no
+// claims to converge, so the record is the whole repair.
+//
+// KNOWN LIMIT, shared with the artifact heal above and not part of this change:
+// the repair writes where NO row exists. A package that was hard-uninstalled
+// (the row is deleted) but still lies in the development folder has no row
+// either, so the next boot writes a record again.
+//
+// DEVELOPMENT ONLY: it does nothing unless `CINATRA_RUNTIME_MODE` is
+// `development`, whatever the caller asks. Idempotent and FAIL-SOFT: a heal
+// failure must never break a boot scan or a hot reload.
+export async function healSkillInstallRecordForLoadedPackage(
+  res: { kind: string; packageName?: string | null; packageVersion?: string | null },
+  pkgDir: string,
+): Promise<void> {
+  if (process.env.CINATRA_RUNTIME_MODE !== "development") return;
+  if (res.kind !== "skill" || !res.packageName) return;
+  try {
+    const { healMissingInstallRecord } = await import("@/lib/extension-install-anchor");
+    const outcome = await healMissingInstallRecord({
+      packageName: res.packageName,
+      kind: "skill",
+      packageDir: pkgDir,
+      version: res.packageVersion ?? undefined,
+    });
+    if (outcome.outcome === "already-live") return; // healthy — stay quiet
+    if (outcome.outcome === "repaired") {
+      console.info(
+        `[cinatra:extensions:skill] ${res.packageName} — REPAIRED a missing installed_extension ` +
+          `record (row ${outcome.rowId}) (cinatra#5197)`,
+      );
+      return;
+    }
+    console.warn(
+      `[cinatra:extensions:skill] ${res.packageName} loads but is NOT install-active — ` +
+        `${outcome.reason ?? outcome.outcome}. An agent that requires it will refuse to start ` +
+        `until the install record is restored (cinatra#5197).`,
+    );
+  } catch (err) {
+    console.warn(
+      `[cinatra:extensions:skill] install-record heal skipped (${res.packageName}):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * The declared-tables activation for an in-tree ARTIFACT package
+ * (cinatra#6254). The development boot's agent road reaches the host's
+ * declared-tables activation through `ensureAgentPackageFromGitFile`
+ * (cinatra#3462); an artifact package never takes that road, so without this
+ * step an artifact extension that declares its own tables would have no role
+ * and no table on a development database. It is the SAME host function the
+ * agent road calls — nothing about the tables is artifact-specific.
+ */
+export type ArtifactDeclaredTablesActivationFn = (input: {
+  packageName: string;
+  /** The package's own manifest directory. */
+  packageDir: string;
+}) => Promise<void>;
+
+async function defaultActivateArtifactDeclaredTables(input: {
+  packageName: string;
+  packageDir: string;
+}): Promise<void> {
+  const { ensureExtensionDeclaredTablesFromPackageDir } = await import(
+    "@/lib/extension-migration-host"
+  );
+  const result = await ensureExtensionDeclaredTablesFromPackageDir({
+    packageDir: input.packageDir,
+    packageName: input.packageName,
+  });
+  if (!result.activated) {
+    throw new Error(
+      `the host declared-tables road found no declaration for ${input.packageName} in ${input.packageDir} ` +
+        `although its manifest declares tables — the manifest changed underneath the scan`,
+    );
+  }
+}
+
 async function loadOnePackage(
   pkgDir: string,
-  opts?: { skipAgents?: boolean },
+  opts?: {
+    skipAgents?: boolean;
+    /** Test seam — defaults to the host's declared-tables activation. */
+    activateArtifactDeclaredTables?: ArtifactDeclaredTablesActivationFn;
+  },
 ): Promise<LoadResult> {
   const pkgDirName = path.basename(pkgDir);
 
@@ -371,7 +466,11 @@ async function loadOnePackage(
   const pkgJsonPath = path.join(pkgDir, "package.json");
   if (!existsSync(pkgJsonPath))
     return { agentChanged: false, kind: "unknown", skillsRegistered: 0, pkgDirName };
-  let pkgJson: { name?: string; version?: string; cinatra?: { kind?: string } };
+  let pkgJson: {
+    name?: string;
+    version?: string;
+    cinatra?: { kind?: string; declaredTables?: unknown };
+  };
   try {
     pkgJson = JSON.parse(await readFile(pkgJsonPath, "utf8"));
   } catch {
@@ -460,6 +559,24 @@ async function loadOnePackage(
       pkgName: pkgJson.name ?? pkgDirName,
       pkgDirName,
     })).length;
+    // The tables this artifact extension owns (cinatra#6254): put its role and
+    // its declared tables in place, exactly as the agent road does for an
+    // agent. A package that declares none never resolves the host module. A
+    // failure is logged with the package's name; like every other step of
+    // this development scan it never breaks the scan of the next package.
+    const declaredTables = pkgJson.cinatra?.declaredTables;
+    if (declaredTables !== undefined && declaredTables !== null && typeof pkgJson.name === "string") {
+      const activate = opts?.activateArtifactDeclaredTables ?? defaultActivateArtifactDeclaredTables;
+      try {
+        await activate({ packageName: pkgJson.name, packageDir: pkgDir });
+      } catch (err) {
+        console.warn(
+          `[cinatra:extensions:artifact] ${pkgJson.name} declares tables but the declared-tables ` +
+            `activation failed (${err instanceof Error ? err.message : String(err)}) — its database ` +
+            `role and tables are not in place (cinatra#6254)`,
+        );
+      }
+    }
     return {
       agentChanged: false,
       kind: "artifact",
@@ -532,7 +649,8 @@ export async function loadAllExtensionPackages(
     skipAgents?: boolean;
     /**
      * Repair a loaded artifact package's MISSING canonical install record (+
-     * converge its artifact-type claims) — cinatra#2536. Opt-IN so only the
+     * converge its artifact-type claims) — cinatra#2536 — and a loaded skill
+     * package's (cinatra#5197). Opt-IN so only the
      * real boot scan / watcher rescan touch the canonical store; the
      * fixture-driven loader tests keep their pure filesystem behaviour.
      */
@@ -578,6 +696,8 @@ export async function loadAllExtensionPackages(
       // materializable on this boot (fail-soft, idempotent — see helper).
       if (opts?.healInstallRecords) {
         await healArtifactInstallRecordForLoadedPackage(res, pkgDir);
+        // The same repair for a loaded skill package (cinatra#5197).
+        await healSkillInstallRecordForLoadedPackage(res, pkgDir);
       }
       // Emit one per-package line for skill + connector kinds,
       // at visual parity with the per-agent
@@ -765,6 +885,9 @@ export function startDevExtensionsWatcher(extensionsRoot: string): void {
             console.info(
               `[cinatra:extensions:skill] reloaded ${vendorSlug} (skill — ${res.skillsRegistered} SKILL.md re-registered)`,
             );
+            // A newly-added skill package still needs a live install record
+            // (cinatra#5197). Idempotent, dev-only.
+            await healSkillInstallRecordForLoadedPackage(res, pkgDir);
           } else if (res.kind === "connector") {
             console.info(
               `[cinatra:extensions:connector] ${vendorSlug} changed (connector — workspace-compiled; ` +
