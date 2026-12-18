@@ -29,9 +29,6 @@ import {
   type ArtifactContentProjection,
 } from "@cinatra-ai/sdk-extensions/artifact-content-channel";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
-import { baseMime, isJsonDocumentMime } from "@/lib/artifacts/json-document-mime";
-
-export { isJsonDocumentMime } from "@/lib/artifacts/json-document-mime";
 
 export {
   ARTIFACT_CONTENT_CHANNEL_CAPS,
@@ -71,6 +68,24 @@ const TEXT_PROJECTION_MIMES: ReadonlySet<string> = new Set([
   // read as DATA by its display rather than as markup.
   "application/vnd.cinatra.cms-fields+json",
 ]);
+
+/** Normalize a mime for matching: drop parameters, trim, lowercase. */
+export function baseMime(mime: string): string {
+  return (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
+}
+
+// THE JSON DOCUMENT FORM RULE (follow-up of cinatra#6285 / cinatra#6254), one
+// rule for this channel and for the agents' text read
+// (`./artifact-representation-text`): `application/json` or an
+// `application/<x>+json` structured-suffix type (RFC 6839). The subtype before
+// `+json` must be non-empty and carry no wildcard. JSON is data, never active
+// markup, so it meets the rule the closed set above states for its entries.
+const JSON_DOCUMENT_MIME_RE = /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.+-]*\+json)$/;
+
+/** Whether a mime is `application/json` or an `application/<x>+json` type. */
+export function isJsonDocumentMime(mime: string): boolean {
+  return JSON_DOCUMENT_MIME_RE.test(baseMime(mime));
+}
 
 /**
  * The JSON DOCUMENT FORMS that the INSTALLED artifact types declare

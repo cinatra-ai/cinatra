@@ -8,6 +8,7 @@
  * could not read their own items. The fixture mime below is a test fixture,
  * not a real pack's type.
  */
+// red-first-expect: isExtensionArtifactTextMime is not a function
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORG = "org-1";

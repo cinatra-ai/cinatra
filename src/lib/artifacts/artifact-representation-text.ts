@@ -12,7 +12,7 @@ import "server-only";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
-import { isJsonDocumentMime } from "./json-document-mime";
+import { isJsonDocumentMime } from "./artifact-content-channel";
 
 /** "the text of a representation up to a cap" — the cap. */
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
