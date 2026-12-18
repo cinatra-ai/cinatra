@@ -28,7 +28,11 @@ import { toHex } from "@/lib/theme/oklch";
 import type { OperatorThemeSet } from "@/lib/theme/operator-theme";
 import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
 
-/** The version of the format. A consumer refuses a version it does not know. */
+/**
+ * The version of the format. A consumer refuses a version it does not know.
+ * A new role needs no new version: a consumer leaves out a name it does not
+ * know. A change of the grammar, or of the meaning of a name, raises it.
+ */
 export const WIDGET_THEME_FORMAT = 1;
 
 /** The ground a role is composited over when its token is translucent. */
