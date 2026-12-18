@@ -702,10 +702,10 @@ describe.skipIf(!hasDb)("cinatra#6316 — an approved agent survives a new data 
     const packument = registry.packages.get(packageName) as unknown as {
       versions: Record<string, { dist: { integrity?: string } }>;
     };
-    const { readInstanceLocalPublishIntegrity } = await import("@/lib/instance-local-publishes");
+    const { readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
     const served = packument.versions["0.2.0"]?.dist.integrity;
     expect(served).toMatch(/^sha512-/);
-    expect(readInstanceLocalPublishIntegrity(packageName, "0.2.0")).toBe(served);
-    expect(readInstanceLocalPublishIntegrity(packageName, "0.1.0")).toMatch(/^sha512-/);
+    expect(await readInstanceLocalPublishIntegrity(packageName, "0.2.0")).toBe(served);
+    expect(await readInstanceLocalPublishIntegrity(packageName, "0.1.0")).toMatch(/^sha512-/);
   }, 120_000);
 });

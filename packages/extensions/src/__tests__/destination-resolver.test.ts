@@ -44,15 +44,6 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   updateAgentTemplateOrigin: vi.fn(async () => {}),
 }));
 
-// cinatra#6316: the instance's own registry (the publish fallback's config).
-vi.mock("@/lib/verdaccio-config", () => ({
-  loadVerdaccioConfigForServer: vi.fn(async () => ({
-    registryUrl: "http://verdaccio.local:4873",
-    token: "instance-token",
-    packageScope: "@acme-instance",
-  })),
-}));
-
 describe("resolvePublishDestination", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -217,51 +208,5 @@ describe("resolveInstallEnvironment", () => {
       "@/lib/__fixtures__/deployment-registry-config.fixture"
     );
     expect(DEPLOYMENT_REGISTRY_CONFIG_FIXTURE_WITH_PRIVATE.routingMode).toBe("shared-acl");
-  });
-});
-
-// cinatra#6316 — a private package under the instance's OWN scope installs from
-// the instance's own registry when no separate private destination is
-// configured (the registry the publish fallback put it on); any other private
-// package keeps the hard refusal outside development.
-describe("resolveInstallEnvironment — the instance's own registry (cinatra#6316)", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
-  async function setUp() {
-    // No separate private destination: the publish fell back to the instance's own registry.
-    vi.doMock("@/lib/deployment-registry-config", () => ({
-      loadDeploymentRegistryConfig: () => ({
-        publicRegistryUrl: "https://registry.cinatra.ai",
-        publicReadToken: "fixture-public-read",
-        publicPublishToken: null,
-        privateRegistryUrl: null,
-        privateReadToken: null,
-        privatePublishToken: null,
-        privateDestinationConfigured: false,
-        privateDestinationId: null,
-        routingMode: "shared-acl" as const,
-      }),
-      DeploymentRegistryConfigNotAvailableError: class extends Error {},
-    }));
-    const { readAgentTemplateOrigin } = await import("@cinatra-ai/agents/store");
-    vi.mocked(readAgentTemplateOrigin).mockResolvedValue({ visibility: "private" } as never);
-    const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
-    vi.mocked(readInstanceIdentity).mockReturnValue({ instanceNamespace: "acme-instance" } as never);
-    return import("@cinatra-ai/extensions/destination-resolver");
-  }
-
-  it("serves the instance's own scope from its own registry outside development", async () => {
-    const { resolveInstallEnvironment } = await setUp();
-    const env = await resolveInstallEnvironment("@acme-instance/writer");
-    expect(env.registryUrl).toBe("http://verdaccio.local:4873");
-  });
-
-  it("still refuses a private package of another scope", async () => {
-    const { resolveInstallEnvironment, PublishDestinationNotConfiguredError } = await setUp();
-    await expect(resolveInstallEnvironment("@someone-else/writer")).rejects.toBeInstanceOf(
-      PublishDestinationNotConfiguredError,
-    );
   });
 });

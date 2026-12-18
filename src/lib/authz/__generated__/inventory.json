@@ -639,6 +639,18 @@
       "line": 146
     },
     {
+      "primitiveName": "email_send",
+      "file": "extensions/cinatra-ai/email-connector/src/mcp/module.ts",
+      "road": "mcp",
+      "line": 41
+    },
+    {
+      "primitiveName": "email_send",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx",
+      "line": 107
+    },
+    {
       "primitiveName": "email_sender_identities_list",
       "file": "src/lib/connector-inventory-mcp.ts",
       "road": "mcp",

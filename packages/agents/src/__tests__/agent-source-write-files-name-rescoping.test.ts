@@ -118,7 +118,9 @@ afterEach(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
-function buildRequest(input: { packageSlug: string; packageJson: string; skillMd?: string }) {
+// cinatra#6316: an agent package carries no SKILL.md, so these requests send a
+// blank skillMd, which the writer accepts and ignores (it writes no SKILL.md).
+function buildRequest(input: { packageSlug: string; packageJson: string; skillMd: string }) {
   return {
     primitiveName: "agent_source_write_files",
     input,
@@ -158,6 +160,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@cinatra/foo", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { written?: boolean; nameNormalized?: { from: string; to: string } };
 
@@ -174,6 +177,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: `@acme/${TEST_SLUG}`, version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { written?: boolean; nameNormalized?: unknown };
 
@@ -190,6 +194,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@acme/wrong-slug", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -205,6 +210,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "foo", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -218,6 +224,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string | null; to: string } };
 
@@ -233,6 +240,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@something-else/foo", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -246,6 +254,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@x/foo", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -259,6 +268,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@cinatra/foo", version: "0.1.0" }),
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -277,6 +287,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
           description: "A test agent",
           cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1" },
         }),
+        skillMd: " ",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -293,6 +304,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify(["not", "an", "object"]),
+        skillMd: " ",
       }),
     )) as { error?: string };
 
@@ -349,6 +361,7 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
       input: {
         packageSlug: SLUG,
         packageJson: JSON.stringify({ name: `@${HYPHEN_VENDOR}/${SLUG}`, version: "0.1.0" }),
+        skillMd: " ",
       },
       actor: actor(),
       mode: "deterministic",
@@ -392,6 +405,7 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
       input: {
         packageSlug: SLUG,
         packageJson: JSON.stringify({ name: `@${HYPHEN_VENDOR}/${SLUG}`, version: "0.1.0" }),
+        skillMd: " ",
       },
       actor: actor(),
       mode: "deterministic",

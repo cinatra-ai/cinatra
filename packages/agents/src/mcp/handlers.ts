@@ -178,7 +178,7 @@ import {
 // resolvePublishDestination must be called before publishAgentPackageFromGitDir.
 import { resolvePublishDestination, PublishDestinationNotConfiguredError } from "@cinatra-ai/extensions/destination-resolver";
 import { updateAgentTemplateOrigin } from "../store";
-import { installPublishedAgentThroughPipeline, refuseSkillMdInAgentPackage } from "./agent-package-install-road";
+import { installPublishedAgentThroughPipeline, refuseSkillMdInAgentPackage } from "./agent-creation-request-handlers";
 // cinatra#2616 — the agent_templates package-name identity claim.
 import {
   claimOfAuthorizedTemplate,
