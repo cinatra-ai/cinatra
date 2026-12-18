@@ -74,6 +74,7 @@ import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 // Agent-source on-disk path resolution + vendor-segment derivation (extracted
 // from this file to stay under the file-size ratchet; cinatra#537 path-safety).
 import {
+  originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
   resolveAgentOasPathForRead,
@@ -4295,7 +4296,7 @@ async function handleAgentBuilderGitPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available. Otherwise the
         // fixture-backed fallback silently drops the dev-mode override.
@@ -4398,8 +4399,8 @@ async function handleAgentBuilderGitPublish(
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.
-      // single source of truth: scope comes from gitPublishConfig.packageScope,
-      // which reflects the dev-mode vendorScopeOverride when set.
+      // cinatra#6177 — the scope is the one the package was published under, not
+      // a differing scope from the environment.
       try {
         await updateAgentTemplateOrigin(result.packageName, {
           packageName: result.packageName,
@@ -4407,7 +4408,7 @@ async function handleAgentBuilderGitPublish(
           destinationId: destination === "private"
             ? (gitPublishConfig as { destinationId?: string }).destinationId ?? null
             : null,
-          scope: gitPublishConfig.packageScope,
+          scope: originScopeOfPublishedAgent(result.packageName, gitPublishConfig.packageScope),
           visibility: destination,
           registryUrl: gitPublishConfig.registryUrl,
           importedFrom: {
@@ -5387,7 +5388,7 @@ async function publishDeclarativePackage(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         publishConfig = publishScopeOverride
           ? { ...fallback, packageScope: `@${publishScopeOverride}` }
           : fallback;
@@ -5985,7 +5986,7 @@ async function handleAgentBuilderRegistryPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError) {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available.
         registryPublishConfig = registryPublishScopeOverride

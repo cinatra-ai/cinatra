@@ -259,7 +259,25 @@ export async function handleAgentCreationRequestPropose(
       // written here. Behavior is deliberately UNCHANGED; the required
       // access-scope step is added to the approvals-UI reviewer path only.
       accessDecision: { mode: "instant_grant_default" },
-    })) as { error?: string; structuredContent?: Record<string, unknown> };
+    })) as {
+      error?: string;
+      code?: string;
+      request?: unknown;
+      structuredContent?: Record<string, unknown>;
+    };
+    // Refused before the approval (cinatra#6177): the proposal above is saved
+    // and stays `proposed`, so name it. The answer keeps no `request`, which
+    // means an approval that is recorded.
+    if (grant.code && !grant.request) {
+      return {
+        ...grant,
+        error:
+          `${grant.error} The proposal is saved as request '${row.id}' and is not approved. ` +
+          "An administrator can approve it when this is solved.",
+        requestId: row.id,
+        instantGrant: true,
+      };
+    }
     // On a materialize/publish failure the row stays at `approved`; surface the
     // error to the admin (recoverable via agent_creation_request_retry_publish),
     // mirroring the reviewer decide path's failure contract.
@@ -463,6 +481,77 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
 }
 
 // ---------------------------------------------------------------------------
+// cinatra#6177 — is a publish PROVEN impossible on this instance? Resolves the
+// PRIVATE destination in the order `agent_source_publish` does. Only a cause
+// that stays until somebody changes the instance counts; a resolution that
+// fails for another reason (a database read, say) proves nothing here, and the
+// publish itself reports it.
+// ---------------------------------------------------------------------------
+type PublishBlocker = { code: string; error: string };
+
+const CREDENTIAL_MISSING: PublishBlocker = {
+  code: "publish_credential_missing",
+  error:
+    "This instance has no credential for its package registry, so the agent cannot be published. " +
+    "An operator must set CINATRA_AGENT_REGISTRY_TOKEN, and also CINATRA_AGENT_REGISTRY_URL if no address is set, and restart Cinatra.",
+};
+const INSTANCE_UNNAMED: PublishBlocker = {
+  code: "publish_instance_unnamed",
+  error:
+    "This instance has no name and namespace yet, so the agent cannot be published. " +
+    "An operator must complete the setup at /setup/name.",
+};
+const settingsUnusable = (reason: string): PublishBlocker => ({
+  code: "publish_settings_unusable",
+  error: `A setting of this instance does not allow the agent to be published. An operator must correct it: ${reason}`,
+});
+
+/** The typed failures of the resolution that no later attempt can pass. */
+function blockerOfResolutionFailure(err: unknown): PublishBlocker | null {
+  switch ((err as { code?: unknown } | null)?.code) {
+    case "VENDOR_CREDENTIALS_MISSING":
+      return CREDENTIAL_MISSING;
+    case "INSTANCE_NAMESPACE_NOT_CONFIGURED":
+      return INSTANCE_UNNAMED;
+    case "REGISTRY_SETTINGS_UNUSABLE":
+    case "DEPLOYMENT_REGISTRY_CONFIG_NOT_CONFIGURED":
+    case "DEPLOYMENT_REGISTRY_CONFIG_INCOHERENT":
+    case "DEPLOYMENT_REGISTRY_CONFIG_NOT_AVAILABLE":
+      return settingsUnusable((err as Error).message);
+    default:
+      return null;
+  }
+}
+
+async function findPublishBlocker(): Promise<PublishBlocker | null> {
+  try {
+    const { resolvePublishDestination } = await import("@cinatra-ai/extensions/destination-resolver");
+    const config = await resolvePublishDestination("private").catch(async (err: unknown) => {
+      if ((err as { code?: unknown } | null)?.code !== "PUBLISH_DESTINATION_NOT_CONFIGURED") throw err;
+      const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+      return loadVerdaccioConfigForServer({ write: true });
+    });
+    if (!config.token) return CREDENTIAL_MISSING;
+
+    // The files are always written under the instance's own namespace, and the
+    // publish refuses a package that is not under an active override.
+    const { readEffectivePublishScopeOverride } = await import("@/lib/dev-extensions");
+    const override = readEffectivePublishScopeOverride();
+    if (!override) return null;
+    const { resolveInstanceVendorSegment } = await import("./agent-source-paths");
+    const own = resolveInstanceVendorSegment();
+    return own === override
+      ? null
+      : settingsUnusable(
+          `The publish scope override is @${override}, but agents of this instance are published under @${own}. ` +
+            "Clear the override at /configuration/development?tab=extensions.",
+        );
+  } catch (err) {
+    return blockerOfResolutionFailure(err);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Shared approve→publish pipeline. Performs the CAS proposed → approved, the
 // STRICT audit, the author notification, then materialize + publish under the
 // admin actor, then markPublished. Used by BOTH the manual reviewer decide
@@ -481,7 +570,7 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
 // Returns the published-row envelope on success, or { error, request } when a
 // materialize/publish step fails (the row stays at `approved`; the admin can
 // retry via agent_creation_request_retry_publish — same recovery contract as
-// the manual decide path).
+// the manual decide path). An error WITHOUT `request` means nothing was decided.
 // ---------------------------------------------------------------------------
 async function approveAndPublishCreationRequest(input: {
   current: AgentCreationRequestRow;
@@ -504,6 +593,12 @@ async function approveAndPublishCreationRequest(input: {
   accessDecision: AgentApprovalAccessDecision;
 }): Promise<unknown> {
   const { current: cur, adminActor, orgId, decidedBy, expectedSnapshotHash, decisionOrigin, accessDecision } = input;
+
+  // Before the CAS, so an approval that cannot lead to a publish is not
+  // recorded: no `request` in the answer means this call decided nothing. A row
+  // that already left `proposed` is left to the CAS, which names that instead.
+  const blocker = cur.status === "proposed" ? await findPublishBlocker() : null;
+  if (blocker) return { ...blocker };
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -785,6 +880,8 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   if (cur.status !== "approved") {
     return { error: `request is in status '${cur.status}'; retry-publish is only valid for 'approved'` };
   }
+  const blocker = await findPublishBlocker();
+  if (blocker) return { ...blocker, request: cur };
   await logAuditEventStrict({
     organizationId: orgId,
     actorPrincipalId: userId,
@@ -797,7 +894,7 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
   });
   const result = await materializeAndPublish({ request: cur, adminActor: req.actor });
-  if (result.error) return { error: result.error };
+  if (result.error) return { error: result.error, request: cur };
   const published = markAgentCreationRequestPublished({
     id: input.id,
     orgId,
