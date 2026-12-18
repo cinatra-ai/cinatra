@@ -1,13 +1,13 @@
 /**
  * cinatra#5112: a transport the provider's connector DECLARES is read before
- * core's provider map. Without a declaration every provider resolves exactly
- * as before, so this change alters nothing until a connector declares one. A
- * REFUSED declaration is never read as an absent one: it fails closed.
+ * core's one remaining provider entry (the container transport, kept for
+ * cinatra#5117). Without a declaration a provider with no entry takes the
+ * inline transport. A REFUSED declaration is never read as an absent one: it
+ * fails closed.
  */
 import { describe, it, expect } from "vitest";
 import {
   PROVIDER_SKILL_DELIVERY_MECHANISM,
-  UnknownSkillDeliveryMechanismError,
   isInlineSkillMechanism,
   resolveSkillDeliveryMechanism,
   type DeclaredSkillDeliveryTransport,
@@ -52,10 +52,14 @@ describe("resolveSkillDeliveryMechanism reads a declared transport first (cinatr
     }
   });
 
-  it("a provider the map does not know, with nothing declared, still fails closed", () => {
-    expect(() => resolveSkillDeliveryMechanism("made-up-provider", NONE)).toThrow(
-      UnknownSkillDeliveryMechanismError,
-    );
+  // Before cinatra#5112 step 4 such a provider threw instead of taking a transport.
+  // red-first-expect: No skill-delivery mechanism is declared for provider
+  it("a provider the map does not know, with nothing declared, takes the inline transport", () => {
+    for (const provider of ["made-up-provider", "toString", "__proto__", "constructor"]) {
+      expect(resolveSkillDeliveryMechanism(provider)).toBe("inline");
+      expect(resolveSkillDeliveryMechanism(provider, NONE)).toBe("inline");
+      expect(isInlineSkillMechanism(provider, NONE)).toBe(true);
+    }
   });
 
   it("a REFUSED declaration fails closed for every mapped provider, never falling back to the map", () => {
