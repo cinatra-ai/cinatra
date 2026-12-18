@@ -8,10 +8,9 @@ import "server-only";
  *
  *   - preferredProvider is honored when its adapter is available; soft
  *     fallback only when no capabilityRequired gate is set; otherwise 503.
- *   - media_input routes only to gemini; native_mcp routes only to openai
- *     or anthropic; function_tools routes to any of the three because Gemini
- *     translates function tools via FunctionDeclaration (see
- *     packages/llm/src/providers/gemini.ts translateTools()).
+ *   - a capabilityRequired gate routes only to a provider whose activated
+ *     declaration states that capability (`canProviderSatisfyCapability`);
+ *     no provider is named here.
  *   - preferredModel must be in ALLOWED_MODEL_IDS[effectiveProvider];
  *     otherwise the resolver returns 400 model_provider_mismatch.
  *   - when cinatra_llm is undefined, the caller takes the legacy path with
@@ -46,50 +45,109 @@ import {
 // inside /api/llm-bridge route.ts. They live here (not route.ts) so vitest
 // can drive them directly — Next.js restricts named imports from route files.
 //
-//   - YouTube detection (host-based parsing with an explicit hostname
-//     allowlist, no regex) lives in _url-validation.ts
-//     (`isYouTubeUrlStrict` / `YOUTUBE_HOST_ALLOWLIST`), the single copy the
-//     bridge call site uses.
-//   - MIME inference uses an explicit Gemini-supported MIME set with no
+//   - The media types a provider accepts by file and the host names whose
+//     URLs it reads itself are what the provider's ADAPTER states
+//     (`mediaInput`, read by `readMediaInputStatement` below; cinatra#5113).
+//     Core holds no list of its own. The host comparison is
+//     `isUrlHostListed` in _url-validation.ts.
+//   - MIME inference accepts only a type the adapter states, with no
 //     audio/* / video/* wildcards. It falls back to URL pathname extension
 //     when the Content-Type header is missing/unparseable, and the final MIME
-//     must appear in the allowlist or null is returned.
+//     must appear in the stated types or null is returned.
 //   - The size cap uses a streaming reader that aborts mid-flight when
 //     accumulated bytes exceed maxBytes, so oversize payloads never allocate
 //     the full buffer. Content-Length is the fast-path short-circuit one
 //     level up in route.ts.
 // ---------------------------------------------------------------------------
 
-export const GEMINI_MEDIA_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
-  "audio/wav",
-  "audio/mp3",
-  "audio/mpeg",
-  "audio/aiff",
-  "audio/aac",
-  "audio/ogg",
-  "audio/flac",
-  "video/mp4",
-  "video/mpeg",
-  "video/mov",
-  "video/avi",
-  "video/x-flv",
-  "video/mpg",
-  "video/webm",
-  "video/wmv",
-  "video/3gpp",
-]);
+/**
+ * What core reads from an adapter's `mediaInput` statement: ONE answer, read
+ * whole, that both the native-URL decision and the type check take.
+ */
+export type MediaInputStatement = {
+  readonly mimeTypes: ReadonlySet<string>;
+  readonly urlHosts: ReadonlySet<string>;
+};
+
+const NOTHING_STATED: MediaInputStatement = { mimeTypes: new Set(), urlHosts: new Set() };
+
+// The contract's form of a media type entry: lowercase `type/subtype`, no
+// parameters. Exactly one slash; each side starts with a lowercase letter or a
+// digit and holds only lowercase letters, digits and the characters a
+// registered media type name may hold (`!#$&-^_.+`). No uppercase, no
+// whitespace, no semicolon.
+// No flag: ^ and $ then match only at the input's ends, so a leading or trailing line break is refused; add no flag without the line-break tests.
+const MEDIA_TYPE_FORM = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+// The contract's form of a host entry: one exact host name, lowercase, in its
+// ASCII form. Labels of lowercase letters, digits and hyphens joined by single
+// dots: no scheme, path, port, user part, wildcard, trailing dot, empty label
+// or uppercase. A non-ASCII (internationalised) entry is not this form; such a
+// host is listed in its ASCII (punycode) form.
+// No flag: ^ and $ then match only at the input's ends, so a leading or trailing line break is refused; add no flag without the line-break tests.
+const HOST_NAME_FORM = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+
+// A list as the contract states it: an array whose every entry is a string of
+// the given form. One entry that is not refuses the list (null). Duplicates are
+// harmless (a set). No length cap: the contract states none.
+function readEntryList(value: unknown, form: RegExp): ReadonlySet<string> | null {
+  if (!Array.isArray(value)) return null;
+  const entries = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string" || !form.test(entry)) return null;
+    entries.add(entry);
+  }
+  return entries;
+}
+
+/**
+ * Read the media input an adapter states (cinatra#5113), following the SDK
+ * contract's `LlmMediaInputSurface`
+ * (packages/sdk-extensions/src/llm-provider-adapter-contract.ts):
+ *   - "`mimeTypes` — BY FILE. … Each entry is a bare media type
+ *     (`type/subtype`, lowercase, no parameters)" — a REQUIRED list;
+ *   - "`urlHosts` — BY URL. … Each entry is one EXACT host name, lowercase,
+ *     without scheme, port, path or wildcard … Absent or empty ⇒ the provider
+ *     reads no URL itself." — an OPTIONAL list.
+ * Adapters are outside code, and the lists are compared with values from
+ * outside (a fetched header, a URL), so the statement is valid as a whole or
+ * refused as a whole. It is refused (no media type accepted AND no URL read by
+ * the provider itself) when it is no object, its reading throws, `mimeTypes`
+ * is missing or not a list, `urlHosts` is present but not a list, or ANY entry
+ * of either list is not a string of the contract's form (MEDIA_TYPE_FORM,
+ * HOST_NAME_FORM). With `urlHosts` absent the stated types are accepted and no
+ * URL is read natively. The adapter's member is read ONCE; the one answer is
+ * what both the native-URL decision and the type check read.
+ */
+export function readMediaInputStatement(adapter: unknown): MediaInputStatement {
+  try {
+    const statement: unknown =
+      adapter !== null && typeof adapter === "object"
+        ? (adapter as { mediaInput?: unknown }).mediaInput
+        : undefined;
+    if (statement === null || typeof statement !== "object") return NOTHING_STATED;
+    const { mimeTypes, urlHosts } = statement as { mimeTypes?: unknown; urlHosts?: unknown };
+    const types = readEntryList(mimeTypes, MEDIA_TYPE_FORM);
+    if (types === null) return NOTHING_STATED;
+    if (urlHosts === undefined) return { mimeTypes: types, urlHosts: new Set() };
+    const hosts = readEntryList(urlHosts, HOST_NAME_FORM);
+    if (hosts === null) return NOTHING_STATED;
+    return { mimeTypes: types, urlHosts: hosts };
+  } catch {
+    // A statement whose reading throws (a getter, a proxy) states nothing.
+    return NOTHING_STATED;
+  }
+}
 
 // Pathname-extension → MIME map. Used only when the Content-Type header is
 // missing or unparseable. Keys are lowercase pathname extensions including
-// the leading dot. Values must appear in GEMINI_MEDIA_MIME_ALLOWLIST.
+// the leading dot. A mapped type counts only when the adapter states it.
 const EXTENSION_MIME_MAP: ReadonlyMap<string, string> = new Map<string, string>([
   [".mp3", "audio/mpeg"],
   [".wav", "audio/wav"],
-  [".m4a", "audio/mp4"], // NOTE: audio/mp4 is NOT in the Gemini allowlist —
-  // inferMimeTypeFromUrlOrHeader below filters anything not in the allowlist
-  // to null. Keep the .m4a→audio/mp4 mapping entry because URL-path inference
-  // recognizes that extension, but the allowlist gate rejects it (returns
-  // null), which the route surfaces as HTTP 400 MEDIA-MIME-UNSUPPORTED.
+  [".m4a", "audio/mp4"], // NOTE: inferMimeTypeFromUrlOrHeader below filters
+  // anything the adapter does not state to null; a type a provider does not
+  // accept is surfaced by the route as HTTP 400 MEDIA-MIME-UNSUPPORTED.
   [".ogg", "audio/ogg"],
   [".flac", "audio/flac"],
   [".mp4", "video/mp4"],
@@ -106,11 +164,14 @@ const EXTENSION_MIME_MAP: ReadonlyMap<string, string> = new Map<string, string>(
 export function inferMimeTypeFromUrlOrHeader(
   url: string,
   contentTypeHeader: string | null,
+  acceptedMimeTypes: ReadonlySet<string>,
 ): string | null {
-  // Step 1 — try the header. Strip charset and lowercase.
+  // Step 1 — try the header. Strip parameters (charset etc.) and lowercase, on
+  // purpose: neither is part of the media type. Whatever that leaves can match
+  // only an entry of the contract's form, the only kind the reader accepts.
   const headerMime =
     contentTypeHeader?.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (headerMime && GEMINI_MEDIA_MIME_ALLOWLIST.has(headerMime)) {
+  if (headerMime && acceptedMimeTypes.has(headerMime)) {
     return headerMime;
   }
 
@@ -125,7 +186,7 @@ export function inferMimeTypeFromUrlOrHeader(
   if (dot < 0) return null;
   const ext = pathname.slice(dot);
   const mapped = EXTENSION_MIME_MAP.get(ext);
-  if (mapped && GEMINI_MEDIA_MIME_ALLOWLIST.has(mapped)) {
+  if (mapped && acceptedMimeTypes.has(mapped)) {
     return mapped;
   }
   return null;

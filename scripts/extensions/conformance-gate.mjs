@@ -659,6 +659,8 @@ const LLM_PROVIDER_ALLOWED_KEYS = new Set([
   "models",
   "defaultCapable",
   "wizardEligible",
+  // Optional (cinatra#5112): its value is checked against the derived names.
+  "skillDeliveryTransport",
 ]);
 const LLM_PROVIDER_NATIVE_MCP_ALLOWED_KEYS = new Set(["status", "transports", "approval"]);
 const LLM_PROVIDER_MODELS_ALLOWED_KEYS = new Set(["default", "allowed"]);
@@ -1432,6 +1434,19 @@ function checkLlmProvider(pkg, rules) {
       file,
       detail:
         "cinatra.llmProvider.wizardEligible requires defaultCapable: wizard eligibility is a strict subset of default capability (the wizard's only act is committing the stored default).",
+    });
+  }
+  // Optional skill delivery transport (cinatra#5112): when present, one of the
+  // names derived from the leaf.
+  if (
+    decl.skillDeliveryTransport !== undefined &&
+    (typeof decl.skillDeliveryTransport !== "string" ||
+      !rules.llmSkillDeliveryTransports.has(decl.skillDeliveryTransport))
+  ) {
+    findings.push({
+      rule: "manifest.llm-provider-skill-delivery-transport",
+      file,
+      detail: `cinatra.llmProvider.skillDeliveryTransport, when present, must be one of ${[...rules.llmSkillDeliveryTransports].join(", ")} (got ${JSON.stringify(decl.skillDeliveryTransport)}).`,
     });
   }
   if (typeof decl.provider !== "string" || !rules.llmProviders.has(decl.provider)) {

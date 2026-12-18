@@ -9,7 +9,7 @@
 //   - resolver-bypass regression test asserts no caller bypasses these helpers
 
 import "server-only";
-import { vendorScopeOfPackage, type VerdaccioConfig } from "@cinatra-ai/registries";
+import { RegistrySettingsUnusableError, vendorScopeOfPackage, type VerdaccioConfig } from "@cinatra-ai/registries";
 import {
   loadDeploymentRegistryConfig,
   DeploymentRegistryConfigNotAvailableError,
@@ -98,7 +98,7 @@ async function resolveDevLocalVerdaccioPublishDestination(
   if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
   try {
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    const fallback = await loadVerdaccioConfigForServer();
+    const fallback = await loadVerdaccioConfigForServer({ write: true });
     if (!fallback.token) return null;
     // Clone so the dev-mode publish-scope override still propagates — exactly
     // the shape the MCP handlers' catch-based fallback builds.
@@ -208,10 +208,19 @@ export async function resolvePublishDestination(
   }
 
   // Per-field AAD binding: destination.<destinationId>.publish-token
-  const token = decryptSecret(
-    { ciphertext: cred.tokenCiphertext, iv: cred.tokenIv },
-    `destination.${deployConfig.privateDestinationId}.publish-token`,
-  );
+  let token: string;
+  try {
+    token = decryptSecret(
+      { ciphertext: cred.tokenCiphertext, iv: cred.tokenIv },
+      `destination.${deployConfig.privateDestinationId}.publish-token`,
+    );
+  } catch (cause) {
+    throw new RegistrySettingsUnusableError(
+      "The publish credential of the private destination cannot be decrypted: " +
+        (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    );
+  }
 
   return {
     registryUrl: cred.registryUrl,
@@ -253,7 +262,7 @@ async function resolveDevLocalVerdaccioInstallEnvironment(
 ): Promise<InstallEnvironment | null> {
   if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
   const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-  const fallback = await loadVerdaccioConfigForServer();
+  const fallback = await loadVerdaccioConfigForServer({ write: true });
   if (!fallback.token) return null;
   const url = fallback.registryUrl;
   const host = new URL(url).host;

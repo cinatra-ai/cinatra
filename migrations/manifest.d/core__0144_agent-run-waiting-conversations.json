@@ -1,0 +1,9 @@
+{
+  "seq": "0144",
+  "file": "core/core__0144_agent-run-waiting-conversations.mjs",
+  "summary": "The paused conversation of a run that waits at a question (cinatra#5989). ONE new table, agent_run_waiting_conversations: one row per waiting run (run_id primary key, foreign key to agent_runs ON DELETE CASCADE) with org_id, context_id, task_id (the task that asked), flow_sha256 (the flow the runtime executed), the conversation encrypted (ciphertext, iv) and created_at, plus an index on created_at for the age sweep. A row goes when the next answer takes it, when the run ends or is stopped, with its run, and at its longest age. Adding a table only: older code neither reads nor writes it, and no existing row or column changes. up runs outside a transaction with lock_timeout 5 s (set first, reset last). Idempotent CREATE ... IF NOT EXISTS twin of the fresh-install bootstrap DDL (src/lib/agent-run-created-at-schema.ts), shipped in the SAME change. down() drops the table. SEQ 0144: 0143 is the highest sequence on main (2026-12-17).",
+  "destructive": false,
+  "tables": [
+    "agent_run_waiting_conversations"
+  ]
+}
