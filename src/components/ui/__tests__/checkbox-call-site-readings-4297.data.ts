@@ -495,6 +495,16 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/sdk-ui/src/ui/field.tsx",
+    tokens: 4,
+    // The package copy of the stock field component: the same four layout selectors and the same
+    // two role wrappers as `src/components/ui/field.tsx`.
+    sites: [
+      { anchor: 'data-slot="field"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+      { anchor: 'data-slot="field-error"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/components/ui/table.tsx",
     tokens: 2,
     mentions: "padding selectors for a table cell that holds a checkbox ([role=checkbox])",
