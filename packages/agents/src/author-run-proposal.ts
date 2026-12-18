@@ -18,6 +18,10 @@
  *   - It is an agent, and it ships no skill: an agent package carries no
  *     SKILL.md; behaviour guidance lives in a skill package the agent declares
  *     as a dependency.
+ *   - What is filed is what the person released: the passthrough rebuilds the
+ *     step's one argument from the publish card's released text and refuses any
+ *     other argument, and `checkAuthorRunProposal` refuses a bad draft before
+ *     the release is used.
  *   - The proposal is filed by the run's owner through the SAME handler the
  *     chat used, so the creation review runs and the row waits at `proposed`.
  *     The administrator's instant grant is withheld (`delegatedRestricted`),
@@ -44,7 +48,7 @@ type AuthorRun = {
   readonly runBy: string | null | undefined;
 };
 
-function refuse(status: number, code: string, error: string): AuthorRunProposalOutcome {
+function refuse(status: number, code: string, error: string): { ok: false; status: number; code: string; error: string } {
   return { ok: false, status, code, error };
 }
 
@@ -71,15 +75,23 @@ function toEnvelopeText(draft: unknown): string {
   return JSON.stringify(envelope);
 }
 
-export async function fileAuthorRunProposal(params: {
-  /** The run the bridge binding proved. */
+type CheckedAuthorDraft = ReturnType<typeof extractAuthorDraftFromText>;
+
+export type AuthorRunProposalCheck =
+  | { ok: true; draft: CheckedAuthorDraft }
+  | { ok: false; status: number; code: string; error: string };
+
+/**
+ * Every refusal of the filing, with no write: the run's owner, the role of the
+ * run's package, the typed draft, the agent kind and the empty skill list. The
+ * passthrough asks it BEFORE it uses the person's release, so a draft the host
+ * would refuse leaves the release unused; `fileAuthorRunProposal` asks it again.
+ */
+export async function checkAuthorRunProposal(params: {
   run: AuthorRun;
-  /** The author step's draft output. */
   draft: unknown;
-  /** The primitive actor of the run's owner (built from the run row). */
-  actor: Record<string, unknown>;
-}): Promise<AuthorRunProposalOutcome> {
-  const { run, actor } = params;
+}): Promise<AuthorRunProposalCheck> {
+  const { run } = params;
   if (!run.runBy) {
     return refuse(403, "author_run_has_no_owner", "the author run has no owner to file the proposal");
   }
@@ -96,7 +108,7 @@ export async function fileAuthorRunProposal(params: {
     );
   }
 
-  let draft: ReturnType<typeof extractAuthorDraftFromText>;
+  let draft: CheckedAuthorDraft;
   try {
     draft = extractAuthorDraftFromText(toEnvelopeText(params.draft));
   } catch (err) {
@@ -117,6 +129,21 @@ export async function fileAuthorRunProposal(params: {
       "an agent package ships no skill; put the guidance in a skill package the agent declares as a dependency",
     );
   }
+  return { ok: true, draft };
+}
+
+export async function fileAuthorRunProposal(params: {
+  /** The run the bridge binding proved. */
+  run: AuthorRun;
+  /** The author step's draft: on the passthrough, the text the person released on the publish card. */
+  draft: unknown;
+  /** The primitive actor of the run's owner (built from the run row). */
+  actor: Record<string, unknown>;
+}): Promise<AuthorRunProposalOutcome> {
+  const { actor } = params;
+  const checked = await checkAuthorRunProposal({ run: params.run, draft: params.draft });
+  if (!checked.ok) return checked;
+  const { draft } = checked;
 
   const packageSlug = draft.package.name.split("/")[1] ?? "";
   const { handleAgentCreationRequestPropose } = await import("./mcp/agent-creation-request-handlers");

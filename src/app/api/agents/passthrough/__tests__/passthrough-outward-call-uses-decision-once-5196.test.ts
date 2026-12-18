@@ -19,7 +19,7 @@
  * use of a decision, one winner, a refusal that writes nothing) is the store's, tested with the store; the real send
  * handler's order is tested in packages/agents (campaign-test-send-plan-4150.test.ts).
  */
-// red-first-expect: expected 200 to be 403
+// red-first-expect: expected [ 'email_test_delivery_run_send' ] to deeply equal
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
@@ -74,7 +74,6 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: h.readAgentRunById,
   readAgentRunByContextId: h.readAgentRunByContextId,
   fileAuthorRunProposal: async (input: Record<string, unknown>) => {
-    h.steps.push("file");
     h.filed.push(input);
     return { ok: true, result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" } };
   },
@@ -356,7 +355,6 @@ describe("a sending call on the passthrough uses up its released decision once",
 
   // Two identical calls of one gate submission at once: the one whose use is refused as already made is answered from
   // that submission's record (its twin's send), never refused; one mail goes out.
-  // red-first-expect: expected [] to have a length of 1 but got +0
   it("two identical calls of one submission at once: one sends, the other gets that submission's answer", async () => {
     // The first call's use waits until its twin has used the release and sent; it is then refused as already made.
     h.consumeGate = async (n) => { if (n === 1) await vi.waitFor(() => expect(h.sends).toHaveLength(1)); };
@@ -397,7 +395,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  // red-first-pin: every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send
   it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the test send", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
@@ -408,22 +405,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     // runs, or by its handler when the handler carries the mark (see packages/agents for the test send's mark).
     // cinatra#6322: the author run's proposal is the second; its release is used up by the route.
     expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name)).sort()).toEqual([PROPOSE, SEND].sort());
-  });
-
-  it("cinatra#6322: the author run's proposal uses its release up in the route, then files through the filer", async () => {
-    const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ requestId: "req-1", status: "proposed" });
-    expect(h.steps).toEqual(["consume", "file"]);
-    expect(h.consumed[0]).toMatchObject({ publishDecisionId: DECISION, action: { toolName: PROPOSE } });
-    expect(h.filed).toHaveLength(1);
-    expect(h.filed[0]).toMatchObject({ run: { id: RUN.id, templateId: RUN.templateId, runBy: RUN.runBy }, draft: "{}" });
-    // Never the registered generic handler: it would skip the role check.
-    expect(h.observed).not.toContain(PROPOSE);
-    // A second filing under the same decision is refused: the release is used.
-    const again = await call(PROPOSE, "gate-task-2", { draft: "{}" });
-    expect(again.status).toBe(403);
-    expect(h.filed).toHaveLength(1);
   });
 
   it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {

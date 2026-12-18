@@ -790,8 +790,8 @@ export type { ResolvedLaneSkillSet } from "./resolve-required-creation-skill-ids
 // the agent holding the `agent-author` role as a run; the run's last flow step
 // posts its draft through the passthrough, which hands it here. Only a run of
 // that role's package files, through the strict AuthorDraft gate.
-export { fileAuthorRunProposal } from "./author-run-proposal";
-export type { AuthorRunProposalOutcome } from "./author-run-proposal";
+export { checkAuthorRunProposal, fileAuthorRunProposal } from "./author-run-proposal";
+export type { AuthorRunProposalCheck, AuthorRunProposalOutcome } from "./author-run-proposal";
 
 // The agent-creation-flow package set, derived from the creation skill-lane
 // definitions (reviewer lanes + author lane) — consumed by the chat

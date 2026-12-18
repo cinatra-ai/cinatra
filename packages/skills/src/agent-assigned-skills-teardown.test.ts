@@ -30,7 +30,11 @@ function descriptor(overrides: Partial<SkillExtensionDescriptor>): SkillExtensio
   } as SkillExtensionDescriptor;
 }
 
-/** The four allowlisted chat successor packages (exact dir + scoped name pairs). */
+/**
+ * The allowlisted chat successor packages (exact dir + scoped name pairs). The
+ * fifth successor of the fold, the extension-authoring skill, left the chat
+ * namespace with cinatra#6322 (it is the author agent's drafting skill now).
+ */
 const CHAT_SUCCESSORS = [
   "chat-assistant-core-skill",
   "automation-authoring-skill",
@@ -89,17 +93,15 @@ describe("deriveOwnedSkillIds — the EXACT derived catalog ids", () => {
     expect(out.ownerPackageName).toBe("@cinatra-ai/company-research-skill");
   });
 
-  it("covers all FOUR chat successor packages", () => {
+  it("covers all FIVE chat successor packages", () => {
     for (const dir of CHAT_SUCCESSORS) {
       const out = deriveOwnedSkillIds(`@cinatra-ai/${dir}`, [successorDescriptor(dir, ["only-slug"])]);
       expect(out.skillIds).toEqual(["@cinatra-ai/chat:only-slug"]);
     }
-  });
-
-  it("the extension-authoring package owns ids under its OWN name: it left the chat (cinatra#6322)", () => {
-    const dir = "extension-authoring-skill";
-    const out = deriveOwnedSkillIds(`@cinatra-ai/${dir}`, [successorDescriptor(dir, ["extension-authoring"])]);
-    expect(out.skillIds).toEqual(["@cinatra-ai/extension-authoring-skill:extension-authoring"]);
+    // cinatra#6322: the fifth owns its ids under its OWN name.
+    const fifth = "extension-authoring-skill";
+    expect(deriveOwnedSkillIds(`@cinatra-ai/${fifth}`, [successorDescriptor(fifth, ["only-slug"])]).skillIds)
+      .toEqual(["@cinatra-ai/extension-authoring-skill:only-slug"]);
   });
 
   it("NEVER sweeps a SIBLING successor's virtual ids", () => {

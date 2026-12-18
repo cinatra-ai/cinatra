@@ -24,12 +24,13 @@ vi.mock("@cinatra-ai/skills", () => {
     pkgDirName: string,
     slug: string,
   ): { packageName: string; skillId: string } => {
-    // Mirrors the canonical exact-pair allowlist (the four injectable chat
+    // Mirrors the canonical exact-pair allowlist (the five injectable chat
     // successor packages, cinatra#2090 S3 fold): canonical dir basename AND
     // manifest name equal to `@cinatra-ai/<dir>` — dir-basename matching
     // alone was retired with the assistant-skills pack.
     const chatNamespaceDirs = new Set([
       "chat-assistant-core-skill",
+      "extension-authoring-skill",
       "automation-authoring-skill",
       "company-research-skill",
       "blog-content-skill",

@@ -5,7 +5,7 @@
  * `src/app/api/chat/explicit-dispatch-server.ts`) keys off
  * `getAgentCreationFlowPackages()`, which derives from the creation skill-lane
  * definitions this package owns (`REVIEWER_LANE_PACKAGES` +
- * the `agent-author` role binding). This sentinel pins the DERIVED set against the
+ * `AUTHOR_AGENT_PACKAGE_NAME`). This sentinel pins the DERIVED set against the
  * REAL modules (no mocked set), so it fails loudly the moment a lane
  * definition changes — a silent add/remove would either start preflight-gating
  * an unrelated package or stop gating a creation agent.
@@ -32,12 +32,38 @@ import { getAgentCreationFlowPackages } from "../creation-flow-packages";
 import { REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
 import { requireAgentRole } from "../agent-roles";
 
+// The author lane: the package bound to the `agent-author` role (cinatra#6322: the
+// helper module that held this constant is gone; the set reads the role itself).
+const AUTHOR_AGENT_PACKAGE_NAME = requireAgentRole("agent-author");
+
 const EXPECTED = [
   "@cinatra-ai/author-agent",
   "@cinatra-ai/code-reviewer-agent",
   "@cinatra-ai/planner-agent",
   "@cinatra-ai/security-reviewer-agent",
 ];
+
+describe("getAgentCreationFlowPackages reads the author role at call time (cinatra#6322)", () => {
+  it("holds the package the role is bound to when it is asked", async () => {
+    let author = "@example-org/first-author-agent";
+    vi.resetModules();
+    vi.doMock("../agent-roles", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../agent-roles")>()),
+      requireAgentRole: () => author,
+    }));
+    try {
+      const fresh = await import("../creation-flow-packages");
+      expect(fresh.getAgentCreationFlowPackages().has("@example-org/first-author-agent")).toBe(true);
+      author = "@example-org/second-author-agent";
+      const set = fresh.getAgentCreationFlowPackages();
+      expect(set.has("@example-org/second-author-agent")).toBe(true);
+      expect(set.has("@example-org/first-author-agent")).toBe(false);
+    } finally {
+      vi.doUnmock("../agent-roles");
+      vi.resetModules();
+    }
+  });
+});
 
 describe("getAgentCreationFlowPackages (derived creation-flow set)", () => {
   it("is EXACTLY the canonical 4-package creation-flow set", () => {
@@ -51,7 +77,7 @@ describe("getAgentCreationFlowPackages (derived creation-flow set)", () => {
     for (const pkg of REVIEWER_LANE_PACKAGES) {
       expect(set.has(pkg)).toBe(true);
     }
-    expect(set.has(requireAgentRole("agent-author"))).toBe(true);
+    expect(set.has(AUTHOR_AGENT_PACKAGE_NAME)).toBe(true);
   });
 
   it("excludes non-lane agents by construction", () => {

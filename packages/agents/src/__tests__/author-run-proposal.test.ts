@@ -16,6 +16,7 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/author-run-proposal.test.ts
  */
+// red-first-expect: Cannot find module '/src/author-run-proposal'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -31,7 +32,13 @@ vi.mock("../mcp/agent-creation-request-handlers", () => ({
   handleAgentCreationRequestPropose: h.propose,
 }));
 
-import { fileAuthorRunProposal } from "../author-run-proposal";
+// Loaded inside each test, so a missing module is that test's failure (the module is new with cinatra#6322).
+async function fileAuthorRunProposal(
+  ...args: Parameters<typeof import("../author-run-proposal").fileAuthorRunProposal>
+): ReturnType<typeof import("../author-run-proposal").fileAuthorRunProposal> {
+  const mod = await import("../author-run-proposal");
+  return mod.fileAuthorRunProposal(...args);
+}
 
 const AUTHOR_PACKAGE = "@example-org/drafting-agent";
 

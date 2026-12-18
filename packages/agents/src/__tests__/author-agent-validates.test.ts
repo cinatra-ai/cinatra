@@ -40,28 +40,40 @@ const PROPOSE_TOOL = "agent_creation_request_propose";
 describe.skipIf(!existsSync(OAS_PATH))("the author agent's flow (the agent-author role's package)", () => {
   const oas = () => JSON.parse(readFileSync(OAS_PATH, "utf8")) as Record<string, unknown>;
 
+  // red-first-pin: passes structural validation, the install scan and the runtime invariants
   it("passes structural validation, the install scan and the runtime invariants", () => {
     expect(validateOasAgentJson(oas())).toEqual([]);
     expect(scanOasForInstallFindings(oas(), AUTHOR_PACKAGE)).toEqual([]);
     expect(scanOasForRuntimeInvariantFindings(oas()).filter((f) => f.severity === "blocker")).toEqual([]);
   });
 
+  // red-first-pin: compiles
   it("compiles", async () => {
     const res = await compileOasAgentJson({ packageName: AUTHOR_PACKAGE, oasSourcePath: OAS_PATH });
     if (!res.ok) throw new Error(res.error);
     expect(res.ok).toBe(true);
   });
 
-  it("files its draft only from a declared publishing step", () => {
+  // red-first-pin: files its draft only from a declared publishing step whose card shows the exact argument
+  it("files its draft only from a declared publishing step whose card shows the exact argument", () => {
     const doc = oas();
     const components = (doc.$referenced_components ?? {}) as Record<string, Record<string, unknown>>;
     const filing = Object.entries(components)
-      .filter(([, c]) => (c.data as { tool?: unknown } | undefined)?.tool === PROPOSE_TOOL)
-      .map(([id]) => id);
+      .filter(([, c]) => (c.data as { tool?: unknown } | undefined)?.tool === PROPOSE_TOOL);
     const published = collectPublishingSteps(doc);
     if (!published.ok) throw new Error(published.error);
-    for (const id of filing) {
+    for (const [id, step] of filing) {
       expect(published.steps, `step "${id}" files the draft`).toContain(id);
+      // The one argument is one input, and the card has a text row over exactly that input, so the host rebuilds
+      // the call from the released text (passthrough route, cinatra#6322).
+      const input = (step.data as { input?: unknown }).input as Record<string, unknown>;
+      expect(Object.keys(input)).toEqual(["draft"]);
+      const bound = /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(String(input.draft));
+      expect(bound, `step "${id}" sends its draft as one input`).not.toBeNull();
+      const rows = ((step.metadata as { cinatra?: { publishRows?: unknown } } | undefined)?.cinatra?.publishRows ?? []) as Array<
+        Record<string, unknown>
+      >;
+      expect(rows.some((row) => row.input === bound![1] && (row.kind === undefined || row.kind === "text"))).toBe(true);
     }
   });
 });
