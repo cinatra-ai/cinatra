@@ -687,6 +687,7 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-18": [
     "manifest.llm-provider-skill-delivery-transport",
+    "readme.section-contract",
   ],
 });
 
@@ -1708,6 +1709,163 @@ export function extensionKindFindings(pkg) {
   if (KNOWN_KINDS.includes(kind)) return [];
   const what = absent(kind) ? "names no extension kind" : `names the unknown extension kind ${kindLabel(pkg)}`;
   return [finding(KIND_RULES.extensionKind, "package.json", `package.json ${what}. Set cinatra.kind to one of: ${KNOWN_KINDS.join(", ")}.`)];
+}
+
+// ---------------------------------------------------------------------------
+// The README (cinatra#3828): a rule of the retired check script each extension
+// repository copied (`extension-kind-gate.mjs`), ported with the same
+// conditions.
+//   - readme.section-contract: reads the README.md at the package root, for a
+//     package of any kind with a `cinatra` block, against the README contract
+//     (the same rules as validateReadmeContent of
+//     scripts/audit/extension-readme-gate.mjs, core's own README check): 250 to
+//     2500 bytes, no frontmatter, no raw HTML outside code, exactly one H1 with a
+//     description paragraph (no bullets, not an italic line only) before the
+//     first H2, no H3 or deeper, only the H2 sections "Works with" (optional, at
+//     least one bullet, before "Capabilities") and "Capabilities" (required, at
+//     least two bullets), and bullets only in each section. A package without
+//     a README.md is a finding.
+// Stated limits: a README in another file name or folder is not read; Markdown
+// is read line by line as the script did (a setext heading, a numbered list or
+// an indented code block is not recognised as such).
+// ---------------------------------------------------------------------------
+
+export const README_RULES = Object.freeze({ readme: "readme.section-contract" });
+
+export const README_ALLOWED_H2 = Object.freeze(["Works with", "Capabilities"]);
+export const README_REQUIRED_H2 = Object.freeze(["Capabilities"]);
+export const README_MIN_BYTES = 250;
+export const README_MAX_BYTES = 2500;
+export const README_WORKS_WITH_MIN_BULLETS = 1;
+export const README_CAPABILITIES_MIN_BULLETS = 2;
+
+/** The text without fenced code blocks (``` or ~~~) and inline code spans. */
+export function stripReadmeCode(text) {
+  const out = [];
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const trimmed = line.trimStart();
+    if (fence === null) {
+      const open = trimmed.match(/^(```+|~~~+)/);
+      if (open) {
+        fence = open[1];
+        continue;
+      }
+      out.push(line.replace(/`[^`\n]*`/g, ""));
+    } else {
+      const close = trimmed.match(/^(```+|~~~+)\s*$/);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+    }
+  }
+  return out.join("\n");
+}
+
+/** The README as blocks: headings, bullets, paragraphs and blank lines. */
+export function readmeBlocks(strippedText) {
+  const blocks = [];
+  let para = null;
+  const flushPara = () => {
+    if (para) blocks.push({ type: "para", text: para.trim() });
+    para = null;
+  };
+  for (const raw of strippedText.split("\n")) {
+    const line = raw.trim();
+    if (line.length === 0) {
+      flushPara();
+      blocks.push({ type: "blank" });
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      flushPara();
+      blocks.push({ type: "heading", level: heading[1].length, text: heading[2].trim() });
+      continue;
+    }
+    const bullet = line.match(/^([-*+])\s+(.+)$/);
+    if (bullet) {
+      flushPara();
+      blocks.push({ type: "bullet", text: bullet[2].trim() });
+      continue;
+    }
+    para = para === null ? line : `${para} ${line}`;
+  }
+  flushPara();
+  return blocks;
+}
+
+/** The problems of a README text against the README contract. */
+export function readmeContractProblems(text) {
+  const problems = [];
+  const sizeBytes = Buffer.byteLength(text, "utf8");
+  if (sizeBytes < README_MIN_BYTES) problems.push(`it is ${sizeBytes} bytes, under the minimum of ${README_MIN_BYTES}`);
+  if (sizeBytes > README_MAX_BYTES) problems.push(`it is ${sizeBytes} bytes, over the maximum of ${README_MAX_BYTES}`);
+  if (/^---\s*\r?\n/.test(text) || /^\+\+\+\s*\r?\n/.test(text)) problems.push("it has YAML or TOML frontmatter");
+  const stripped = stripReadmeCode(text);
+  const html = stripped.match(/<[a-zA-Z][a-zA-Z0-9-]*(\s[^>]*)?\/?>/g) ?? [];
+  if (html.length) problems.push(`it has raw HTML outside code: ${html.slice(0, 3).join(", ")}`);
+
+  const blocks = readmeBlocks(stripped);
+  const headings = blocks.filter((b) => b.type === "heading");
+  const h1s = headings.filter((h) => h.level === 1);
+  const h2s = headings.filter((h) => h.level === 2);
+  const deep = headings.filter((h) => h.level >= 3);
+  if (h1s.length !== 1) problems.push(`it has ${h1s.length} H1 headings, not exactly 1`);
+  if (deep.length) problems.push(`it has an H3 or deeper heading ("${deep[0].text}")`);
+
+  const lower = (h) => h.text.trim().toLowerCase();
+  const allowed = new Set(README_ALLOWED_H2.map((h) => h.toLowerCase()));
+  for (const h of h2s) {
+    if (!allowed.has(lower(h))) problems.push(`it has the H2 "## ${h.text}"; only ${README_ALLOWED_H2.map((x) => `"## ${x}"`).join(" and ")} are allowed`);
+  }
+  const present = new Set(h2s.map(lower));
+  for (const req of README_REQUIRED_H2) {
+    if (!present.has(req.toLowerCase())) problems.push(`it lacks the required section "## ${req}"`);
+  }
+  const worksIdx = h2s.findIndex((h) => lower(h) === "works with");
+  const capsIdx = h2s.findIndex((h) => lower(h) === "capabilities");
+  if (worksIdx >= 0 && capsIdx >= 0 && worksIdx > capsIdx) problems.push('"## Works with" comes after "## Capabilities"');
+
+  if (h1s.length === 1) {
+    const end = h2s.length ? blocks.indexOf(h2s[0]) : blocks.length;
+    const lede = blocks.slice(blocks.indexOf(h1s[0]) + 1, end);
+    const paragraphs = lede.filter((b) => b.type === "para");
+    if (paragraphs.length === 0) problems.push("it has no description paragraph between the H1 and the first H2");
+    if (lede.some((b) => b.type === "bullet")) problems.push("its description between the H1 and the first H2 holds bullets");
+    if (paragraphs.length > 0 && (/^\*[^*]+\*$/.test(paragraphs[0].text) || /^_[^_]+_$/.test(paragraphs[0].text))) {
+      problems.push("its description is an italic line only; the description paragraph is the lede");
+    }
+  }
+  h2s.forEach((h, i) => {
+    const end = i + 1 < h2s.length ? blocks.indexOf(h2s[i + 1]) : blocks.length;
+    const section = blocks.slice(blocks.indexOf(h) + 1, end);
+    const paragraphs = section.filter((b) => b.type === "para").length;
+    const bullets = section.filter((b) => b.type === "bullet").length;
+    if (paragraphs > 0) problems.push(`its section "## ${h.text}" holds ${paragraphs} paragraph(s); a section holds bullets only`);
+    if (lower(h) === "capabilities" && bullets < README_CAPABILITIES_MIN_BULLETS) {
+      problems.push(`its "## Capabilities" has ${bullets} bullet(s), fewer than ${README_CAPABILITIES_MIN_BULLETS}`);
+    }
+    if (lower(h) === "works with" && bullets < README_WORKS_WITH_MIN_BULLETS) {
+      problems.push(`its "## Works with" has ${bullets} bullet(s), fewer than ${README_WORKS_WITH_MIN_BULLETS}`);
+    }
+  });
+  return problems;
+}
+
+/**
+ * RULE: the package root holds a README.md that meets the README contract.
+ * `readText(rel)` returns the text of a file of the package and throws when it
+ * cannot be read; a README that cannot be read is a finding.
+ */
+export function readmeFindings(pkg, readText) {
+  if (!isPlainObject(pkg?.cinatra)) return [];
+  let text;
+  try {
+    text = readText("README.md");
+  } catch (err) {
+    const why = err?.code === "ENOENT" ? "The package has no README.md at its root" : `README.md cannot be read (${err instanceof Error ? err.message : String(err)})`;
+    return [finding(README_RULES.readme, "README.md", `${why}. Write one by the README contract: one H1, a description paragraph, an optional "## Works with" list and a "## Capabilities" list.`)];
+  }
+  return readmeContractProblems(text).map((p) => finding(README_RULES.readme, "README.md", `README.md: ${p}.`));
 }
 
 /** The host tool that runs a module of the calling package. */
