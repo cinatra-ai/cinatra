@@ -337,6 +337,9 @@ jobs:
           # that answered a failure is requested once instead of WayFlow's
           # three tries. Only the pin's own retry loop can show that, so it
           # runs here; it sets its own environment and opens no connection.
+          # - tests/test_waiting_run_survives_restart.py (cinatra#5989): starts
+          # its own runtime process on a free port, stops it while a run waits,
+          # starts it again and answers.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
@@ -344,7 +347,8 @@ jobs:
             tests/test_repo_agents_load.py \
             tests/test_gate_mount_both_paths.py \
             tests/test_context_subflow_injection.py \
-            tests/test_bridge_declared_failure_no_retry.py
+            tests/test_bridge_declared_failure_no_retry.py \
+            tests/test_waiting_run_survives_restart.py
 
       - name: Runtime logs
         if: always()
