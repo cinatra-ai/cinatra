@@ -728,6 +728,13 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     loads: { count: 1, modules: "import\\(descriptor\\.digestPinnedUrl\\)", reading: EXTENSION_LOADS },
   },
   {
+    file: "packages/chat/src/markdown-render.ts",
+    tokens: 1,
+    sites: [
+      { anchor: '!== "checkbox"', tag: '"checkbox"', drawn: "no checkbox", effect: "none", reading: "the type name of a markdown task-list token, compared while the renderer cuts lines; it draws nothing", tagIncludes: [], fileIncludes: [] },
+    ],
+  },
+  {
     file: "src/lib/extension-runtime-activate.ts",
     tokens: 0,
     sites: [],
