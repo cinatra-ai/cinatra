@@ -125,6 +125,8 @@ describe("the installed-connector view", () => {
     db.delays = [40, 0];
     const { notifyInstalledExtensionChanged } = await import("@cinatra-ai/extensions/lifecycle-primitive");
     notifyInstalledExtensionChanged({ packageName: MAIL });
+    // Let the first reload take its snapshot ("installed") before the row changes.
+    await new Promise((r) => setTimeout(r, 0));
     db.rows = [row(MAIL, { status: "archived" })];
     notifyInstalledExtensionChanged({ packageName: MAIL });
     await new Promise((r) => setTimeout(r, 120));
