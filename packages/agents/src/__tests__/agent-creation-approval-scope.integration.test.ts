@@ -36,6 +36,7 @@
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -594,4 +595,61 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
     expect(await statusOf(requestId)).toBe("proposed");
     expect(registry.writes).toEqual([]);
   });
+});
+
+// cinatra#6316 — an agent a reviewer approved from the chat is installed for
+// good: when the container restarts on a NEW data volume (the extension data
+// root with its store and runtime mount gone) and without the working-directory
+// copy the approval wrote its source to, the boot rebuild brings it back.
+//
+// The boot rebuild is the two steps the boot runs, in its order: the store
+// rematerialize sweep (inside the extension-activation phase) and then the
+// agent runtime-mount projection phase. Both select what they rebuild from the
+// CANONICAL install rows, so an install that leaves no such row does not come
+// back. The web server, the worker and the flow runtime's reload all read an
+// agent from the same two places: its template row in the database (which the
+// new volume does not touch) and its folder on the runtime mount.
+describe.skipIf(!hasDb)("cinatra#6316 — an approved agent survives a new data volume", () => {
+  beforeAll(async () => {
+    const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
+    road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+  });
+  afterAll(async () => {
+    road.handlers = null;
+    const skillStore = path.join(process.cwd(), "data", "skill-store", "workspace", "~agents");
+    await rm(path.join(skillStore, INSTANCE_VENDOR), { recursive: true, force: true });
+  });
+
+  it("approve, lose the volume and the working-directory copy, boot: the agent is back", async () => {
+    const { slug, out } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.error).toBeUndefined();
+    const packageName = `@${INSTANCE_VENDOR}/${slug}`;
+
+    const { resolveAgentRuntimeMountDir } = await import("../agent-runtime-mount");
+    const mountedOas = path.join(resolveAgentRuntimeMountDir(), INSTANCE_VENDOR, slug, "cinatra", "oas.json");
+    // Before the restart the approval placed it on the runtime mount.
+    expect(existsSync(mountedOas)).toBe(true);
+
+    // The new data volume and the new container: the extension data root (store
+    // and runtime mount) and the working-directory source copy are gone.
+    await rm(process.env.CINATRA_EXTENSION_DATA_ROOT!, { recursive: true, force: true });
+    await rm(path.join(road.sources, INSTANCE_VENDOR, slug), { recursive: true, force: true });
+    expect(existsSync(mountedOas)).toBe(false);
+
+    // The boot rebuild, in boot order.
+    const { rematerializeMissingInstalls } = await import("@/lib/extension-store-rematerialize");
+    await rematerializeMissingInstalls();
+    const { agentMountProjectionPhases } = await import("@/lib/boot/phases/agent-mount-projection");
+    for (const phase of agentMountProjectionPhases()) await phase.run();
+
+    // Every process finds it again: the runtime mount holds the agent …
+    expect(existsSync(mountedOas), `${packageName} is not on the runtime mount after the boot rebuild`).toBe(true);
+    // … its template row is the one the approval created …
+    const { readAgentTemplateByPackageName } = await import("../store");
+    expect((await readAgentTemplateByPackageName(packageName))?.id).toBe(out.structuredContent?.agentTemplateId);
+    // … and it stands on the shared install road: one live agent install row.
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    const rows = (await listInstalledExtensions({})).filter((r) => r.packageName === packageName);
+    expect(rows.map((r) => ({ kind: r.kind, status: r.status }))).toEqual([{ kind: "agent", status: "active" }]);
+  }, 120_000);
 });
