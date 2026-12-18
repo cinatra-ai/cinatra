@@ -34,6 +34,27 @@ export {
 export { channelFor } from "./channel";
 
 // ---------------------------------------------------------------------------
+// The AG-UI interrupt and resume shape (AG-UI 1.1 draft, cinatra#6324)
+// ---------------------------------------------------------------------------
+
+export type {
+  AgUiInterrupt,
+  AgUiJsonValue,
+  AgUiResumeEntry,
+  ResumeRead,
+  ResumeReadRefusal,
+  RunFinishedOutcome,
+} from "./interrupt";
+
+export {
+  CONFIRMATION_INTERRUPT_REASON,
+  buildConfirmationInterrupt,
+  buildInterruptedRunFinished,
+  readResumeEntries,
+  readRunFinishedInterrupts,
+} from "./interrupt";
+
+// ---------------------------------------------------------------------------
 // A2UI v0.9 — type exports (tier-neutral, safe on client)
 // ---------------------------------------------------------------------------
 

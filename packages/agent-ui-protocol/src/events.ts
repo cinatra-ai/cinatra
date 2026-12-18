@@ -20,6 +20,8 @@ export const AG_UI_EVENT_TYPES = [
 
 export type AgUiEventType = (typeof AG_UI_EVENT_TYPES)[number];
 
+import type { RunFinishedOutcome } from "./interrupt";
+
 type BaseAgUiEvent = {
   timestamp?: number;
 };
@@ -35,6 +37,12 @@ export type RunFinishedEvent = BaseAgUiEvent & {
   threadId: string;
   runId: string;
   status?: "completed" | "stopped";
+  /**
+   * How the run ended, in the shape of the AG-UI 1.1 draft (cinatra#6324);
+   * absent means success. An interrupted run is built and read only through
+   * `./interrupt`, the one place that shape lives.
+   */
+  outcome?: RunFinishedOutcome;
 };
 
 export type RunErrorEvent = BaseAgUiEvent & {
