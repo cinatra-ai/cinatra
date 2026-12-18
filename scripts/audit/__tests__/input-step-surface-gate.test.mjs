@@ -3,7 +3,7 @@
 // compiler and reads the product's own A2UI adapter and surface reader; one test
 // runs the check over the real pinned tree (the test of record: this file runs
 // in the root suite, so the recorded list is held there).
-// red-first-expect: pinnedPacks
+// red-first-expect: to deeply equal []
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
