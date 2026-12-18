@@ -1,12 +1,16 @@
 /**
- * Provider-specific skill delivery is centralized behind `SkillDeliveryAdapter`.
+ * Skill delivery is centralized behind `SkillDeliveryAdapter`.
  *
- * This module keeps one implementation per provider that takes an adapter. A
- * provider whose skills are delivered inline takes none: core expands its
- * skills itself (`deliverInjectedSkillsInline`) before any adapter is chosen.
+ * This module keeps one implementation per delivery transport that takes an
+ * adapter, chosen by the transport the provider's connector DECLARES
+ * (`skillDeliveryTransport` in its `cinatra.llmProvider` block, cinatra#5112),
+ * never by the provider's name. The inline transport takes none: core expands
+ * its skills itself (`deliverInjectedSkillsInline`) before any adapter is
+ * chosen.
  *
- * - `OpenAiShellSkillDelivery`  — delegates verbatim to `buildSkillTools`
- *   (native `type:"shell"` reading SKILL.md off the on-disk `sourcePath`).
+ * - `HostedShellSkillDelivery`  — delegates verbatim to `buildSkillTools`
+ *   (a provider-neutral `type:"shell"` tool reading SKILL.md off the on-disk
+ *   `sourcePath`; each connector's request adapter turns it into its wire form).
  * - `AnthropicContainerSkillDelivery` — references pre-synced Anthropic
  *   Custom Skills via a single `LlmContainerSkillsTool` (translated by the
  *   Anthropic provider into `container.skills` + `code_execution_20250825` +
@@ -46,6 +50,10 @@ export type {
   SkillDeliveryFloor,
 };
 import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skills";
+import {
+  resolveSkillDeliveryMechanism,
+  type SkillDeliveryTransportDeclaration,
+} from "@cinatra-ai/skills/injection";
 // llm-providers S4.x (cinatra#1964): the connector-registered SKILL-DELIVERY
 // adapter surface resolver (co-located with the request-translation resolver in
 // llm-provider-surfaces so it adds no net-new route-reachable module). Absent
@@ -53,7 +61,10 @@ import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./skil
 // unchanged (zero behavior change); a trusted connector registration wins once
 // it relocates, and a malformed/duplicate one fails closed (never silent
 // fallback).
-import { getLlmSkillDeliveryAdapterSurface } from "@/lib/llm-provider-surfaces";
+import {
+  declaredSkillDeliveryTransport,
+  getLlmSkillDeliveryAdapterSurface,
+} from "@/lib/llm-provider-surfaces";
 import {
   getAnthropicSkillSyncMap,
   type AnthropicSyncedSkillRef,
@@ -77,23 +88,24 @@ const ANTHROPIC_MAX_SKILLS_PER_REQUEST = 8;
 // The in-core adapters below `implements SkillDeliveryAdapter` unchanged.
 
 // ---------------------------------------------------------------------------
-// OpenAI — native shell, unchanged
+// Hosted shell — the `hosted_shell` transport, for any provider declaring it
 // ---------------------------------------------------------------------------
 
 /**
- * Delegates verbatim to `buildSkillTools`. Matches the prior `index.ts`
- * behavior exactly: tool-based shell delivery, and NO system-prompt skill
- * context for OpenAI (the old code skipped `buildSkillContext` for OpenAI
- * because gpt models read SKILL.md via the native shell and a read_skill cue
- * causes them to call the DB-backed read_skill instead).
+ * Delegates verbatim to `buildSkillTools`: tool-based shell delivery, and NO
+ * system-prompt skill context (a model that reads SKILL.md through the shell
+ * and also sees a read_skill cue calls the DB-backed read_skill instead).
+ * Provider-neutral: it serves whichever provider declared the `hosted_shell`
+ * transport, and that provider's connector turns the shell tool into its wire
+ * form (cinatra#5112).
  */
-export class OpenAiShellSkillDelivery implements SkillDeliveryAdapter {
-  readonly provider = "openai" as const;
+export class HostedShellSkillDelivery implements SkillDeliveryAdapter {
+  constructor(readonly provider: LlmProvider) {}
 
   async deliver(input: {
     skillIds: string[];
-    // `selectionMode` is intentionally ignored — OpenAI native shell delivery
-    // has no per-request skill cap.
+    // `selectionMode` is intentionally ignored — hosted shell delivery has no
+    // per-request skill cap.
     selectionMode?: SkillSelectionMode;
     onSkillRead?: (skillId: string) => void;
   }): Promise<SkillDeliveryResult> {
@@ -287,7 +299,6 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
 // Factory
 // ---------------------------------------------------------------------------
 
-const openAiDelivery = new OpenAiShellSkillDelivery();
 const anthropicDelivery = new AnthropicContainerSkillDelivery();
 
 /**
@@ -316,30 +327,32 @@ function coreSkillDeliveryFloor(): SkillDeliveryFloor {
  *
  * llm-providers S4.x (cinatra#1964): prefer a CONNECTOR-registered
  * `llm-skill-delivery-adapter` surface — when a trusted connector has
- * registered one for this provider it OWNS resolution (the in-core adapter is
+ * registered one for this provider it OWNS resolution (the in-core adapters are
  * NOT consulted), and it consumes the core-owned neutral delivery floor via the
- * DI seam. When ABSENT (no connector has relocated this provider yet — the
- * transitional state of this slice) fall through to the in-core adapter (ZERO
- * behavior change). A registered-but-malformed / duplicate surface makes
+ * DI seam. A registered-but-malformed / duplicate surface makes
  * `getLlmSkillDeliveryAdapterSurface` THROW (fail closed), so a broken adapter
- * can never silently downgrade to the legacy in-core path. Mirrors
- * `resolveProviderAdapter` (the request-translation channel).
+ * can never silently downgrade to an in-core adapter.
+ *
+ * Without a surface, the transport the provider's connector DECLARES chooses
+ * the in-core implementation (cinatra#5112): `hosted_shell` takes the hosted
+ * shell; a refused declaration fails closed; with nothing declared the transport
+ * is inline, which takes no adapter. The container arm stays until its skill
+ * sync moves into the connector (cinatra#5117).
  */
 export function selectSkillDeliveryAdapter(
   provider: LlmProvider,
+  declaration: SkillDeliveryTransportDeclaration = declaredSkillDeliveryTransport(provider),
 ): SkillDeliveryAdapter {
   const surface = getLlmSkillDeliveryAdapterSurface(provider);
   if (surface) {
     return surface.createSkillDeliveryAdapter(coreSkillDeliveryFloor());
   }
 
-  // ---- transitional in-core fallback (deleted per-provider as each connector
-  // relocates its skill-delivery adapter under `llm-skill-delivery-adapter` —
-  // S4.x AC2/branch (a) item 4) ----
-  switch (provider) {
-    case "openai":
-      return openAiDelivery;
-    case "gemini":
+  const mechanism = resolveSkillDeliveryMechanism(provider, declaration);
+  switch (mechanism) {
+    case "tool-mount":
+      return new HostedShellSkillDelivery(provider);
+    case "inline":
       // An inline provider takes no delivery adapter: both callers expand its
       // skills in core (`deliverInjectedSkillsInline`) before an adapter is
       // chosen, so reaching this arm is a caller's error (cinatra#5112).
@@ -347,14 +360,30 @@ export function selectSkillDeliveryAdapter(
         `Provider "${provider}" receives skills inline: core expands them ` +
           "(deliverInjectedSkillsInline) and no SkillDeliveryAdapter is chosen for it",
       );
-    case "anthropic":
-      return anthropicDelivery;
+    case "container":
+      return containerSkillDelivery(provider);
     default: {
-      // Exhaustiveness guard — a new provider must declare its delivery.
-      const _exhaustive: never = provider;
+      const _exhaustive: never = mechanism;
       throw new Error(
-        `No SkillDeliveryAdapter registered for provider "${String(_exhaustive)}"`,
+        `No SkillDeliveryAdapter for skill delivery mechanism "${String(_exhaustive)}"`,
       );
     }
+  }
+}
+
+/**
+ * The container transport's one in-core implementation reads the skill sync of
+ * a single provider; it stays until that sync moves into its connector
+ * (cinatra#5117). Any other provider declaring the container transport fails
+ * closed.
+ */
+function containerSkillDelivery(provider: LlmProvider): SkillDeliveryAdapter {
+  switch (provider) {
+    case "anthropic":
+      return anthropicDelivery;
+    default:
+      throw new Error(
+        `No container SkillDeliveryAdapter exists for provider "${provider}"`,
+      );
   }
 }

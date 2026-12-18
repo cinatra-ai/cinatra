@@ -35,6 +35,17 @@ import type { RunWindowMessage } from "@cinatra-ai/agents/run-window-conversatio
 // Keep the runtime and window real; replace authorization/storage ports for the
 // stored-exchange boundary case. This suite never contacts a running instance.
 const windowRows: RunWindowMessage[] = [];
+// The provider connectors declare their skill delivery transport (cinatra#5112).
+// No connector is activated here, so the shell provider's declaration is stated:
+// without one a provider takes the inline transport.
+vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/llm-provider-surfaces")>()),
+  declaredSkillDeliveryTransport: (provider: string) =>
+    provider === "openai"
+      ? { kind: "declared", transport: "hosted_shell" }
+      : { kind: "none" },
+}));
+
 vi.mock("@cinatra-ai/agents/auth-policy", () => ({
   enforceRunAccess: vi.fn(async () => undefined),
   resolveEffectivePolicy: () => ({ runDataVisibility: "owner" }),

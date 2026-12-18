@@ -43,6 +43,11 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   // llm-providers S4.x (cinatra#1964): selectSkillDeliveryAdapter resolves
   // through this seam first; absent -> in-core fallback (unchanged routing).
   getLlmSkillDeliveryAdapterSurface: vi.fn(() => null),
+  // The transport each connector declares (cinatra#5112): the shell provider
+  // declares hosted_shell; the others declare nothing (container entry / inline).
+  declaredSkillDeliveryTransport: vi.fn((providerId: string) =>
+    providerId === "openai" ? { kind: "declared", transport: "hosted_shell" } : { kind: "none" },
+  ),
   getLlmProviderSurface: vi.fn((providerId: string) =>
     providerId === "openai" ? openaiShellSurface : null,
   ),
@@ -76,7 +81,7 @@ afterEach(() => {
   resetAnthropicSkillSyncMap();
 });
 
-describe("OpenAiShellSkillDelivery — exposure", () => {
+describe("HostedShellSkillDelivery — exposure", () => {
   it("exposes each MOUNTED skill as hosted_shell + attributable", async () => {
     installedGetMock.mockResolvedValue({
       id: "@x/y:z",
