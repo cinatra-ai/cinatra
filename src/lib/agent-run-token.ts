@@ -338,15 +338,18 @@ export const CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision_
 export const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
 
 // cinatra#5989: an ANSWER the runtime refused because it has no conversation for the run's context (it restarted, or
-// the agent was installed again, while the run waited). The runtime (docker/wayflow/agent_loader.py) stores the task
+// the agent was installed again, while the run waited, and the host kept no conversation it could use), or because the
+// flow that asked is not the one it runs now. The runtime (docker/wayflow/agent_loader.py) stores the task
 // failed with one agent message whose data part carries the refusal code under this sentinel key; the strings are
 // duplicated on both sides. Held here, beside the answer mark, so every answer road reads the refusal the same way: the
 // handler (execution.ts, for the three roads that hand it the answer) and the operator's resume of a stopped
 // orchestrator (orchestrator-actions.ts), which does not.
 export const CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__";
 export const CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown";
-/** The run's failure reason for that refusal: what the run page's failed card shows. */
+export const FLOW_CHANGED_REFUSAL = "flow_changed";
+/** The run's failure reason for each refusal: what the run page's failed card shows. */
 export const CONVERSATION_UNKNOWN_REASON = "The agent was restarted while this run was waiting. Start the run again.";
+export const FLOW_CHANGED_REASON = "The agent was changed while this run was waiting. Start the run again.";
 
 type RefusalHistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -357,9 +360,9 @@ export function refusedAnswerReason(history: ReadonlyArray<RefusalHistoryMessage
     if (message?.role !== "agent" || !Array.isArray(message.parts)) continue;
     for (const part of message.parts as ReadonlyArray<{ kind?: string; data?: unknown }>) {
       if (part?.kind !== "data" || !part.data || typeof part.data !== "object") continue;
-      if ((part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL] === CONVERSATION_UNKNOWN_REFUSAL) {
-        return CONVERSATION_UNKNOWN_REASON;
-      }
+      const code = (part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL];
+      if (code === CONVERSATION_UNKNOWN_REFUSAL) return CONVERSATION_UNKNOWN_REASON;
+      if (code === FLOW_CHANGED_REFUSAL) return FLOW_CHANGED_REASON;
     }
   }
   return null;

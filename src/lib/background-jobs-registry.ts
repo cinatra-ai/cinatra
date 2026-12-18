@@ -1129,6 +1129,10 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
           console.log(
             `[audit-retention] swept: cutoff=${result.cutoffIso} retentionDays=${result.retentionDays} deleted=${result.deleted}`,
           );
+          // cinatra#5989: the conversations of runs that wait longer than the longest age (the same kind of delete:
+          // a global cutoff over org-attributed rows, outside the kernel write universe).
+          const { dropOldWaitingConversations } = await import("@cinatra-ai/agents");
+          console.log(`[waiting-conversations] swept: deleted=${await dropOldWaitingConversations()}`);
         },
       });
     },
