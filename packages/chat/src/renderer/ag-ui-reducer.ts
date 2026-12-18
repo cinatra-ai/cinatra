@@ -85,7 +85,11 @@ import {
   normalizeCitations,
 } from "./stream-normalizers";
 import { declaresLifecycleInteraction } from "@cinatra-ai/agent-ui-protocol/renderable-views/lifecycle-cards";
-import { isLifecycleCardReplacementDataPart } from "@cinatra-ai/agent-ui-protocol";
+import {
+  CONFIRMATION_INTERRUPT_REASON,
+  isLifecycleCardReplacementDataPart,
+  readRunFinishedInterrupts,
+} from "@cinatra-ai/agent-ui-protocol";
 import type { UiCitation, UiThoughtGroup } from "../types";
 import type {
   AgUiEvent,
@@ -711,7 +715,11 @@ export function agUiReduce(
         // Clear any open interrupt defensively — a finished run leaves no HITL
         // form outstanding (see the HitlInterruptSlice doc).
         interrupt: null,
-        message: { ...state.message, liveStatus: undefined },
+        message: {
+          ...state.message,
+          liveStatus: undefined,
+          parts: markHeldToolCalls(state.message.parts, event),
+        },
       };
     default: {
       // Exhaustiveness guard — a new event type must add a transition here.
@@ -719,6 +727,29 @@ export function agUiReduce(
       return _never;
     }
   }
+}
+
+/**
+ * cinatra#6324: a run that ends on confirmation interrupts (the AG-UI interrupt
+ * outcome) marks each tool call it names as awaiting the person's
+ * confirmation, so the chat refreshes the confirmation card it already draws.
+ * Any other end leaves the parts as they are.
+ */
+function markHeldToolCalls(
+  parts: AssistantMessagePart[],
+  event: AgUiEvent,
+): AssistantMessagePart[] {
+  const interrupts = readRunFinishedInterrupts(event);
+  if (!interrupts) return parts;
+  const held = new Set(
+    interrupts
+      .filter((interrupt) => interrupt.reason === CONFIRMATION_INTERRUPT_REASON && interrupt.toolCallId)
+      .map((interrupt) => interrupt.toolCallId as string),
+  );
+  if (held.size === 0) return parts;
+  return parts.map((part) =>
+    part.kind === "tool_call" && held.has(part.id) ? { ...part, awaitingConfirmation: true } : part,
+  );
 }
 
 /** Fold a whole event sequence from a fresh (or supplied) initial state. */

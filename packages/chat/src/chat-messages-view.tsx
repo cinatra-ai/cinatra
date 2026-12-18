@@ -2743,7 +2743,8 @@ export function ChatMessagesView({
       for (const part of message.parts ?? []) {
         if (
           part.kind === "tool_call" &&
-          part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX)
+          (part.awaitingConfirmation === true ||
+            part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX))
         ) {
           parked += 1;
         }

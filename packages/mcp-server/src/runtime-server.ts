@@ -397,11 +397,20 @@ export async function createMcpRuntimeServer(input: {
           // a released decision is used only for the item and revision it named.
           outwardSubject: planned.declaredOutward?.subject ?? null,
           toolArguments: cbArgs[0],
+          // cinatra#6324: what a held chat call parks with — the planned
+          // declaration and owner, never re-read here.
+          outwardDeclaration: planned.declaredOutward,
+          heldCallOwner: planned.identityFailure === null ? planned.dispatchTarget : null,
         });
         if (!decision.allowed && decision.shouldBlock) {
           return {
             content: [
-              { type: "text", text: `Authorization denied for ${name}: ${decision.reason}` },
+              {
+                type: "text",
+                // cinatra#6324: a held call answers with its pending-confirmation
+                // text; every refusal keeps its own wording.
+                text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}`,
+              },
             ],
             isError: true,
           };
