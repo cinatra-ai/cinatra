@@ -124,6 +124,20 @@ export type NativeMcpStatus = (typeof NATIVE_MCP_STATUSES)[number];
 export const MCP_APPROVAL_MODES = ["auto_execute", "approval_required", "unsupported"] as const;
 export type McpApprovalMode = (typeof MCP_APPROVAL_MODES)[number];
 
+/**
+ * The skill delivery transports a connector may declare in the optional
+ * `skillDeliveryTransport` key (cinatra#5112). The names are the transport
+ * names of `SkillDeliveryMode`; none names a provider. Core reads a declared
+ * transport first and uses its own provider map only when none is declared.
+ * Byte-mirror of `LLM_SKILL_DELIVERY_TRANSPORTS` in the host policy leaf.
+ */
+export const LLM_SKILL_DELIVERY_TRANSPORTS = [
+  "hosted_shell",
+  "system_prompt_inline",
+  "provider_container",
+] as const;
+export type LlmSkillDeliveryTransport = (typeof LLM_SKILL_DELIVERY_TRANSPORTS)[number];
+
 // ===========================================================================
 // ABI v2 — the setup-time provider-choice flags (cinatra#2093, epic #2086 S6).
 //
@@ -256,6 +270,8 @@ export const LlmProviderDeclarationSchema = z
     defaultCapable: z.boolean(),
     /** May the SETUP WIZARD offer it as the owner's first-run choice? */
     wizardEligible: z.boolean(),
+    /** Optional: the transport the connector's skills reach the model through (cinatra#5112). */
+    skillDeliveryTransport: z.enum(LLM_SKILL_DELIVERY_TRANSPORTS).optional(),
   })
   .strict()
   // Cross-field rule: wizard eligibility is a strict SUBSET of default
