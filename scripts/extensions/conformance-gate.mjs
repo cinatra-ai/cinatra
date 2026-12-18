@@ -90,6 +90,8 @@ import {
   checkManifestShape,
   hostPeerValueImportFindings,
   ScannerError,
+  connectorConnectionDeclarationOf,
+  connectorConnectionProblems,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -447,6 +449,12 @@ function checkManifest(pkgDir, pkg, rules) {
   } else if (kind === "connector") {
     findings.push(...checkConnectorAccessConfig(pkgDir, rules));
     findings.push(...checkWebhooksDeclaration(pkg));
+    // The fields a connector declares about its tools and its connection
+    // (cinatra#5317): the one rule the manifest generator and the install road
+    // use, with the same sentence.
+    for (const detail of connectorConnectionProblems(connectorConnectionDeclarationOf(kind, cinatra), pkg.name)) {
+      findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     findings.push(...checkConnectorManifestBorder(pkgDir, pkg));

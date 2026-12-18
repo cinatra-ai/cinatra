@@ -58,8 +58,8 @@ import "server-only";
 //
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
-// uses (scripts/extensions/lib/connector-connection-fields.mjs). The check in a
-// connector's own repository does not read them yet.
+// uses (scripts/extensions/lib/connector-connection-fields.mjs), as is the check
+// in a connector's own repository (scripts/extensions/conformance-gate.mjs).
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a

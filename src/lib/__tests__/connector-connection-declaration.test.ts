@@ -13,6 +13,9 @@
 // red-first-pin: installs a connector that declares no tools
 // red-first-pin: installs a package of another kind, whose fields are not read
 // red-first-pin: a store record carries no field for a connector that declares none
+//
+// The fourth field, cinatra.connectionKeys (ABI 2.11.0, cinatra#5317 step 4b
+// prepared): accepted and judged on every road, carried, and not read by core yet.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -56,7 +59,29 @@ const DECLARED = {
   connectionConfigurationOnly: false,
 };
 
+const KEYS = { connectionKeys: ["probeMail", "probeMailOauth"] };
+
 const WRONG: { what: string; cinatra: Record<string, unknown>; sentence: string }[] = [
+  {
+    what: "connection keys that are not in a list",
+    cinatra: { connectionKeys: "probeMail" },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".',
+  },
+  {
+    what: "an empty connection key",
+    cinatra: { connectionKeys: ["probeMail", ""] },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ["probeMail",""].',
+  },
+  {
+    what: "a connection key that is no string",
+    cinatra: { connectionKeys: [7] },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [7].',
+  },
+  {
+    what: "a connection key named twice",
+    cinatra: { connectionKeys: ["probeMail", "probeMail"] },
+    sentence: 'cinatra.connectionKeys must name each key once; it is ["probeMail","probeMail"].',
+  },
   {
     what: "a prefix that is not in a list",
     cinatra: { mcpPrimitivePrefixes: "probe_" },
@@ -163,6 +188,10 @@ describe("the manifest generator", () => {
     expect((await generate("connector", { mcpPrimitivePrefixes: [] })).connectorConnectionDeclaration).toEqual({ mcpPrimitivePrefixes: [] });
   });
 
+  it("the generator carries the connection keys a connector declares", async () => {
+    expect((await generate("connector", { ...DECLARED, ...KEYS })).connectorConnectionDeclaration).toEqual({ ...DECLARED, ...KEYS });
+  });
+
   it("the generator carries nothing for a connector that declares none of the fields", async () => {
     expect((await generate("connector", {})).connectorConnectionDeclaration).toBeUndefined();
   });
@@ -194,6 +223,10 @@ describe("the install road", () => {
 
   it("installs a connector that declares no tools", async () => {
     expect(await install("connector", { mcpPrimitivePrefixes: [] })).toEqual({ begun: 1, error: null });
+  });
+
+  it("installs a connector that declares its connection keys", async () => {
+    expect(await install("connector", { ...DECLARED, ...KEYS })).toEqual({ begun: 1, error: null });
   });
 
   it("installs a package of another kind, whose fields are not read", async () => {
@@ -232,6 +265,19 @@ describe("the runtime package store", () => {
 
   it("a store record carries the declared fields of its own manifest", async () => {
     expect((await discover(DECLARED)).connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+
+  it("a store record carries the connection keys of its own manifest", async () => {
+    expect((await discover(KEYS)).connectorConnectionDeclaration).toEqual(KEYS);
+  });
+
+  it("the reader does not hand out the connection keys: core does not read them yet", async () => {
+    const read = await reader();
+    expect(await read(NAME, await discover({ ...DECLARED, ...KEYS }))).toEqual({
+      mcpPrimitivePrefixes: ["probe_", "probe_admin_"],
+      consumesConnectionFrom: { packageName: "@other-vendor/mail-connector", connectorKey: "mail-connector" },
+      connectionConfigurationOnly: false,
+    });
   });
 
   it("a store record carries no field for a connector that declares none", async () => {

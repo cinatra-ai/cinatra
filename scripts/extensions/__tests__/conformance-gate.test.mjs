@@ -1486,6 +1486,49 @@ describe("conformance-gate — cinatra.llmProvider derivation + leaf parity (cin
   });
 });
 
+// cinatra#5317: the fields a connector declares about its tools and its
+// connection, cinatra.connectionKeys (ABI 2.11.0) among them, are judged in a
+// connector's own repository by the rule the generator and the install road use.
+function connectorDeclaring(fields) {
+  return cleanConnectorFiles({ pkg: { cinatra: { ...CLEAN_CONNECTOR_PKG.cinatra, ...fields } } });
+}
+const connectionFieldDetails = (result) =>
+  result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
+
+describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
+  it("a connector that declares its connection fields and keys conforms", () => {
+    const pkgDir = writeFixture(
+      connectorDeclaring({ mcpPrimitivePrefixes: ["probe_"], connectionConfigurationOnly: false, connectionKeys: ["probeMail", "probeMailOauth"] }),
+    );
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(connectionFieldDetails(result)).toEqual([]);
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  it("flags connection keys that are not a list of unique non-empty strings, with the shared sentence", () => {
+    for (const [connectionKeys, sentence] of [
+      ["probeMail", 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".'],
+      [["probeMail", ""], 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ["probeMail",""].'],
+      [["probeMail", "probeMail"], 'cinatra.connectionKeys must name each key once; it is ["probeMail","probeMail"].'],
+    ]) {
+      const pkgDir = writeFixture(connectorDeclaring({ connectionKeys }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([sentence]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a wrong value of the other declared fields too", () => {
+    const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(false);
+    expect(connectionFieldDetails(result)).toHaveLength(1);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
 describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at publish)", () => {
   it("a connector with NO llmProvider block is unaffected (optional — the current fleet state)", () => {
     const pkgDir = writeFixture(cleanConnectorFiles());
