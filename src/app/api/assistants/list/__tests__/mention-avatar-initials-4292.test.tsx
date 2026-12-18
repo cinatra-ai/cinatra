@@ -97,6 +97,10 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  // The stock command list (cmdk) scrolls the highlighted row into view.
+  Element.prototype.scrollIntoView = () => {};
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -164,8 +168,8 @@ async function openMentionList() {
 
 /** The drawn avatar fallback of the mention row whose label is `label`. */
 function fallbackOfRow(label: string): HTMLElement {
-  const rows = [...document.body.querySelectorAll('[role="listbox"] > li')];
-  const row = rows.find((li) => li.querySelector("span.truncate")?.textContent === label);
+  const rows = [...document.body.querySelectorAll('[role="listbox"] [role="option"]')];
+  const row = rows.find((row) => row.querySelector("span.truncate")?.textContent === label);
   expect(row, `a mention row labelled ${label}`).toBeTruthy();
   const fallback = row!.querySelector('[data-slot="avatar-fallback"]') as HTMLElement | null;
   expect(fallback).toBeTruthy();
