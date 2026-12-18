@@ -96,10 +96,10 @@ The design source keeps the applied interface tokens in `tokens/ui.json`; its na
 | `accent.burgundy` | `--logo-color` | same | Declared in `.cinatra` only. Also `--chart-4`. |
 | `accent.red` | `--cinatra-red` | same | |
 | `accent.green` | `--success` | same | Also `--chart-2`. |
-| `accent.rust` | (none) | none | Extension accents live in `src/lib/extension-accent.ts`; cinatra#4729 owns them. |
-| `accent.olive` | (none) | none | As above. |
-| `accent.plum` | (none) | none | As above. |
-| `accent.clay` | (none) | none | As above. |
+| `accent.rust` | `--extension-accent-rust` | same | An extension accent. Each of the seven accents has three tokens in each pack: the ground (this name), `-foreground` and `-mark`. The retro pack holds the value of the design source; the default pack holds the grey set (cinatra#5613). |
+| `accent.olive` | `--extension-accent-olive` | same | As above. |
+| `accent.plum` | `--extension-accent-plum` | same | As above. |
+| `accent.clay` | `--extension-accent-clay` | same | As above. |
 | `decoration.stripe-mid` | `--stripe-mid` | same | |
 | `decoration.stripe-light` | `--stripe-light` | same | |
 | `font.font-sans` | `--font-sans` | approved | ui.json names Archivo as the sans face. The package binds Inter as the body sans and Archivo as `--font-display`; this deviation is kept against the spec. |
