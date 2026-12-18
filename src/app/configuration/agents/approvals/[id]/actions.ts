@@ -4,8 +4,10 @@ import { redirect } from "next/navigation";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { createAgentBuilderPrimitiveHandlers } from "@cinatra-ai/agents/mcp-handlers";
 import {
+  classifyAgentPublishPrimitiveError,
   decideAgentCreationRequest,
   coerceApprovalAccessTarget,
+  type AgentPublishPrimitiveError,
 } from "@/lib/approvals/decision-helpers";
 import type { DecideInput } from "@/lib/approvals/sources/types";
 
@@ -50,6 +52,19 @@ const FLASH_CODE_BY_REFUSAL: Record<string, string> = {
   self_approval_forbidden: "self-approval",
   reason_required: "reason-required",
   not_admin: "unauthorized",
+  // cinatra#6177 — refused BEFORE the approval was recorded.
+  publish_credential_missing: "publish-credential-missing",
+  publish_instance_unnamed: "publish-instance-unnamed",
+  publish_settings_unusable: "publish-settings-unusable",
+  // cinatra#6177 — the approval IS recorded and the publish failed; each code
+  // carries its reason. All of them leave the Retry publish panel on the page.
+  publish_no_credential: "publish-no-credential",
+  publish_no_instance_name: "publish-no-instance-name",
+  publish_settings: "publish-settings",
+  publish_refused: "publish-refused",
+  publish_unreachable: "publish-unreachable",
+  publish_files: "publish-files",
+  publish_failed: "publish-failed",
 };
 
 /**
@@ -155,10 +170,11 @@ export async function retryPublishAgentCreationRequest(formData: FormData): Prom
       platformRole: "platform_admin",
     },
     mode: "deterministic",
-  })) as { error?: string };
+  })) as Partial<AgentPublishPrimitiveError>;
   if (result.error) {
     console.error("[agent-approval retry-publish] primitive returned error:", result.error);
-    redirect(`${APPROVAL_BASE}/${id}?error=publish-failed`);
+    const { code } = classifyAgentPublishPrimitiveError({ ...result, error: result.error });
+    redirect(`${APPROVAL_BASE}/${id}?error=${FLASH_CODE_BY_REFUSAL[code] ?? "publish-failed"}`);
   }
   redirect(`${APPROVAL_BASE}/${id}?status=published`);
 }

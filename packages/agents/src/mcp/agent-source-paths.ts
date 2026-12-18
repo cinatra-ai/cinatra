@@ -54,6 +54,22 @@ export function resolveInstanceVendorSegment(): string {
 }
 
 /**
+ * The scope to record as the origin of a published agent (cinatra#6177).
+ *
+ * The instance identity is the one source of an agent's package name: the file
+ * writer puts it in `package.json` and the publisher sends that name unchanged.
+ * The scope of the registry config can differ, because an operator can set
+ * `CINATRA_AGENT_REGISTRY_SCOPE` (or leave the build default), and no package
+ * stands under it. The private-visibility check compares the recorded scope
+ * with the instance's own, so a package of this instance records that one. Any
+ * other package keeps the scope of the config.
+ */
+export function originScopeOfPublishedAgent(packageName: string, configScope: string): string {
+  const ownScope = `@${resolveInstanceVendorSegment()}`;
+  return packageName.startsWith(`${ownScope}/`) ? ownScope : configScope;
+}
+
+/**
  * The deduped, FILESYSTEM-SAFE vendor-segment candidates for READ probes
  * (operator vendor first, then first-party). Unsafe identity-derived segments
  * are dropped (not thrown) here because the read resolvers return `null` on a

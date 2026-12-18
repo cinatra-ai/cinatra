@@ -138,6 +138,26 @@ describe("classifyAgentDecideError", () => {
   });
 });
 
+// cinatra#6177 — a `request` in the failure means the approval is recorded.
+describe("decideAgentCreationRequest — a failed publish is not an undecided request", () => {
+  // red-first-expect: expected { ok: false, kind: 'transient', …(2) } to match object { ok: false, kind: 'refused'
+  it("names the recorded approval and keeps the publish's own reason", async () => {
+    decideHandler.mockReset();
+    decideHandler.mockResolvedValue({
+      error: "agent_source_publish: authorization required to publish package @acme/a-agent",
+      request: { id: "abc", status: "approved" },
+    } as never);
+    const r = await decideAgentCreationRequest(
+      { rowId: "abc", action: "approve", expectedVersion: "h1", accessTarget: { level: "organization", id: "org-1" } },
+      admin,
+    );
+    expect(r).toMatchObject({ ok: false, kind: "refused", code: "publish_refused" });
+    expect((r as { message: string }).message).toMatch(
+      /^The approval is recorded, but the agent is not published\. .*authorization required/,
+    );
+  });
+});
+
 describe("decideAgentCreationRequest — pre-flight guards refuse without calling the primitive", () => {
   beforeEach(() => {
     decideHandler.mockReset();
