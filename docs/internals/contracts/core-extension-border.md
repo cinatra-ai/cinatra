@@ -14,6 +14,68 @@ fix it, each one anchored in a contract this repository already carries.
 9. **Gates are whole-suite and fail closed, so joining a check is the default.** The canonical extension invariants job "runs the WHOLE package … every carve-out is an explicit `exclude` entry … with a written reason and a filed follow-up issue"; host-side rules "DERIVE … from the LIVE kind-gates" (`scripts/extensions/lib/conformance-rules.mjs`), and pack source may not reach the filesystem directly (`scripts/audit/extension-fs-import-ban.mjs`).
 10. **Therefore exactly four crossings are legitimate:** the lock re-pin written by the updater script; the materializer's generated alias and renderer maps; the display map resolving a DECLARED type to a DECLARED renderer slot; and a passthrough tool admitted by name whose scope is the caller's own declared dependency or declared table. Everything else crosses — a package-name branch, a pack's type id or physical table spelled in the host, a host-invented duplicate of a pack's declaration, a host-authored renderer for a pack's type, growth of a shrink-only legacy list, and a materialized pack file committed into this tree.
 
+## Family contracts stay in the SDK and are neutral
+
+A family contract is the port that core offers to every provider of one family of connectors:
+CRM, email, blog, social media, appointments and project management
+(`packages/sdk-extensions/src/*-contract.ts`). Decided on 2026-11-29 (cinatra#4850): these
+contracts stay in the SDK and become neutral. They do not move into the family's facade
+connector, because a pack may not import another pack and the vendor connectors of the family
+would lose the contract.
+
+- **A family contract names no vendor.** A vendor connector depends on the SDK contract alone and
+  never imports the family's facade package. Core reaches a family only through its capability,
+  at call time, and names no vendor of it.
+- **Core chooses the provider of a family by assignment, else the only eligible provider.** A
+  configured provider that is registered wins; otherwise the only registered provider is used;
+  several providers and no valid choice give no provider, the same as none registered. Core's
+  chooser lets no provider win by the order of registration (the facades below still do).
+- **No facade holds a fixed vendor id.** An id that a caller or a facade fixes would beat any
+  configured choice.
+
+Where the code holds it today:
+
+- The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The blog
+  system (`src/lib/blog-system-provider.ts`), the social media system
+  (`src/lib/social-media-system-provider.ts`), the email system facade
+  (`src/lib/email-transport-provider.ts`) and the CRM list reader and pointer writer
+  (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
+  chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
+  can send system mail; with no assignment, the only such provider. An assignment that is not
+  eligible gives no provider; it does not fall back. The choice is stored in the connector
+  config store under `capability_provider_choice:<capability id>`, one key per capability.
+- The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
+  system, so the facade routes.
+- An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
+  (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
+  CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
+- `src/lib/__tests__/made-up-extension-border-proof.test.ts` proves the blog system, the social
+  media system, the email system and the CRM list reader each with a made-up second provider; none
+  of them is on its expected-failure list.
+- No check of the core/extension border enumerates families: the word list that found family
+  modules was removed (cinatra#5060), and the application border floor no longer holds them. The
+  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists three
+  family contract modules by name.
+
+Not done yet:
+
+- The blog contract is not neutral (cinatra#5121). `blog-connector-contract.ts` still holds a
+  draft payload shaped for one blog system (numeric author, categories, tags, sticky, ping status,
+  featured media) and a flag named after one of its plugins, and `BlogSystemProvider` in
+  `host-connector-services-contract.ts` still has an optional method named for one blog system.
+  Core's guard asks only for `buildDraftPayload`, which core calls; core does not call the
+  method named for one blog system.
+- No screen sets the choice (cinatra#5122). Nothing in the product writes the
+  `capability_provider_choice:` key yet; the design specification comes first.
+- The CRM contract is not neutral either: `crm-connector-contract.ts` still has the fields
+  `apolloPersonId` and `apolloOrganizationId`, named after one enrichment vendor (cinatra#5121).
+  The comments of the CRM, email, social media and appointments contracts still name vendors as
+  examples.
+- Inside the social media and email facades the vendor connector is still the first registered one
+  when no connector id or sender identity decides it; only the CRM facade asks the host for the
+  choice. So the blog publish step, which passes no connector id, lands on that fallback
+  (cinatra#5121). This is read at the commits the locks pin.
+
 ## How the border is enforced
 
 `scripts/ci/core-extension-border-gate.mjs` scans the product code under `src/` and

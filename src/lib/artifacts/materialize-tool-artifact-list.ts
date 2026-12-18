@@ -59,7 +59,7 @@ export type ToolArtifactListMaterialization =
     };
 
 export async function materializeToolArtifactList(
-  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId"> & {
+  input: Omit<SingleFilingInput, "title" | "content" | "ledgerOutputId" | "installedCopyReads"> & {
     members: readonly ToolArtifactListMember[];
   },
 ): Promise<ToolArtifactListMaterialization> {
@@ -75,6 +75,9 @@ export async function materializeToolArtifactList(
     };
   }
   const artifacts: ToolArtifactListEntry[] = [];
+  // cinatra#5559: the members share ONE verified reading of an uploaded agent's
+  // files; its install, version and flow are still checked for each member.
+  const installedCopyReads: NonNullable<SingleFilingInput["installedCopyReads"]> = new Map();
   for (let index = 0; index < members.length; index += 1) {
     const member = members[index];
     const outcome = await materializeToolArtifact({
@@ -82,6 +85,7 @@ export async function materializeToolArtifactList(
       title: member.title,
       content: member.content,
       ledgerOutputId: materializeListMemberOutputId(base.nodeId, index),
+      installedCopyReads,
     });
     if (!outcome.ok) {
       return {

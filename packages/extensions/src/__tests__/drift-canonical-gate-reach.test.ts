@@ -101,6 +101,11 @@ const ALLOWED_FILES = [
   // mid-supersession and the compensation observed. The supersession itself
   // goes through `transitionExtensionLifecycle`; this file never writes.
   "packages/extensions/src/__tests__/workspace-supersession.test.ts",
+  // Undo of an upload install (cinatra#5596) — the same fixture class: it holds
+  // the rows in memory behind the canonical store's functions (vi.mock), so the
+  // real dispatcher, authorization and lifecycle primitive run above them. The
+  // undo under test goes through the primitive; this file never really writes.
+  "packages/agents/src/__tests__/supplied-install-undo.test.ts",
 ];
 
 function findFilesWithPattern(pattern: RegExp): string[] {
@@ -261,6 +266,10 @@ describe("canonical lifecycle status reachability guard", () => {
         // INSERTs are fixture seeding only; the writers touch assistant_audience
         // and assistant_pause, never installed_extension).
         "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+        // Image tool integration test (cinatra#5559): its FIXTURE seeds the
+        // install rows of an uploaded agent into the test's own schema, so the
+        // real tool reads them. Nothing outside the test writes through it.
+        "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(

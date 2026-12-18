@@ -606,7 +606,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       }
       if (!production) {
         // cinatra#5961 — NOTHING TO CLAIM. When the repair run's execution is
-        // over (`runExecutionIsOver`: its first leg recorded its own end and no
+        // over (`runExecutionIsOver`: its latest leg recorded its own end and no
         // leg followed, or it never began, and no later leg is expected), its
         // produced work is written, so no answer is still to come (but for a
         // tool call the runtime gave up on before it answered: the record does

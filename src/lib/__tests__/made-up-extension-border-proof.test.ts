@@ -96,6 +96,50 @@
 //                                   run's end (`handleWayflowTaskState`) the bound output of the agent's step is
 //                                   stored as an object of the type its manifest declares, its text in the blob
 //                                   store (src/lib/artifacts/run-artifact-materializer.ts) (cinatra#5559)
+//   A MADE-UP AGENT'S MODEL STEP (cinatra#5560): four more uploaded agents, each with one model step (an ApiNode
+//   that calls the LLM bridge). The outside LLM provider is a scripted adapter that is offered tools and calls
+//   them. The bridge route itself and the flow runtime are not run: the points take the route's steps in its
+//   order, so a break in the route's own wiring does not fail them, and no step of the flow runs after the model
+//   step. A run through the real flow runtime with a model that calls a tool is not in CI: the end-to-end
+//   suite's scripted provider offers no tools (tests/e2e/extensions-upload/made-up-agent-run.spec.ts):
+//   agent.model-step-calls-connector-tool   the step declares the made-up connector's tool
+//                                   (`metadata.cinatra.tools`). The run's bound source gives that declaration;
+//                                   the product's tool server serves the tool to the run; the model call is offered
+//                                   exactly that tool (a signed run token, cut by `restrictStepToolOffers`); the
+//                                   model's call reaches the connector's handler under the token's frame, and its
+//                                   answer is the step's answer. A step that declares another name is offered nothing
+//   agent.model-step-uses-package-skill   the agent declares the made-up skill package as a run-time dependency;
+//                                   the route's mount (the declared edge by the agent's package name, the skill
+//                                   registered, the local shell tool) offers the skill to the step's model call,
+//                                   and the model reads the skill's file through that tool
+//   agent.model-step-tool-answer-is-stored-with-the-run   the same offer and call as the first point, one step
+//                                   further: the tool's answer reaches the model as the text of an MCP result, the
+//                                   model is asked for the step's declared output (`ANSWER_SCHEMA`) and answers the
+//                                   JSON `{"answer":"vellith:hello"}`, and the run ends completed with that value in
+//                                   its stored result (`handleWayflowTaskState`). Two things are written by the test:
+//                                   the route's turning of the model's text into its response (a `JSON.parse`) and
+//                                   the flow runtime's last answer, which carries the step's answer to the end node
+//   THE OTHER HALVES of "the run goes on with the tool's result" meet this point on the bytes
+//   `{"answer":"vellith:hello"}`, the model's text above:
+//   (1) the route test src/app/api/llm-bridge/__tests__/declared-step-failure.test.ts, case "answers the model's
+//   schema-shaped JSON as the response, byte for byte", runs the REAL POST handler (its answer part is
+//   src/app/api/llm-bridge/route.ts:2526-2535) with those bytes as the model's text and asserts the response body is
+//   those bytes; the model call there is the executor seam that suite stands in for;
+//   (2) the flow runtime's own suite, docker/wayflow/tests/test_bridge_declared_failure_no_retry.py, test
+//   `test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run` (run by
+//   .github/workflows/validate-agents.yml, job validate-wayflow-mount), mounts a made-up flow (a model step that
+//   declares a tool, a second step that takes the model step's answer, the end) through the loader and the pinned
+//   runtime library, takes those bytes as the host's answer to the model step's bridge call, and asserts the second
+//   call's body and the end outputs. It also asserts that the request the loader sends for the step carries
+//   `ANSWER_SCHEMA`, the schema this suite hands the model.
+//   Where this suite ends and those begin: here the run ends at the model's answer and the stored result, and the
+//   route's handling and the flow runtime's carry are written by hand; there they are run, and the model is a
+//   stand-in. WHAT STAYS UNPROVEN: one single run through all of it (the route over HTTP with the runtime's real
+//   request and a model that calls a tool; the end-to-end suite's scripted provider offers no tools), and the run
+//   token over HTTP: here it is minted by the real issuer and verified by the real `verifyAgentRunMcpActorToken`
+//   but never carried as a bearer header through the real `/api/mcp` transport, and no test does that (the
+//   verifier is pinned in src/lib/__tests__/agent-run-mcp-actor-token.test.ts; the transport's tests use stand-in
+//   actors, e.g. packages/mcp-server/src/__tests__/meta-claims-cannot-override-authz.test.ts)
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
 //   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
@@ -126,9 +170,12 @@
 //       instead of a binding (cinatra#5559): `authorizeToolMaterializeWrite`
 //       (src/lib/artifacts/run-artifact-materializer.ts) still reads the agent's
 //       manifest from the registry;
-//     * the tool offered to a run's model: `restrictStepToolOffers`
-//       (packages/llm/src/index.ts) gets its tool from the run row and its step
-//       policy from the database;
+//     * the HTTP leg of a model step's tool call (the call is a request of the MCP
+//       protocol over an in-memory pair) and the mint of its token
+//       (cinatra#5560): the transport's bearer check, its membership reads and the
+//       attestation signature, and the actor and ceiling re-derivation the route
+//       does before it signs; and the provider's native-tool capability gate
+//       (`canProviderSatisfyCapability`);
 //     * the gate answer handed to the flow: `approveReviewTaskInternal`
 //       (packages/agents/src/review-task-actions.ts) claims the gate in the
 //       database first;
@@ -218,6 +265,13 @@
 //     store what each one is given, so the SQL itself (its conflicts and its locks) is not proven here. Also
 //     stood in for: the flow runtime (its answer naming the mounted source, its last answer with the end
 //     outputs) and the Redis expiry of the ended run's event stream.
+//   - the model step's provider (cinatra#5560): an adapter registered through the capability registry for a
+//     provider of core's own list, scripted by the point. It may call only a tool of a server it was offered,
+//     and a call is a `tools/call` request of the MCP protocol, over a linked in-memory pair, to the tool
+//     server's real server object under the frame of the verified signed token. What the model does with a
+//     tool's answer (it reads the text of the result and answers with the value in it) is the script.
+//     The held tables above also answer a join of two tables (the run row and its bound policy), pairing
+//     their rows without reading the ON clause, as a WHERE is not read.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
 // capability registry through the registry's own function before the made-up
 // connector arrives (as a provider already in force would be), so the made-up
@@ -238,6 +292,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as tar from "tar";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
 import {
   LLM_TOOLBOX_CAPABILITY,
@@ -254,6 +309,7 @@ import {
 import { LLM_PROVIDER_ADAPTER_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { ARTIFACT_UI_ABI_VERSION } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
+  LLM_PROVIDERS,
   LLM_PROVIDER_ABI_VERSION,
   buildKnownDefaultCapableProviders,
   buildKnownWizardEligibleProviders,
@@ -307,6 +363,7 @@ const QUEUE_ACTION = `${SLUG}-queue`;
 const JOB_LOCAL = `${SLUG}-sync`;
 const SKILL_SLUG = `${SLUG}-note`;
 const SKILL_DESCRIPTION = "A skill of a made-up package.";
+const SKILL_INSTRUCTION = "Write a vellith note.";
 const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
@@ -826,12 +883,20 @@ vi.mock("@/lib/database", async (importOriginal) => {
   return new Proxy(stand, { has: () => true });
 });
 // The root suite aliases the bare barrel to a stub; the lookup's derivation is
-// the real one (the same function registration derives the id with).
+// the real one (the same function registration derives the id with), and so is
+// the contained file read the shell tool of a step's skill reads with (cinatra#5560).
 vi.mock("@cinatra-ai/skills", async (importOriginal) => {
   const real = await vi.importActual<typeof import("../../../packages/skills/src/extension-skill-resolver")>(
     "../../../packages/skills/src/extension-skill-resolver",
   );
-  return { ...(await importOriginal<Record<string, unknown>>()), deriveSkillRegistration: real.deriveSkillRegistration };
+  const store = await vi.importActual<typeof import("../../../packages/skills/src/skills-store")>(
+    "../../../packages/skills/src/skills-store",
+  );
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    deriveSkillRegistration: real.deriveSkillRegistration,
+    readSkillFileContent: store.readSkillFileContent,
+  };
 });
 
 // Database edge: the artifact rows a made-up agent reads (cinatra#5571). The maps
@@ -953,7 +1018,22 @@ vi.mock("../../../packages/agents/src/db", async (importOriginal) => {
   };
   const memory = {
     select: (fields?: Record<string, unknown>) => ({
-      from: (table: Table) => statement(() => held(getTableName(table)).map((row) => project(table, row, fields))),
+      from: (table: Table) => {
+        // A join (cinatra#5560) pairs each row of the first table with each row of the second; as a WHERE is not
+        // read, its ON is not either. A field that names a table is that table's row.
+        let second: Table | null = null;
+        const step = statement(() =>
+          second === null
+            ? held(getTableName(table)).map((row) => project(table, row, fields))
+            : held(getTableName(table)).flatMap((first) =>
+                held(getTableName(second!)).map((other) =>
+                  Object.fromEntries(Object.entries(fields ?? {}).map(([as, field]) => [as, { ...(field === table ? first : other) }])),
+                ),
+              ),
+        );
+        step.innerJoin = (other: Table) => ((second = other), step);
+        return step;
+      },
     }),
     insert: (table: Table) => ({
       values: (value: HeldRow) =>
@@ -1134,13 +1214,17 @@ import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "@c
 import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-handler";
 import { parseDevExtensionFlags, selectEntries } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
 import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
-import { registerAllCapabilities } from "@/lib/mcp-server";
+import { listAgentRunServedToolNames, registerAllCapabilities } from "@/lib/mcp-server";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
   mcpRequestContextStorage,
   type McpRequestContext,
 } from "../../../packages/mcp-server/src/request-context";
-import { registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import {
+  invalidateProvidersForPackage,
+  registerCapabilityProvider,
+  resolveCapabilityProviders,
+} from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
@@ -1215,7 +1299,12 @@ import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projec
 // The upload road and the end of an uploaded agent's run (cinatra#5559).
 import { candidateFromPreparedArchive, installSuppliedCandidate } from "@/lib/supplied-package-install";
 import { buildStoredZip } from "../../../packages/agents/src/upload-archive";
-import { bindRunStepToolPolicy, selectWayflowRunStepToolPolicy } from "../../../packages/agents/src/agent-run-serde";
+import {
+  bindRunStepToolPolicy,
+  readCurrentRunStepToolPolicy,
+  readTrustedStepToolDeclaration,
+  selectWayflowRunStepToolPolicy,
+} from "../../../packages/agents/src/agent-run-serde";
 import {
   CINATRA_ENDNODE_OUTPUTS_SENTINEL,
   compileMountedPauseSteps,
@@ -1224,7 +1313,17 @@ import {
 import {
   deriveSkillRegistration,
   resolveDeclaredSkillEdgeForExtensionDir,
+  resolveDeclaredSkillEdgeForExtensionPackage,
 } from "../../../packages/skills/src/extension-skill-resolver";
+// The model step of a run (cinatra#5560): the orchestration entry the bridge calls, the tool server's offer, the
+// signed run token, the skill's shell tool, and the injected-skill set the bridge hands the entry.
+import { runSkillAwareDeterministicLlmTask } from "../../../packages/llm/src/index";
+import { registerExtensionSkill } from "../../../packages/skills/src/register-extension-skill";
+import { buildLlmMcpServerToolForAgentRun } from "../../../packages/llm/src/mcp-access";
+import { createLocalSkillShellTool } from "../../../packages/llm/src/tools/skills";
+import { resolveAgentRunCinatraMcpAllowedTools } from "../../../packages/mcp-server/src/in-admin-cms-tool-policy";
+import { setMcpPublicBaseUrl } from "../../../packages/mcp-server/src/llm-credentials";
+import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -1661,7 +1760,7 @@ function packageFiles(kind: Kind): PackageFiles {
     files: [
       {
         name: `skills/${SKILL_SLUG}/SKILL.md`,
-        content: `---\nname: ${SKILL_SLUG}\ndescription: ${SKILL_DESCRIPTION}\n---\nWrite a vellith note.\n`,
+        content: `---\nname: ${SKILL_SLUG}\ndescription: ${SKILL_DESCRIPTION}\n---\n${SKILL_INSTRUCTION}\n`,
       },
     ],
   };
@@ -2255,6 +2354,347 @@ async function loaderAnswer(url: string | URL | Request): Promise<Response> {
       mountedManifest: readFileSync(path.join(dir, "package.json"), "utf8"),
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// The model step of a made-up agent (cinatra#5560). Three more agents come in as zip files. Each has one
+// step, a model step: an ApiNode that calls the LLM bridge. The first declares the tool of the made-up
+// connector in `metadata.cinatra.tools` and depends on the made-up connector at run time; the second
+// declares another tool name; the third declares no tools and depends on the made-up skill at run time,
+// as real agents declare theirs.
+// ---------------------------------------------------------------------------
+const CALLER_AGENT = `${SCOPE}/${SLUG}-caller-agent`;
+const QUIET_AGENT = `${SCOPE}/${SLUG}-quiet-agent`;
+const RELAY_AGENT = `${SCOPE}/${SLUG}-relay-agent`;
+const READER_AGENT = `${SCOPE}/${SLUG}-reader-agent`;
+const MODEL_STEP = `${SLUG}-ask`;
+// The `output_schema` a model call is asked for when its step declares the one output `answer` (a string): the
+// request body the flow loader builds for it (docker/wayflow/agent_loader.py `_derive_bridge_output_schemas`),
+// which the Python test named in the header asserts. The route passes it on as the model call's `outputSchema`.
+const ANSWER_SCHEMA = {
+  type: "object",
+  properties: { answer: { type: "string", title: "answer" } },
+  required: ["answer"],
+  additionalProperties: false,
+};
+const SCRIPTED_PROVIDER = `${SCOPE}/${SLUG}-scripted-provider`;
+// The model call goes to a provider of core's own list; the made-up package registers an adapter for it.
+const MODEL_PROVIDER = LLM_PROVIDERS[0];
+
+function modelStepAgentFiles(name: string, dependency: { packageName: string; kind: string }, tools?: string[]): PackageFiles {
+  const cinatra = packageFiles("agent").manifest.cinatra as Record<string, unknown>;
+  const text = (title: string) => ({ title, type: "string" });
+  const step = {
+    component_type: "ApiNode",
+    id: MODEL_STEP,
+    name: "ask",
+    url: "{{CINATRA_BASE_URL}}/api/llm-bridge",
+    http_method: "POST",
+    data: { system: "Answer the note.", user: "{{ note }}", agent_id: name.split("/").pop(), toolbox_ids: ["cinatra-mcp"] },
+    inputs: noteIo,
+    outputs: [text("answer")],
+    ...(tools ? { metadata: { cinatra: { tools } } } : {}),
+  };
+  const carry = (from: string, to: string, title: string) => ({
+    component_type: "DataFlowEdge",
+    name: `${from}.${title}->${to}.${title}`,
+    source_node: ref(from),
+    source_output: title,
+    destination_node: ref(to),
+    destination_input: title,
+  });
+  const flow = {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: `${SLUG}-model-step-flow`,
+    name: "Vellith Model Step Agent",
+    description: "A made-up agent whose one step asks a model.",
+    metadata: { cinatra: { type: "flow" } },
+    inputs: noteIo,
+    outputs: [text("answer")],
+    start_node: ref("start"),
+    nodes: ["start", "ask", "end"].map(ref),
+    control_flow_connections: [edge("start", "ask"), edge("ask", "end")],
+    data_flow_connections: [carry("start", "ask", "note"), carry("ask", "end", "answer")],
+    $referenced_components: {
+      [`${SLUG}-start`]: {
+        component_type: "StartNode", id: `${SLUG}-start`, name: "start", inputs: noteIo, outputs: noteIo, branches: ["next"],
+        metadata: { cinatra: { required: ["note"], hidden: [] } },
+      },
+      [`${SLUG}-ask`]: step,
+      [`${SLUG}-end`]: {
+        component_type: "EndNode", id: `${SLUG}-end`, name: "end", inputs: [text("answer")], outputs: [text("answer")], branches: [], branch_name: "next",
+      },
+    },
+  };
+  return {
+    manifest: {
+      name,
+      version: VERSION,
+      cinatra: {
+        ...cinatra,
+        sourceTemplateId: `${name}-template`,
+        fieldRenderers: undefined,
+        tools: undefined,
+        dependencies: [
+          { ...dependency, edgeType: "runtime", requirement: "required", versionConstraint: { kind: "exact", version: VERSION } },
+        ],
+      },
+    },
+    files: [{ name: "cinatra/oas.json", content: JSON.stringify(flow) }],
+  };
+}
+
+// What the provider's adapter is handed: the tools the step's call was offered.
+type OfferedTool = {
+  type?: string;
+  serverLabel?: string;
+  serverUrl?: string;
+  headers?: Record<string, string>;
+  allowedTools?: string[] | null;
+  skills?: Array<{ name: string; path: string }>;
+  execute?: (action: { commands: string[] }) => Promise<Array<{ stdout: string; stderr: string; outcome: { exitCode?: number } }>>;
+};
+type ModelHands = {
+  offered: OfferedTool[];
+  // The shape of answer the call asks for (the step's declared output), when it asks for one.
+  outputSchema?: Record<string, unknown>;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<ToolResult>;
+  readSkill: (slug: string) => Promise<string>;
+};
+
+// One model step of a run of an uploaded agent, through the road the bridge route takes it
+// (src/app/api/llm-bridge/route.ts): the run's bound policy and the step's declaration read from it, the
+// tools the product's tool server serves the run, the offer built for the model (a signed token for the
+// run, cut to the declaration), the skill the agent declares mounted as a shell tool, and the call to the
+// provider's adapter. The adapter is the one stand-in: it is scripted (`model`), may call only a tool it
+// was offered, and a call is a `tools/call` request of the MCP protocol to the tool server's real server
+// object (over a linked in-memory pair) under the frame the signed token gives. An optional `after` runs
+// once the model has answered, with the run still held. The run token is minted by the real issuer and
+// verified here by the real `verifyAgentRunMcpActorToken`. NOT run here: the HTTP leg of the tool call (the
+// token as a bearer header through the real `/api/mcp` transport, the membership reads, the attestation
+// signature), the actor and ceiling re-derivation of the mint, the bridge route's own handling of the answer
+// (its answer part is run by the route test named in the header), the flow runtime, and the provider's
+// capability gate for native tools (`canProviderSatisfyCapability`).
+async function runModelStep(input: {
+  agent: string;
+  dependency: { packageName: string; kind: string };
+  tools?: string[];
+  skill?: boolean;
+  // The shape the step's declared output asks the model to answer in; the route passes the request's
+  // `output_schema` on as the call's `outputSchema`.
+  outputSchema?: Record<string, unknown>;
+  model: (hands: ModelHands) => Promise<string>;
+  // Runs once the model call has answered, while the held tables still hold the agent and its run.
+  after?: (ended: { run: HeldRow; authority: { orgId: string; can: () => boolean }; answer: string }) => Promise<unknown>;
+}) {
+  const env: Record<string, string> = {
+    WAYFLOW_BASE_URL: "http://wayflow.invalid",
+    CINATRA_BRIDGE_TOKEN: "made-up-bridge-token",
+    BETTER_AUTH_SECRET: "made-up-auth-secret",
+    // No review holds the made-up run's end (a setting a deployment can choose).
+    CINATRA_LIFECYCLE_REVIEW_ORCHESTRATION: "off",
+  };
+  const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  // The held tables hold the rows of one agent and its one run: this point's.
+  uploadTables.rows.clear();
+  uploadTables.armed = true;
+  setMcpPublicBaseUrl(`https://${SLUG}.invalid`);
+  try {
+    await upload(modelStepAgentFiles(input.agent, input.dependency, input.tools));
+    const template = held("agent_templates").find((t) => t.packageName === input.agent);
+    expect(template, "the upload registers the agent").toBeTruthy();
+    const run = {
+      id: `${SLUG}-run-${input.agent.split("/").pop()}`,
+      orgId: MEMBER_ORG,
+      templateId: template!.id,
+      runBy: "user-made-up",
+      status: "running",
+      packageVersion: null,
+      sourceType: "agent_builder",
+      inputParams: "{}",
+      a2aContextId: `${SLUG}-context`,
+      a2aTaskId: `${SLUG}-task`,
+      executionAttemptId: `${SLUG}-attempt`,
+    };
+    held("agent_runs").push(run);
+    const authority = { orgId: MEMBER_ORG, can: () => true };
+    const policy = await selectWayflowRunStepToolPolicy(
+      { agentUrl: `${env.WAYFLOW_BASE_URL}/agents/${input.agent.slice(1)}/`, contextId: run.a2aContextId },
+      loaderAnswer as typeof fetch,
+    );
+    await bindRunStepToolPolicy({
+      runId: run.id,
+      orgId: run.orgId,
+      executionAttemptId: run.executionAttemptId,
+      policy,
+      authority,
+      pauseSteps: await compileMountedPauseSteps(policy.mountedSource, input.agent, policy.mountedManifest),
+    });
+    // The call's verified source, as the flow runtime signs it and the bridge verifies it.
+    const verified = {
+      contextId: run.a2aContextId,
+      stepId: MODEL_STEP,
+      executionAttemptId: run.executionAttemptId,
+      sourceSha256: policy.sourceSha256,
+      executedSourceSha256: policy.executedSourceSha256,
+      declarationSourceSha256: policy.declarationSourceSha256,
+    };
+    const stepToolPolicy = readTrustedStepToolDeclaration(
+      (await readCurrentRunStepToolPolicy(run.id, run.orgId, verified)).source,
+      MODEL_STEP,
+    );
+
+    // The tools the server serves this run (read only for a step that declares tools), and the self-MCP
+    // server entry the model is offered, built with the run's signed token.
+    const served =
+      stepToolPolicy.kind === "declared" && stepToolPolicy.tools.length > 0 ? await listAgentRunServedToolNames(run.id) : null;
+    const actor = {
+      delegation: "agent_run" as const,
+      userId: run.runBy,
+      orgId: run.orgId,
+      runId: run.id,
+      platformRole: "member" as const,
+      oboCeiling: [
+        { tier: "user", id: run.runBy },
+        { tier: "organization", id: run.orgId },
+      ],
+      executionAttemptId: run.executionAttemptId,
+      verifiedStepId: MODEL_STEP,
+      verifiedExecutedSource: verified,
+    };
+    const cinatraMcpToolOverride = () =>
+      buildLlmMcpServerToolForAgentRun(
+        MODEL_PROVIDER,
+        actor as never,
+        issueAgentRunMcpActorToken as never,
+        resolveAgentRunCinatraMcpAllowedTools(false, served),
+      );
+
+    // The agent's declared skill, mounted as the route mounts it: resolved by the run's agent package name,
+    // registered, and offered through the local shell tool.
+    const extraTools: unknown[] = [];
+    if (input.skill) {
+      await registerBundledColocatedSkills();
+      expect(await agentMountProjectionPhases()[0]!.run(), "the start projection of installed agents runs").toBeUndefined();
+      const edge = await resolveDeclaredSkillEdgeForExtensionPackage(input.agent);
+      expect(edge, "the run resolves the agent's declared skill by its package name").not.toBeNull();
+      const registered = await registerExtensionSkill({ skillId: edge!.skillId, packageName: edge!.packageName, skillMdPath: edge!.sourcePath });
+      const slug = path.basename(path.dirname(edge!.sourcePath));
+      extraTools.push(
+        createLocalSkillShellTool({
+          mountedSkills: [
+            { id: slug, name: slug, slug, description: "Agent skill instructions", sourcePath: registered.sourcePath, directoryPath: path.dirname(registered.sourcePath) },
+          ],
+        }),
+      );
+    }
+
+    // The scripted outside provider.
+    const received: OfferedTool[][] = [];
+    registerCapabilityProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, {
+      packageName: SCRIPTED_PROVIDER,
+      impl: {
+        providerId: MODEL_PROVIDER,
+        abiVersion: LLM_PROVIDER_ADAPTER_ABI_VERSION,
+        createAdapter: () => ({
+          provider: MODEL_PROVIDER,
+          defaultModel: `${SLUG}-model`,
+          generate: async (call: { tools?: OfferedTool[]; outputSchema?: Record<string, unknown> }) => {
+            const offered = call.tools ?? [];
+            received.push(offered);
+            const text = await input.model({
+              offered,
+              ...(call.outputSchema ? { outputSchema: call.outputSchema } : {}),
+              callTool: async (name, args) => {
+                // A model calls only a tool of a server it was offered, under a name that server lists.
+                const server = offered.find((t) => t.type === "mcp" && (t.allowedTools == null || t.allowedTools.includes(name)));
+                if (!server) throw new Error(`the tool "${name}" was not offered to the model`);
+                // The tool server takes the call under the signed token: verified, then served under its frame.
+                const verifiedActor = verifyAgentRunMcpActorToken({
+                  authHeader: server.headers?.Authorization ?? null,
+                  request: new Request(server.serverUrl!),
+                  expectedAudience: server.serverUrl!,
+                  expectedIssuer: `${new URL(server.serverUrl!).origin}/api/auth`,
+                });
+                if (!verifiedActor) throw new Error("the tool server refuses the bearer token");
+                const runtime = (await createMcpRuntimeServer({
+                  name: "made-up-border-proof",
+                  version: "0.0.0",
+                  registerCapabilities: registerAllCapabilities,
+                  registerRequestContext: { verifiedAgentRunId: verifiedActor.runId },
+                })) as unknown as {
+                  _registeredTools: Record<string, unknown>;
+                  connect: (transport: unknown) => Promise<void>;
+                };
+                if (!runtime._registeredTools[name]) throw new Error(`the tool server serves no tool "${name}" to this run`);
+                const frame = {
+                  clientId: verifiedActor.userId,
+                  orgId: verifiedActor.orgId,
+                  userId: verifiedActor.userId,
+                  runId: verifiedActor.runId,
+                  verifiedStepId: verifiedActor.verifiedStepId,
+                  verifiedExecutedSource: verifiedActor.verifiedExecutedSource,
+                  platformRole: verifiedActor.platformRole,
+                  delegatedActor: verifiedActor,
+                  delegatedRestricted: false,
+                  oboCeiling: verifiedActor.oboCeiling,
+                } as unknown as McpRequestContext;
+                // The call is a `tools/call` request of the MCP protocol, answered by the real server object (its
+                // input check and the envelope of its answer), over a linked in-memory pair instead of HTTP. What
+                // comes back is what a provider's MCP client hands its model.
+                const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+                const client = new Client({ name: "made-up-model-provider", version: "0.0.0" });
+                await runtime.connect(serverSide);
+                await client.connect(clientSide);
+                try {
+                  return (await mcpRequestContextStorage.run(frame, () => client.callTool({ name, arguments: args }))) as ToolResult;
+                } finally {
+                  await client.close();
+                }
+              },
+              readSkill: async (slug) => {
+                const shell = offered.find((t) => t.type === "shell" && t.skills?.some((k) => k.path === `/skills/${slug}`));
+                if (!shell) throw new Error(`the skill "${slug}" was not offered to the model`);
+                const [out] = await shell.execute!({ commands: [`cat /skills/${slug}/SKILL.md`] });
+                if (out?.outcome.exitCode !== 0) throw new Error(out?.stderr);
+                return out.stdout;
+              },
+            });
+            return { text, status: "completed", incompleteReason: null, rawBody: "" };
+          },
+        }),
+      },
+    });
+    const response = await runSkillAwareDeterministicLlmTask({
+      provider: MODEL_PROVIDER,
+      system: "Answer the note.",
+      user: "hello",
+      declaredToolboxIds: ["cinatra-mcp"],
+      injectedSkills: { members: [], dropped: [] },
+      skillSelectionMode: "general",
+      skipExternalMcpRegistry: true,
+      toolboxBuildContext: { surface: "agent_run" },
+      actorContext: { principalType: "ExternalA2AAgent", principalId: "wayflow-bridge", authSource: "a2a", policyVersion: "v2" },
+      cinatraMcpToolOverride,
+      stepToolPolicy,
+      ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+      ...(extraTools.length > 0 ? { extraTools } : {}),
+    } as never);
+    const answer = (response as { text: string }).text;
+    const after = input.after ? await input.after({ run, authority, answer }) : undefined;
+    return { stepToolPolicy, served, offered: received, answer, after };
+  } finally {
+    invalidateProvidersForPackage(SCRIPTED_PROVIDER);
+    setMcpPublicBaseUrl(null);
+    uploadTables.armed = false;
+    uploadTables.rows.clear();
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 }
 
 const POINTS: Record<string, () => Promise<void>> = {
@@ -3217,6 +3657,131 @@ const POINTS: Record<string, () => Promise<void>> = {
         else process.env[name] = value;
       }
     }
+  },
+
+  // --- The model step of a made-up agent (cinatra#5560) -----------------------
+  // (m1) An uploaded agent's model step declares the tool of the made-up connector. The call to the model is
+  // offered that tool, and only that tool, by the product's own tool server (the offer is the intersection of
+  // the declaration and what the server serves the run); the model calls it, the connector's handler answers,
+  // and the answer is the step's answer. A step that declares another name is offered nothing, and a call
+  // to the made-up tool is refused where the model makes it.
+  // red-first-pin: agent.model-step-calls-connector-tool — passes
+  "agent.model-step-calls-connector-tool": async () => {
+    const asked = await runModelStep({
+      agent: CALLER_AGENT,
+      dependency: { packageName: CONNECTOR, kind: "connector" },
+      tools: [TOOL],
+      model: async ({ callTool }) => {
+        const result = await callTool(TOOL, { text: "hello" });
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+        return String((result.structuredContent as { answer: string }).answer);
+      },
+    });
+    expect(asked.stepToolPolicy, "the step's declaration, read from the source the run is bound to").toEqual({ kind: "declared", tools: [TOOL] });
+    expect(asked.served, "the tool server serves the made-up tool to this run").toContain(TOOL);
+    expect(
+      asked.offered.map((tools) => tools.map((t) => ({ type: t.type, serverLabel: t.serverLabel, allowedTools: t.allowedTools }))),
+      "the one model call is offered the one server, with the one declared tool",
+    ).toEqual([[{ type: "mcp", serverLabel: "cinatra", allowedTools: [TOOL] }]]);
+    expect(asked.answer, "the connector's answer is the step's answer").toBe("vellith:hello");
+
+    await expect(
+      runModelStep({
+        agent: QUIET_AGENT,
+        dependency: { packageName: CONNECTOR, kind: "connector" },
+        tools: [`${TOOL}_other`],
+        model: async ({ callTool }) => String((await callTool(TOOL, { text: "hello" })).structuredContent),
+      }),
+      "a step that declares another name is not offered the made-up tool",
+    ).rejects.toThrow(/was not offered to the model/);
+  },
+
+  // (m2) An uploaded agent depends at run time on the made-up skill. Its model step (which declares no
+  // tools) is offered the skill the way the route mounts it, resolved by the agent's package name; the model
+  // reads the skill's file through the offered shell tool, and the instruction in the skill is what it
+  // answers with.
+  // red-first-pin: agent.model-step-uses-package-skill — passes
+  "agent.model-step-uses-package-skill": async () => {
+    const asked = await runModelStep({
+      agent: READER_AGENT,
+      dependency: { packageName: SKILL, kind: "skill" },
+      skill: true,
+      model: async ({ readSkill }) => `skill: ${await readSkill(SKILL_SLUG)}`,
+    });
+    expect(asked.stepToolPolicy, "the step declares no tools").toEqual({ kind: "undeclared" });
+    expect(
+      asked.offered.map((tools) => tools.flatMap((t) => (t.type === "shell" ? (t.skills ?? []).map((k) => k.path) : []))),
+      "the one model call is offered the made-up skill",
+    ).toEqual([[`/skills/${SKILL_SLUG}`]]);
+    expect(asked.answer, "the instruction the made-up skill ships reached the step").toContain(SKILL_INSTRUCTION);
+  },
+
+  // (m3) The same road, one step further: what the connector's tool answered is stored with the run. The model
+  // is offered the made-up connector's tool and calls it; the tool's answer comes back as the text of an MCP
+  // result. The step declares one output, `answer`, so the model is asked for `ANSWER_SCHEMA` and answers the
+  // JSON `{"answer":"vellith:hello"}` with the tool's value in it. The route returns such a text as the response
+  // as it is, the flow runtime reads the declared output from it and carries it to the end node, and the run
+  // ends completed with the value in its stored result.
+  // Real: the upload and the run's bound source, the offer, its token (minted by the real issuer, verified by the
+  // real `verifyAgentRunMcpActorToken`), the tool server (its input check, the connector's handler, the envelope
+  // of the answer), the model entry the bridge calls (`runSkillAwareDeterministicLlmTask`, which hands the model
+  // the schema), the run's end (`handleWayflowTaskState`: its terminal write).
+  // Stood in: the model (it chooses the call and writes its answer from the result it read), the transport (an
+  // in-memory pair, not HTTP: the token is not carried as a bearer header through the real `/api/mcp` transport),
+  // the route's handling of the model's text (the test parses it, where the route returns it as the response:
+  // run for real, with these bytes, by the route test named in the header), the flow runtime (the test writes
+  // its last answer, carrying the declared output to the end node as the flow's data edge does: run for real,
+  // with these bytes as the host's answer, by the Python test named in the header; no later step runs here),
+  // and the database (the held tables, which store what the terminal write hands them).
+  // red-first-pin: agent.model-step-tool-answer-is-stored-with-the-run — passes
+  "agent.model-step-tool-answer-is-stored-with-the-run": async () => {
+    let toolText: string | undefined;
+    const asked = await runModelStep({
+      agent: RELAY_AGENT,
+      dependency: { packageName: CONNECTOR, kind: "connector" },
+      tools: [TOOL],
+      outputSchema: ANSWER_SCHEMA,
+      model: async ({ callTool, outputSchema }) => {
+        expect(outputSchema, "the model call is asked for the step's declared output").toEqual(ANSWER_SCHEMA);
+        // The model's first turn asks for the tool. Its next turn has the answer in front of it as text, which
+        // is all a model reads of a tool's result, and answers in the shape asked for, with the value in it.
+        const result = await callTool(TOOL, { text: "hello" });
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+        toolText = result.content?.find((part) => part.type === "text")?.text;
+        const value = (JSON.parse(toolText ?? "null") as { answer?: unknown } | null)?.answer;
+        if (typeof value !== "string") throw new Error(`the tool's answer carries no value: ${toolText}`);
+        return JSON.stringify({ answer: value });
+      },
+      after: async ({ run, authority, answer }) => {
+        // The route returns the model's JSON text as the response; the flow runtime's last answer carries the
+        // declared output `answer` of that response to the end node of the completed flow.
+        const response = JSON.parse(answer) as { answer?: unknown };
+        await handleWayflowTaskState({
+          runId: String(run.id),
+          run: run as unknown as Parameters<typeof handleWayflowTaskState>[0]["run"],
+          fromStatus: "running",
+          authority,
+          task: {
+            id: String(run.a2aTaskId),
+            contextId: String(run.a2aContextId),
+            status: { state: "completed", message: { parts: [] } },
+            history: [
+              { role: "agent", parts: [{ kind: "text", text: "done" }] },
+              { role: "agent", parts: [{ kind: "data", data: { [CINATRA_ENDNODE_OUTPUTS_SENTINEL]: { answer: response.answer } } }] },
+            ],
+          } as Parameters<typeof handleWayflowTaskState>[0]["task"],
+        });
+        return (held("agent_runs") as Array<{ status: string; error?: string | null; stepResults?: string }>)[0];
+      },
+    });
+    expect(JSON.parse(toolText ?? "null"), "the model was handed the connector's value, as the text of the tool's result").toEqual({ answer: "vellith:hello" });
+    expect(asked.offered.map((tools) => tools.map((t) => t.allowedTools)), "the one model call is offered the declared tool").toEqual([[[TOOL]]]);
+    expect(asked.answer, "the step's answer is the schema-shaped JSON with that value, the bytes the other halves start from").toBe('{"answer":"vellith:hello"}');
+    const ended = asked.after as { status: string; error?: string | null; stepResults?: string };
+    expect([ended.status, ended.error ?? null], "the run ends completed").toEqual(["completed", null]);
+    // The run's stored result is the JSON the terminal write stores (`step_results`).
+    const stored = JSON.parse(ended.stepResults ?? "[]") as Array<{ output_data?: unknown }>;
+    expect(stored[0]?.output_data, "the stored result of the run holds the connector's value").toEqual({ answer: "vellith:hello" });
   },
 };
 

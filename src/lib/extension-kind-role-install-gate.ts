@@ -11,8 +11,12 @@ import "server-only";
 // rules take (the parsed package.json and the package's published files) off
 // the materialized store dir.
 //
-// What is read: the store dir is the unpacked package tarball, so each regular
-// file in it is a published file. The only file rule (`setup page files`)
+// What is read: the store dir of a registry install is the unpacked package
+// tarball, so each regular file in it is a published file. An install from a
+// repository or an uploaded archive places every file it was given
+// (`wholeTree`, cinatra#5421): the program file rule then judges the files the
+// agent ships out of that tree (`agentFilesShippedFromTree` in the shared
+// rules), as CI does, not the repository's own tooling. The only file rule (`setup page files`)
 // looks at the exact paths of SETUP_PAGE_FILES and at the files under a
 // directory of that name, so only those paths are read. Symlinks are not read
 // (as in CI).
@@ -43,6 +47,20 @@ import "server-only";
 // (extension-package-store-core.ts imports it, and the generated build config
 // keeps it external); this gate hands the same module to the shared rules.
 //
+// The sharing panels rule and the other role rules (`checkMoreRoleRules`) run here
+// too (cinatra#5421): a package of any kind that imports the sharing panels, a
+// skill, a workflow or a connector that declares a HITL step, an agent, a skill
+// or a workflow that keeps copies of the product's design primitives, and a
+// skill or a workflow that keeps a screen file (`.tsx` or `.jsx`, cinatra#3828)
+// are refused. NOT YET AT INSTALL of these: a flow step that calls `extension_tool`
+// (it stands with the tool module it runs, above) and a dependency on a UI
+// package (cinatra#5107 removes the last ones).
+//
+// The fields a connector declares about its tools and its connection
+// (cinatra#5317) are judged here too, by the function the manifest generator
+// uses (scripts/extensions/lib/connector-connection-fields.mjs). The check in a
+// connector's own repository does not read them yet.
+//
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
 // package by the caller's expected kind when one is given (a manifest without
@@ -67,16 +85,28 @@ import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  agentFilesShippedFromTree,
   checkAgentKindRoles,
   checkKindRoles,
-  isRolePack,
+  checkMoreRoleRules,
+  isAgentPack,
   loadTypeScriptParser,
+  MORE_ROLE_RULES,
   programFileInAgentFindings,
   SETUP_PAGE_FILES,
+  SHARING_PANELS_SPECIFIERS,
+  sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../scripts/extensions/lib/conformance-rules.mjs";
+import {
+  connectorConnectionDeclarationOf,
+  connectorConnectionProblems,
+} from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
+
+/** The rule id of a wrong field about a connector's tools or connection (cinatra#5317). */
+const CONNECTOR_CONNECTION_FIELDS_RULE = "manifest.connector-connection-fields";
 
 /** Refusal raised when a package breaks a kind role rule. */
 export class KindRoleRuleError extends Error {
@@ -109,7 +139,7 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
  * dir without a package.json has no manifest for these rules to read; the
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
-export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string): Promise<KindRoleFinding[]> {
+export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -126,24 +156,30 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const published: string[] = [];
   for (const rel of SETUP_PAGE_FILES) published.push(...(await regularFilesUnder(storeDir, rel)));
   // cinatra#3828: the UI imports rule and the program file rule read every file
-  // of the package. The store directory is the unpacked tarball, so each regular
-  // file in it is a published file. The UI imports rule reads code only for an
-  // agent, a skill or a workflow; a file that does not parse is an error, so the
+  // of the package (the program file rule only the shipped ones of a whole tree).
+  // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
   // install is refused, never passed.
-  // As in CI, the UI imports rule leaves out a `node_modules` folder; the program
-  // file rule reads it (bundled code in an agent is program code).
+  // As in CI, every rule here but the program file rule leaves out a
+  // `node_modules` folder; that rule reads it (bundled code in an agent is
+  // program code).
   const files = (await regularFilesUnder(storeDir, "")).sort();
   // The shared rules use the application's own copy of the parser.
-  if (isRolePack(kind, files.map((rel) => ({ rel })))) loadTypeScriptParser(() => ts);
+  loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
   const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
+  const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
+  const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
+  const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
   return [
     ...checkKindRoles(judged, published),
+    ...connectorConnectionProblems(connectorConnectionDeclarationOf(kind, block), pkg?.name).map((detail) => ({ rule: CONNECTOR_CONNECTION_FIELDS_RULE, file: "package.json", detail })),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
-    ...uiImportFindings(judged, outsideModules, (rel: string) => readFileSync(path.join(storeDir, rel), "utf8")),
+    ...uiImportFindings(judged, outsideModules, readText),
+    ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
+    ...checkMoreRoleRules(judged, outsideModules, readText).filter((f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule)),
     // The files of a declared tool module and renderer component stand with their
     // declarations, not refused at install yet (NOT YET AT INSTALL above).
-    ...programFileInAgentFindings(judged, files.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
+    ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
   ];
 }
 
@@ -179,15 +215,18 @@ function declaredCodeFiles(pkg: { cinatra?: unknown }, files: ReadonlySet<string
 /** The agent rule's items not refused at install yet (see NOT YET AT INSTALL above). */
 const NOT_YET_AT_INSTALL = /^cinatra\.(?:tools|fieldRenderers)(?:\[|$)/;
 
+/** The shared rules not refused at install yet (see NOT YET AT INSTALL of these above). */
+const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.extensionToolStep, MORE_ROLE_RULES.uiDependency]);
+
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string },
+  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
-    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind);
+    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind, input.wholeTree);
   } catch (err) {
     failure = err;
   }

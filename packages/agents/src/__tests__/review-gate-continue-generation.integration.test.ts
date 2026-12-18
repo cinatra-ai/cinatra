@@ -99,6 +99,7 @@ const handle = vi.hoisted(() => vi.fn());
 vi.mock("../execution", async (orig) => ({
   ...(await orig<typeof import("../execution")>()),
   handleWayflowTaskState: handle,
+  handleResumedLegTaskState: handle,
 }));
 vi.mock("../resume-run-from-setup-approval", () => ({ resumeRunFromSetupApproval: vi.fn(async () => undefined) }));
 vi.mock("@/lib/background-jobs", () => ({

@@ -58,6 +58,12 @@ import {
   resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
+import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
+
+// The setup form validator lives in the shared rules (cinatra#3828), so an
+// extension's own repository meets the same verdict as this generator.
+export { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema };
 // Assistant declaration (`cinatra/config.json` `assistant` block) build-time
 // validator (cinatra#1874, Epic #1873 W1). The generator is plain .mjs and
 // cannot import the zod TS parser (packages/sdk-extensions/src/assistant-
@@ -166,6 +172,15 @@ export function emitLlmProviderDeclarations(records) {
     .filter((r) => r.llmProviderDeclaration !== undefined)
     .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.llmProviderDeclaration)},`)
     .join("\n");
+}
+
+// The generated `package → declared tool prefix and connection fields` map body
+// (cinatra#5317): only the connectors that declare one of the fields are listed.
+export function emitConnectorConnectionDeclarations(records) {
+  return records
+    .filter((r) => r.connectorConnectionDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.connectorConnectionDeclaration)},\n`)
+    .join("");
 }
 
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
@@ -1186,382 +1201,6 @@ function deriveWebhookLabel(id) {
     .join(" ");
 }
 
-// A plain-JS shape validator that MIRRORS the authoritative TS parser
-// `parseSchemaConfig` (src/lib/extension-schema-config.ts) closely enough to
-// FAIL the manifest generation when a connector declares
-// `cinatra.uiSurface:"schema-config"` with a malformed `cinatra.configSchema`.
-// This is a generation-time gate, not the runtime renderer's validation: the
-// dispatch route still calls the real `parseSchemaConfig` for the fail-closed
-// verdict it renders from. Returns an array of error strings ([] = valid).
-//
-// The .mjs build script cannot import the TS parser, so this duplicates its
-// CORE rules (non-empty fields, known kind, per-kind required keys, key/actionId
-// regex, duplicate-key detection, flat repeatable-list item fields). Kept
-// deliberately conservative — any divergence errs toward REJECTING at
-// generation, which is the safe direction (a connector with a malformed schema
-// never reaches the manifest).
-const SCHEMA_CONFIG_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
-const SCHEMA_CONFIG_FIELD_KINDS = new Set([
-  "text",
-  "secret",
-  "nango-connect",
-  "repeatable-list",
-  "status-probe",
-  "copyable-credential",
-  "named-action",
-  // cinatra#658 (PR-4) extended vocabulary.
-  "select",
-  "record-list",
-  "banner",
-  "advisory",
-  // cinatra#782 field-kind expansion (openai): action-sourced select options,
-  // boolean toggles, numeric inputs, free-form string lists.
-  "dynamic-select-options",
-  "boolean",
-  "number",
-  "free-list",
-]);
-// Exact per-kind key allowlists — mirror src/lib/extension-schema-config.ts so a
-// smuggled executable/HTML carrier key is REJECTED at generation too (fail-closed
-// pure-data invariant). Keep these in lockstep with the TS parser.
-export const SCHEMA_CONFIG_FIELD_KEYS = {
-  text: new Set(["kind", "key", "label", "placeholder", "required", "description"]),
-  secret: new Set(["kind", "key", "label", "required", "description"]),
-  "nango-connect": new Set(["kind", "label", "providerConfigKey", "description"]),
-  "repeatable-list": new Set(["kind", "key", "label", "itemLabel", "itemFields", "description"]),
-  "status-probe": new Set(["kind", "label", "actionId", "description"]),
-  "copyable-credential": new Set(["kind", "key", "label", "description"]),
-  "named-action": new Set(["kind", "label", "actionId", "confirm", "role", "description"]),
-  select: new Set(["kind", "key", "label", "options", "defaultValue", "description"]),
-  "record-list": new Set([
-    "kind", "label", "listActionId", "deleteActionId", "emptyState", "emptyStateDetail",
-    "itemTitleKey", "itemSubtitleKey", "itemBadges", "description",
-  ]),
-  banner: new Set(["kind", "label", "variants"]),
-  advisory: new Set(["kind", "label", "tone", "probeActionId", "whenReady", "whenNotReady", "description"]),
-  "dynamic-select-options": new Set([
-    "kind", "key", "label", "optionsAction", "defaultValue", "placeholder", "description",
-  ]),
-  boolean: new Set(["kind", "key", "label", "defaultValue", "description"]),
-  number: new Set([
-    "kind", "key", "label", "min", "max", "step", "defaultValue", "placeholder", "required", "description",
-  ]),
-  "free-list": new Set(["kind", "key", "label", "itemLabel", "placeholder", "description"]),
-};
-const SCHEMA_CONFIG_ROOT_KEYS = new Set([
-  "title",
-  "description",
-  "fields",
-  "tabs",
-  // The opt-in hydration read-action declaration (the SDK contract key
-  // CONFIG_HYDRATION_SCHEMA_KEY; parity-pinned against the host parser +
-  // SDK constant by schema-config-root-vocabulary-parity.test.ts).
-  "hydrateAction",
-]);
-const SCHEMA_CONFIG_BADGE_VARIANTS = new Set([
-  "outline", "secondary", "destructive", "success", "warning", "info", "ghost", "muted",
-]);
-const SCHEMA_CONFIG_BANNER_TONES = new Set([
-  "default", "destructive", "warning", "success", "info",
-]);
-function nonEmptyStr(v) {
-  return typeof v === "string" && v.length > 0;
-}
-function finiteNum(v) {
-  return typeof v === "number" && Number.isFinite(v);
-}
-function rejectUnknownConfigKeys(raw, allowed, at, errors) {
-  let ok = true;
-  for (const k of Object.keys(raw)) {
-    if (!allowed.has(k)) {
-      errors.push(`${at}: unexpected key ${JSON.stringify(k)}`);
-      ok = false;
-    }
-  }
-  return ok;
-}
-function validateConfigSchemaField(kind, raw, at, errors, seenKeys) {
-  const allowed = SCHEMA_CONFIG_FIELD_KEYS[kind];
-  if (allowed && !rejectUnknownConfigKeys(raw, allowed, at, errors)) {
-    return;
-  }
-  if (!nonEmptyStr(raw.label)) {
-    errors.push(`${at}: missing "label"`);
-    return;
-  }
-  const needsKey =
-    kind === "text" || kind === "secret" || kind === "copyable-credential" ||
-    kind === "repeatable-list" || kind === "select" ||
-    kind === "dynamic-select-options" || kind === "boolean" ||
-    kind === "number" || kind === "free-list";
-  if (needsKey) {
-    if (!nonEmptyStr(raw.key) || !SCHEMA_CONFIG_KEY_RE.test(raw.key)) {
-      errors.push(`${at}: invalid or missing "key"`);
-      return;
-    }
-    if (seenKeys.has(raw.key)) {
-      errors.push(`${at}: duplicate key "${raw.key}"`);
-      return;
-    }
-    seenKeys.add(raw.key);
-  }
-  if (kind === "nango-connect" && !nonEmptyStr(raw.providerConfigKey)) {
-    errors.push(`${at}: nango-connect requires "providerConfigKey"`);
-  }
-  if ((kind === "status-probe" || kind === "named-action") && (!nonEmptyStr(raw.actionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.actionId))) {
-    errors.push(`${at}: ${kind} requires a valid "actionId"`);
-  }
-  if (kind === "repeatable-list") {
-    const items = raw.itemFields;
-    if (!Array.isArray(items) || items.length === 0) {
-      errors.push(`${at}: repeatable-list requires a non-empty "itemFields"`);
-      return;
-    }
-    const itemSeen = new Set();
-    items.forEach((item, j) => {
-      const itemAt = `${at}.itemFields[${j}]`;
-      if (!isObj(item) || (item.kind !== "text" && item.kind !== "secret")) {
-        errors.push(`${itemAt}: must be a flat text or secret field`);
-        return;
-      }
-      validateConfigSchemaField(item.kind, item, itemAt, errors, itemSeen);
-    });
-  }
-  if (kind === "select") {
-    const options = raw.options;
-    if (!Array.isArray(options) || options.length === 0) {
-      errors.push(`${at}: select requires a non-empty "options"`);
-      return;
-    }
-    const seenValues = new Set();
-    options.forEach((opt, j) => {
-      const optAt = `${at}.options[${j}]`;
-      if (!isObj(opt) || !rejectUnknownConfigKeys(opt, new Set(["value", "label", "adminOnly"]), optAt, errors)) {
-        if (isObj(opt)) return;
-        errors.push(`${optAt}: must be an object`);
-        return;
-      }
-      if (!nonEmptyStr(opt.value) || !nonEmptyStr(opt.label)) {
-        errors.push(`${optAt}: requires string "value" and "label"`);
-        return;
-      }
-      if (seenValues.has(opt.value)) {
-        errors.push(`${optAt}: duplicate value ${JSON.stringify(opt.value)}`);
-        return;
-      }
-      seenValues.add(opt.value);
-    });
-    if (nonEmptyStr(raw.defaultValue) && !seenValues.has(raw.defaultValue)) {
-      errors.push(`${at}: defaultValue is not one of "options"`);
-    }
-  }
-  if (kind === "record-list") {
-    if (!nonEmptyStr(raw.listActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.listActionId)) {
-      errors.push(`${at}: record-list requires a valid "listActionId"`);
-    }
-    if (raw.deleteActionId !== undefined && (!nonEmptyStr(raw.deleteActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.deleteActionId))) {
-      errors.push(`${at}: record-list "deleteActionId" must be a valid action id`);
-    }
-    if (!nonEmptyStr(raw.emptyState)) errors.push(`${at}: record-list requires "emptyState"`);
-    // cinatra#3231 — the optional Empty-state detail (helper + action label).
-    // Mirrors the TS parser: object, allowlisted keys, non-empty strings, and
-    // at least one of the two.
-    if (raw.emptyStateDetail !== undefined) {
-      const dAt = `${at}.emptyStateDetail`;
-      const d = raw.emptyStateDetail;
-      if (!isObj(d)) {
-        errors.push(`${dAt}: must be an object`);
-      } else if (rejectUnknownConfigKeys(d, new Set(["helper", "actionLabel"]), dAt, errors)) {
-        if (d.helper !== undefined && !nonEmptyStr(d.helper)) errors.push(`${dAt}: "helper" must be a non-empty string`);
-        if (d.actionLabel !== undefined && !nonEmptyStr(d.actionLabel)) errors.push(`${dAt}: "actionLabel" must be a non-empty string`);
-        if (d.helper === undefined && d.actionLabel === undefined) errors.push(`${dAt}: requires "helper" and/or "actionLabel"`);
-      }
-    }
-    if (!nonEmptyStr(raw.itemTitleKey)) errors.push(`${at}: record-list requires "itemTitleKey"`);
-    const badges = raw.itemBadges;
-    if (!Array.isArray(badges)) {
-      errors.push(`${at}: record-list requires an "itemBadges" array`);
-    } else {
-      badges.forEach((b, j) => {
-        const bAt = `${at}.itemBadges[${j}]`;
-        // cinatra#2368: `showsValue` is the opt-in that makes a badge render the
-        // ROW's own value at `key` instead of the static `label` — mirrors the
-        // authoritative parser in src/lib/extension-schema-config.ts.
-        if (
-          !isObj(b) ||
-          !rejectUnknownConfigKeys(b, new Set(["key", "label", "variant", "showsValue"]), bAt, errors)
-        ) {
-          if (isObj(b)) return;
-          errors.push(`${bAt}: must be an object`);
-          return;
-        }
-        if (!nonEmptyStr(b.key) || !nonEmptyStr(b.label)) errors.push(`${bAt}: requires "key" and "label"`);
-        if (b.showsValue !== undefined && typeof b.showsValue !== "boolean") {
-          errors.push(`${bAt}: "showsValue" must be a boolean`);
-        }
-        if (!nonEmptyStr(b.variant) || !SCHEMA_CONFIG_BADGE_VARIANTS.has(b.variant)) {
-          errors.push(`${bAt}: invalid badge variant ${JSON.stringify(b.variant)}`);
-        }
-      });
-    }
-  }
-  if (kind === "banner") {
-    const variants = raw.variants;
-    if (!Array.isArray(variants) || variants.length === 0) {
-      errors.push(`${at}: banner requires a non-empty "variants"`);
-    } else {
-      const seenNames = new Set();
-      variants.forEach((v, j) => {
-        const vAt = `${at}.variants[${j}]`;
-        if (!isObj(v) || !rejectUnknownConfigKeys(v, new Set(["name", "tone", "message"]), vAt, errors)) {
-          if (isObj(v)) return;
-          errors.push(`${vAt}: must be an object`);
-          return;
-        }
-        if (!nonEmptyStr(v.name) || !SCHEMA_CONFIG_KEY_RE.test(v.name)) {
-          errors.push(`${vAt}: requires a valid "name"`);
-        } else if (seenNames.has(v.name)) {
-          errors.push(`${vAt}: duplicate variant name ${JSON.stringify(v.name)}`);
-        } else {
-          seenNames.add(v.name);
-        }
-        if (!nonEmptyStr(v.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(v.tone)) errors.push(`${vAt}: invalid tone`);
-        if (!nonEmptyStr(v.message)) errors.push(`${vAt}: requires a "message"`);
-      });
-    }
-  }
-  if (kind === "advisory") {
-    if (!nonEmptyStr(raw.probeActionId) || !SCHEMA_CONFIG_KEY_RE.test(raw.probeActionId)) {
-      errors.push(`${at}: advisory requires a valid "probeActionId"`);
-    }
-    if (!nonEmptyStr(raw.tone) || !SCHEMA_CONFIG_BANNER_TONES.has(raw.tone)) errors.push(`${at}: advisory requires a valid "tone"`);
-    if (!nonEmptyStr(raw.whenReady) || !nonEmptyStr(raw.whenNotReady)) errors.push(`${at}: advisory requires "whenReady" and "whenNotReady"`);
-  }
-  if (kind === "dynamic-select-options") {
-    if (!nonEmptyStr(raw.optionsAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.optionsAction)) {
-      errors.push(`${at}: dynamic-select-options requires a valid "optionsAction"`);
-    }
-  }
-  if (kind === "boolean") {
-    if (raw.defaultValue !== undefined && typeof raw.defaultValue !== "boolean") {
-      errors.push(`${at}: boolean "defaultValue" must be a boolean`);
-    }
-  }
-  if (kind === "number") {
-    for (const prop of ["min", "max", "step", "defaultValue"]) {
-      if (raw[prop] !== undefined && !finiteNum(raw[prop])) {
-        errors.push(`${at}: number "${prop}" must be a finite number`);
-      }
-    }
-    if (finiteNum(raw.step) && raw.step <= 0) errors.push(`${at}: number "step" must be greater than 0`);
-    if (finiteNum(raw.min) && finiteNum(raw.max) && raw.min > raw.max) {
-      errors.push(`${at}: number "min" must be <= "max"`);
-    }
-    if (
-      finiteNum(raw.defaultValue) &&
-      ((finiteNum(raw.min) && raw.defaultValue < raw.min) || (finiteNum(raw.max) && raw.defaultValue > raw.max))
-    ) {
-      errors.push(`${at}: number "defaultValue" is outside [min, max]`);
-    }
-  }
-  // free-list: only key + label (both already validated above); no extra rules.
-}
-// Exact key allowlist for a tab GROUP (fail-closed, mirrors
-// src/lib/extension-schema-config.ts's TAB_KEY_ALLOWLIST): a tab carries ONLY an
-// `id`, a `label`, and a nested `fields` array — never an executable/HTML carrier
-// key. The reserved Help-last ORDERING is a render-time concern (the runtime
-// parseSchemaConfig sorts the reserved help tab last); the generator emits
-// `configSchema` verbatim, so here it validates STRUCTURE only.
-const SCHEMA_CONFIG_TAB_KEYS = new Set(["id", "label", "fields"]);
-
-// Validate a raw field array into `errors`, threading `seenKeys` so a field key
-// stays unique across the whole surface (the base `fields` AND every tab share
-// one flat submit namespace). Mirrors parseFieldList in
-// src/lib/extension-schema-config.ts. Extracted so the base list and each tab's
-// `fields` run the identical per-field validation.
-function validateConfigSchemaFieldList(rawFields, atPrefix, errors, seenKeys) {
-  rawFields.forEach((field, i) => {
-    const at = `${atPrefix}[${i}]`;
-    if (!isObj(field)) {
-      errors.push(`${at}: must be an object`);
-      return;
-    }
-    if (typeof field.kind !== "string" || !SCHEMA_CONFIG_FIELD_KINDS.has(field.kind)) {
-      errors.push(`${at}: unknown field kind ${JSON.stringify(field.kind)}`);
-      return;
-    }
-    validateConfigSchemaField(field.kind, field, at, errors, seenKeys);
-  });
-}
-
-// Validate the optional `tabs` root key (cinatra#1239). Fail-closed: rejects a
-// non-array, unknown per-tab keys, an invalid/missing `id` or `label`, an empty
-// `fields`, and duplicate tab ids; field keys thread through `seenKeys` so they
-// stay unique across the whole surface. Mirrors parseTabs in
-// src/lib/extension-schema-config.ts (minus the render-time Help-last sort).
-function validateConfigSchemaTabs(raw, errors, seenKeys) {
-  if (!Array.isArray(raw)) {
-    errors.push("configSchema.tabs must be an array");
-    return;
-  }
-  const seenTabIds = new Set();
-  raw.forEach((tab, i) => {
-    const at = `tabs[${i}]`;
-    if (!isObj(tab)) {
-      errors.push(`${at}: must be an object`);
-      return;
-    }
-    // Fail-closed: reject any key outside the tab allowlist FIRST.
-    if (!rejectUnknownConfigKeys(tab, SCHEMA_CONFIG_TAB_KEYS, at, errors)) return;
-    if (!nonEmptyStr(tab.id) || !SCHEMA_CONFIG_KEY_RE.test(tab.id)) {
-      errors.push(`${at}: invalid or missing "id"`);
-      return;
-    }
-    if (seenTabIds.has(tab.id)) {
-      errors.push(`${at}: duplicate tab id ${JSON.stringify(tab.id)}`);
-      return;
-    }
-    seenTabIds.add(tab.id);
-    if (!nonEmptyStr(tab.label)) {
-      errors.push(`${at}: missing "label"`);
-      return;
-    }
-    if (!Array.isArray(tab.fields) || tab.fields.length === 0) {
-      errors.push(`${at}: tab requires a non-empty "fields" array`);
-      return;
-    }
-    validateConfigSchemaFieldList(tab.fields, `${at}.fields`, errors, seenKeys);
-  });
-}
-export function validateConfigSchema(raw) {
-  if (!isObj(raw)) return ["configSchema must be an object"];
-  const errors = [];
-  rejectUnknownConfigKeys(raw, SCHEMA_CONFIG_ROOT_KEYS, "configSchema", errors);
-  if (!Array.isArray(raw.fields) || raw.fields.length === 0) {
-    errors.push("configSchema.fields must be a non-empty array");
-    return errors;
-  }
-  // The opt-in hydration read-action declaration. Fail-closed like the host
-  // parser (parseSchemaConfig): present-but-malformed is a validation error,
-  // never a silent degrade. Same actionId grammar as every other declared
-  // action id; identical error string to the host parser.
-  if (
-    raw.hydrateAction !== undefined &&
-    (!nonEmptyStr(raw.hydrateAction) || !SCHEMA_CONFIG_KEY_RE.test(raw.hydrateAction))
-  ) {
-    errors.push(`configSchema: "hydrateAction" must be a valid actionId string`);
-  }
-  const seenKeys = new Set();
-  validateConfigSchemaFieldList(raw.fields, "fields", errors, seenKeys);
-  // Optional tab groups (cinatra#1239). Validated with the SAME `seenKeys` so a
-  // field key is unique across the base `fields` AND every tab. Absent → the
-  // surface stays flat (back-compat). Mirrors parseSchemaConfig's tabs pass.
-  if (raw.tabs !== undefined) {
-    validateConfigSchemaTabs(raw.tabs, errors, seenKeys);
-  }
-  return errors;
-}
-
 // schema-config vs bundled-react classification. The classifier
 // PREFERS a manifest-declared `cinatra.uiSurface`:
 //   - `"schema-config"` → the connector ships NO React; the host renders its
@@ -1774,6 +1413,13 @@ export async function buildManifest() {
     if (uiErrors.length > 0) {
       throw new Error(`[extension-manifest] invalid schema-config declaration:\n  - ${uiErrors.join("\n  - ")}`);
     }
+    // FAIL-CLOSED (cinatra#5317): the install road refuses the same value with the
+    // same sentence (one shared rule).
+    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(x.kind, cin);
+    const connectionProblems = connectorConnectionProblems(connectorConnectionDeclaration, x.name);
+    if (connectionProblems.length > 0) {
+      throw new Error(`[extension-manifest] ${x.name}:\n  - ${connectionProblems.join("\n  - ")}`);
+    }
     // FAIL-CLOSED (#118): host migrations are a STORE-install capability — the
     // host applies `cinatra.migrationsDir` modules only for trusted-signed
     // store records (runtime loader / install pipeline). A bundled workspace
@@ -1876,6 +1522,10 @@ export async function buildManifest() {
       // own core-side map (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS), never
       // on the SDK record type; the host parses it when the adapter registers.
       llmProviderDeclaration: llmProviderDeclarationOf(cin),
+      // The declared tool prefix and connection fields (cinatra#5317), judged
+      // above — emitted as their own core-side map
+      // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
+      connectorConnectionDeclaration,
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -2891,6 +2541,11 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `// the activated connector (src/lib/extension-host-context.ts).\n` +
     `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
     `${emitLlmProviderDeclarations(records)}\n};\n\n` +
+    `// connector → the tool prefix and connection fields its manifest declares\n` +
+    `// (only connectors that declare one), cinatra#5317. Read by\n` +
+    `// src/lib/connector-connection-declaration.ts.\n` +
+    `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
+    `${emitConnectorConnectionDeclarations(records)}};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +
