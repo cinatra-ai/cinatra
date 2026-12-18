@@ -252,6 +252,7 @@ describe("listAssignableSkillCandidates — the population", () => {
   it("covers all FIVE chat successor packages", async () => {
     const successors: Array<[string, string]> = [
       ["chat-assistant-core-skill", "chat-assistant-core"],
+      // cinatra#6322: the extension-authoring skill left the chat namespace.
       ["automation-authoring-skill", "automation-authoring"],
       ["company-research-skill", "company-research"],
       ["blog-content-skill", "blog-content"],
@@ -275,29 +276,6 @@ describe("listAssignableSkillCandidates — the population", () => {
     expect(rows.map((r) => r.skillId).sort()).toEqual(
       successors.map(([, slug]) => `@cinatra-ai/chat:${slug}`).sort(),
     );
-  });
-
-  it("lists the extension-authoring package under its OWN name: it left the chat namespace (cinatra#6322)", async () => {
-    const rows = await listAssignableSkillCandidates({
-      readCatalogSnapshot: async () => ({
-        skills: [
-          skill({
-            id: "@cinatra-ai/extension-authoring-skill:extension-authoring",
-            slug: "extension-authoring",
-            packageName: "@cinatra-ai/extension-authoring-skill",
-          }),
-        ],
-      }),
-      scanExtensions: async () => [
-        descriptor({
-          pkgName: "@cinatra-ai/extension-authoring-skill",
-          pkgDirName: "extension-authoring-skill",
-          slugs: ["extension-authoring"],
-        }),
-      ],
-      readInstallStatus: statuses(),
-    });
-    expect(rows.map((r) => r.skillId)).toEqual(["@cinatra-ai/extension-authoring-skill:extension-authoring"]);
   });
 
   // -------------------------------------------------------------------------

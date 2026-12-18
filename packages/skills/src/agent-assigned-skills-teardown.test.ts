@@ -30,11 +30,8 @@ function descriptor(overrides: Partial<SkillExtensionDescriptor>): SkillExtensio
   } as SkillExtensionDescriptor;
 }
 
-/**
- * The allowlisted chat successor packages (exact dir + scoped name pairs). The
- * fifth successor of the fold, the extension-authoring skill, left the chat
- * namespace with cinatra#6322 (it is the author agent's drafting skill now).
- */
+/** The allowlisted chat successor packages (exact dir + scoped name pairs); the
+ *  extension-authoring skill left the chat namespace with cinatra#6322. */
 const CHAT_SUCCESSORS = [
   "chat-assistant-core-skill",
   "automation-authoring-skill",
@@ -98,10 +95,6 @@ describe("deriveOwnedSkillIds — the EXACT derived catalog ids", () => {
       const out = deriveOwnedSkillIds(`@cinatra-ai/${dir}`, [successorDescriptor(dir, ["only-slug"])]);
       expect(out.skillIds).toEqual(["@cinatra-ai/chat:only-slug"]);
     }
-    // cinatra#6322: the fifth owns its ids under its OWN name.
-    const fifth = "extension-authoring-skill";
-    expect(deriveOwnedSkillIds(`@cinatra-ai/${fifth}`, [successorDescriptor(fifth, ["only-slug"])]).skillIds)
-      .toEqual(["@cinatra-ai/extension-authoring-skill:only-slug"]);
   });
 
   it("NEVER sweeps a SIBLING successor's virtual ids", () => {

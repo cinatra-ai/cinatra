@@ -62,18 +62,25 @@ describe.skipIf(!existsSync(OAS_PATH))("the author agent's flow (the agent-autho
       .filter(([, c]) => (c.data as { tool?: unknown } | undefined)?.tool === PROPOSE_TOOL);
     const published = collectPublishingSteps(doc);
     if (!published.ok) throw new Error(published.error);
+    // Every finding is collected, so the test asserts on every tree, also one whose flow files nothing.
+    const findings: string[] = [];
     for (const [id, step] of filing) {
-      expect(published.steps, `step "${id}" files the draft`).toContain(id);
+      if (!published.steps.includes(id)) findings.push(`step "${id}" files the draft but is not a publishing step`);
       // The one argument is one input, and the card has a text row over exactly that input, so the host rebuilds
       // the call from the released text (passthrough route, cinatra#6322).
-      const input = (step.data as { input?: unknown }).input as Record<string, unknown>;
-      expect(Object.keys(input)).toEqual(["draft"]);
-      const bound = /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(String(input.draft));
-      expect(bound, `step "${id}" sends its draft as one input`).not.toBeNull();
+      const input = ((step.data as { input?: unknown }).input ?? {}) as Record<string, unknown>;
+      const bound = Object.keys(input).length === 1 ? /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(String(input.draft)) : null;
+      if (!bound) {
+        findings.push(`step "${id}" does not send its draft as its one input`);
+        continue;
+      }
       const rows = ((step.metadata as { cinatra?: { publishRows?: unknown } } | undefined)?.cinatra?.publishRows ?? []) as Array<
         Record<string, unknown>
       >;
-      expect(rows.some((row) => row.input === bound![1] && (row.kind === undefined || row.kind === "text"))).toBe(true);
+      if (!rows.some((row) => row.input === bound[1] && (row.kind === undefined || row.kind === "text"))) {
+        findings.push(`step "${id}" shows no card row over its draft input "${bound[1]}"`);
+      }
     }
+    expect(findings).toEqual([]);
   });
 });
