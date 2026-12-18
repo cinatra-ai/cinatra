@@ -1041,6 +1041,61 @@ export type LlmMediaInputSurface = {
   readonly urlHosts?: readonly string[];
 };
 
+/**
+ * One rule of a provider's attachment input (cinatra#5113): for the models it
+ * names, which files a chat or agent attachment may hand to the provider as
+ * the provider's own file reference, how large one may be, and what the host
+ * passes on. Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * - `modelPrefixes` — the model ids the rule covers: a model id matches when it
+ *   starts with one of these entries, ignoring the case of the letters A-Z.
+ *   Each entry is non-empty and written in lowercase (`"gpt-5"`, `"claude"`).
+ * - `mimeTypes` — the media types accepted. An entry is either one exact
+ *   media type (`type/subtype`, lowercase, no parameters, for example
+ *   `"application/pdf"`) or a whole family, written as the type with its
+ *   slash and nothing after it (`"image/"` accepts every `image/...` type).
+ *   The host compares an attachment's type, lowercased, with these entries.
+ * - `maxBytes` — the largest size of one attachment, in bytes (a positive
+ *   whole number). A larger attachment is not handed to the provider.
+ * - `nativeKind` — the name the host hands back to this adapter on each
+ *   resolved attachment (`AdapterAttachmentPart.nativeKind`), so the adapter
+ *   knows how to put the file into its request. The host does not interpret
+ *   it; it is the adapter's own label (non-empty).
+ * - `cacheTtlMs` — how long, in milliseconds, the host may reuse an uploaded
+ *   file's reference before it uploads the file again (a whole number, 0 or
+ *   more).
+ * - `providerFileIdIsUrl` — `true` when the provider's file reference is a
+ *   URL (`scheme://...`); the host then treats a stored reference that is not
+ *   a URL as stale and uploads the file again. Absent ⇒ `false`.
+ *
+ * The rules are tried in order; the first rule whose `modelPrefixes` match the
+ * model decides. A model no rule matches takes no attachment as a file.
+ */
+export type LlmAttachmentRule = {
+  readonly modelPrefixes: readonly string[];
+  readonly mimeTypes: readonly string[];
+  readonly maxBytes: number;
+  readonly nativeKind: string;
+  readonly cacheTtlMs: number;
+  readonly providerFileIdIsUrl?: boolean;
+};
+
+/**
+ * The attachment input a provider accepts, stated by the provider's own
+ * adapter (cinatra#5113): its {@link LlmAttachmentRule}s. An empty list states
+ * that no model of this provider takes an attachment as a file.
+ */
+export type LlmAttachmentInputSurface = {
+  readonly rules: readonly LlmAttachmentRule[];
+};
+
+// The check lives in `./llm-provider-contract`, the SDK module the host's
+// provider registry already loads, so reading a statement adds no module to the
+// host's routes; it is re-exported here beside the types it checks.
+export { validateLlmAttachmentInput } from "./llm-provider-contract";
+export type { LlmAttachmentInputValidation } from "./llm-provider-contract";
+
 // ---------------------------------------------------------------------------
 // Provider adapter interface
 // ---------------------------------------------------------------------------
@@ -1084,6 +1139,16 @@ export interface LlmProviderAdapter {
    * The host does not read it before a later change.
    */
   readonly mediaInput?: LlmMediaInputSurface;
+
+  /**
+   * The files this provider takes as chat or agent attachments, per model
+   * ({@link LlmAttachmentInputSurface}; cinatra#5113). Optional and additive:
+   * an adapter without it keeps working unchanged, and the host then decides
+   * as it did before this member existed. When set, the host reads it through
+   * {@link validateLlmAttachmentInput} and decides by these rules alone; a
+   * value that fails the check hands no attachment to this provider as a file.
+   */
+  readonly attachmentInput?: LlmAttachmentInputSurface;
 
   /**
    * Generate an image from a text prompt.
