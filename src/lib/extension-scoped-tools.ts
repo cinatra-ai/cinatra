@@ -25,12 +25,12 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { getPooledDb } from "@/lib/db/pooled";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { resolveRunExtensionContext } from "@/lib/extension-run-package";
+import { resolveExtensionDataTarget } from "@/lib/extension-data-dependency";
 import {
   ExtensionDataRefusal,
   runExtensionDataOperation,
   type ExtensionDataRequest,
 } from "@/lib/extension-data-tool";
-import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import {
   ExtensionToolRefusal,
   dispatchExtensionTool, statedStepRefusal,
@@ -517,15 +517,17 @@ async function runDataTool(
   input: { input: Record<string, unknown>; run: ExtensionScopedToolRun },
   attribution?: ExtensionToolAttribution,
 ): Promise<unknown> {
-  const tables = parseDeclaredTables(context.cinatra.declaredTables, context.packageName);
-  if (tables.length === 0) {
-    throw new ExtensionDataRefusal(
-      "declares-no-tables",
-      `extension_data: ${context.packageName} declares no tables — the tool operates only on the ` +
-        `calling extension's declared tables`,
-    );
-  }
-  const request = input.input as unknown as ExtensionDataRequest;
+  // WHOSE TABLES (cinatra#6254): the caller's own, or the declared tables of an
+  // installed artifact extension its own pinned manifest depends on. Every
+  // other package is refused here, before any statement exists.
+  const { package: requestedPackage, ...request } = (
+    isPlainObject(input.input) ? input.input : {}
+  ) as ExtensionDataRequest & { package?: unknown };
+  const target = await resolveExtensionDataTarget({
+    caller: context,
+    requestedPackage,
+    orgId: input.run.orgId,
+  });
   if (!isPlainObject(input.input) || typeof request.table !== "string") {
     throw new ExtensionDataRefusal(
       "invalid-request",
@@ -541,8 +543,9 @@ async function runDataTool(
     return await runExtensionDataOperation({
       client: client as never,
       schemaName: postgresSchema,
-      packageName: context.packageName,
-      tables,
+      packageName: target.packageName,
+      tables: target.tables,
+      ...(target.callerPackageName ? { callerPackageName: target.callerPackageName } : {}),
       orgId: input.run.orgId,
       runId: input.run.id,
       actorPrincipalId: input.run.runBy,

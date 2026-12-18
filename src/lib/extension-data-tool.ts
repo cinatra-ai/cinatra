@@ -374,7 +374,7 @@ export function buildExtensionDataStatement(input: {
     throw new ExtensionDataRefusal(
       "table-not-declared",
       `extension_data: ${input.packageName} does not declare a table named "${request.table}" — ` +
-        `the tool operates only on the calling extension's declared tables`,
+        `the tool operates only on that package's declared tables`,
     );
   }
   const declared = new Set(table.columns.map((c) => c.name));
@@ -1094,6 +1094,10 @@ export async function runExtensionDataOperation(input: {
   scope?: ExtensionDataBoundScopeValue;
   actorPrincipalId?: string | null;
   request: ExtensionDataRequest;
+  /** The calling extension, when the table is an artifact dependency's
+   *  (cinatra#6254): `packageName` is then the table's owner, and the audit
+   *  names both. */
+  callerPackageName?: string;
   audit?: (event: Record<string, unknown>) => Promise<void>;
   /** Whose code made the call, on the `extension_tool` road (cinatra#4154). */
   attribution?: ExtensionToolAttribution;
@@ -1118,6 +1122,7 @@ export async function runExtensionDataOperation(input: {
     operation: `extension_data.${input.request.operation}`,
     runId: input.runId,
   };
+  const caller = input.callerPackageName ? { callerExtension: input.callerPackageName } : {};
   let compiled: CompiledExtensionDataStatement;
   try {
     // The scope the bound run belongs to. A caller may hand it in (the tests
@@ -1155,6 +1160,7 @@ export async function runExtensionDataOperation(input: {
       decision: "denied",
       metadata: {
         extension: input.packageName,
+        ...caller,
         table: input.request.table,
         reason: e instanceof ExtensionDataRefusal ? e.reason : "invalid-request",
       },
@@ -1174,6 +1180,7 @@ export async function runExtensionDataOperation(input: {
       decision: "allowed",
       metadata: {
         extension: input.packageName,
+        ...caller,
         table: compiled.physicalTable,
         rowKeys: compiled.rowKeys,
         rowCount: result.rowCount,
@@ -1187,6 +1194,7 @@ export async function runExtensionDataOperation(input: {
       decision: "denied",
       metadata: {
         extension: input.packageName,
+        ...caller,
         table: compiled.physicalTable,
         rowKeys: compiled.rowKeys,
         reason: "database-refused",
