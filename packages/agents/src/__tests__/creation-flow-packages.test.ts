@@ -5,7 +5,7 @@
  * `src/app/api/chat/explicit-dispatch-server.ts`) keys off
  * `getAgentCreationFlowPackages()`, which derives from the creation skill-lane
  * definitions this package owns (`REVIEWER_LANE_PACKAGES` +
- * `AUTHOR_AGENT_PACKAGE_NAME`). This sentinel pins the DERIVED set against the
+ * the `agent-author` role binding). This sentinel pins the DERIVED set against the
  * REAL modules (no mocked set), so it fails loudly the moment a lane
  * definition changes — a silent add/remove would either start preflight-gating
  * an unrelated package or stop gating a creation agent.
@@ -30,7 +30,7 @@ vi.mock("@cinatra-ai/skills", () => ({
 
 import { getAgentCreationFlowPackages } from "../creation-flow-packages";
 import { REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
-import { AUTHOR_AGENT_PACKAGE_NAME } from "../run-author-agent";
+import { requireAgentRole } from "../agent-roles";
 
 const EXPECTED = [
   "@cinatra-ai/author-agent",
@@ -51,7 +51,7 @@ describe("getAgentCreationFlowPackages (derived creation-flow set)", () => {
     for (const pkg of REVIEWER_LANE_PACKAGES) {
       expect(set.has(pkg)).toBe(true);
     }
-    expect(set.has(AUTHOR_AGENT_PACKAGE_NAME)).toBe(true);
+    expect(set.has(requireAgentRole("agent-author"))).toBe(true);
   });
 
   it("excludes non-lane agents by construction", () => {

@@ -162,6 +162,18 @@ const ALLOWED_TOOLS = new Set([
   // that run's id and the run org-write authority the MCP transport mints for
   // an agent-run frame. Update, publish and archive are not admitted.
   "dashboards_create",
+  // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
+  // does not draft a new agent: it starts the agent that holds the
+  // `agent-author` role as a run, and that run's last flow step posts its
+  // draft here. The tool is on the outward-effect list, so the step is a
+  // PUBLISHING step: it is served only under the person's released publish
+  // decision for it (the run's publish card), which the route uses up before
+  // any branch runs. Dispatched below to `fileAuthorRunProposal`, never to the
+  // generic handler: it files only for a run of the role's package, as the
+  // PROVEN run's owner, through the strict draft gate, and never takes the
+  // administrator's instant grant — the proposal waits at `proposed` and an
+  // administrator decides on the approvals screen.
+  "agent_creation_request_propose",
 ]);
 
 // Tools that must execute inside an mcpRequestContextStorage frame carrying the
@@ -969,6 +981,30 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+      }
+      result = outcome.result;
+    } else if (tool === "agent_creation_request_propose") {
+      // cinatra#6322: filed only under the person's released publish decision
+      // for this step (its release was used up above); a call no publishing
+      // step governs files nothing. The role check, the draft gate and the
+      // filing live with the proposal store's handler in packages/agents.
+      if (!publishCallClaim) {
+        return NextResponse.json(
+          { error: "A drafted agent is filed only after the person releases it on the run's publish card.",
+            code: "proposal_needs_a_released_decision" },
+          { status: 403 },
+        );
+      }
+      const { fileAuthorRunProposal } = await import("@cinatra-ai/agents");
+      const outcome = await withActorContext(alsActorContext, () =>
+        fileAuthorRunProposal({
+          run: { id: run.id, templateId: run.templateId, runBy: run.runBy },
+          draft: input.draft,
+          actor: actor as unknown as Record<string, unknown>,
+        }),
+      );
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
       }
       result = outcome.result;
     } else if (EXTENSION_SCOPED_TOOLS.has(tool)) {

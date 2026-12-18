@@ -56,6 +56,8 @@ const h = vi.hoisted(() => {
     /** Whether the registry's send handler carries the mark. */
     markSend: true,
     observed: [] as string[],
+    /** cinatra#6322: the author run's proposal filer, as the route hands it the call. */
+    filed: [] as Array<Record<string, unknown>>,
   };
 });
 
@@ -71,6 +73,11 @@ vi.mock("@cinatra-ai/agents", () => ({
   },
   readAgentRunById: h.readAgentRunById,
   readAgentRunByContextId: h.readAgentRunByContextId,
+  fileAuthorRunProposal: async (input: Record<string, unknown>) => {
+    h.steps.push("file");
+    h.filed.push(input);
+    return { ok: true, result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" } };
+  },
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
@@ -149,6 +156,11 @@ vi.mock("@/lib/primitive-handlers", async () => {
   return {
     collectAllPrimitiveHandlers: async () => ({
       email_test_delivery_run_send: h.markSend ? marked : unmarked,
+      // cinatra#6322: the registered propose handler, unmarked. The route never calls it for this tool.
+      agent_creation_request_propose: async () => {
+        h.observed.push("agent_creation_request_propose");
+        return { ok: true };
+      },
       // A call that does not send.
       trigger_config_set: async () => {
         h.observed.push("trigger_config_set");
@@ -168,6 +180,7 @@ const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
 const SEND = "email_test_delivery_run_send";
+const PROPOSE = "agent_creation_request_propose";
 const NOT_SENDING = "trigger_config_set";
 const PLAN = JSON.stringify({ campaignId: "campaign-1", recipientEmail: "tester@example.test", drafts: [] });
 const SOURCE = { sourceSha256: "b".repeat(64), executedSourceSha256: "c".repeat(64), declarationSourceSha256: "d".repeat(64) };
@@ -228,6 +241,7 @@ beforeEach(() => {
   h.failNextSend = false;
   h.markSend = true;
   h.observed.length = 0;
+  h.filed.length = 0;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.readAgentRunByContextId.mockReset().mockImplementation(async (ctx: string) => (ctx === CTX ? RUN : null));
   h.resolveLatestWayflowGateTaskId.mockReset().mockResolvedValue(null);
@@ -392,6 +406,32 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(allowed).toContain(NOT_SENDING);
     // A new sending tool on this road must be added here, and its release is then used up by the route before it
     // runs, or by its handler when the handler carries the mark (see packages/agents for the test send's mark).
-    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name))).toEqual([SEND]);
+    // cinatra#6322: the author run's proposal is the second; its release is used up by the route.
+    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name)).sort()).toEqual([PROPOSE, SEND].sort());
+  });
+
+  it("cinatra#6322: the author run's proposal uses its release up in the route, then files through the filer", async () => {
+    const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ requestId: "req-1", status: "proposed" });
+    expect(h.steps).toEqual(["consume", "file"]);
+    expect(h.consumed[0]).toMatchObject({ publishDecisionId: DECISION, action: { toolName: PROPOSE } });
+    expect(h.filed).toHaveLength(1);
+    expect(h.filed[0]).toMatchObject({ run: { id: RUN.id, templateId: RUN.templateId, runBy: RUN.runBy }, draft: "{}" });
+    // Never the registered generic handler: it would skip the role check.
+    expect(h.observed).not.toContain(PROPOSE);
+    // A second filing under the same decision is refused: the release is used.
+    const again = await call(PROPOSE, "gate-task-2", { draft: "{}" });
+    expect(again.status).toBe(403);
+    expect(h.filed).toHaveLength(1);
+  });
+
+  it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {
+    h.claimedDecision = null;
+    const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "proposal_needs_a_released_decision" });
+    expect(h.consumed).toHaveLength(0);
+    expect(h.filed).toHaveLength(0);
   });
 });

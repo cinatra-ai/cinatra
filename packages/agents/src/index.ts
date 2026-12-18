@@ -781,18 +781,17 @@ export type {
   AgentCreationDispatchAbortCode,
 } from "./resolve-agent-creation-dispatch";
 
-// STRICT catalog resolver shared by `preflightAgentCreation` and
-// `runAuthorAgent`. Unlike `loadReviewerPrompt`'s tolerant fallback, this
-// RETHROWS catalog errors.
+// STRICT catalog resolver used by `preflightAgentCreation`. Unlike
+// `loadReviewerPrompt`'s tolerant fallback, this RETHROWS catalog errors.
 export { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
 export type { ResolvedLaneSkillSet } from "./resolve-required-creation-skill-ids";
 
-// `runAuthorAgent` dispatch helper. Wraps the @cinatra-ai/author-agent LLM
-// dispatch and strict AuthorDraft extractor typed-artifact gate. The assistant
-// NEVER reinterprets prose into authoring actions; callers receive a typed
-// AuthorDraft or a sentinel error.
-export { runAuthorAgent } from "./run-author-agent";
-export type { RunAuthorAgentInput } from "./run-author-agent";
+// The author agent's draft, filed as a proposal (cinatra#6322). The chat starts
+// the agent holding the `agent-author` role as a run; the run's last flow step
+// posts its draft through the passthrough, which hands it here. Only a run of
+// that role's package files, through the strict AuthorDraft gate.
+export { fileAuthorRunProposal } from "./author-run-proposal";
+export type { AuthorRunProposalOutcome } from "./author-run-proposal";
 
 // The agent-creation-flow package set, derived from the creation skill-lane
 // definitions (reviewer lanes + author lane) — consumed by the chat

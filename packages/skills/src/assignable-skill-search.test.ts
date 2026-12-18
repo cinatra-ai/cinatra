@@ -249,10 +249,9 @@ describe("listAssignableSkillCandidates — the population", () => {
     expect(rows[0]!.ownerPackageName).toBe("@cinatra-ai/blog-content-skill");
   });
 
-  it("covers all FIVE chat successor packages", async () => {
+  it("covers all FOUR chat successor packages", async () => {
     const successors: Array<[string, string]> = [
       ["chat-assistant-core-skill", "chat-assistant-core"],
-      ["extension-authoring-skill", "extension-authoring"],
       ["automation-authoring-skill", "automation-authoring"],
       ["company-research-skill", "company-research"],
       ["blog-content-skill", "blog-content"],
