@@ -46,8 +46,8 @@
  * flow may still carry a copy later in the flow until then.
  *
  * FLOW FILES. `cinatra/*.json` at the pack root, at the lock's pinned commit,
- * through the discovery of the agent code gate (`pinnedPacks`, `packCheckout`,
- * `packFiles`, `readPinnedJson`, scripts/audit/agent-extension-code-gate.mjs).
+ * through the shared reading of the pinned packs (`pinnedPacks`, `packCheckout`,
+ * `packFiles`, `readPinnedJson`, scripts/audit/lib/assert-extensions-cloned.mjs).
  * A file whose root object is not a Flow (`component_type` "Flow") is not read.
  * A pack pinned only for development that is not checked out is not read and is
  * named on the run; a pack of the required lock that is not checked out is a
@@ -63,14 +63,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { packCheckout, packFiles, pinnedPacks, readPinnedJson, ScannerError } from "./agent-extension-code-gate.mjs";
+import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 
 export const GATE = "copied-context-step";
 export const ISSUE = "cinatra#5941";
 export const CONTEXT_EPIC = "cinatra#5949";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
-// The flow files the agent code gate reads (its FLOW_RE).
+// The flow files the shared conformance rules read (their FLOW_FILE_RE).
 const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 const TAG = `[${GATE}]`;
 

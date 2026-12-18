@@ -1,4 +1,5 @@
 import { ARTIFACT_ALLOWED_CINATRA_KEYS } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
 import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
@@ -4693,9 +4694,11 @@ async function validateArtifactPackageOnDisk(
   packageRoot: string,
 ): Promise<{ valid: boolean; errors: string[] }> {
   let pkgCinatra: Record<string, unknown> = {};
+  let pkgName: unknown;
   try {
     const pkgRaw = await readFile(join(packageRoot, "package.json"), "utf8");
     const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+    pkgName = pkg.name;
     if (pkg.cinatra && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra)) {
       pkgCinatra = pkg.cinatra as Record<string, unknown>;
     }
@@ -4720,6 +4723,16 @@ async function validateArtifactPackageOnDisk(
     // widening of the canonical Set. Twin of the message in
     // `packages/extensions/src/artifact-handler.ts`.
     errors.push(`artifact extensions may only declare cinatra.{${[...ARTIFACT_ALLOWED_CINATRA_KEYS].join(",")}}; unexpected key(s): ${extraneous.join(", ")}.`);
+  }
+  // cinatra.declaredTables (cinatra#6254): the tables an artifact extension
+  // owns meet the SAME parser an agent's declaration meets at publish and at
+  // install preflight, so the author sees the same refusal for either kind.
+  if (pkgCinatra.declaredTables != null) {
+    try {
+      parseDeclaredTables(pkgCinatra.declaredTables, typeof pkgName === "string" ? pkgName : "");
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   // Forbidden kind-foreign sidecars on disk (stale from a reused slug): an
   // agent oas.json must not coexist in an artifact package.

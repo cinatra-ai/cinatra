@@ -135,6 +135,36 @@ describe("enabler 0.28 — the rest of the tool's stated refusals", () => {
     expect(outcome.error).toMatch(/cinatra\.produces/);
   });
 
+  it("refuses, with the reason, what an uploaded agent's installed copy does not allow (cinatra#5559)", async () => {
+    const loadWriteFacts = vi.fn(async () => ({
+      // Even with the extension declared: the refusal decides.
+      producesRefs: [{ extension: "@cinatra-ai/picture-artifact" }],
+      reviewed: false,
+      refused: "the installed copy cannot be used: it was changed",
+    }));
+    const outcome = await generateArtifactImage(
+      { ...call, objectTypeId: "@cinatra-ai/picture-artifact:picture" },
+      deps({
+        loadWriteFacts,
+        resolveImageProvider: async () => ({ provider: "test-provider", generateImage: PROVIDER_NEVER_CALLED }),
+      }),
+    );
+    expect(outcome).toEqual({
+      ok: false,
+      reason: "write_refused",
+      error: "the installed copy cannot be used: it was changed; no picture was made",
+    });
+    expect(loadWriteFacts).toHaveBeenCalledWith({
+      runId: "run-1",
+      orgId: "org-1",
+      templateId: "tpl-1",
+      packageVersion: "1.0.0",
+      nodeId: "node-1",
+      extension: "@cinatra-ai/picture-artifact",
+      objectTypeId: "@cinatra-ai/picture-artifact:picture",
+    });
+  });
+
   it("refuses past the per-run cap, before the provider is asked for anything", async () => {
     const outcome = await generateArtifactImage(
       call,

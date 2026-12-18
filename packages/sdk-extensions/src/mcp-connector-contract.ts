@@ -157,23 +157,34 @@ export type ExtensionToolAnnotations = {
 export type DelegatedChatToolClass = "read" | "discovery" | "dispatch" | "none";
 
 /**
- * How a registration DECLARES that its tool acts outward on a person's behalf:
- * it sends a message or publishes (cinatra#3745).
+ * How a registration STATES whether its tool acts outward on a person's behalf
+ * (cinatra#3745, cinatra#4515). There are three states:
  *
- * `outward: {}` states that the tool acts outward. `subject`, when present,
- * names the tool's two INPUT FIELDS that carry the stored item this call acts
- * on and its revision; a tool that takes free text declares no subject.
+ * - `outward: {}`: the tool ACTS OUTWARD. It sends a message, publishes, or
+ *   writes into an outside system that other people see. `subject`, when
+ *   present, names the tool's two INPUT FIELDS that carry the stored item this
+ *   call acts on and its revision; a tool that takes free text declares no
+ *   subject.
+ * - `outward: "none"` (ABI 2.9.0): the tool does NOT act outward. It only
+ *   reads, or it changes only the instance's own records.
+ * - no field: NOTHING IS STATED. The host decides such a tool by its other
+ *   rules, as it decides one that states `"none"`, but it tells the two apart.
+ *   State one of the first two for every tool.
  *
  * A DECLARATION IS NEVER AUTHORIZATION: a declaration can only add this tool to
- * what the host holds, never remove it. A value the host cannot read reads as
- * outward. The host reads this field at the one choke point every
- * `(name, config, handler)` registration passes through, and during an agent
- * run holds a declared tool exactly as it holds the tools it names itself. This
- * SDK declaration is the author-facing TYPE only.
+ * what the host holds, never remove it. `"none"` is a statement, not a
+ * permission: a tool the host names itself stays held. A value the host cannot
+ * read reads as outward, and only the exact text `"none"` is the second state
+ * (`false` is not). A host older than ABI 2.9.0 that reads this field cannot
+ * read `"none"`, so it holds the tool during an agent run. The host reads this
+ * field at the one choke point every `(name, config, handler)` registration
+ * passes through, and during an agent run holds a declared tool exactly as it
+ * holds the tools it names itself. This SDK declaration is the author-facing
+ * TYPE only.
  */
-export type ExtensionToolOutwardDeclaration = {
-  subject?: { artifactId: string; representationRevisionId: string };
-};
+export type ExtensionToolOutwardDeclaration =
+  | { subject?: { artifactId: string; representationRevisionId: string } }
+  | "none";
 
 /**
  * How the chat shows a call of this tool as a step (cinatra#5102).
@@ -206,7 +217,8 @@ export type ExtensionMcpToolConfig = {
    */
   delegatedChat?: DelegatedChatToolClass;
   /**
-   * The tool acts outward on a person's behalf. Optional and narrow-only — see
+   * Whether the tool acts outward on a person's behalf: `{}` states that it
+   * does, `"none"` that it does not. Optional and narrow-only — see
    * `ExtensionToolOutwardDeclaration`.
    */
   outward?: ExtensionToolOutwardDeclaration;

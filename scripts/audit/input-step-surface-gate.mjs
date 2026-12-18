@@ -152,10 +152,10 @@
  * that the grouped setup form shows beside the required ones, and a flow
  * assembled at run time.
  *
- * FLOW FILES. The files the agent code gate reads for its flow classes
- * (`cinatra/*.json` at the pack root, at the lock's pinned commit, through the
- * same discovery: `pinnedPacks`, `packCheckout`, `packFiles`,
- * scripts/audit/agent-extension-code-gate.mjs). A file whose root object is
+ * FLOW FILES. The files the shared conformance rules read for a flow's steps
+ * (`cinatra/*.json` at the pack root), here at the lock's pinned commit, through
+ * the shared reading of the pinned packs (`pinnedPacks`, `packCheckout`,
+ * `packFiles`, scripts/audit/lib/assert-extensions-cloned.mjs). A file whose root object is
  * not a Flow (`component_type` "Flow") is not a flow and is not compiled.
  *
  * STATED LIMITS. The adapter is called with empty run values; a surface that
@@ -192,7 +192,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
-import { packCheckout, packFiles, pinnedPacks, readPinnedJson, ScannerError } from "./agent-extension-code-gate.mjs";
+import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 
 export const GATE = "input-step-surface";
 export const ISSUE = "cinatra#5850";
@@ -202,7 +203,7 @@ export const BASE_VAR = "INPUT_STEP_SURFACE_BASE";
 export const KINDS = Object.freeze(["steps", "startInputs"]);
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
-// The flow files the agent code gate reads (its FLOW_RE).
+// The flow files the shared conformance rules read (their FLOW_FILE_RE).
 const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 const TAG = `[${GATE}]`;
 
@@ -433,7 +434,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   return out;
 }
 
-// Git reads only objects, as in the agent code gate.
+// Git reads only objects, as in scripts/audit/lib/assert-extensions-cloned.mjs.
 const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_NO_LAZY_FETCH: "1" };
 function pinnedBlob(dir, sha, rel, label) {
   try {

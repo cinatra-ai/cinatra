@@ -205,14 +205,16 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("cinatra#4245: an importer allowlisted for a pause claim writer really imports it", () => {
-    // The same ratchet for the five writers of run-pause-claim.ts: the release and
+    // The same ratchet for the six writers of run-pause-claim.ts (cinatra#5983 adds
+    // the keeper of a send's alive time, imported by Publish alone): the release and
     // the settle moved into run-resume-under-claim.ts, so a road that no longer
     // imports one of them must not stay allowed to (a direct import there would
     // pass the import ban unseen). Only the import specifiers from the claim module
     // count, never a mention in prose.
     const CLAIM_MODULE = "packages/agents/src/run-pause-claim.ts";
     const rows = ORG_WRITE_REGISTRY.filter((r) => r.module === CLAIM_MODULE);
-    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
+    expect(rows.map((r) => r.exportName).sort()).toEqual(["claimPause", "fencePauseInPlace", "keepSenderAlive", "markPauseChangesRequestedInTx", "releasePauseClaim", "settlePauseSend"]);
+    expect(rows.find((r) => r.exportName === "keepSenderAlive")?.allowedImporters).toEqual(["packages/agents/src/publish-decision-actions.ts"]);
     for (const r of rows) {
       for (const f of r.allowedImporters ?? []) {
         const imported = new Set<string>();
@@ -306,7 +308,6 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     ]);
   });
 
-  // red-first-expect: recordExecutionLegEnded must be import-banned
   it("the flip set (already-converted writers + kernel rows) is import-banned", () => {
     const banned = new Set(
       ORG_WRITE_REGISTRY.filter((r) => r.importBanned).map((r) => r.exportName),
@@ -342,6 +343,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "markPauseChangesRequestedInTx",
       // the first leg's end record (cinatra#5961), banned to its one caller, the worker's first dispatch
       "recordExecutionLegEnded",
+      // the keeper of a send's alive time (cinatra#5983), banned to the publish card's Allow
+      "keepSenderAlive",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -364,8 +367,10 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // fencePauseInPlace, releasePauseClaim and settlePauseSend, enumerated
     // above); cinatra#4245 D1 added 1 (the change request's end mark
     // markPauseChangesRequestedInTx); cinatra#5961 added 1 (the first leg's end
-    // record recordExecutionLegEnded). 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 = 46.
-    expect(banned.size).toBe(46);
+    // record recordExecutionLegEnded); cinatra#5983 added 1 (keepSenderAlive,
+    // the keeper of a send's alive time, banned to the publish card's Allow).
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 = 47.
+    expect(banned.size).toBe(47);
   });
 });
 

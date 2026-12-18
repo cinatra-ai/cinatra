@@ -1884,30 +1884,6 @@ jobs:
       - name: Clone companion extension repos
         uses: ./.github/actions/clone-extensions
 
-      # An extension of kind agent ships no program code at all (cinatra#4885);
-      # a skill, with its scripts, is its own extension of kind skill. Over the
-      # pinned universe (both extension locks plus cinatra.devExtensions) it
-      # reads each pack from its PINNED COMMIT (the lock's resolvedSha, via git
-      # ls-tree / cat-file in the pack's own checkout), never from the working
-      # tree or the index, and RECORDS ITEMS per pack: files that are not
-      # content (a closed list of data and text kinds) of a pack the product
-      # treats as an agent (kind agent, or cinatra/oas.json or cinatra/agent.json
-      # in its tree), cinatra.tools declarations, and per flow file the steps
-      # calling extension_tool and the ApiNode steps whose data cannot be read.
-      # The head's items must be contained in the recorded ones (also compared
-      # with the base branch through the shared floor base guard). A
-      # pinned pack it cannot find, read or verify at its pin is a scanner error,
-      # never a pass. It and its tests run HERE, right after the clone and BEFORE
-      # any install, so no companion lifecycle script has run yet; both import
-      # only node built-ins and their own files.
-      - name: Agent extension code gate (shrink-only)
-        env:
-          AGENT_EXTENSION_CODE_BASE: ${{ steps.base.outputs.base }}
-        run: node scripts/audit/agent-extension-code-gate.mjs
-
-      - name: Agent extension code gate tests
-        run: node --test scripts/audit/__tests__/agent-extension-code-gate.test.mjs
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -5023,13 +4999,15 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
-    # Long-pole build job: 34 = the measured worst setup phase on the
-    # self-hosted classes (20) + this job's longest measured post-install build
-    # phase over the 26 most recent runs, 8m42s rounded up to 9, + the margin.
+    # 25: the longest of 1,249 healthy runs on the hosted runners took 16.6
+    # minutes (3 to 16 December 2026), and the build step's own 18-minute limit
+    # plus the setup still fit. 25 is also the least that the self-hosted
+    # budget test allows. A hung job held its runner for the old 34 minutes
+    # (cinatra#6011).
     # cinatra#5058: the unit suites in the pruned tree run in the two jobs below,
     # in parallel with this one (stage 3: in this job they made it the longest
     # job of the workflow, about 43 minutes).
-    timeout-minutes: 34
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -5130,6 +5108,30 @@ jobs:
             echo "::warning::CI build swap setup failed — removing any partial swapfile and proceeding without extra swap (today's behavior)"
             sudo rm -f "$SWAPFILE" || true
           fi
+          # Compressed swap in memory (zswap) in front of the swap file
+          # (cinatra#6011). This build needs 18.6 GiB of anonymous memory
+          # (measured without swap) under a cap of 13.6 GiB, so about 5 GiB
+          # never fit, and green runs swap 6 to 10 GiB through the runner's one
+          # disk. That this disk traffic hangs the runner is the likely cause,
+          # not a proven one. The hosted kernel (7.0 azure) has zswap built in
+          # and off. The pool is charged to the build's own memory cgroup, so
+          # the cap stays as it is and the runner keeps its reserve. The
+          # shrinker is turned off: it would write pages back to the disk early.
+          # Best effort: without zswap, or with a write refused, the build runs
+          # as before.
+          ZSWAP=/sys/module/zswap/parameters
+          if [ -e "$ZSWAP/enabled" ]; then
+            sudo modprobe zstd || true
+            echo zstd | sudo tee "$ZSWAP/compressor" || true
+            echo 35 | sudo tee "$ZSWAP/max_pool_percent" || true
+            echo N | sudo tee "$ZSWAP/shrinker_enabled" || true
+            echo Y | sudo tee "$ZSWAP/enabled" || true
+            grep -H . "$ZSWAP"/* || true
+          else
+            echo "::notice::zswap is not in this kernel; the build swaps to the file only"
+          fi
+          echo "swap and pressure before the build:"
+          grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true
           exit 0
 
       # Same inert env placeholders as the Dockerfile build stage; CI=true is
@@ -5153,6 +5155,15 @@ jobs:
           NANGO_ENCRYPTION_KEY: build-only-placeholder-not-used-at-runtime
           OPENAI_API_KEY: build-only-placeholder-not-used-at-runtime
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        # Pages of 4 KiB since boot: zswpout went into zswap, pswpout went to
+        # the disk (zswpwb of them written back out of zswap). The pressure
+        # totals are microseconds. The "peak swap" of the cap line above counts
+        # the pages in zswap too, so it does not fall (cinatra#6011).
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        run: |
+          grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true
 
   # cinatra#5058 stage 3: core's unit suites in the pruned tree, one job per
   # suite, in parallel with "Presence-degraded build" (which keeps the prune
