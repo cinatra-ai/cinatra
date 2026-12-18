@@ -415,7 +415,6 @@ describe("agent_source_write_files → agent_source_publish — one name", () =>
         input: {
           packageSlug: TEST_SLUG,
           packageJson: JSON.stringify({ name: "@proposed/x", version: "0.1.0", license: "MIT" }),
-          skillMd: "# Test\n",
         },
         actor,
         mode,

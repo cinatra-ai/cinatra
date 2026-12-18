@@ -42,6 +42,77 @@ import {
 // allowlist.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// cinatra#6316 — an agent package carries no skill (the separation rule of
+// #2086 / #2089; the install pipeline refuses an agent that ships a SKILL.md).
+// The instruction text a proposal may still carry (`skillMd`) is the agent's
+// own instruction: it goes into the flow, into the `system_prompt` of its one
+// model step (the flow's single `Agent` component), as first-party agents
+// carry theirs. When that place is not unambiguous (no model step, or more than
+// one), the text is refused: knowledge belongs in its own skill package.
+// ---------------------------------------------------------------------------
+export const SKILL_TEXT_UNPLACEABLE = "skill_text_unplaceable" as const;
+
+/** The body of a SKILL.md-style text: a leading YAML frontmatter block is not
+ *  instruction text and is dropped. Blank, or the publish path's historical
+ *  `# SKILL` placeholder, means there is nothing to place. */
+function instructionBodyOf(skillText: string | null | undefined): string {
+  let text = (skillText ?? "").replace(/\r\n/g, "\n");
+  if (text.startsWith("---\n")) {
+    const end = text.indexOf("\n---", 4);
+    if (end !== -1) {
+      const after = text.indexOf("\n", end + 4);
+      text = after === -1 ? "" : text.slice(after + 1);
+    }
+  }
+  const body = text.trim();
+  return body === "# SKILL" ? "" : body;
+}
+
+function collectAgentComponents(node: unknown, out: Record<string, unknown>[]): void {
+  if (Array.isArray(node)) {
+    for (const item of node) collectAgentComponents(item, out);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  const record = node as Record<string, unknown>;
+  if (record.component_type === "Agent") out.push(record);
+  for (const value of Object.values(record)) collectAgentComponents(value, out);
+}
+
+/**
+ * Place a proposal's instruction text into its flow. Returns the flow to write
+ * (a copy; the stored snapshot is never changed) or a refusal. Deterministic:
+ * exactly one `Agent` component, whose `system_prompt` (if present) is a string,
+ * gets the text appended after a blank line.
+ */
+export function placeSkillTextIntoFlow(
+  oas: unknown,
+  skillText: string | null | undefined,
+): { ok: true; oas: unknown; placed: boolean } | { ok: false; code: typeof SKILL_TEXT_UNPLACEABLE; error: string } {
+  const body = instructionBodyOf(skillText);
+  if (!body) return { ok: true, oas, placed: false };
+  const copy = structuredClone(oas);
+  const agents: Record<string, unknown>[] = [];
+  collectAgentComponents(copy, agents);
+  const target = agents.length === 1 ? agents[0]! : null;
+  if (!target || (target.system_prompt !== undefined && typeof target.system_prompt !== "string")) {
+    return {
+      ok: false,
+      code: SKILL_TEXT_UNPLACEABLE,
+      error:
+        "An agent package carries no SKILL.md, so the proposal's skill text (skillMd) has to become the " +
+        "instructions of the agent's model step in its flow. That place is not unambiguous here: the flow " +
+        `has ${agents.length === 0 ? "no model step (Agent component)" : `${agents.length} model steps (Agent components)`}. ` +
+        "Put the agent's instructions into its model step's system_prompt in the flow and send no skillMd; " +
+        "knowledge the agent needs belongs in its own skill package, declared as a dependency.",
+    };
+  }
+  const existing = typeof target.system_prompt === "string" ? target.system_prompt.trimEnd() : "";
+  target.system_prompt = existing ? `${existing}\n\n${body}` : body;
+  return { ok: true, oas: copy, placed: true };
+}
+
 const SnapshotSchema = z.object({
   oas: z.unknown(),
   packageJson: z.unknown(),
@@ -159,6 +230,10 @@ export async function handleAgentCreationRequestPropose(
     packageJson: input.packageJson as Record<string, unknown>,
     skillMd: input.skillMd ?? null,
   };
+  // cinatra#6316 — refused before anything is saved when the skill text has no
+  // unambiguous place in the flow.
+  const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
+  if (!placement.ok) return { error: placement.error, code: placement.code };
 
   // Early collision feedback (best-effort UX — the hard block runs at publish).
   // Importing readAgentTemplates lazily avoids a circular handlers.ts dep.
@@ -317,6 +392,8 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       (input.packageJson as Record<string, unknown> | undefined) ?? cur.proposalSnapshot.packageJson,
     skillMd: input.skillMd ?? cur.proposalSnapshot.skillMd,
   };
+  const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
+  if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -599,6 +676,10 @@ async function approveAndPublishCreationRequest(input: {
   // that already left `proposed` is left to the CAS, which names that instead.
   const blocker = cur.status === "proposed" ? await findPublishBlocker() : null;
   if (blocker) return { ...blocker };
+  // cinatra#6316 — a proposal saved before this rule whose skill text has no
+  // place in its flow is refused here, before the approval is recorded.
+  const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
+  if (!placement.ok) return { error: placement.error, code: placement.code };
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -957,7 +1038,11 @@ async function materializeAndPublish(input: {
     };
   }
 
-  const oasJsonString = JSON.stringify(request.proposalSnapshot.oas);
+  // cinatra#6316 — the skill text becomes the model step's instructions in the
+  // flow; the package itself carries no SKILL.md.
+  const placement = placeSkillTextIntoFlow(request.proposalSnapshot.oas, request.proposalSnapshot.skillMd);
+  if (!placement.ok) return { error: placement.error };
+  const oasJsonString = JSON.stringify(placement.oas);
   const writeRes = (await handlerMap["agent_source_write"]({
     primitiveName: "agent_source_write",
     input: { packageSlug: request.packageSlug, content: oasJsonString },
@@ -971,7 +1056,6 @@ async function materializeAndPublish(input: {
     input: {
       packageSlug: request.packageSlug,
       packageJson: JSON.stringify(request.proposalSnapshot.packageJson),
-      skillMd: request.proposalSnapshot.skillMd ?? "# SKILL\n",
     },
     actor: adminEnvelope,
     mode: "deterministic",
@@ -1036,4 +1120,31 @@ async function materializeAndPublish(input: {
   if (publishRes.error) return { error: `agent_source_publish: ${publishRes.error}` };
 
   return { publishResult: publishRes };
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6316 — a rule of the agent source road, kept out of handlers.ts
+// (which is at its size ceiling); agent_source_write_files calls it. An agent
+// package carries no skill (#2086 / #2089: the install pipeline refuses an
+// agent that ships a SKILL.md). Its instructions live in its flow, in the model
+// step's system_prompt; knowledge belongs in its own skill package.
+// ---------------------------------------------------------------------------
+
+/**
+ * The refusal of the SKILL.md text a write sends, or null. A kind that writes
+ * one (skill, artifact) requires it; an agent package refuses any non-blank text.
+ */
+export function refuseSkillMdInAgentPackage(
+  skillMd: unknown,
+  writesSkillMd = false,
+): { error: string; code?: "skill_md_in_agent_package" } | null {
+  if (writesSkillMd) return skillMd ? null : { error: "skillMd is required (Markdown string)." };
+  if (typeof skillMd !== "string" || skillMd.trim() === "") return null;
+  return {
+    error:
+      "An agent package carries no SKILL.md. Put the agent's instructions into the system_prompt of its " +
+      "model step in the flow (agent_source_write) and call agent_source_write_files without skillMd; " +
+      "knowledge the agent needs belongs in its own skill package, declared as a dependency.",
+    code: "skill_md_in_agent_package",
+  };
 }
