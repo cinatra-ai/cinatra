@@ -88,8 +88,10 @@ function activate(packageName: string, providerId: string) {
 /** The two product callers' composition: the real reader feeds the real resolver. */
 const mechanismOf = (provider: string) => resolveSkillDeliveryMechanism(provider, declaredSkillDeliveryTransport(provider));
 const inlineOf = (provider: string) => isInlineSkillMechanism(provider, declaredSkillDeliveryTransport(provider));
-/** What a provider resolves to with nothing declared: core's remaining entry, else inline. */
-const undeclared = (provider: string) => resolveSkillDeliveryMechanism(provider);
+// With nothing declared, the first provider (no entry left in core) takes the
+// inline transport, and the second keeps core's container entry (cinatra#5117).
+const FIRST_UNDECLARED = "inline";
+const SECOND_UNDECLARED = "container";
 
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -119,7 +121,7 @@ describe("a declared transport through registration, reader and resolver (cinatr
   it("a block without the key takes the map exactly as before", () => {
     activate(NO_KEY, FIRST);
     expect(declaredSkillDeliveryTransport(FIRST)).toEqual({ kind: "none" });
-    expect(mechanismOf(FIRST)).toBe(undeclared(FIRST));
+    expect(mechanismOf(FIRST)).toBe(FIRST_UNDECLARED);
   });
 
   it("a block with the key refused for another fault also fails closed", () => {
@@ -130,18 +132,18 @@ describe("a declared transport through registration, reader and resolver (cinatr
   it("a block WITHOUT the key refused for a fault that exists before the key keeps the map (no change)", () => {
     activate(NO_KEY_MALFORMED, FIRST);
     expect(declaredSkillDeliveryTransport(FIRST)).toEqual({ kind: "none" });
-    expect(mechanismOf(FIRST)).toBe(undeclared(FIRST));
+    expect(mechanismOf(FIRST)).toBe(FIRST_UNDECLARED);
   });
 
   it("a block with the key naming another provider than its adapter fails closed for the adapter's provider", () => {
     activate(KEY_MISMATCH, FIRST);
     expect(() => mechanismOf(FIRST)).toThrow(/is refused/);
-    expect(mechanismOf(SECOND)).toBe(undeclared(SECOND));
+    expect(mechanismOf(SECOND)).toBe(SECOND_UNDECLARED);
   });
 
   it("teardown forgets the refusal: the provider takes the map again", () => {
     activate(UNKNOWN_TRANSPORT, FIRST);
     teardownExtensionCapabilities(UNKNOWN_TRANSPORT);
-    expect(mechanismOf(FIRST)).toBe(undeclared(FIRST));
+    expect(mechanismOf(FIRST)).toBe(FIRST_UNDECLARED);
   });
 });

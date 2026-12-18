@@ -52,6 +52,8 @@ describe("resolveSkillDeliveryMechanism reads a declared transport first (cinatr
     }
   });
 
+  // Before cinatra#5112 step 4 such a provider threw instead of taking a transport.
+  // red-first-expect: No skill-delivery mechanism is declared for provider
   it("a provider the map does not know, with nothing declared, takes the inline transport", () => {
     for (const provider of ["made-up-provider", "toString", "__proto__", "constructor"]) {
       expect(resolveSkillDeliveryMechanism(provider)).toBe("inline");

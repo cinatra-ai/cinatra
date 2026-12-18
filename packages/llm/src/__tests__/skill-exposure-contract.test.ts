@@ -81,7 +81,7 @@ afterEach(() => {
   resetAnthropicSkillSyncMap();
 });
 
-describe("HostedShellSkillDelivery — exposure", () => {
+describe("OpenAiShellSkillDelivery — exposure", () => {
   it("exposes each MOUNTED skill as hosted_shell + attributable", async () => {
     installedGetMock.mockResolvedValue({
       id: "@x/y:z",
