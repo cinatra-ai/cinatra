@@ -40,7 +40,7 @@ import type { NextRequest } from "next/server";
 import { getActorContext } from "@/lib/auth-session";
 import { CONNECTOR_ACCESS_DENIED, guardConnectorAccess } from "@/lib/connectors-scope-guard";
 import { fetchWithTimeout } from "@/lib/fetch-with-timeout";
-import { validateExecuteToolCall } from "@/lib/external-mcp/twenty-execute-tool-proxy";
+import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
 import {
   getExternalMcpServerById,
   resolveExternalMcpServerBearer,
