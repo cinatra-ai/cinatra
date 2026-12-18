@@ -220,6 +220,8 @@ jobs:
     # This job closes that: it boots the repo's OWN WayFlow container over the
     # PINNED tree and runs the mount guards inside it. It is gated on the same
     # paths as the sibling jobs, so it re-runs on every extension-lock bump.
+    env:
+      DOCKERHUB_AUTH_AVAILABLE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -231,6 +233,13 @@ jobs:
 
       - name: Clone companion extension repos (pinned)
         uses: ./.github/actions/clone-extensions
+
+      - name: Login to Docker Hub (pulls)
+        if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build the WayFlow runtime image
         run: docker build -t cinatra-wayflow:mount-guard docker/wayflow
@@ -328,6 +337,9 @@ jobs:
           # that answered a failure is requested once instead of WayFlow's
           # three tries. Only the pin's own retry loop can show that, so it
           # runs here; it sets its own environment and opens no connection.
+          # - tests/test_waiting_run_survives_restart.py (cinatra#5989): starts
+          # its own runtime process on a free port, stops it while a run waits,
+          # starts it again and answers.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
@@ -335,7 +347,8 @@ jobs:
             tests/test_repo_agents_load.py \
             tests/test_gate_mount_both_paths.py \
             tests/test_context_subflow_injection.py \
-            tests/test_bridge_declared_failure_no_retry.py
+            tests/test_bridge_declared_failure_no_retry.py \
+            tests/test_waiting_run_survives_restart.py
 
       - name: Runtime logs
         if: always()

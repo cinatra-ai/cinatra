@@ -62,7 +62,7 @@ import {
   passthroughFailureText,
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
-import { RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
+import { passthroughStepRefusalText, RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
 
 /**
  * Deterministic MCP-call passthrough for WayFlow.
@@ -451,7 +451,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
   if (!tool) {
     return NextResponse.json({ error: "`tool` is required" }, { status: 400 });
   }
-  if (!ALLOWED_TOOLS.has(tool)) {
+  // cinatra#3745: a tool outside the list is served only when its own registration declares that a flow step may call it
+  // without a model (`passthroughStep`). One that declares nothing, or cannot be read, gets the list's answer.
+  const declaredStep = ALLOWED_TOOLS.has(tool) ? null : await import("@/lib/extension-self-mcp")
+    .then(({ readDeclaredStepOf }) => readDeclaredStepOf(tool)).catch(() => null);
+  const stepRefused = (code: string) => NextResponse.json({ error: passthroughStepRefusalText(code), code }, { status: 403 });
+  if (!ALLOWED_TOOLS.has(tool) && declaredStep === null) {
     return NextResponse.json(
       {
         error: `Tool "${tool}" is not on the deterministic-passthrough allowlist. ` +
@@ -541,7 +546,10 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     return publishDecisionInvalid();
   }
 
-  const shaper = TOOL_INPUT_SHAPERS[tool];
+  // Such a tool needs the step and the flow it was dispatched with proven; a step id alone proves no flow.
+  if (declaredStep !== null && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
+
+  const shaper = declaredStep === null ? TOOL_INPUT_SHAPERS[tool] : undefined;
   let input: Record<string, unknown>;
   try {
     input = shaper ? shaper(rawInput, agentRunId) : rawInput;
@@ -587,6 +595,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
     }
     if (verifiedPublishDecisionId !== publishCallClaim.decisionId) return publishDecisionInvalid();
+  } else if (declaredStep === "publishing") {
+    // cinatra#3745: the publish check holds no release for this call, so no publishing step governs it.
+    return stepRefused("passthrough_step_not_publishing");
   }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
@@ -709,7 +720,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: before any branch runs, the call must carry the run's
     // current verified executing source and name a tool the step declares, and
     // every branch gets the frozen copy of the input.
-    input = await prepareDeclaredRunToolArguments(tool, input) as Record<string, unknown>;
+    if (declaredStep === null) input = await prepareDeclaredRunToolArguments(tool, input) as Record<string, unknown>;
     // cinatra#5196: the release of a sending call whose handler does not use it itself, used up before any branch
     // runs; a tool that fails afterwards leaves it used, as on the model road.
     if (releaseUsedByRoute) {
@@ -717,7 +728,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       await consumePassthroughOutwardCall(tool, input);
     }
     let result: unknown;
-    if (tool === "artifact_materialize") {
+    if (declaredStep !== null) {
+      // cinatra#3745: the connector's tool, with its own checks of the step, the release and the arguments.
+      const { callDeclaredStepPrimitive } = await import("@/lib/extension-self-mcp");
+      result = await withActorContext(alsActorContext, () => callDeclaredStepPrimitive(tool, input));
+    } else if (tool === "artifact_materialize") {
       // Deterministic artifact materialization (cinatra#925) — NOT an MCP
       // primitive. Dispatches to the SAME materializer core + idempotency
       // ledger as the #923 run-completion path (`path:'materialize_tool'`,
@@ -773,6 +788,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           "@/lib/artifacts/run-artifact-materializer"
         );
         const authorized = await authorizeToolMaterializeWrite({
+          runId: run.id,
           orgId: run.orgId,
           templateId: run.templateId,
           packageVersion: run.packageVersion,
@@ -1230,6 +1246,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: a refused run tool call is answered 403 with one fixed
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
+    if (refusal && declaredStep !== null) return stepRefused(refusal);
     if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the

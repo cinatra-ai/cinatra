@@ -362,6 +362,8 @@ export type CreateAgentTemplateInput = {
   // cinatra#4903: true only from the bundled seed and the package install: the write stores the digest of the flow
   // columns the row then holds (agent_templates.seeded_flow_digest). Instance edits never set it.
   recordSeededFlowDigest?: boolean;
+  // cinatra#5567: the digest as it stood, written back when a failed install is undone.
+  seededFlowDigest?: string | null;
   // template-level default policy; pass null or omit to leave unset
   // (resolves to DEFAULT_AGENT_AUTH_POLICY at read time).
   agentAuthPolicy?: AgentAuthPolicy | null;
@@ -848,6 +850,7 @@ export async function _runAgentTemplateUpdate(
   const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
     updatedAt: new Date(),
   };
+  if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
 
   if (patch.name !== undefined) updates.name = patch.name;
   if (patch.description !== undefined) updates.description = patch.description ?? null;
@@ -4054,5 +4057,5 @@ export {
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { consumeRunActionDecision, readBoundRunActionValues, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";

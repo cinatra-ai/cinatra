@@ -70,7 +70,15 @@ export type PauseClaimRefusalReason =
   | "changes-requested";
 
 export type PauseClaim =
-  | { readonly kind: "claimed"; readonly token: string; readonly generation: number; readonly expiresAt: Date }
+  | {
+      readonly kind: "claimed";
+      readonly token: string;
+      readonly generation: number;
+      readonly expiresAt: Date;
+      /** cinatra#6074: had the leg before this pause recorded its end when the claim landed? Read by the claim's own
+       *  UPDATE: no leg starts between a claim and its fence, so it holds for the leg the fence starts. */
+      readonly previousLegEnded: boolean;
+    }
   | {
       readonly kind: "refused";
       readonly reason: PauseClaimRefusalReason;
@@ -147,10 +155,10 @@ export async function claimPause(
             pauseIsFree,
           ),
         )
-        .returning({ expiresAt: agentRuns.pauseClaimExpiresAt });
+        .returning({ expiresAt: agentRuns.pauseClaimExpiresAt, legEndedAt: agentRuns.executionLegEndedAt });
       const expiresAt = won[0]?.expiresAt;
       if (won.length === 1 && expiresAt instanceof Date) {
-        return { kind: "claimed", token, generation: ref.generation, expiresAt };
+        return { kind: "claimed", token, generation: ref.generation, expiresAt, previousLegEnded: won[0]!.legEndedAt != null };
       }
       if (won.length !== 0) {
         // One row by primary key, or none; anything else is not a claim.
@@ -283,6 +291,95 @@ export async function settlePauseSend(
   return (await clearOwnLease(ref, "sending", authority, opts)) ? "settled" : "already-cleared";
 }
 
+/** cinatra#5983: how often the keeper of a send writes that its sender is alive. */
+export const SENDER_ALIVE_EVERY_MS = 100_000;
+
+/**
+ * cinatra#5983 — one write of the time at which the sender of a send showed it is alive: ONE guarded UPDATE that sets
+ * `pause_send_alive_at` to the statement clock (clock_timestamp(), not the start of a transaction that waited for the
+ * org lock), only while this token still has the row in phase `sending`. `gone` when it does not: a stop, the send's
+ * own next status edge or the settle cleared the token (every status change clears it, seam rule 1). It writes no
+ * other column; the send lease is not touched. A database error throws.
+ */
+async function writeSenderAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+  opts: Pick<PauseClaimWriteOptions, "db"> | undefined,
+): Promise<"written" | "gone"> {
+  assertToken(ref.runId, ref.token);
+  return guardedRunWrite(
+    authority,
+    { orgId: ref.orgId, runId: ref.runId, capability: "run.execute", db: opts?.db },
+    async (tx) => {
+      const dtx = tx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({ pauseSendAliveAt: sql`clock_timestamp()` })
+        .where(
+          and(
+            eq(agentRuns.id, ref.runId),
+            eq(agentRuns.orgId, ref.orgId),
+            eq(agentRuns.pauseClaimToken, ref.token),
+            eq(agentRuns.pauseClaimPhase, "sending"),
+          ),
+        )
+        .returning({ id: agentRuns.id });
+      return rows.length === 1 ? "written" : "gone";
+    },
+  );
+}
+
+/** A running keeper of a send's alive time. `stop` ends it; a write already in flight finishes on its own. */
+export type SenderAliveKeeper = { stop(): void };
+
+/**
+ * cinatra#5983 — records, while the sender of a send that won its fence lives, that it is alive: one write at once
+ * and then one every SENDER_ALIVE_EVERY_MS (writeSenderAlive, one atomic statement). At most one write is in flight: a
+ * tick that finds one still pending does nothing, so a blocked write never stacks a second connection. A write
+ * answered `gone` stops the keeper. A write that throws is logged and tried again at the next tick. No write has a
+ * time limit of its own. The sender starts it right after its fence won and stops it before it settles; a sender that
+ * dies takes its timer with it, so the time stops moving.
+ *
+ * The time means something only together with phase `sending` of the same row; nothing reads it yet. The send lease
+ * that refuses a stop is unchanged (the day-long one of the fence): a stop that landed while the reply is still being
+ * handled would let that handling write durable output to a stopped run, so the lease must stay as it is until every
+ * durable write of the reply handling is fenced.
+ */
+export function keepSenderAlive(
+  ref: { readonly runId: string; readonly orgId: string; readonly token: string },
+  authority: OrgWriteAuthority | undefined,
+  opts?: Pick<PauseClaimWriteOptions, "db"> & {
+    /** TEST-ONLY interval override (production writes every SENDER_ALIVE_EVERY_MS). */
+    readonly everyMs?: number;
+  },
+): SenderAliveKeeper {
+  assertToken(ref.runId, ref.token);
+  let stopped = false;
+  let inFlight = false;
+  const tick = () => {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    writeSenderAlive(ref, authority, opts).then(
+      (answer) => {
+        if (answer === "gone") stop();
+      },
+      (err: unknown) => {
+        console.warn(`[pause-claim] a sender-alive write of run ${ref.runId} failed; tried again at the next tick: ${err instanceof Error ? err.name : "error"}`);
+      },
+    ).finally(() => {
+      inFlight = false;
+    });
+  };
+  const timer = setInterval(tick, opts?.everyMs ?? SENDER_ALIVE_EVERY_MS);
+  timer.unref?.();
+  function stop(): void {
+    stopped = true;
+    clearInterval(timer);
+  }
+  tick();
+  return { stop };
+}
+
 /** Why a change request may not end the pause; the caller rolls its transaction back. */
 export type PauseEndMarkRefusal =
   /** The run is not `pending_approval` (or there is no such run in this org). */
@@ -318,7 +415,7 @@ export type PauseEndMarkRefusal =
 export async function markPauseChangesRequestedInTx(
   tx: GuardedRunTx,
   args: { readonly runId: string; readonly orgId: string; readonly gatePauseTaskId: string },
-): Promise<{ readonly kind: "marked"; readonly generation: number } | { readonly kind: "refused"; readonly code: PauseEndMarkRefusal }> {
+): Promise<{ readonly kind: "mark-written"; readonly generation: number } | { readonly kind: "refused"; readonly code: PauseEndMarkRefusal }> {
   if (typeof args.gatePauseTaskId !== "string" || args.gatePauseTaskId.length === 0) {
     throw new Error(`run-pause-claim: empty pause task id for run ${args.runId}`);
   }
@@ -343,7 +440,7 @@ export async function markPauseChangesRequestedInTx(
     throw new Error(`run-pause-claim: unreadable pause generation for run ${args.runId}`);
   }
   if (row.phase === "changes_requested") {
-    return row.task === args.gatePauseTaskId ? { kind: "marked", generation } : refused("pause-moved-on");
+    return row.task === args.gatePauseTaskId ? { kind: "mark-written", generation } : refused("pause-moved-on");
   }
   if (row.phase !== null) {
     if (row.phase !== "claimed" && row.phase !== "sending") {
@@ -384,7 +481,7 @@ export async function markPauseChangesRequestedInTx(
     // The row is locked by this transaction; anything but its one row is not a mark.
     throw new Error(`run-pause-claim: the locked run ${args.runId} did not take the end mark`);
   }
-  return { kind: "marked", generation };
+  return { kind: "mark-written", generation };
 }
 
 /**

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { checkEventEligibility } from "../eligibility";
+import { getRetentionPolicy, hasRetentionDeclaration } from "../retention-policy";
 import type { ObjectChangeEvent } from "../types";
 
 function makeEvent(
@@ -173,6 +174,29 @@ describe("checkEventEligibility", () => {
         ["obj_1", { state: "fresh", baseRevision: "wp_rev_100" }],
       ]),
     });
+    expect(v.eligible).toBe(true);
+  });
+});
+
+// A type with no entry in the retention table gets the default policy
+// (indefinite), the same as every entry the table once held for a type of an
+// extension (cinatra#4523). Core's own entries still resolve.
+describe("retention policy fallback", () => {
+  it("gives a type with no entry the default policy: indefinite", () => {
+    expect(hasRetentionDeclaration("@cinatra-ai/email:sent-email")).toBe(false);
+    expect(getRetentionPolicy("@cinatra-ai/email:sent-email")).toEqual({ kind: "indefinite" });
+    expect(getRetentionPolicy("@cinatra-ai/unknown:never-seen")).toEqual({ kind: "indefinite" });
+  });
+
+  it("still resolves the entry of a core type", () => {
+    expect(hasRetentionDeclaration("@cinatra-ai/objects:cms-content-snapshot")).toBe(true);
+    expect(getRetentionPolicy("@cinatra-ai/objects:cms-content-snapshot")).toEqual({
+      kind: "indefinite",
+    });
+  });
+
+  it("an event of a type with no entry stays eligible", () => {
+    const v = checkEventEligibility(makeEvent({ objectType: "@cinatra-ai/email:sent-email" }));
     expect(v.eligible).toBe(true);
   });
 });

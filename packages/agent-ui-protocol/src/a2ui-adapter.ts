@@ -9,13 +9,15 @@ import {
   type A2UiMessage,
 } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
-import { translateChoiceStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
+import {
+  translateChoiceStepToA2Ui,
+  translateFormStepToA2Ui,
+  type ChoiceStepPause,
+  type FormStepReader,
+} from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
-  translateRecipientsOutputToA2Ui,
-  translateDraftsOutputToA2Ui,
-  translateSendOutputToA2Ui,
 } from "./a2ui-translator";
 
 // ---------------------------------------------------------------------------
@@ -24,6 +26,8 @@ import {
 // ---------------------------------------------------------------------------
 
 const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-form";
+/** The host's generic schema form renderer (agent-builder-ids.ts SCHEMA_FIELD_FALLBACK_RENDERER_ID). */
+const SCHEMA_FIELD_FALLBACK_RENDERER_ID = "@cinatra-ai/agent-builder:schema-field-fallback";
 
 // ---------------------------------------------------------------------------
 // Mid-run xRenderer translator KINDS (cinatra#151 Stage 5).
@@ -35,13 +39,14 @@ const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-
 // constructor (packages/agents/src/field-renderer-bindings.server.ts).
 // Each translator produces 3 A2UI messages
 // (createSurface + updateComponents + updateDataModel).
+//
+// THE TABLE IS EMPTY (cinatra#5849): core holds no component tree written for
+// one family's step. A step that asks a person is drawn from its own schema, its
+// declared choice or the presentation it emits. A binding may still carry an
+// `a2uiTranslator`; a name with no entry here publishes nothing.
 // ---------------------------------------------------------------------------
 
-export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {
-  "recipients-output": translateRecipientsOutputToA2Ui,
-  "drafts-output": translateDraftsOutputToA2Ui,
-  "send-output": translateSendOutputToA2Ui,
-};
+export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {};
 
 /** Resolver the host injects: full xRenderer ID -> mid-run translator. */
 export type MidRunTranslatorResolver = (
@@ -145,6 +150,12 @@ export class A2UiAdapter implements AgentUIAdapter {
      * dispatch, identical to an ID that had no MID_RUN_TRANSLATORS entry.
      */
     private readonly resolveMidRunTranslator?: MidRunTranslatorResolver,
+    /**
+     * Injected reading of a paused step's form (cinatra#5649): the host
+     * decides whether the step's generic schema form asks exactly fields the
+     * catalogue draws, and which. Absent => no form surface is published.
+     */
+    private readonly readFormStep?: FormStepReader,
   ) {}
 
   onRunStarted(): void {
@@ -279,6 +290,27 @@ export class A2UiAdapter implements AgentUIAdapter {
       for (const msg of messages) {
         void this.publish(msg).catch(() => {});
       }
+      return;
+    }
+
+    // cinatra#5649: a step the host's generic schema form draws gets a form
+    // surface when the host's reader gives its form (a plain input step of the
+    // run whose generic form asks exactly fields the catalogue draws). Fields
+    // the builder does not draw whole publish nothing, and so does a surface
+    // with a frame above the byte bound: the step stays on the generic schema
+    // form, as before.
+    const formStep =
+      xRenderer === SCHEMA_FIELD_FALLBACK_RENDERER_ID ? (this.readFormStep?.({ schema, values, reviewTaskId }) ?? null) : null;
+    if (formStep !== null) {
+      const form = translateFormStepToA2Ui(surfaceId, formStep);
+      if (form === null || form.some(isA2UiFrameAboveBound)) return;
+      void (async () => {
+        for (const msg of form) {
+          await this.publish(msg);
+        }
+      })().catch((err) => {
+        console.error("[a2ui-adapter] form surface publish failed", err instanceof Error ? err.message : String(err));
+      });
       return;
     }
 

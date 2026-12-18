@@ -57,7 +57,7 @@ const decisions = vi.hoisted(() => ({
   readDecisionForRunNode: vi.fn(),
   readLatestDecisionForRun: vi.fn(async () => null),
   withRunRowLock: vi.fn(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-    fn(fake.db, { orgId: "org-a", resetGeneration: 0 })),
+    fn(fake.db, { orgId: "org-a", resetGeneration: 0, status: "running" })),
   claimPublishCall: vi.fn(async () => true),
   endPublishCall: vi.fn(async () => undefined),
   publishCardRowsOf: (decision: { declaredRows: unknown }) => decision.declaredRows ?? [],

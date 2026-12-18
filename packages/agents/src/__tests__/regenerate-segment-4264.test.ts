@@ -676,14 +676,15 @@ describe("the receipt", () => {
     );
   });
 
-  it("a store fault or an ambiguous row is dropped, never thrown", async () => {
+  // red-first-expect: expected 'dropped' to be 'not-stored'
+  it("a store fault is told apart from a dropped receipt, an ambiguous row is dropped, and neither throws", async () => {
     const agent = { role: "agent", metadata: { [SEGMENT_RECEIPT_METADATA_KEY]: receiptFor(RUN) } };
     const throwing = vi.fn(async () => {
       throw new Error("db down");
     });
     await expect(
       persistSegmentReceipt({ runId: RUN, orgId: "org-1", history: [agent], key: KEY, write: throwing }),
-    ).resolves.toBe("dropped");
+    ).resolves.toBe("not-stored");
     await expect(
       persistSegmentReceipt({ runId: RUN, orgId: "org-1", history: [agent], key: KEY, write: vi.fn(async () => "ambiguous" as const) }),
     ).resolves.toBe("dropped");

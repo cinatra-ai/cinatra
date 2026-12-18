@@ -50,8 +50,7 @@ export function parseExpectedFailureIds(text) {
 
 /**
  * The entries the head adds for points the base already has. An entry for a
- * point the base does not have is that new point's seed, not growth (the rule a
- * new class of a floor follows in scripts/audit/agent-extension-code-gate.mjs).
+ * point the base does not have is that new point's seed, not growth.
  *
  * @param {{ listed: string[], points: string[] }} base
  * @param {string[]} headListed

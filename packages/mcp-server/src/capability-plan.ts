@@ -436,6 +436,22 @@ export type PrimitiveIdentityFailure =
   | "host_owner_claimed";
 
 /**
+ * What a registration states about acting outward (cinatra#4515):
+ *
+ * - `"acts-outward"`: it declares that the tool acts outward, or it carries an
+ *   `outward` value the host cannot read. `declaredOutward` is then not null;
+ * - `"none"`: it states, with the exact value `outward: "none"`, that the tool
+ *   does not act outward;
+ * - `"unstated"`: it states nothing.
+ *
+ * The run boundary holds a tool by `declaredOutward`, which is null for the
+ * last two, so today both are decided by the boundary's other rules. They are
+ * told apart here so that a rule about silence can never reach a tool whose
+ * author answered the question.
+ */
+export type PlannedOutwardStatement = "acts-outward" | "none" | "unstated";
+
+/**
  * A registration's outward declaration as the plan carries it: the tool acts
  * outward on a person's behalf, and `subject` names the two input fields that
  * carry the stored item the call acts on and its revision, or is `null`.
@@ -462,13 +478,12 @@ export type PlannedOutwardDeclaration = {
    * - The binding holds on a RUN FRAME only. A call outside a run is not
    *   prepared at all (as for every outward tool today), so it is neither
    *   filled nor refused by this declaration.
-   * - The fixed-step road (the agents passthrough route) prepares a call
-   *   without the outward declaration and dispatches the host primitive map
-   *   (core handlers and connectors' `create*PrimitiveHandlers` factories),
-   *   not the registered tools that carry `outward`. It reaches a bound tool
-   *   only if its connector also exports a primitive handler of the same
-   *   name, which a bound tool's connector must not do; that road must refuse
-   *   a tool that declares `bind` before it can ever reach one.
+   * - The fixed-step road (the agents passthrough route) does not fill a bound
+   *   call. A registered tool reaches that road only by its `passthroughStep`
+   *   declaration, and one that also declares `bind` is refused there
+   *   (cinatra#3745). The route's own fixed tools are core handlers and
+   *   connectors' `create*PrimitiveHandlers` factories; a bound tool's
+   *   connector must not export a handler of the same name there.
    * Note for tool authors: the tool server checks a call against the tool's
    * input schema BEFORE the host fills it, so a bound tool's schema must not
    * make a bound argument required (declare only the two subject fields).
@@ -555,11 +570,23 @@ export type PlannedPrimitive = {
   readonly declarationMalformed: boolean;
   /**
    * What this registration declared with `outward` (cinatra#3745): `null` when
-   * it declared nothing, otherwise the tool acts outward on a person's behalf.
-   * Read once, with `readDeclaredOutward`, when the registration happened; the
-   * tool server's boundary reads it from this entry.
+   * it declared nothing or states that its tool does not act outward (which of
+   * the two: `outwardStatement`), otherwise the tool acts outward on a person's
+   * behalf. Read once, with `readOutwardStatement`, when the registration
+   * happened; the tool server's boundary reads it from this entry.
    */
   readonly declaredOutward: PlannedOutwardDeclaration | null;
+  /**
+   * Which of the three states the same single reading of `outward` found
+   * (cinatra#4515). `"acts-outward"` exactly when `declaredOutward` is not null.
+   */
+  readonly outwardStatement: PlannedOutwardStatement;
+  /**
+   * What this registration declared with `passthroughStep` (cinatra#3745), read
+   * once with `readDeclaredPassthroughStep` when the registration happened.
+   * Absent or `null`: no flow step may call the tool without a model.
+   */
+  readonly declaredPassthroughStep?: PlannedPassthroughStep | null;
   /**
    * What this registration declared with `chatStep` (cinatra#5102), read once
    * with `readDeclaredChatStep` when the registration happened. Absent or
@@ -771,11 +798,16 @@ function readDeclarationIsMalformed(config: unknown): boolean {
 }
 
 /**
- * Read a registration's `outward` declaration (cinatra#3745).
+ * Read a registration's `outward` field: what it states, and the declaration it
+ * carries when it acts outward (cinatra#3745, cinatra#4515).
  *
  * TOTAL, and a declaration can only add a tool to what the host holds. A config
- * that is not an object, or an `outward` that is `undefined` or `null`, reads
- * as `null`. A primitive `outward` (`true`, a string, a number) and a plain
+ * that is not an object, or an `outward` that is `undefined` or `null`, states
+ * nothing. The exact string `"none"` states that the tool does not act outward.
+ * Both carry no declaration (`null`). No other value reads as that statement: a
+ * value that is nearly `"none"` (another case, a space, `false`) is a value the
+ * host cannot read, and every such value acts outward. Every other primitive
+ * `outward` (`true`, `false`, another string, a number) and a plain
  * object with no own key but `subject`, whose `subject` is `undefined` or
  * `null`, read as outward without a subject. A plain object whose `subject` is
  * a plain object naming two non-empty input fields reads as those two names,
@@ -791,15 +823,32 @@ function readDeclarationIsMalformed(config: unknown): boolean {
  * ignoring what the key asks for.
  * Each property is read once.
  */
-export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration | null {
-  if (typeof config !== "object" || config === null) return null;
+export function readOutwardStatement(config: unknown): {
+  readonly statement: PlannedOutwardStatement;
+  readonly declaration: PlannedOutwardDeclaration | null;
+} {
+  if (typeof config !== "object" || config === null) return { statement: "unstated", declaration: null };
   let outward: unknown;
   try {
     outward = (config as { outward?: unknown }).outward;
   } catch {
-    return { subject: MALFORMED_OUTWARD_SUBJECT };
+    return { statement: "acts-outward", declaration: { subject: MALFORMED_OUTWARD_SUBJECT } };
   }
-  if (outward === undefined || outward === null) return null;
+  if (outward === undefined || outward === null) return { statement: "unstated", declaration: null };
+  if (outward === "none") return { statement: "none", declaration: null };
+  return { statement: "acts-outward", declaration: readPresentOutward(outward) };
+}
+
+/**
+ * The outward declaration of a registration, or `null` when it states nothing
+ * or states that its tool does not act outward. See `readOutwardStatement`.
+ */
+export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration | null {
+  return readOutwardStatement(config).declaration;
+}
+
+/** The declaration of a present `outward` value that does not state `"none"`. Total. */
+function readPresentOutward(outward: unknown): PlannedOutwardDeclaration {
   if (typeof outward !== "object" && typeof outward !== "function") return { subject: null };
   try {
     if (!isPlainObject(outward)) return { subject: MALFORMED_OUTWARD_SUBJECT };
@@ -825,6 +874,31 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
     return { subject: { artifactId, representationRevisionId }, bind };
   } catch {
     return { subject: MALFORMED_OUTWARD_SUBJECT };
+  }
+}
+
+/**
+ * Which flow steps may call a tool without a model, through the agents
+ * passthrough route (cinatra#3745). `"read"`: a verified step of the running
+ * agent whose call names the tool. `"publishing"`: such a step that also is a
+ * publishing step whose card a person released; each call uses one release up.
+ */
+export type PlannedPassthroughStep = "read" | "publishing";
+
+/**
+ * Read a registration's `passthroughStep` (cinatra#3745), or null when it
+ * declares nothing. TOTAL, like `readDeclaredOutward`, but the other way round:
+ * this declaration opens a road, so everything except the two exact values
+ * (another value or type, a throwing accessor) declares nothing and the tool
+ * stays closed on that road. The property is read once.
+ */
+export function readDeclaredPassthroughStep(config: unknown): PlannedPassthroughStep | null {
+  if (typeof config !== "object" || config === null) return null;
+  try {
+    const step: unknown = (config as { passthroughStep?: unknown }).passthroughStep;
+    return step === "read" || step === "publishing" ? step : null;
+  } catch {
+    return null;
   }
 }
 
@@ -954,7 +1028,8 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
   const normalized = input.name.toLowerCase();
   const registrationDeclaredClass = readDeclaredDelegatedChatClass(input.config);
   const declarationMalformed = readDeclarationIsMalformed(input.config);
-  const declaredOutward = readDeclaredOutward(input.config);
+  const { statement: outwardStatement, declaration: declaredOutward } = readOutwardStatement(input.config);
+  const declaredPassthroughStep = readDeclaredPassthroughStep(input.config);
   const declaredChatStep = readDeclaredChatStep(input.config);
   const provenance = readPrimitiveProvenance(input.config);
 
@@ -966,6 +1041,8 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      outwardStatement,
+      declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -996,6 +1073,8 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      outwardStatement,
+      declaredPassthroughStep,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -1049,6 +1128,8 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declaredClass,
     declarationMalformed,
     declaredOutward,
+    outwardStatement,
+    declaredPassthroughStep,
     declaredChatStep,
     ownerPackage,
     resolvedVersion,

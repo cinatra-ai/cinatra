@@ -14,7 +14,7 @@
  * with 1 HITL by design), the single ApiNode targeting templated
  * /api/llm-bridge with SKILL.md auto-discovery (no skill_source_path field —
  * bridge auto-discovers from agent_id), correct StartNode required+hidden
- * coverage of all 10 inputs, and EndNode shape.
+ * coverage of all 6 inputs, and EndNode shape.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/blog-image-prompt-agent-validates.test.ts
  */
@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
 
 import {
@@ -37,12 +38,50 @@ const oasPath = path.resolve(
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
 
+// The context slots this agent declares, in the order its pauses run: ids, modes and bounds, and the
+// NUMBER of accepted artifact types. `selectionMode` decides whether a person is asked or the run
+// preselects (autonomous preselects, interactive waits); `resolutionMode` and the bounds decide what
+// the screen offers and how many picks it takes. The accepted artifact types themselves are asserted
+// in the agent's own repository, not here.
+const DECLARED_SLOTS = [
+  {
+    slotId: "imagePromptContext",
+    acceptedArtifactTypes: 2,
+    selectionMode: "interactive",
+    resolutionMode: "accumulate",
+    minItems: 0,
+    maxItems: 5,
+  },
+];
+
+/** A declaration as DECLARED_SLOTS writes it: every field as declared, the accepted artifact types counted. */
+const countAcceptedTypes = (slots: unknown) =>
+  (Array.isArray(slots) ? slots : []).map(({ acceptedArtifactExtensions, ...rest }) => ({
+    ...rest,
+    acceptedArtifactTypes: Array.isArray(acceptedArtifactExtensions) ? acceptedArtifactExtensions.length : acceptedArtifactExtensions,
+  }));
+
 describe("blog-image-prompt-agent OAS validates against agent schema and metadata scans", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {
-    // The OAS uses a flow-graph `contextSlotBindings` hidden input, so it is
-    // fully clean (zero findings) AND mounts in WayFlow. The allowlist is empty;
+    // The OAS declares its context slot only and core's loader injects the context
+    // step at mount, so the file carries no context wiring. It is fully clean (zero
+    // findings); that the runtime mounts it is the runtime-mount CI job's check, not this test's. The allowlist is empty;
     // expectMessagesMatchAllowlist therefore asserts the empty set here.
     expectMessagesMatchAllowlist("blog-image-prompt-agent", validateOasAgentJson(oas));
+  });
+
+  // The flow carries no copy of the context step: its declaration is what core's loader reads to
+  // inject the step at mount, so a pin that drops, empties or changes it would change the pause or
+  // the screen while every other check stays green. This test compares the declaration only; that
+  // the loader can mount the flow is exercised by the runtime-mount CI job, not here.
+  // red-first-pin: declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)
+  it("declares exactly these context slots (ids, modes and bounds; the accepted artifact types are asserted in the agent's own repository)", () => {
+    // The flow's own declaration and the same declaration read through core's reader (a strict schema
+    // that adds no default: an absent optional field stays absent), so neither hides a change. The
+    // accepted artifact types are asserted in the agent's own repository, which owns its declaration.
+    const declared = (oas.metadata as { cinatra?: { contextSlots?: unknown } }).cinatra?.contextSlots;
+    expect(countAcceptedTypes(declared)).toEqual(DECLARED_SLOTS);
+    expect(countAcceptedTypes(readAgentContextSlotsFromOas(oas))).toEqual(DECLARED_SLOTS);
   });
 
   it("scanOasForLlmMetadata returns [] (no LLM metadata findings)", () => {
@@ -98,7 +137,7 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     expect(data.skill_source_path).toBeUndefined();
   });
 
-  it("StartNode required=['draft'] + hidden covers 9 other inputs incl. cinatra_run_id, context-slot wiring, contextSlotBindings, and projectId; covers all 10 inputs", () => {
+  it("StartNode required=['draft'] + hidden covers 5 other inputs incl. cinatra_run_id (the context step's own inputs are added by core's loader, not carried here); covers all 6 inputs", () => {
     const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const start = refs.start;
     expect(start).toBeDefined();
@@ -112,9 +151,6 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
       "style",
       "brandKeywords",
       "cinatra_run_id",
-      "imagePromptContextParentPackageName",
-      "imagePromptContextSlotId",
-      "projectId",
     ]);
     const inputs = start!.inputs as Array<Record<string, unknown>>;
     const inputTitles = new Set(inputs.map((i) => i.title as string));
@@ -123,7 +159,7 @@ describe("blog-image-prompt-agent OAS validates against agent schema and metadat
     const union = new Set<string>([...required, ...hidden]);
     // required + hidden union covers every StartNode input title (set-equality)
     expect(union).toEqual(inputTitles);
-    expect(union.size).toBe(9);
+    expect(union.size).toBe(6);
   });
 
   it("EndNode declares 2 expected outputs (prompts: array, notes: string)", () => {

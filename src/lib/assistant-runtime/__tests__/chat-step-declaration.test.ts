@@ -342,4 +342,18 @@ describe("cinatra#5102: a completed call of a name no table knows", () => {
     expect(labels.get("drupal_content_editor_run")).toBe("Content Editor runed");
     expect(labels.get("acme_report_publish")).toBe("Report published");
   });
+
+  it("takes the WordPress content-edit name the same way: no table label is drawn for it", async () => {
+    // The WordPress connector registers no tool of this name either (its content
+    // relay is called in-process), so the table's label for it was dead.
+    turn.registrations = [];
+    turn.calls = [{ name: "wordpress_content_editor_run", result: "{}" }];
+
+    const { calls, results, labels } = await runTurn();
+
+    expect(calls).toContain("wordpress_content_editor_run");
+    expect(results).toContain("wordpress_content_editor_run");
+    expect(labels.get("wordpress_content_editor_run")).not.toBe("WordPress post edited");
+    expect(labels.get("wordpress_content_editor_run")).toBe("Content Editor runed");
+  });
 });

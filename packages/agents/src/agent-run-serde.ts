@@ -165,7 +165,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // carries it onto the ActorContext for edge-bound serving (cinatra#1392 Gap 2).
     dependentInstallId: row.dependentInstallId ?? null,
     // current attempt id for the OBO token's `att` claim (cinatra#1939 S3).
-    executionAttemptId: row.executionAttemptId ?? null, humanWaitAttemptId: row.humanWaitAttemptId ?? null, // cinatra#3062: read by recommendationRunHasStartedForRow
+    executionAttemptId: row.executionAttemptId ?? null, humanWaitAttemptId: row.humanWaitAttemptId ?? null, executionLeg: row.executionLeg ?? null, // cinatra#3062: read by recommendationRunHasStartedForRow; cinatra#5961: executionLeg, the leg a resume replay hands to its end record
     // run-start presence discriminator (cinatra#2067). Drizzle returns the typed
     // boolean column directly; null on pre-backfill / headless rows.
     humanPresent: row.humanPresent ?? null,
@@ -871,12 +871,15 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { guardedRunWrite } from "./org-write-run-seam";
 
 export type RunActionPolicyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-/** The org-write guard owns transaction/lock order; never accepts a caller DB handle. */
+/** The org-write guard owns transaction/lock order; never accepts a caller DB handle.
+ * `capability`: what the authority must hold. The dispatch that binds a run's source holds `run.execute`. A live run's
+ * own authority never does: it holds `content.write`, so a run's use of its released decision asks for that. An archived
+ * organization refuses both. */
 export function withRunActionPolicyTransaction<T>(input: {
-  orgId: string; runId: string; authority: OrgWriteAuthority;
+  orgId: string; runId: string; authority: OrgWriteAuthority; capability: "run.execute" | "content.write";
 }, body: (tx: RunActionPolicyTx) => Promise<T>): Promise<T> {
   return guardedRunWrite(input.authority, { orgId: input.orgId, runId: input.runId,
-    capability: "run.execute" }, (tx) => body(tx as unknown as RunActionPolicyTx));
+    capability: input.capability }, (tx) => body(tx as unknown as RunActionPolicyTx));
 }
 /** cinatra#3089: the steps that classify the pauses of a run, compiled at dispatch from the source the loader mounted
  *  and bound with that source, in the same row and write. Never derived from the template row. */
@@ -912,7 +915,8 @@ export async function bindRunStepToolPolicy(input: {
   pauseSteps?: BoundRunPauseSteps | null;
 }): Promise<void> {
   const policy = parseRunStepToolPolicy(input.policy);
-  await withRunActionPolicyTransaction(input, async (tx) => {
+  await withRunActionPolicyTransaction({ orgId: input.orgId, runId: input.runId, authority: input.authority,
+    capability: "run.execute" }, async (tx) => {
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.runId),
       eq(agentRuns.orgId, input.orgId))).for("update");
     if (!run || run.status !== "running" || !input.executionAttemptId ||

@@ -37,9 +37,9 @@ import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 // above — packages/agents already reaches into src/lib/org-write/* directly.
 import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-authority-mint";
 import { db } from "./db";
-import { agentRunPublishDecisions, agentRuns } from "./schema";
+import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
-import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS } from "./run-status";
+import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark } from "./run-status";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -256,6 +256,10 @@ export async function updateAgentRunStatusConditional(
   runningAttempt?: string,
   resetGeneration?: number,
   attemptGeneration?: number,
+  /** cinatra#5961: called with the number of the leg a won edge into `running`
+   *  started. The guarded transaction may still roll back after it; a caller
+   *  uses the number only once the transition returned. */
+  onLegStarted?: (leg: number) => void,
 ): Promise<boolean> {
   assertPauseSeamFields(id, expectedStatus, nextStatus, pause);
   if (expectedStatus === "pending_approval" && nextStatus === "running" && pause?.pauseFence === undefined) {
@@ -320,6 +324,12 @@ export async function updateAgentRunStatusConditional(
       ...pauseClaimSet(nextStatus, pause),
       // cinatra#4150: a retry's reset starts a new attempt: the generation it read, plus 1.
       ...(resetGeneration !== undefined ? { resetGeneration: resetGeneration + 1 } : {}),
+      // cinatra#5961: every edge into `running` starts a leg of the run's
+      // execution. Its number is raised here, in the CAS itself, and the record
+      // that the previous leg ended is cleared, so no leg starts without both.
+      ...(nextStatus === "running"
+        ? { executionLeg: sql`COALESCE(${agentRuns.executionLeg}, 0) + 1`, executionLegEndedAt: null }
+        : {}),
     })
     .where(
       and(
@@ -351,8 +361,52 @@ export async function updateAgentRunStatusConditional(
         ...(attemptGeneration !== undefined ? [eq(agentRuns.resetGeneration, attemptGeneration)] : []),
       ),
     )
-    .returning({ id: agentRuns.id });
+    .returning({ id: agentRuns.id, executionLeg: agentRuns.executionLeg });
+  // cinatra#5961: the leg this edge started, handed to the caller that drives it.
+  if (result.length === 1 && nextStatus === "running" && onLegStarted) {
+    onLegStarted(Number(result[0]!.executionLeg));
+  }
   return result.length === 1;
+}
+
+/**
+ * cinatra#5961 — record that the handling of leg `leg` of run `runId` has ended:
+ * the runtime answered its task in a final state (`taskStateEndsExecutionLeg`)
+ * and the leg's handler returned, its produced work written and its status move
+ * decided (work it started without awaiting, such as the skill autosave, is not
+ * covered; see the column comment in ./schema.ts). ONE caller only: the
+ * leg handler in execution.ts, for the worker's first dispatch and the three resume
+ * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
+ * it never marks a later leg, and cleared again by the next edge into `running`.
+ * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
+ * not the start of the guarded transaction. Best-effort: a failure is logged and
+ * leaves the record empty, which reads as "not verifiably ended"; it never fails
+ * the leg. The repair completer reads the record (`runExecutionIsOver`,
+ * ./run-status.ts).
+ */
+export async function recordExecutionLegEnded(
+  input: { runId: string; orgId: string; leg: number },
+  authority: OrgWriteAuthority | undefined,
+): Promise<boolean> {
+  const { runId, orgId, leg } = input;
+  try {
+    let written = false;
+    await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async (guardedTx) => {
+      const dtx = guardedTx as unknown as typeof db;
+      const rows = await dtx
+        .update(agentRuns)
+        .set({ executionLegEndedAt: sql`clock_timestamp()` })
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg)))
+        .returning({ id: agentRuns.id });
+      written = rows.length === 1;
+    });
+    return written;
+  } catch (err) {
+    console.warn(
+      `[run-transition] run ${runId}: the end of execution leg ${leg} was not recorded (${err instanceof Error ? err.name : typeof err})`,
+    );
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -527,6 +581,18 @@ async function settleLeaseInTx(
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
+  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
+  await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+}
+
+/** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
+ *  Here and not in waiting-conversation-store.ts: the job registry is on every route's module graph, this file too. */
+export async function dropOldWaitingConversations(): Promise<number> {
+  const rows = await db
+    .delete(agentRunWaitingConversations)
+    .where(sql`${agentRunWaitingConversations.createdAt} < now() - make_interval(days => ${WAITING_CONVERSATION_MAX_AGE_DAYS})`)
+    .returning({ runId: agentRunWaitingConversations.runId });
+  return rows.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -913,6 +979,7 @@ const CONTROL_META_KEYS = [
   "resetGeneration",
   "attemptGeneration",
   "endParkedDecisions",
+  "onLegStarted",
 ] as const;
 
 /**
@@ -965,6 +1032,11 @@ export async function transitionRunStatus(
          *  that generation close run_ended in the same transaction, so a stopped attempt leaves no parked row. Not a
          *  meta column. */
         endParkedDecisions?: true;
+        /** cinatra#5961: on an edge into `running`, called with the number of the
+         *  execution leg the edge started (raised in the CAS). The worker's first
+         *  dispatch and three resume roads ask for it, and hand it to the end record
+         *  (`recordExecutionLegEnded`). Not a meta column. */
+        onLegStarted?: (leg: number) => void;
       }
     | undefined,
   // cinatra#1939 wave 2 — REQUIRED host-minted authority (the compile-time
@@ -1092,6 +1164,7 @@ export async function transitionRunStatus(
       meta?.runningAttempt,
       meta?.resetGeneration,
       meta?.attemptGeneration,
+      meta?.onLegStarted,
     );
     if (!won) {
       // Rolls back the guarded tx; the meta write below never runs and the

@@ -39,10 +39,10 @@
  *     (cinatra#5546, decided to stay so). That point belongs to the signed
  *     road (cinatra#5560). The connector is installed through the screen, and
  *     the agent does not call it.
- *   - A stored OBJECT. The agent declares no output binding. For an uploaded,
- *     unpublished agent the object of a bound output is not stored today
- *     (cinatra#5559); what is stored is the end node's outputs with the run,
- *     and that is what point 5 reads.
+ *   - A stored OBJECT. The agent declares no output binding; what is stored is
+ *     the end node's outputs with the run, and that is what point 5 reads. The
+ *     object of a bound output of an uploaded agent is proven in
+ *     src/lib/__tests__/made-up-extension-border-proof.test.ts (cinatra#5559).
  *   - The exact wire shape of the resume message: the stored output is read
  *     as text that contains the typed answers.
  *   - One flow runtime container on one runner; restart, reload after a
@@ -53,9 +53,18 @@
  * walks all five points on one run: install, start, trigger, gate, end.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { Client } from "pg";
 
-import { waitForHydration } from "../config/hydration";
+import {
+  agentCardStatus,
+  answerItsGate,
+  flowRuntimeHealth,
+  madeUpFlow,
+  requireFlowRuntime,
+  runRightAfterSetup,
+  runUntil,
+  startWithItsInput,
+  storedEndNodeOutputs,
+} from "./agent-run-steps";
 
 // ---------------------------------------------------------------------------
 // A minimal STORED-method ZIP writer: the upload form reads a real archive.
@@ -125,99 +134,17 @@ function storedZip(files: { name: string; content: string }[]): Buffer {
 const VENDOR = "quorvane";
 const TAG = `${process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36)}r`;
 
-// Dotted numbers are joined here rather than written out: the flow document
-// format the runtime pins, and the version of each made-up package.
-const FLOW_FORMAT = ["26", "1", "0"].join(".");
+// A dotted number is joined here rather than written out: the version of each
+// made-up package.
 const PACKAGE_VERSION = ["1", "0", "0"].join(".");
 
-const START_INPUT = "note";
-const START_LABEL = "Your tarnwick note";
-const GATE_OUTPUT = "verdict";
-const GATE_TITLE = "Tarnwick verdict";
-const GATE_HELP = "Write the verdict the tarnwick run should end with.";
-const GATE_LABEL = "Your tarnwick verdict";
-
-const io = (title: string) => ({ title, type: "string" });
+const agentOf = (slug: string) => ({ vendor: VENDOR, name: `${slug}-agent` });
 
 /** The made-up packages of one test, under that test's own slug. */
 function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: () => Buffer } {
   const AGENT = `@${VENDOR}/${SLUG}-agent`;
   const CONNECTOR = `@${VENDOR}/${SLUG}-connector`;
-  const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
-  const control = (from: string, to: string) => ({
-    component_type: "ControlFlowEdge",
-    id: `${SLUG}-${from}->${to}`,
-    name: `${from}->${to}`,
-    from_node: ref(from),
-    to_node: ref(to),
-  });
-  const data = (from: string, output: string, to: string) => ({
-    component_type: "DataFlowEdge",
-    id: `${SLUG}-${output}:${from}->${to}`,
-    name: `${output}:${from}->${to}`,
-    source_node: ref(from),
-    source_output: output,
-    destination_node: ref(to),
-    destination_input: output,
-  });
-
-  // Start -> gate -> end. The start node declares one required input with its
-  // own label; the gate is an InputMessageNode that declares only a JSON schema
-  // (title, help text, one labelled property) and no renderer; the end node
-  // carries the start input and the gate answer out as the run's output.
-  const FLOW = JSON.stringify({
-    agentspec_version: FLOW_FORMAT,
-    component_type: "Flow",
-    id: `${SLUG}-flow`,
-    name: "Tarnwick Agent",
-    description: "A made-up agent built from scratch by the run proof.",
-    metadata: { cinatra: { type: "leaf", hitlScreens: ["review"] } },
-    inputs: [io(START_INPUT)],
-    outputs: [io(START_INPUT), io(GATE_OUTPUT)],
-    start_node: ref("start"),
-    nodes: [ref("start"), ref("review"), ref("end")],
-    control_flow_connections: [control("start", "review"), control("review", "end")],
-    data_flow_connections: [data("start", START_INPUT, "end"), data("review", GATE_OUTPUT, "end")],
-    $referenced_components: {
-      [`${SLUG}-start`]: {
-        component_type: "StartNode",
-        id: `${SLUG}-start`,
-        name: "start",
-        metadata: { cinatra: { required: [START_INPUT], inputTitles: { [START_INPUT]: START_LABEL } } },
-        inputs: [io(START_INPUT)],
-        outputs: [io(START_INPUT)],
-        branches: ["next"],
-      },
-      [`${SLUG}-review`]: {
-        component_type: "InputMessageNode",
-        id: `${SLUG}-review`,
-        name: "review",
-        outputs: [io(GATE_OUTPUT)],
-        metadata: {
-          cinatra: {
-            requiresApproval: true,
-            description: GATE_HELP,
-            inputMessageSchema: {
-              type: "object",
-              title: GATE_TITLE,
-              description: GATE_HELP,
-              properties: { [GATE_OUTPUT]: { type: "string", title: GATE_LABEL } },
-              required: [GATE_OUTPUT],
-            },
-          },
-        },
-      },
-      [`${SLUG}-end`]: {
-        component_type: "EndNode",
-        id: `${SLUG}-end`,
-        name: "end",
-        inputs: [io(START_INPUT), io(GATE_OUTPUT)],
-        outputs: [io(START_INPUT), io(GATE_OUTPUT)],
-        branches: [],
-        branch_name: "next",
-      },
-    },
-  });
+  const FLOW = madeUpFlow(SLUG);
 
   function agentZip(): Buffer {
     const manifest = {
@@ -273,41 +200,6 @@ function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: (
 // ---------------------------------------------------------------------------
 // The roads the walk reads.
 // ---------------------------------------------------------------------------
-const FLOW_RUNTIME_URL = (process.env.WAYFLOW_BASE_URL ?? "").replace(/\/+$/, "");
-
-type Health = { status?: string; agents?: number };
-
-/** The runtime's own health read: it must answer, call itself up (`ok`, or
- *  `degraded` when one agent failed its mount) and report a count. */
-async function flowRuntimeHealth(): Promise<Health & { agents: number }> {
-  const res = await fetch(`${FLOW_RUNTIME_URL}/.health`);
-  expect(res.ok, `flow runtime /.health answered ${res.status}`).toBe(true);
-  const health = (await res.json()) as Health;
-  expect(["ok", "degraded"], `flow runtime status ${String(health.status)}`).toContain(health.status);
-  expect(typeof health.agents, "flow runtime reports an agent count").toBe("number");
-  return health as Health & { agents: number };
-}
-
-/** The made-up agent's own card under the runtime, at the address the run
- *  dispatch and the chat preflight use (`resolveWayflowUrl` +
- *  `.well-known/agent-card.json`). The runtime routes `/agents/<vendor>/<slug>`
- *  only for an agent it has mounted (docker/wayflow/agent_loader.py, the mount
- *  of each agent and the route swap on reload), so an agent it has not mounted
- *  answers 404 and a mounted one answers with its card. `/.health` cannot say
- *  this: it counts agents and lists only the mounts that failed at start. */
-async function agentCardStatus(slug: string): Promise<number> {
-  const res = await fetch(`${FLOW_RUNTIME_URL}/agents/${VENDOR}/${slug}-agent/.well-known/agent-card.json`);
-  return res.status;
-}
-
-/** The CI wiring: in CI the job starts the runtime and exports its address, so
- *  a missing address fails; a local run without a runtime skips, saying so. */
-function requireFlowRuntime(): void {
-  if (FLOW_RUNTIME_URL) return;
-  expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
-  test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
-}
-
 async function install(page: Page, zip: Buffer, kind: "Agent" | "Connector", landing: (url: URL) => boolean) {
   await page.goto("/configuration/extensions/upload");
   await expect(page.getByRole("heading", { name: "Upload Extension", exact: true })).toBeVisible();
@@ -322,73 +214,6 @@ async function install(page: Page, zip: Buffer, kind: "Agent" | "Connector", lan
   await page.waitForURL(landing, { timeout: 90_000 });
 }
 
-type RunRead = {
-  status: string;
-  error: string | null;
-  inputParams: Record<string, unknown>;
-  hitlContext: { reviewTaskId: string } | null;
-};
-
-async function readRun(page: Page, runId: string): Promise<RunRead | null> {
-  const res = await page.request.get(`/api/agents/runs/${encodeURIComponent(runId)}`);
-  return res.ok() ? ((await res.json()) as RunRead) : null;
-}
-
-/** Poll the run's own read until `accept` holds; a terminal status that is not
- *  accepted fails at once with the run's error. */
-async function runUntil(
-  page: Page,
-  runId: string,
-  what: string,
-  accept: (run: RunRead) => boolean,
-  timeoutMs = 120_000,
-): Promise<RunRead> {
-  const deadline = Date.now() + timeoutMs;
-  let last: RunRead | null = null;
-  while (Date.now() < deadline) {
-    last = await readRun(page, runId);
-    if (last && accept(last)) return last;
-    if (last && ["completed", "failed", "stopped"].includes(last.status)) {
-      throw new Error(`run ${runId} ended "${last.status}" before ${what}: ${last.error ?? "<no error>"}`);
-    }
-    await page.waitForTimeout(2_000);
-  }
-  throw new Error(`run ${runId} did not reach ${what} in ${timeoutMs} ms (last status ${last?.status ?? "<none>"})`);
-}
-
-function appSchema(): string {
-  const raw = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
-  return `"${raw.replaceAll('"', '""')}"`;
-}
-
-/** The end node's outputs as the run stored them: `agent_runs.step_results`
- *  is a JSON-array text column (packages/agents/src/schema.ts), and a flow
- *  runtime run's terminal entry (`kind: "wayflow_response"`) carries the end
- *  node's declared outputs under `output_data`
- *  (packages/agents/src/execution.ts, the terminal stepResults payload).
- *  Returned as JSON text; empty when the run stored none. */
-async function storedEndNodeOutputs(runId: string): Promise<string> {
-  const c = new Client({
-    connectionString: process.env.SUPABASE_DB_URL,
-    connectionTimeoutMillis: 5_000,
-  });
-  await c.connect();
-  let raw: string | null = null;
-  try {
-    const r = await c.query<{ step_results: string | null }>(
-      `SELECT step_results FROM ${appSchema()}.agent_runs WHERE id = $1`,
-      [runId],
-    );
-    raw = r.rows[0]?.step_results ?? null;
-  } finally {
-    await c.end();
-  }
-  if (!raw) return "";
-  const entries = JSON.parse(raw) as Array<{ kind?: unknown; output_data?: unknown }>;
-  const terminal = Array.isArray(entries) ? entries.find((e) => e?.kind === "wayflow_response") : undefined;
-  return terminal?.output_data === undefined ? "" : JSON.stringify(terminal.output_data);
-}
-
 /** Point 1 on the screen: the connector and the agent through the Upload
  *  Extension screen and the store's own install panel, each landing where its
  *  kind is shown. */
@@ -400,103 +225,11 @@ async function installThroughScreen(page: Page, slug: string): Promise<void> {
   await install(page, agentZip(), "Agent", (url) => /^\/agents\/?$/.test(url.pathname));
 }
 
-/** A label or heading that STARTS with `text` (case-sensitive): Playwright
- *  matches names as case-insensitive substrings by default, and the run
- *  page's rail rows carry "<n> <title>" aria-labels. */
-function labelStartingWith(text: string): RegExp {
-  return new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`);
-}
-
-/** Point 2: the Run link on `/agents`, the start input under its declared
- *  label, and the run's stored input parameters. Returns the run id and the
- *  run page's path. */
-async function startWithItsInput(
-  page: Page,
-  slug: string,
-  startAnswer: string,
-): Promise<{ runId: string; runPath: string }> {
-  await page.goto("/agents");
-  await waitForHydration(page);
-  const runLink = page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first();
-  await expect(runLink).toBeVisible({ timeout: 30_000 });
-  await runLink.click();
-  await page.waitForURL(
-    (url) => {
-      const parts = url.pathname.split("/");
-      return parts[1] === "agents" && parts[3] === `${slug}-agent` && !!parts[4] && parts[4] !== "new";
-    },
-    { timeout: 120_000 },
-  );
-  const runPath = new URL(page.url()).pathname;
-  const runId = runPath.split("/")[4]!;
-  await waitForHydration(page);
-  // The setup gate asks for one pending field (the per-field branch of
-  // packages/agents/src/execution.ts, `fieldName` = the declared input), drawn
-  // by the schema-field renderer as a `<label for="field-<input>">` with the
-  // field's title and an input `id="field-<input>"`
-  // (packages/agents/src/schema-field-renderer.tsx, the string branch). The
-  // field is found BY ITS LABEL, so a missing or wrongly associated label fails
-  // here, and the field the label names must be the declared input's. The rail
-  // draws the same title in each step row's aria-label as "<n> <title>"
-  // (packages/agents/src/run-surface-rail.tsx), and Playwright matches a label
-  // as a substring by default, so the label is matched from its START: the
-  // field's label begins with the title (a required mark may follow it), the
-  // rail row's aria-label begins with its step number.
-  const startField = page.getByLabel(labelStartingWith(START_LABEL));
-  await expect(startField).toBeVisible({ timeout: 60_000 });
-  await expect(startField).toHaveAttribute("id", `field-${START_INPUT}`);
-  await startField.fill(startAnswer);
-  // The Continue of the innermost element that holds both this field and a
-  // Continue: the field's own control floor, never a control elsewhere.
-  const startContinue = page.getByRole("button", { name: "Continue", exact: true });
-  await page
-    .locator("div")
-    .filter({ has: startField })
-    .filter({ has: startContinue })
-    .last()
-    .getByRole("button", { name: "Continue", exact: true })
-    .click();
-  await runUntil(page, runId, "its stored start input", (r) => r.inputParams?.[START_INPUT] === startAnswer);
-  return { runId, runPath };
-}
-
-/** Point 2, its trigger: a run resumed from its setup input with no trigger
- *  row waits on `pending_trigger` (packages/agents/src/execution.ts, the
- *  setup-success hand-off). The run page draws the standard scheduling step
- *  for it (`runDetailPanelKind` answers "trigger",
- *  packages/agents/src/instance-screens.tsx), the SAME form the /trigger route
- *  mounts (packages/agents/src/trigger-screen-client.tsx): a radio group
- *  "When should this run?" whose first row is "Run right after setup", and one
- *  Continue (a submit button). Continue on that row stores an immediate
- *  trigger, which dispatches the run from `pending_trigger`
- *  (packages/agents/src/trigger-service.ts, IMMEDIATE_DISPATCH_FROM_STATUSES).
- *  The steps and texts are those of tests/e2e/agents-run/
- *  trigger-step-after-approval.spec.ts. */
-async function runRightAfterSetup(page: Page, runId: string, runPath: string): Promise<void> {
-  await runUntil(page, runId, "its trigger step", (r) => r.status === "pending_trigger", 180_000);
-  await page.goto(runPath, { waitUntil: "domcontentloaded" });
-  await waitForHydration(page);
-  // The editable scheduling form: the form that holds the radio group AND a
-  // Continue. The page can also draw the same form as a read-only reading,
-  // which has no Continue (trigger-screen-client.tsx, `readOnly`).
-  const scheduleForm = page
-    .locator("form")
-    .filter({ has: page.getByRole("radiogroup", { name: "When should this run?", exact: true }) })
-    .filter({ has: page.getByRole("button", { name: "Continue", exact: true }) });
-  const schedule = scheduleForm.getByRole("radiogroup", { name: "When should this run?", exact: true });
-  await expect(schedule).toBeVisible({ timeout: 60_000 });
-  const rightAfterSetup = schedule.getByRole("radio", { name: "Run right after setup", exact: true });
-  await rightAfterSetup.click();
-  await expect(rightAfterSetup).toHaveAttribute("aria-checked", "true");
-  await scheduleForm.getByRole("button", { name: "Continue", exact: true }).click();
-  await runUntil(page, runId, "leaving its trigger step", (r) => r.status !== "pending_trigger");
-}
-
 test("a made-up agent is installed through the screen and started with its declared start input", async ({ page }) => {
   test.setTimeout(300_000);
   const slug = `tarnwick-${TAG}s`;
   await installThroughScreen(page, slug);
-  await startWithItsInput(page, slug, `tarnwick note ${TAG}`);
+  await startWithItsInput(page, agentOf(slug), `tarnwick note ${TAG}`);
 });
 
 // POINT 1 AS THE RUNTIME SEES IT (cinatra#5461). Every precondition is
@@ -510,7 +243,7 @@ test("the flow runtime mounts an agent uploaded through the screen", async ({ pa
   const slug = `tarnwick-${TAG}m`;
 
   await flowRuntimeHealth();
-  expect(await agentCardStatus(slug), "the made-up agent is not mounted before its upload").toBe(404);
+  expect(await agentCardStatus(agentOf(slug)), "the made-up agent is not mounted before its upload").toBe(404);
   await installThroughScreen(page, slug);
   await page.goto("/agents");
   await expect(page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first()).toBeVisible({
@@ -518,7 +251,7 @@ test("the flow runtime mounts an agent uploaded through the screen", async ({ pa
   });
 
   await expect
-    .poll(() => agentCardStatus(slug), {
+    .poll(() => agentCardStatus(agentOf(slug)), {
       timeout: 60_000,
       message: "the flow runtime serves the made-up agent's own card after the upload",
     })
@@ -585,7 +318,7 @@ test("a made-up agent is started, answered at its gate and run to its end", asyn
   // named failure, never as a pass.
   await recordToasts(page);
   await flowRuntimeHealth();
-  expect(await agentCardStatus(slug), "the made-up agent is not mounted before its upload").toBe(404);
+  expect(await agentCardStatus(agentOf(slug)), "the made-up agent is not mounted before its upload").toBe(404);
   await installThroughScreen(page, slug);
   // The upload screen raises every warning BEFORE its success toast, in one
   // handler (packages/agents/src/import-form.tsx: `toast.warning` for each
@@ -600,61 +333,18 @@ test("a made-up agent is started, answered at its gate and run to its end", asyn
   const warnings = (await recordedToasts(page)).filter((t) => t.type === "warning").map((t) => t.text);
   expect(warnings, "the upload screen showed no warning for the agent's upload").toEqual([]);
   await expect
-    .poll(() => agentCardStatus(slug), {
+    .poll(() => agentCardStatus(agentOf(slug)), {
       timeout: 60_000,
       message: "the flow runtime serves the made-up agent's own card after the upload",
     })
     .toBe(200);
 
   // 2. START, then the trigger a person chooses for a run resumed from setup.
-  const { runId, runPath } = await startWithItsInput(page, slug, startAnswer);
+  const { runId, runPath } = await startWithItsInput(page, agentOf(slug), startAnswer);
   await runRightAfterSetup(page, runId, runPath);
 
-  // 3. SCHEMA STEP. The run pauses at the gate the flow runtime runs (not the
-  // setup gate, whose review task id starts with `setup-`), and the run page
-  // draws the gate's schema. The gate compiles to the schema-field fallback
-  // renderer with the declared schema (packages/agents/src/oas-compiler.ts,
-  // the InputMessageNode branch); the step-by-step panel draws a fallback gate
-  // that declares fields as a form (packages/agents/src/
-  // orchestrator-stepper-panel.tsx, cinatra#4244): the schema's title as its
-  // heading and its description under it, each property under its own title
-  // as the input's label, and the form's one Continue, held until the
-  // required value is typed (packages/agents/src/schema-field-renderer.tsx,
-  // `StructuredObjectField`).
-  const atGate = await runUntil(
-    page,
-    runId,
-    "its gate",
-    (r) => r.status === "pending_approval" && !!r.hitlContext && !r.hitlContext.reviewTaskId.startsWith("setup-"),
-    180_000,
-  );
-  await page.goto(runPath, { waitUntil: "domcontentloaded" });
-  await waitForHydration(page);
-  // Read inside the gate's own form: the step's description is also drawn on
-  // the step rail, and "Tarnwick verdict" is also a part of the field's label.
-  const gateForm = page
-    .getByTestId(/^object-field-/)
-    .filter({ has: page.getByLabel(labelStartingWith(GATE_LABEL)) });
-  const gateField = gateForm.getByLabel(labelStartingWith(GATE_LABEL));
-  await expect(gateField).toBeVisible({ timeout: 60_000 });
-  // The label names the declared property's own input (`id="field-<property>"`,
-  // schema-field-renderer.tsx, the string branch drawn for each property).
-  await expect(gateField).toHaveAttribute("id", `field-${GATE_OUTPUT}`);
-  // The heading may carry a required mark after the title, so it is read as
-  // text that STARTS with the title (case-sensitive; the label starts "Your").
-  await expect(gateForm.getByText(labelStartingWith(GATE_TITLE)).first()).toBeVisible();
-  await expect(gateForm.getByText(GATE_HELP, { exact: true })).toBeVisible();
-
-  // 4. GATE. The answer under the drawn label, then the form's Continue; the
-  // run leaves the waiting state of that gate.
-  await gateField.fill(gateAnswer);
-  await gateForm.getByRole("button", { name: "Continue", exact: true }).click();
-  await runUntil(
-    page,
-    runId,
-    "leaving its gate",
-    (r) => r.status !== "pending_approval" || r.hitlContext?.reviewTaskId !== atGate.hitlContext!.reviewTaskId,
-  );
+  // 3. and 4. The schema step at the gate, and its answer.
+  await answerItsGate(page, runId, runPath, gateAnswer);
 
   // 5. END. The run completes, and the end node's outputs are stored with the
   // run. A single string field's answer is the gate's resume text verbatim

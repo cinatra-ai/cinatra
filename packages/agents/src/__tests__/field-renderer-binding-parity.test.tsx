@@ -26,9 +26,9 @@ import {
 } from "../register-default-renderers";
 import {
   KNOWN_FIELD_RENDERER_KINDS,
-  KNOWN_A2UI_TRANSLATOR_KINDS,
   validateFieldRendererDeclarations,
 } from "../../../../scripts/extensions/agent-binding-kinds.mjs";
+import * as bindingKinds from "../../../../scripts/extensions/agent-binding-kinds.mjs";
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
@@ -234,7 +234,6 @@ describe("resolution parity with the retired hand map", () => {
   // parked on that screen keeps the host's schema floor with its Continue (the
   // runtime-path case below).
   it("the WordPress draft-confirm id has no bundled binding at this pin, and its kind stays", () => {
-    // red-first-expect: expected true to be false
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
     expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
     expect(resolveWith(id), id).toBeNull();
@@ -291,17 +290,17 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith("gmail-sender", EMPTY_CONTEXT)).toBeNull();
   });
 
-  it("migrated gmail-sender keeps the field-name whitelist heuristic (no x-renderer needed)", () => {
-    const entry = fieldRendererRegistry.resolve(
-      "senderEmail",
-      { type: "string" },
-      GMAIL_CONTEXT as never,
-    );
-    expect(entry).toBeTruthy();
-    const resolved = entry!.renderer as ComponentType & { displayName?: string };
-    expect(resolved.displayName).toBe(
-      "ExtensionFieldRenderer(@cinatra-ai/email-outreach-agent:gmail-sender)",
-    );
+  it("a sender field that names no renderer is claimed by none, whatever its name (cinatra#5849)", () => {
+    for (const name of ["senderEmail", "from", "replyTo", "sender_address"]) {
+      for (const schema of [{ type: "string" }, { type: "string", format: "email" }]) {
+        expect(fieldRendererRegistry.resolve(name, schema, GMAIL_CONTEXT as never)?.id ?? null, name).toBeNull();
+      }
+    }
+    // A field that names a binding of the sender kind gets it, whatever the field is called.
+    const MADE_UP_SENDER = "@example-org/plinth-agent:sender";
+    registerFieldRendererBindings([{ id: MADE_UP_SENDER, kind: "gmail-sender", priority: 100 }]);
+    const named = { type: "string", "x-renderer": MADE_UP_SENDER };
+    expect(fieldRendererRegistry.resolve("plinth", named, GMAIL_CONTEXT as never)?.id).toBe(MADE_UP_SENDER);
   });
 
   it("migrated follow-up-cadence bare alias still resolves (stored-interrupt compat, KEPT — codex Q2)", () => {
@@ -449,7 +448,6 @@ describe("mid-run HITL classification parity", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    // red-first-expect: noteFieldRendererBindingKinds) is not a function
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
@@ -489,12 +487,8 @@ describe("kind vocabulary cannot drift", () => {
     }
   });
 
-  it("every generated a2uiTranslator kind is a known translator kind", () => {
-    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
-      if (b.a2uiTranslator !== undefined) {
-        expect(KNOWN_A2UI_TRANSLATOR_KINDS, b.id).toContain(b.a2uiTranslator);
-      }
-    }
+  it("the binding validator lists no translator names (cinatra#5849)", () => {
+    expect(Object.keys(bindingKinds).filter((name) => /TRANSLATOR/.test(name))).toEqual([]);
   });
 
   it("the a2ui translator parity: the three email :output gates carry their kinds", () => {

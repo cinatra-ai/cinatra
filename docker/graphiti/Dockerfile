@@ -31,11 +31,14 @@
 #      readiness at all, which is why the app could only ever say
 #      "providerKey: configured|absent|unknown" and never "the indexer is up".
 #
-# PINNING. Both coordinates are build args and both are exact:
+# PINNING. All three coordinates are build args and all are exact:
 #   * GRAPHITI_UPSTREAM_REF — a full upstream COMMIT SHA (never a branch), so
 #     the server source is immutable.
 #   * GRAPHITI_CORE_VERSION — the graphiti-core release installed from PyPI.
-# Bumping either is a deliberate edit here + a works-after graphiti run.
+#   * GRAPHITI_PACKAGES_AS_OF — every other Python package is resolved as the
+#     index stood at this time. Without it each fresh build took the newest
+#     releases, and one release with a missing file broke the build everywhere.
+# Bumping any of them is a deliberate edit here + a works-after graphiti run.
 #
 # WHAT IS DELIBERATELY NOT INSTALLED. Upstream's `providers` extra pulls
 # `sentence-transformers` (and therefore torch, ~2.5 GB) for exactly ONE thing:
@@ -59,6 +62,9 @@ ARG GRAPHITI_UPSTREAM_REF=425bf2481b51437e43455e09d241c5f46e3d95f3
 # graphiti-core release installed from PyPI (upstream's own Dockerfiles do the
 # same substitution; we pin the exact release rather than a floor).
 ARG GRAPHITI_CORE_VERSION=0.29.3
+# The time at which the package index is read. uv reads UV_EXCLUDE_NEWER on every
+# command, so `uv lock` and `uv sync` below agree on it.
+ARG GRAPHITI_PACKAGES_AS_OF=2026-12-15T00:00:00Z
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates \
@@ -72,6 +78,7 @@ ENV PATH="/root/.local/bin:${PATH}" \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
+    UV_EXCLUDE_NEWER=${GRAPHITI_PACKAGES_AS_OF} \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app/mcp

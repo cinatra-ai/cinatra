@@ -8,7 +8,6 @@
 import { describe, it, expect } from "vitest";
 import {
   KNOWN_FIELD_RENDERER_KINDS,
-  KNOWN_A2UI_TRANSLATOR_KINDS,
   BINDING_ID_RE,
   MAX_PARAMS_JSON_BYTES,
   validateFieldRendererDeclarations,
@@ -34,14 +33,14 @@ describe("validateFieldRendererDeclarations", () => {
       {
         ...VALID,
         midRunHitl: true,
-        a2uiTranslator: "send-output",
+        a2uiTranslator: "plinth-output",
         params: { target: "@cinatra-ai/other-agent" },
       },
     ]);
     expect(errors).toEqual([]);
     expect(entries[0]).toMatchObject({
       midRunHitl: true,
-      a2uiTranslator: "send-output",
+      a2uiTranslator: "plinth-output",
       params: { target: "@cinatra-ai/other-agent" },
     });
   });
@@ -85,7 +84,8 @@ describe("validateFieldRendererDeclarations", () => {
     [{ ...VALID, priority: 9.5 }, /priority must be an integer/],
     [{ ...VALID, priority: undefined }, /priority must be an integer/],
     [{ ...VALID, midRunHitl: "yes" }, /midRunHitl must be a boolean/],
-    [{ ...VALID, a2uiTranslator: "bogus-translator" }, /unknown a2uiTranslator/],
+    [{ ...VALID, a2uiTranslator: 7 }, /a2uiTranslator must be a non-empty string/],
+    [{ ...VALID, a2uiTranslator: "" }, /a2uiTranslator must be a non-empty string/],
     [{ ...VALID, params: [1, 2] }, /params must be a plain object/],
     [{ ...VALID, params: { big: "x".repeat(MAX_PARAMS_JSON_BYTES + 1) } }, /params must serialize/],
     [{ ...VALID, somethingElse: 1 }, /unknown key/],
@@ -114,7 +114,6 @@ describe("validateFieldRendererDeclarations", () => {
   it("the kind vocabulary is sorted and non-empty (deterministic emission)", () => {
     expect(KNOWN_FIELD_RENDERER_KINDS.length).toBeGreaterThan(0);
     expect([...KNOWN_FIELD_RENDERER_KINDS]).toEqual([...KNOWN_FIELD_RENDERER_KINDS].sort());
-    expect(KNOWN_A2UI_TRANSLATOR_KINDS.length).toBeGreaterThan(0);
   });
 
   it("BINDING_ID_RE accepts canonical ids and rejects path-ish strings", () => {

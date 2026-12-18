@@ -58,7 +58,6 @@ const SELF_HOSTED_BUDGETS = {
     "devperf-invariants": 27,
     "perpetual-core": 55,
     "perpetual-extension-suites": 27,
-    "presence-degraded-build": 34, // 20 + 9 build + 5; its unit suites run in the two jobs below (cinatra#5058 stage 3)
     "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
     "presence-degraded-root-suite-2": 45, // as shard 1
     "presence-degraded-agents-suite": 67, // 20 + 34 agents suite (17 doubled) + 2 listed files + 6 package suites (3 doubled, cinatra#5310) + 5
@@ -78,6 +77,10 @@ const SELF_HOSTED_BUDGETS = {
 // into SELF_HOSTED_BUDGETS. A job on those classes that is in neither list
 // fails the contract by name.
 const STILL_UNSIZED = {
+  // Its 25 minutes fit the hosted runner it runs on today (the longest healthy
+  // run took 16.6). Size it as 20 + 9 + 5 before CI_RUNNER_HEAVY names a
+  // self-hosted class (cinatra#6011).
+  "build-image.yml": ["presence-degraded-build"],
   "crm-migration-gate.yml": ["gate"],
   "design-baselines-refresh.yml": ["refresh"],
   "design-visual-verify.yml": ["pixel-diff"],
@@ -164,6 +167,12 @@ describe("every workflow: which jobs run on the self-hosted classes", () => {
 
   it("never lists a job as both sized and still unsized", () => {
     expect(UNSIZED.filter((key) => SIZED.has(key))).toEqual([]);
+  });
+
+  it("holds the required-only build at the 25 minutes that fit its hosted runner", () => {
+    const key = jobKey("build-image.yml", "presence-degraded-build");
+    expect(UNSIZED).toContain(key);
+    expect(JOBS.get(key)?.timeout).toBe(25);
   });
 });
 

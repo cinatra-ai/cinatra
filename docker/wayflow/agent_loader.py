@@ -72,7 +72,7 @@ import tempfile
 import time
 import urllib.parse as _urlparse
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import uvicorn
 from starlette.applications import Starlette
@@ -94,6 +94,9 @@ import step_snapshot as _step_snapshot
 # cinatra#4264 B1b — the Regenerate segment run (pure module next to this file
 # in the image; see regenerate_segment.py for the contract).
 import regenerate_segment as _regenerate_segment
+
+# cinatra#5989: the paused conversation of a waiting run, kept by the host.
+import waiting_conversation as _waiting_conversation
 
 try:  # pragma: no cover — exercised inside the Docker image only
     from wayflowcore.agentserver import A2AServer  # type: ignore[import-not-found]
@@ -183,6 +186,47 @@ CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY = "__cinatra_execution_attempt__"
 #: release names its decision. MUST equal CINATRA_PUBLISH_DECISION_MESSAGE_KEY
 #: in src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
 CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__"
+
+#: cinatra#5989: the reserved message-metadata key that marks a message as an
+#: ANSWER to a run that waits in its conversation (every host resume road sets
+#: it; a first dispatch never does). MUST equal CINATRA_ANSWER_MESSAGE_KEY in
+#: src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
+CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__"
+
+#: cinatra#5989: the data-part key and the two codes of a refused answer, read by
+#: the host (src/lib/agent-run-token.ts refusedAnswerReason).
+#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL, CONVERSATION_UNKNOWN_REFUSAL and
+#: FLOW_CHANGED_REFUSAL there.
+CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__"
+CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown"
+FLOW_CHANGED_REFUSAL = "flow_changed"
+
+
+def _is_answer_message(message: Any) -> bool:
+    """True when a task's A2A message is marked as an answer (cinatra#5989).
+
+    Read only from ``message["metadata"]``, and only the literal ``True``: any
+    other value, or no metadata, is a first message, as before.
+    """
+    if not isinstance(message, dict):
+        return False
+    metadata = message.get("metadata")
+    return isinstance(metadata, dict) and metadata.get(CINATRA_ANSWER_MESSAGE_KEY) is True
+
+
+def _answer_refusal(task_id: str, code: str) -> Dict[str, Any]:
+    """The one agent message a refused answer's task is stored with (cinatra#5989)."""
+    return {
+        "kind": "message",
+        "role": "agent",
+        "message_id": f"cinatra-answer-refused-{task_id}",
+        "parts": [
+            {
+                "kind": "data",
+                "data": {CINATRA_TASK_REFUSAL_SENTINEL: code},
+            }
+        ],
+    }
 
 #: cinatra#3745: the longest context id, step id or attempt the runtime signs in
 #: an ``s2`` pair. MUST equal RUN_SOURCE_PROOF_FIELD_MAX_CHARS in
@@ -838,13 +882,19 @@ _HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
 #: The paths of those routes, lower case, for `_resolved_path`.
 _HOST_ROUTE_PATHS = frozenset(
     url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
-)
+) | {_waiting_conversation.HOST_PATH}  # cinatra#5989: the service's own call, never a flow's
 
 #: The written `url` of each ApiNode id of the flow text being loaded (set by
 #: `_load_flow_text` around the load only). An id whose nodes write different
 #: urls, or no string, is left out.
 _WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
     contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
+)
+
+#: The ApiCallSteps built while a waiting conversation is loaded again (set by
+#: `_load_waiting_conversation` around that load only).
+_REBUILT_API_CALL_STEPS: contextvars.ContextVar[Optional[List[Any]]] = (
+    contextvars.ContextVar("_REBUILT_API_CALL_STEPS", default=None)
 )
 
 #: The keys through which a flow component holds other components, a copy of
@@ -1034,11 +1084,75 @@ def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
     `raw_text` (the patched ApiCallStep constructor reads the map set here).
     """
     substituted = _substitute_placeholders(raw_text)
-    mark = _WRITTEN_API_NODE_URLS.set(_written_api_node_urls(raw_text))
+    written = MappingProxyType(_written_api_node_urls(raw_text))
+    mark = _WRITTEN_API_NODE_URLS.set(written)
     try:
-        return loader.load_json(substituted), substituted
+        flow = loader.load_json(substituted)
     finally:
         _WRITTEN_API_NODE_URLS.reset(mark)
+    # `_load_waiting_conversation` reads it for the steps built again.
+    setattr(flow, "_cinatra_written_api_node_urls", written)
+    return flow, substituted
+
+
+async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> Any:
+    """Await `load`, a stored conversation's load, and return the conversation.
+
+    The store builds the whole flow again from the conversation's text, so its
+    ApiCallSteps are new objects without a recorded url. Each one records the
+    url the MOUNTED flow wrote for its id, never one from the stored text, and
+    only when its own `url` is still that text with the base URL fill
+    (`_record_written_url`); any other step records that it has none.
+    The text never holds a step's `sensitive_headers` either: each step gets the
+    mounted flow's again (cinatra#5989).
+    """
+    built: List[Any] = []
+    mark = _REBUILT_API_CALL_STEPS.set(built)
+    try:
+        conversation = await load
+    finally:
+        _REBUILT_API_CALL_STEPS.reset(mark)
+    written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
+    for step in built:
+        _record_written_url(step, written.get(getattr(step, "id", None)))
+    if built:
+        sensitive = _waiting_conversation.sensitive_headers_by_step(
+            assistant, _substitute_placeholders
+        ) or {}
+        for step in built:
+            if getattr(step, "id", None) in sensitive:
+                step.sensitive_headers = dict(sensitive[step.id])
+    return conversation
+
+
+async def _take_waiting_conversation(
+    assistant: Any, conversation: Any, tools_dict: Dict[str, Any], task: Dict[str, Any]
+) -> Tuple[Any, str]:
+    """An answer arrived: take the run's conversation from the host, whether or
+    not this process still knows it, so it is kept only while the run waits
+    (cinatra#5989). Return the conversation to go on in (this process's own when
+    it has one) and the refusal code when there is none."""
+    outcome, text = await _waiting_conversation.take(
+        assistant,
+        run_token=_WAYFLOW_RUN_TOKEN.get(),
+        context_id=task.get("context_id", "") or "",
+        task_id=str(task["id"]),
+    )
+    if conversation is not None or text is None:
+        return conversation, (
+            FLOW_CHANGED_REFUSAL if outcome == "changed" else CONVERSATION_UNKNOWN_REFUSAL
+        )
+    try:
+        conversation = await _load_waiting_conversation(
+            _waiting_conversation.load(text, tools_dict), assistant
+        )
+    except Exception as exc:
+        # The type only: a load error's message can quote the conversation.
+        print(
+            f"[agent_loader] kept conversation not loaded "
+            f"({type(exc).__name__}) task={task['id']}"
+        )
+    return conversation, CONVERSATION_UNKNOWN_REFUSAL
 
 
 def _resolved_path(url: str) -> Optional[str]:
@@ -1368,6 +1482,11 @@ def _patch_api_call_step_bridge_token() -> None:
             written = _WRITTEN_API_NODE_URLS.get()
             if written is not None:
                 _record_written_url(self, written.get(getattr(self, "id", None)))
+            # A step of a waiting conversation gets its id only after this
+            # constructor; `_load_waiting_conversation` records its url then.
+            rebuilt = _REBUILT_API_CALL_STEPS.get()
+            if rebuilt is not None:
+                rebuilt.append(self)
 
         _init_recording_written_url.__cinatra_patched__ = True  # type: ignore[attr-defined]
         _init_recording_written_url.__wrapped__ = _init  # type: ignore[attr-defined]
@@ -2019,15 +2138,57 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 # stored task history get the message without them.
                 params["message"] = _regenerate_segment.redact_segment_request(params.get("message"))
             elif prioritize_task:
-                conversation = await self.storage.load_task_conversation(
-                    task_id=task["id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_task_conversation(
+                        task_id=task["id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
             else:
-                conversation = await self.storage.load_context_conversation(
-                    context_id=task["context_id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_context_conversation(
+                        context_id=task["context_id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
+
+            _refusal_code = CONVERSATION_UNKNOWN_REFUSAL
+            if _segment_request is None and _is_answer_message(params.get("message")):
+                conversation, _refusal_code = await _take_waiting_conversation(
+                    self.assistant, conversation, tools_dict, task
+                )
+
+            # cinatra#5989: an ANSWER (the host marks every resume) for a context
+            # neither this runtime nor the host has a conversation for is refused
+            # here, before anything below could start the flow from its
+            # beginning: the runtime restarted, or the agent was installed
+            # again, while the run waited, and its conversation was not kept, or
+            # the flow that asked is not the one mounted now. The task is
+            # stored failed with one agent message carrying the refusal code; the
+            # host turns that into the run's failure reason. ONLY "no
+            # conversation" is refused: a conversation that exists but is not
+            # waiting for an answer keeps today's road below (the operator's
+            # resume of a stopped orchestrator may rely on it). The mark is not
+            # authenticated: a message without it is treated as today, so
+            # dropping it restores today's behaviour and adding it only refuses
+            # that message's own task.
+            if (
+                _segment_request is None
+                and conversation is None
+                and _is_answer_message(params.get("message"))
+            ):
+                print(
+                    f"[agent_loader] _patched_run_task: answer refused, no "
+                    f"conversation for its context task={task['id']}"
+                )
+                await self.storage.update_task(
+                    task["id"],
+                    state="failed",
+                    new_messages=[_answer_refusal(str(task["id"]), _refusal_code)],
+                )
+                return
 
             needs_new_conv = _segment_request is None and (
                 conversation is None
@@ -2221,6 +2382,18 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 if _snap_recorder is not None:
                     _step_snapshot.attach_step_snapshots(
                         new_a2a_messages, _snap_recorder.snapshots(), str(task["id"])
+                    )
+
+                # cinatra#5989: the host keeps the conversation of a run that
+                # stops at a question, before anyone can answer it.
+                if _segment_request is None and task_state == "input-required":
+                    await _waiting_conversation.keep(
+                        self.assistant,
+                        conversation,
+                        run_token=_run_token or "",
+                        context_id=task.get("context_id", "") or "",
+                        task_id=str(task["id"]),
+                        fill=_substitute_placeholders,
                     )
 
                 # cinatra#4264 B1b: a segment's conversation holds the
@@ -5200,9 +5373,19 @@ def _insert_publish_gates(doc: Any, label: str) -> List[Dict[str, Any]]:
 
 
 def _mount_one_sync(
-    loader: Any, vendor: str, slug: str, oas_path: Path, fingerprint: str, base_url: str
+    loader: Any,
+    vendor: str,
+    slug: str,
+    oas_path: Path,
+    fingerprint: str,
+    base_url: str,
+    kept_storage: Any = None,
 ) -> MountedAgent:
     """Build A2AServer + sub_app + Mount synchronously. No lifespan entered.
+
+    `kept_storage` is the store of an earlier mount of the SAME flow
+    (cinatra#5989, `MountedAgentRegistry._kept_storage_for`): the new server
+    then knows the runs that wait in it. None: a new, empty store.
 
     Raises on any error — the caller decides whether to log + skip or
     propagate (used by both startup and reload paths).
@@ -5405,6 +5588,9 @@ def _mount_one_sync(
         print(f"[agent_loader] WARNING: {label}: segment source not attached; Regenerate segments unavailable")
 
     server = A2AServer()
+    if kept_storage is not None:
+        # Before serve_agent and get_app, which hand it to the worker and the app.
+        server._storage = kept_storage
     mount_url = f"{base_url}/agents/{vendor}/{slug}/"
     server.serve_agent(agent, url=mount_url)
 
@@ -5601,6 +5787,11 @@ class MountedAgentRegistry:
 
     DEFERRED_CLOSE_SECONDS: float = 5.0
 
+    #: cinatra#5989: how long the store of a removed agent is kept in memory for
+    #: the same flow to come back (an agent that is installed again is absent
+    #: from disk for a moment, and a reload can run in that moment).
+    REMOVED_STORAGE_KEPT_SECONDS: float = 900.0
+
     def __init__(
         self,
         parent_app: Starlette,
@@ -5621,6 +5812,8 @@ class MountedAgentRegistry:
         self._active: Dict[str, MountedAgent] = {}
         # Startup-time mount failures (carried into /.health).
         self._startup_failed: List[str] = []
+        # cinatra#5989: label -> (fingerprint, store) of removed agents.
+        self._kept_storage: Dict[str, Tuple[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._last_reload_at: Optional[str] = None
         self._base_routes: List[Any] = []
@@ -5669,7 +5862,32 @@ class MountedAgentRegistry:
         """Shut down the lifecycle lane (closes all active lifespans). Called from parent_lifespan shutdown."""
         async with self._lock:
             self._active.clear()
+            self._kept_storage.clear()
         await self._lane.shutdown()
+
+    # ------------------------------------------------------------------
+    # The store of a removed agent (cinatra#5989)
+    # ------------------------------------------------------------------
+
+    def _keep_storage(self, agent: MountedAgent) -> None:
+        """Keep a removed agent's store, with the runs that wait in it, for a
+        limited time."""
+        kept = (agent.fingerprint, agent.server._storage)
+        self._kept_storage[agent.label] = kept
+
+        def _drop() -> None:
+            # A later removal of the same label has a time limit of its own.
+            if self._kept_storage.get(agent.label) is kept:
+                del self._kept_storage[agent.label]
+
+        asyncio.get_running_loop().call_later(self.REMOVED_STORAGE_KEPT_SECONDS, _drop)
+
+    def _kept_storage_for(self, label: str, fingerprint: str) -> Any:
+        """The kept store when the flow that comes back is byte for byte the
+        removed one, else None: a waiting conversation holds its own copy of the
+        flow, so under a changed flow it would run the old one."""
+        kept = self._kept_storage.get(label)
+        return kept[1] if kept is not None and kept[0] == fingerprint else None
 
     # ------------------------------------------------------------------
     # Reload
@@ -5732,10 +5950,17 @@ class MountedAgentRegistry:
                     continue
                 try:
                     new_agent = _mount_one_sync(
-                        self._loader, vendor, slug, oas_path, fingerprint, self._base_url
+                        self._loader,
+                        vendor,
+                        slug,
+                        oas_path,
+                        fingerprint,
+                        self._base_url,
+                        kept_storage=self._kept_storage_for(label, fingerprint),
                     )
                     await _enter_lifespan(self._lane, new_agent)
                     self._active[label] = new_agent
+                    self._kept_storage.pop(label, None)
                     added.append(label)
                 except Exception as exc:  # noqa: BLE001
                     failed.append(
@@ -5793,6 +6018,7 @@ class MountedAgentRegistry:
                 if label in present_labels:
                     continue
                 prior = self._active.pop(label)
+                self._keep_storage(prior)
                 agents_to_close.append(prior)
                 removed.append(label)
 

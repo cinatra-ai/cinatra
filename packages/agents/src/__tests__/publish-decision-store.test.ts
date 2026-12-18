@@ -1149,3 +1149,74 @@ describe("round 19: the park copies its node's rows from the dispatched plan", (
     await expect(readDispatchedPublishRows("run-1", "publish")).rejects.toThrow("db down");
   });
 });
+
+// cinatra#5983: the decision keeps the time its first publishing call was started. The claim stamps it only while it is
+// still empty, the end of a call never touches it, and the record a reader gets does not carry it (nothing reads it yet).
+// Its real behaviour over two claims and an end is proven on Postgres in publish-decision-store.integration.test.ts.
+describe("cinatra#5983: the first publishing call's time", () => {
+  it("the claim stamps it in the same UPDATE, only while it is still empty", async () => {
+    const { claimPublishCall } = await import("../publish-decision-store");
+    const { db } = await import("../db");
+    expect(await claimPublishCall("d1", db as never)).toBe(true);
+    const set = calls.set.at(-1)!;
+    expect(set.firstCallAt).toBeDefined();
+    expect(rendered(set.firstCallAt).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."first_call_at", clock_timestamp())`);
+    expect(rendered(set.callsInFlight).sql).toBe(`coalesce("cinatra"."agent_run_publish_decisions"."calls_in_flight", 0) + 1`);
+  });
+
+  // red-first-pin: the end of a call lowers the count and leaves the first call's time alone
+  it("the end of a call lowers the count and leaves the first call's time alone", async () => {
+    const { endPublishCall } = await import("../publish-decision-store");
+    await endPublishCall("d1");
+    const set = calls.set.at(-1)!;
+    expect(Object.keys(set)).toEqual(["callsInFlight"]);
+  });
+
+  it("a decision read back does not carry the first call's time", async () => {
+    answers.select = async () => [stored({ status: "released", firstCallAt: new Date("2026-12-15T10:00:00Z") })];
+    const row = await readDecisionForRunNode("run-1", "publish");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveProperty("firstCallAt");
+  });
+});
+
+// cinatra#6042: the decision a resume names. Only an answer a person gave, for the run's current attempt, that no
+// publishing call has used.
+describe("cinatra#6042: the released decision a resume names", () => {
+  const read = async (row: Record<string, unknown> | null) => {
+    const store = await import("../publish-decision-store");
+    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, ...row }]);
+    return store.readUnusedReleasedDecisionId("run-1");
+  };
+
+  // red-first-expect: readUnusedReleasedDecisionId is not a function
+  it("is the released decision no publishing call was started under", async () => {
+    expect(await read({ status: "released" })).toBe("d1");
+  });
+
+  it.each([
+    ["no decision in the current attempt", null],
+    ["an open decision", { status: "parked" }],
+    ["a declined decision", { status: "declined" }],
+    ["an expired decision", { status: "expired" }],
+    ["a decision its run ended", { status: "run_ended" }],
+    ["a released decision with a call in flight", { status: "released", callsInFlight: 1, firstCallAt: new Date("2026-12-15T10:00:00Z") }],
+    ["a released decision whose call has ended", { status: "released", callsInFlight: 0, firstCallAt: new Date("2026-12-15T10:00:00Z") }],
+    ["a released decision called before the first call's time was kept", { status: "released", callsInFlight: 0 }],
+  ])("is none for %s", async (_what, row) => {
+    expect(await read(row)).toBeNull();
+  });
+
+  it("reads the rows of the current attempt, newest first, as the call check reads a step's", async () => {
+    answers.select = async () => [];
+    await readDecisionForRunNode("run-1", "publish");
+    const [check, checkOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
+    await read(null);
+    const [mine, myOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
+    expect(myOrder).toEqual(checkOrder);
+    // The same conditions but the step's: the run, and the run's current attempt.
+    expect(mine.params).toEqual(["run-1"]);
+    const attempt = check.sql.slice(check.sql.indexOf("coalesce("));
+    expect(mine.sql).toContain(attempt);
+  });
+});

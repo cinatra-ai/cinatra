@@ -2555,11 +2555,18 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  - an element access whose key (after unwrap) is such a string (`table["<name>"]`, also `?.[`),
  *    `<name> vs <receiver> (element access)`.
  *
+ *  The callee, the receiver and the argument are read after unwrap (parentheses, `as`, `satisfies`,
+ *  `!`, `<T>`), also through `?.`: `[..].includes!(x)` and `([..].includes)(x)` are read as
+ *  `[..].includes(x)` is.
+ *
  *  NOT READ: `.includes` on anything but an array literal (a named list, `list.includes("<name>")`;
  *  stage 4, scanVendorIncludesArguments, reads a short name as the argument), other calls (`.has`,
- *  `.indexOf`, `.some`), object keys, and names outside the derived vendor set.
+ *  `.indexOf`, `.some`: stage 5, scanVendorCallLookups, reads them), object keys, and names outside
+ *  the derived vendor set.
  *  A list built elsewhere and named reaches the membership test only through a binding; following
- *  bindings is a later stage. */
+ *  bindings is a later stage. Stated limits, as for stage 5: the computed spelling of the method
+ *  (`list["includes"](x)`) and a method taken off its receiver (`const has = list.includes.bind(list)`)
+ *  are not read, as they take a disguise. */
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -2578,8 +2585,11 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map() 
     );
   };
   walk(sf, (n) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "includes") {
-      const list = unwrap(n.expression.expression);
+    // The callee is read after unwrap, as the receiver and the argument are: `list.includes!("x")` and
+    // `(list.includes)("x")` run the same membership test.
+    const callee = ts.isCallExpression(n) ? unwrap(n.expression) : null;
+    if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
+      const list = unwrap(callee.expression);
       if (!ts.isArrayLiteralExpression(list) || isTagOperand(n.arguments[0])) return;
       const values = list.elements.map(stringValue);
       if (shortNameSetMembers(values, shortNames)) return;
@@ -2605,22 +2615,32 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
  *  literal or a template without a substitution equal to a short name of `vendors`
  *  (deriveVendorShortNames), whatever the receiver is (a named list, a string, a call result),
  *  `<name> vs <receiver> (includes argument)`. Not read: a receiver that is a tag operand
- *  (isTagOperand: the install source kind, as in scanVendorCodeDecisions).
+ *  (isTagOperand: the install source kind, as in scanVendorCodeDecisions). The callee, the receiver
+ *  and the argument are read after unwrap (parentheses, `as`, `satisfies`, `!`, `<T>`), also through
+ *  `?.`: `list.includes!("<name>")` and `(list.includes)("<name>")` are read as
+ *  `list.includes("<name>")` is.
  *
- *  NOT READ: other calls with such an argument (`.has`, `.indexOf`, `.startsWith`, a lookup function
+ *  NOT READ: other calls with such an argument (`.has`, `.indexOf`: stage 5, scanVendorCallLookups,
+ *  reads them; `.startsWith`, a lookup function
  *  such as `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names
- *  outside the derived vendor set. A string assembled at run time (`"open" + "ai"`) is not a literal;
- *  that takes a disguise, so it is a stated limit. */
+ *  outside the derived vendor set. Stated limits: a string assembled at run time (`"open" + "ai"`)
+ *  is not a literal, the computed spelling of the method (`list["includes"]("<name>")`) is not
+ *  read, and neither is a method taken off its receiver (`list.includes.bind(list)`); each takes a
+ *  disguise. */
 export function scanVendorIncludesArguments({ file, text, vendors }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
-    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || n.expression.name.text !== "includes") return;
+    if (!ts.isCallExpression(n)) return;
+    // The callee is read after unwrap, as the receiver and the argument are: `list.includes!("x")` and
+    // `(list.includes)("x")` run the same membership test.
+    const callee = unwrap(n.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "includes") return;
     const name = n.arguments[0] ? stringValue(n.arguments[0]) : null;
-    if (name === null || !vendors.has(name) || isTagOperand(n.expression.expression)) return;
-    const receiver = unwrap(n.expression.expression).getText(sf);
+    if (name === null || !vendors.has(name) || isTagOperand(callee.expression)) return;
+    const receiver = unwrap(callee.expression).getText(sf);
     out.push(
       finding(
         VENDOR_INCLUDES_RULE,
@@ -2630,6 +2650,131 @@ export function scanVendorIncludesArguments({ file, text, vendors }) {
         `core tests a value for the vendor extension ${vendors.get(name).packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
       ),
     );
+  });
+  return out;
+}
+
+/** `vendor-short-name-call-in-core` (cinatra#5481, stage 5): one vendor short name in a `.has`,
+ *  `.indexOf` or `.some` lookup. Its own rule id for the reason of the stages before it: the base guard
+ *  never lets a rule it already ratchets gain an entry, so this reading is seeded once and then only
+ *  shrinks. */
+export const VENDOR_CALL_RULE = "vendor-short-name-call-in-core";
+
+/** The SDK file that declares the host's port names (`HOST_PORT_NAMES`, the frozen port set). */
+export const HOST_PORT_NAMES_FILE = "packages/sdk-extensions/src/host-context.ts";
+
+/** The host port names the SDK declares: the string members of `export const HOST_PORT_NAMES = [...]`
+ *  in HOST_PORT_NAMES_FILE, read with the TypeScript parser (the list is never typed again here). A
+ *  missing file, a missing or empty list, or a member that is not a string fails closed. */
+export function loadHostPortNames(repoRoot) {
+  const abs = join(repoRoot, HOST_PORT_NAMES_FILE);
+  if (!existsSync(abs)) throw vendorReadFailure(`${HOST_PORT_NAMES_FILE} is missing (the host port names)`);
+  const sf = ts.createSourceFile(HOST_PORT_NAMES_FILE, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let names = null;
+  walk(sf, (n) => {
+    if (names || !ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || n.name.text !== "HOST_PORT_NAMES") return;
+    const list = n.initializer && unwrap(n.initializer);
+    if (!list || !ts.isArrayLiteralExpression(list)) return;
+    const values = list.elements.map(stringValue);
+    if (values.length > 0 && !values.includes(null)) names = new Set(values);
+  });
+  if (!names) throw vendorReadFailure(`${HOST_PORT_NAMES_FILE} declares no HOST_PORT_NAMES list of strings`);
+  return names;
+}
+
+/** The elements of a literal list receiver (after unwrap): an array literal, or `new Set([...])` over
+ *  one; else null. */
+function literalListValues(node) {
+  const u = node && unwrap(node);
+  if (!u) return null;
+  if (ts.isArrayLiteralExpression(u)) return u.elements.map(stringValue);
+  if (ts.isNewExpression(u) && ts.isIdentifier(u.expression) && u.expression.text === "Set" && u.arguments?.length === 1) {
+    const inner = unwrap(u.arguments[0]);
+    if (ts.isArrayLiteralExpression(inner)) return inner.elements.map(stringValue);
+  }
+  return null;
+}
+
+/** One vendor short name in a `.has`, `.indexOf` or `.some` lookup in a core product file of any
+ *  source kind (cinatra#5481, stage 5). Read with the TypeScript parser, in the files the leaf rule
+ *  reads, at two positions (also `?.`):
+ *  - the ARGUMENT: `<receiver>.has(<name>)` and `<receiver>.indexOf(<name>)` whose first argument
+ *    (after unwrap) is a string literal or a template without a substitution equal to a short name of
+ *    `vendors` (deriveVendorShortNames), whatever the receiver is (a literal list included),
+ *    `<name> vs <receiver> (has argument)` or `(indexOf argument)`. Not read: a receiver that is a
+ *    tag operand (isTagOperand), and a `.has` argument that is one of the host port names the SDK
+ *    declares (`portNames`, loadHostPortNames) on a receiver that is not a literal list: that call is a
+ *    port grant (`granted.has("<port>")`), which tests the granted port set, never a literal list.
+ *  - the RECEIVER: `.has(<value>)`, `.indexOf(<value>)` or `.some(<predicate>)` called on a literal
+ *    list (an array literal or `new Set([...])` over one, after unwrap) that holds such a short name,
+ *    one finding per short name, `<name> vs <value> (has)`, `(indexOf)` or `(some)`. Not read: a call
+ *    whose first argument is a tag operand, and a list that `pack-short-name-set-in-core` reports as a
+ *    closed set (shortNameSetMembers over `shortNames`), which stays with that rule, as in
+ *    scanVendorLookups.
+ *  The two positions are read independently: one call can cross in both. A short name found in both
+ *  positions of one call is one finding (the receiver reading's); different short names are one
+ *  finding each. A tag operand in one position skips the reading of the other, as a comparison with
+ *  a tag is not read: the call then tests core's own tagged value.
+ *  A short name compared inside a `.some` predicate (`(n) => n === "<name>"`) is a comparison, read by
+ *  the comparison rules of the stages before.
+ *
+ *  NOT READ: a named list or set (`PROVIDERS.has(x)`: following bindings is a later stage), a short
+ *  name as the argument of other calls (`.startsWith`, a lookup function such as
+ *  `surfaceFor("<name>")`), the type position (`T["<name>"]`), object keys, and names outside the
+ *  derived vendor set. The callee, the receiver and the argument are read after unwrap (parentheses,
+ *  `as`, `satisfies`, `!`, `<T>`), also through `?.` and `.has?.(...)`.
+ *
+ *  Stated limits: a short name that is also a declared host port name is not read as the argument of
+ *  `.has` on a receiver that is not a literal list; the computed spelling of the method
+ *  (`enabled["has"]("<name>")`) is not read, as it is deliberately unusual; a method taken off its
+ *  receiver (`const has = set.has.bind(set)`, `Set.prototype.has.call(set, "<name>")`) is not read; a
+ *  string assembled at run time (concatenation, a template with a substitution) is not a literal. All
+ *  but the first take a disguise. Next stages: a short name held in a named constant and passed
+ *  (`set.has(QUILL)`), and other lookup methods (`.get`, `.find`, `.findIndex`, `.lastIndexOf`,
+ *  `.every`, `.filter`), with the bindings and lookup functions above. */
+export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map() }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    out.push(
+      finding(
+        VENDOR_CALL_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_CALL_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core looks up the vendor extension ${vendors.get(name).packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (!ts.isCallExpression(n)) return;
+    // The callee, the receiver and the argument are each read after unwrap (parentheses, `as`,
+    // `satisfies`, `!`, `<T>`): `enabled.has!("x")` and `(enabled.has)("x")` run the same lookup.
+    const callee = unwrap(n.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return;
+    const method = callee.name.text;
+    if (method !== "has" && method !== "indexOf" && method !== "some") return;
+    const receiver = callee.expression;
+    const argument = n.arguments[0];
+    // The two positions are read independently; a short name found in both of one call is reported
+    // once, by the receiver reading.
+    const list = literalListValues(receiver);
+    const reported = new Set();
+    if (list && !isTagOperand(argument) && !shortNameSetMembers(list, shortNames)) {
+      const value = argument ? unwrap(argument).getText(sf) : "";
+      for (const name of new Set(list.filter((v) => v !== null && vendors.has(v)))) {
+        report(name, value, n, method);
+        reported.add(name);
+      }
+    }
+    if (method === "some") return;
+    const name = argument ? stringValue(argument) : null;
+    if (name === null || !vendors.has(name) || reported.has(name) || isTagOperand(receiver)) return;
+    // A port grant tests the granted port set, a value; a literal list is never one.
+    if (method === "has" && !list && portNames.has(name)) return;
+    report(name, unwrap(receiver).getText(sf), n, `${method} argument`);
   });
   return out;
 }
@@ -4726,6 +4871,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-lookup-in-core",
   // cinatra#5481, stage 4: one vendor short name as the argument of .includes on any receiver.
   "vendor-short-name-includes-in-core",
+  // cinatra#5481, stage 5: one vendor short name in a .has, .indexOf or .some lookup.
+  "vendor-short-name-call-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4969,6 +5116,14 @@ export function scanRepository({
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
+  // cinatra#5481, stage 5: the host port names the SDK declares, read where the vendor rule runs. A
+  // fixture tree that passes `vendorShortNames` and holds no SDK file reads none; the real run never
+  // sets `vendorShortNames`, so there a missing declaration fails closed.
+  const portNames = !vendors
+    ? null
+    : vendorShortNames && !existsSync(join(repoRoot, HOST_PORT_NAMES_FILE))
+      ? new Set()
+      : loadHostPortNames(repoRoot);
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -4986,6 +5141,7 @@ export function scanRepository({
       if (vendors) findings.push(...scanVendorCodeDecisions({ file, text, vendors }));
       if (vendors) findings.push(...scanVendorLookups({ file, text, vendors, shortNames }));
       if (vendors) findings.push(...scanVendorIncludesArguments({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorCallLookups({ file, text, vendors, portNames, shortNames }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });

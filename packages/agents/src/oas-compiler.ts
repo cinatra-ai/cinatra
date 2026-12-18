@@ -60,10 +60,17 @@ import {
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
   findOtherPassthroughUrlForms,
+  forEachNestedObject,
   HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
+  NESTING_KEYS,
+  componentRefId,
+  forEachHeldValue,
+  forEachValueDeep,
+  readContextFlows,
   readFlowControlTopology,
+  resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -252,6 +259,26 @@ function readChoiceDeclaration(
     return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
   }
   return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
+ * components, or undefined. No run moves into a wait for a trigger or records
+ * one, and nothing releases it, so such a step would park the run as a question
+ * nobody can answer.
+ *
+ * The components are the ones `forEachNestedObject` (artifact-binding) walks:
+ * the root flow's nodes, nested flows and subflows, and `$referenced_components`
+ * at every level, through the component-bearing keys only. A node's payload
+ * (an ApiNode's `data`, metadata, templates) is never entered, so an object that
+ * only looks like a component there is not a step and is not refused.
+ */
+function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
+  let found: { id: unknown } | undefined;
+  forEachNestedObject(doc, (value) => {
+    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
+  });
+  return found;
 }
 
 /**
@@ -1441,7 +1468,7 @@ function assertHandledComponentType(
 // a step of its FlowNode (a gateStep, or the plain FlowNode step), so that step
 // lists the declared input titles of every InputMessageNode in the INLINED
 // subflow whose `metadata.cinatra.surfaceGateInputs` is strictly `true` (the
-// loader's identity), with the walk of subflowFiresNonContextRuntimeGate. The
+// loader's identity), at any depth and in any position. The
 // host cannot tell which gate of the subflow paused, so every step of the
 // FlowNode lists the keys of all of them. When the ref is absent or not
 // inlined, there are no keys and the step is as before (no list).
@@ -1482,49 +1509,152 @@ function subflowSurfaceGateInputKeys(
 
 // #839: does a FlowNode's wrapped subflow fire a real (non-context) runtime
 // HITL pause? A subflow pauses at runtime only where it declares an
-// InputMessageNode with `metadata.cinatra.requiresApproval === true`. A gate
-// whose renderer is the context-selector is EXCLUDED here — those are handled
-// transparently at runtime by the #824 renderer-gate index (payload-shape
-// detection) and never consume a renderer-gate slot, so they must not count as
-// a "real reviewer pause" that would keep a FlowNode's review gateSteps alive.
+// InputMessageNode with `metadata.cinatra.requiresApproval === true`. The one
+// pause of a flow that a context marker wraps (`contextFlows`, cinatra#5996: the
+// one reading, `readContextFlows`) is the host's context pause and is EXCLUDED
+// here; every other pause of that flow counts. Only structural nesting is read
+// (NESTING_KEYS): what a step's payload holds is data, neither a marker nor a
+// pause. A context pause is handled transparently at runtime by the #824
+// renderer-gate index (payload-shape detection) and never consumes a
+// renderer-gate slot, so it must not count as a "real reviewer pause" that
+// would keep a FlowNode's review gateSteps alive. What a gate is called never
+// makes it a context pause.
 //
 // Used to distinguish a genuine review gateStep (email-outreach: subflow has
 // recipients-review_gate / drafts-approval_gate) from a metadata-only phantom
 // (blog-pipeline: subflows only emit ctx-* context-selector gates, so the
-// authored review gateSteps never actually pause). Scans the INLINED subflow
-// only; when the ref is absent or not inlined we return true (safe default:
+// authored review gateSteps never actually pause). `subflow` is the flow the
+// FlowNode holds (resolveHeldComponent: in place, or by a reference in either
+// form the loader accepts); when it holds none we return true (safe default:
 // treat as firing so a real gate is never dropped).
+// The flow's own graph keys, and the ends of an edge: the only holders a
+// marked flow read whole may carry.
+const CONTEXT_FLOW_GRAPH_KEYS: ReadonlySet<string> = new Set(["start_node", "nodes", "control_flow_connections", "data_flow_connections", "$referenced_components"]);
+const EDGE_END_KEYS: ReadonlySet<string> = new Set(["from_node", "to_node", "source_node", "destination_node"]);
+
+// cinatra#5996: the one pause of a marked flow that the compiler reads whole, or
+// null. ONE deep walk (`forEachValueDeep`) visits every value of the flow at
+// every depth, under every key, payload included, objects and arrays of any
+// nesting. The flow is whole only when that walk finds nothing but:
+//   * the flow's plain graph: its `start_node`, each item of its `nodes`, and
+//     the ends of each edge its `control_flow_connections` and
+//     `data_flow_connections` list, each a reference, in either form, to a
+//     component of the flow's own `$referenced_components`;
+//   * the components of that own `$referenced_components`, none of which holds
+//     anything through a structural holder (NESTING_KEYS);
+//   * exactly one pause.
+// Any other reference (`$component_ref`, in any form and position), any other
+// holder key, a flow written in place, or a second pause, at any depth, makes
+// the flow firing: the walk follows no reference, so what one names is not read.
+function contextPauseOfWholeFlow(
+  flow: Record<string, unknown>,
+  isPause: (node: Record<string, unknown>) => boolean,
+): object | null {
+  const refsMap = flow["$referenced_components"];
+  const local = refsMap !== null && typeof refsMap === "object" && !Array.isArray(refsMap) ? (refsMap as Record<string, unknown>) : {};
+  const plainRefs = new Set<object>();
+  let whole = true;
+  /** A plain graph position: it must hold one reference to a component of the flow's own. */
+  const plainRef = (value: unknown): void => {
+    const id = componentRefId(value);
+    const single = typeof value === "string" || (value !== null && typeof value === "object" && Object.keys(value).length === 1);
+    if (id === null || !single || !Object.prototype.hasOwnProperty.call(local, id)) whole = false;
+    else if (typeof value === "object" && value !== null) plainRefs.add(value);
+  };
+  const listOf = (key: string): unknown[] => {
+    if (!(key in flow)) return [];
+    const list = flow[key];
+    if (!Array.isArray(list)) whole = false;
+    return Array.isArray(list) ? list : [];
+  };
+  if ("start_node" in flow) plainRef(flow["start_node"]);
+  listOf("nodes").forEach(plainRef);
+  const edges = new Set<object>();
+  for (const key of ["control_flow_connections", "data_flow_connections"]) {
+    for (const edge of listOf(key)) {
+      if (edge === null || typeof edge !== "object" || Array.isArray(edge)) {
+        whole = false;
+        continue;
+      }
+      edges.add(edge);
+      for (const end of EDGE_END_KEYS) if (end in edge) plainRef((edge as Record<string, unknown>)[end]);
+    }
+  }
+  const pauses: object[] = [];
+  forEachValueDeep(flow, (value) => {
+    if (!whole) return false;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+    if (plainRefs.has(value)) return false;
+    const node = value as Record<string, unknown>;
+    if ("$component_ref" in node || (node !== flow && node["component_type"] === "Flow")) {
+      whole = false;
+      return false;
+    }
+    if (node !== refsMap) {
+      for (const key of NESTING_KEYS) {
+        if (!(key in node)) continue;
+        if ((node === flow && CONTEXT_FLOW_GRAPH_KEYS.has(key)) || (edges.has(node) && EDGE_END_KEYS.has(key))) continue;
+        whole = false;
+        return false;
+      }
+    }
+    if (isPause(node)) pauses.push(node);
+    return true;
+  });
+  return whole && pauses.length === 1 ? pauses[0]! : null;
+}
+
 function subflowFiresNonContextRuntimeGate(
-  subflowRef: string | undefined,
-  localRefs: Record<string, unknown>,
+  subflow: Record<string, unknown> | null,
+  contextFlows: ReadonlySet<object>,
 ): boolean {
-  if (!subflowRef) return true;
-  const subflow = localRefs[subflowRef];
-  if (!subflow || typeof subflow !== "object") return true;
+  if (!subflow) return true;
+  const isPause = (node: Record<string, unknown>): boolean =>
+    node["component_type"] === "InputMessageNode" &&
+    ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra)?.["requiresApproval"] === true;
+  /** The structural children of a node (NESTING_KEYS), `$referenced_components` by its entries. */
+  const children = (node: Record<string, unknown>): unknown[] =>
+    NESTING_KEYS.map((key) => (key === "$referenced_components" && node[key] !== null && typeof node[key] === "object" ? Object.values(node[key] as object) : node[key]));
+  // A context flow holds one pause, the context pause: the run tells it by its
+  // payload and gives it no renderer-gate slot. Its pause is left out only when
+  // the compiler reads the whole flow (`contextPauseOfWholeFlow`); every other
+  // marked flow is read as firing (fail closed), whatever it holds.
+  const contextPauses = new Set<object>();
+  for (const flow of contextFlows) {
+    const pause = contextPauseOfWholeFlow(flow as Record<string, unknown>, isPause);
+    if (pause) contextPauses.add(pause);
+  }
   let fires = false;
-  const visit = (o: unknown): void => {
+  // The scan reads the flow the review step holds as it is written: it follows
+  // no reference out of it. A reference, in either form, that names no component
+  // of a flow the scan is inside (the held flow, or a flow within it) could name
+  // a real pause the scan never sees, so such a flow is read as firing (fail
+  // closed), as a marked flow is.
+  const visit = (o: unknown, scopes: readonly Record<string, unknown>[]): void => {
     if (fires || o === null || typeof o !== "object") return;
     if (Array.isArray(o)) {
-      for (const v of o) visit(v);
+      for (const v of o) visit(v, scopes);
       return;
     }
     const node = o as Record<string, unknown>;
-    if (node["component_type"] === "InputMessageNode") {
-      const cin =
-        ((node["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra) ??
-        {};
-      const requiresApproval = cin["requiresApproval"] === true;
-      const renderer = typeof cin["renderer"] === "string" ? (cin["renderer"] as string) : "";
-      const nodeId = typeof node["id"] === "string" ? (node["id"] as string) : "";
-      const isContextGate = renderer.endsWith(":context-selector") || nodeId.startsWith("ctx-");
-      if (requiresApproval && !isContextGate) {
-        fires = true;
-        return;
-      }
+    const own = node["$referenced_components"];
+    const here = node["component_type"] === "Flow" ? [own !== null && typeof own === "object" ? (own as Record<string, unknown>) : {}, ...scopes] : scopes;
+    if (isPause(node) && !contextPauses.has(node)) {
+      fires = true;
+      return;
     }
-    for (const v of Object.values(node)) visit(v);
+    for (const key of NESTING_KEYS) {
+      if (key === "$referenced_components") continue;
+      // Through lists of any nesting (`forEachHeldValue`).
+      forEachHeldValue(node[key], (held) => {
+        const id = componentRefId(held);
+        if (id !== null && !here.some((s) => Object.prototype.hasOwnProperty.call(s, id))) fires = true;
+      });
+      if (fires) return;
+    }
+    for (const held of children(node)) visit(held, here);
   };
-  visit(subflow);
+  visit(subflow, []);
   return fires;
 }
 
@@ -2100,6 +2230,8 @@ export async function compileOasAgentJson(opts: {
 
   // 4. Load registries (the global registry was loaded for the publishing route check above)
   const localRefs = (parsed.$referenced_components as Record<string, unknown>) ?? {};
+  // The flows that hold the host's context steps (cinatra#5996).
+  const contextFlows = readContextFlows(parsed);
 
   // 5. Topology: derive step order via BFS from StartNode following control_flow_connections
   //    (do NOT rely on parsed.nodes array index).
@@ -2178,6 +2310,16 @@ export async function compileOasAgentJson(opts: {
       comp?.component_type === "FlowNode"
     );
   });
+  // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
+  // waits for it and nothing releases it), so a flow that holds one is refused.
+  const triggerWait = findTriggerWaitNode(parsed);
+  if (triggerWait) {
+    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
+    return {
+      ok: false,
+      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
+    };
+  }
   // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
   // surface; errors flow through the discriminated result.
   for (const id of inputMessageNodeIds) {
@@ -2497,7 +2639,7 @@ export async function compileOasAgentJson(opts: {
         // gateSteps become firesRendererGate:false; email-outreach's gateSteps
         // (subflows carry real reviewer InputMessageNodes) stay unset/included,
         // so its compiled policy is byte-identical.
-        if (!subflowFiresNonContextRuntimeGate(node.subflow?.$component_ref, localRefs)) {
+        if (!subflowFiresNonContextRuntimeGate(resolveHeldComponent(node.subflow, [localRefs]), contextFlows)) {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;

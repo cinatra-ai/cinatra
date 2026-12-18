@@ -182,7 +182,7 @@
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
     "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
   ],
-  "ceiling": 52,
+  "ceiling": 51,
   "skippedInBothTrees": {
     "src/lib/__tests__/agent-templates-schema.test.ts": "needs a real SUPABASE_DB_URL; no root unit job has a database",
     "src/lib/__tests__/connector-instance-invoker-live-scale-smoke.test.ts": "needs WP_BASE_URL and WP_MCP_BASIC_AUTH (a live WordPress)",
@@ -191,7 +191,6 @@
     "tests/e2e/steps/__tests__/browser-control-names.test.mjs": "needs E2E_STEPS_UNIT_BROWSER=1, set by the step tests job, which runs it"
   },
   "files": {
-    "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-import-ban.test.mjs": "cinatra#4853",

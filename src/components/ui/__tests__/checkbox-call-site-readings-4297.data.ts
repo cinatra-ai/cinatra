@@ -596,6 +596,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
       },
     ],
   },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
+    tokens: 5,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of a CheckBox component message the form step builder writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
+  },
 
   // ---- inputs whose type the scan cannot read (rule 3: unresolved), read by hand -------------------------------------
   {

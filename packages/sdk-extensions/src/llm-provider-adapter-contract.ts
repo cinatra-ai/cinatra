@@ -1012,6 +1012,35 @@ export type LlmImageResponse = {
   usage?: LlmImageUsage;
 };
 
+/**
+ * The media input a provider accepts, stated by the provider's own adapter
+ * (cinatra#5113). Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * NOT READ YET. The host does not read this member before a later change; until
+ * then it decides media input as it does today. Setting it changes nothing yet.
+ *
+ * Two ways a media item can reach the provider, one field each. What each field
+ * says the host does is what it does once it reads this member:
+ *
+ * - `mimeTypes` — BY FILE. The media types the provider accepts as a file: the
+ *   host fetches the bytes, uploads them with `uploadFile` and asks
+ *   `generateFromMediaFile` with one of these types. Each entry is a bare media
+ *   type (`type/subtype`, lowercase, no parameters), for example `"audio/mpeg"`
+ *   or `"video/mp4"`. A media item of any other type is refused before upload.
+ * - `urlHosts` — BY URL. The host names whose URLs the provider reads itself:
+ *   the host does not fetch such a URL and hands it to `generate` as is. Each
+ *   entry is one EXACT host name, lowercase, without scheme, port, path or
+ *   wildcard (`"media.example.com"`); list every spelling the provider reads
+ *   (`"www.media.example.com"` is a separate entry). The host compares a URL's
+ *   host name with these entries exactly; a sub-domain that is not listed does
+ *   not match. Absent or empty ⇒ the provider reads no URL itself.
+ */
+export type LlmMediaInputSurface = {
+  readonly mimeTypes: readonly string[];
+  readonly urlHosts?: readonly string[];
+};
+
 // ---------------------------------------------------------------------------
 // Provider adapter interface
 // ---------------------------------------------------------------------------
@@ -1046,6 +1075,15 @@ export interface LlmProviderAdapter {
     mimeType: string;
     logLabel?: string;
   }): Promise<LlmResponse>;
+
+  /**
+   * The media types and URL hosts this provider accepts as media input
+   * ({@link LlmMediaInputSurface}; cinatra#5113). Optional and additive: an
+   * adapter without it keeps working unchanged. Absent ⇒ media input by file is
+   * not offered through this member, and no URL is read by the provider itself.
+   * The host does not read it before a later change.
+   */
+  readonly mediaInput?: LlmMediaInputSurface;
 
   /**
    * Generate an image from a text prompt.
