@@ -10,7 +10,7 @@ import {
 describe("chat extension implementation confirmation", () => {
   it("requires confirmation for agent and future extension authoring tools", () => {
     expect(requiresExtensionImplementationConfirmation("agent_source_write_files")).toBe(true);
-    expect(requiresExtensionImplementationConfirmation("agent_compile")).toBe(true);
+    expect(requiresExtensionImplementationConfirmation("agent_source_compile")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("agent_registry_publish")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("connector_source_write")).toBe(true);
     expect(requiresExtensionImplementationConfirmation("extension_registry_publish")).toBe(true);

@@ -307,10 +307,10 @@ describe("per-server timeout budget", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The consumer contract: handleAgentBuilderCompile depends on exactly these
+// The consumer contract: a consumer depends on exactly these
 // three properties. They are unchanged across the migration.
 // ---------------------------------------------------------------------------
-describe("consumer contract (handleAgentBuilderCompile)", () => {
+describe("consumer contract", () => {
   it("returns [] when no rows are registered, without constructing a client", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([]);
 
@@ -321,9 +321,8 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
 
   it("returns [] rather than throwing when ENUMERATING the rows fails", async () => {
     // The registry read is a synchronous Postgres query and can throw. Left
-    // uncaught it escapes to handleAgentBuilderCompile's catch, which reports
-    // `Compile failed: …` — i.e. an unrelated registry outage would fail the
-    // compile, contradicting the "never block compilation" intent at that site.
+    // uncaught it escapes to the caller, i.e. an unrelated registry outage
+    // would fail it outright.
     listEnabledGlobalExternalMcpServers.mockImplementation(() => {
       throw new Error("could not connect to database");
     });

@@ -3,76 +3,70 @@
   "note": "DO NOT EDIT BY HAND. Re-run `pnpm authz:inventory`. Classification lives in src/lib/authz/inventory-augment.ts.",
   "primitives": [
     {
-      "primitiveName": "agent_compile",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp",
-      "line": 11
-    },
-    {
       "primitiveName": "agent_creation_request_decide",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 847
+      "line": 819
     },
     {
       "primitiveName": "agent_creation_request_edit",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 817
+      "line": 789
     },
     {
       "primitiveName": "agent_creation_request_get",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 843
+      "line": 815
     },
     {
       "primitiveName": "agent_creation_request_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 831
+      "line": 803
     },
     {
       "primitiveName": "agent_creation_request_propose",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 795
+      "line": 767
     },
     {
       "primitiveName": "agent_creation_request_retry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 863
+      "line": 835
     },
     {
       "primitiveName": "agent_delete",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 281
+      "line": 260
     },
     {
       "primitiveName": "agent_export",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 317
+      "line": 289
     },
     {
       "primitiveName": "agent_get",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 54
+      "line": 33
     },
     {
       "primitiveName": "agent_import",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 323
+      "line": 295
     },
     {
       "primitiveName": "agent_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 44
+      "line": 23
     },
     {
       "primitiveName": "agent_named_start",
@@ -84,31 +78,31 @@
       "primitiveName": "agent_registry_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 338
+      "line": 310
     },
     {
       "primitiveName": "agent_registry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 330
+      "line": 302
     },
     {
       "primitiveName": "agent_run",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 33
+      "line": 11
     },
     {
       "primitiveName": "agent_run_get",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 60
+      "line": 39
     },
     {
       "primitiveName": "agent_run_hitl_prompts_exclude",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 151
+      "line": 130
     },
     {
       "primitiveName": "agent_run_hitl_prompts_exclude",
@@ -120,7 +114,7 @@
       "primitiveName": "agent_run_hitl_prompts_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 146
+      "line": 125
     },
     {
       "primitiveName": "agent_run_hitl_prompts_list",
@@ -132,157 +126,145 @@
       "primitiveName": "agent_run_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 67
+      "line": 46
     },
     {
       "primitiveName": "agent_run_messages_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 139
+      "line": 118
     },
     {
       "primitiveName": "agent_run_move_with_outputs",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 112
+      "line": 91
     },
     {
       "primitiveName": "agent_run_resume",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 131
+      "line": 110
     },
     {
       "primitiveName": "agent_run_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 266
+      "line": 245
     },
     {
       "primitiveName": "agent_run_trigger_delete",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 788
+      "line": 760
     },
     {
       "primitiveName": "agent_run_trigger_get",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 782
+      "line": 754
     },
     {
       "primitiveName": "agent_run_trigger_set",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 750
+      "line": 722
     },
     {
       "primitiveName": "agent_run_update",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 88
+      "line": 67
     },
     {
       "primitiveName": "agent_runs_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 272
-    },
-    {
-      "primitiveName": "agent_save",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp",
-      "line": 19
+      "line": 251
     },
     {
       "primitiveName": "agent_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 484
+      "line": 456
     },
     {
       "primitiveName": "agent_source_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 381
+      "line": 353
     },
     {
       "primitiveName": "agent_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 495
+      "line": 467
     },
     {
       "primitiveName": "agent_source_read",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 386
+      "line": 358
     },
     {
       "primitiveName": "agent_source_review",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 715
+      "line": 687
     },
     {
       "primitiveName": "agent_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 466
+      "line": 438
     },
     {
       "primitiveName": "agent_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 397
+      "line": 369
     },
     {
       "primitiveName": "agent_source_write_files",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 429
-    },
-    {
-      "primitiveName": "agent_template_duplicate",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "road": "mcp",
-      "line": 287
+      "line": 401
     },
     {
       "primitiveName": "agent_update",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 294
+      "line": 266
     },
     {
       "primitiveName": "agent_version_diff",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 352
+      "line": 324
     },
     {
       "primitiveName": "agent_version_get",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 360
+      "line": 332
     },
     {
       "primitiveName": "agent_version_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 366
+      "line": 338
     },
     {
       "primitiveName": "agent_version_rollback",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 374
+      "line": 346
     },
     {
       "primitiveName": "agents_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 876
+      "line": 848
     },
     {
       "primitiveName": "appointment_schedules_list",
@@ -408,25 +390,25 @@
       "primitiveName": "artifact_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 566
+      "line": 538
     },
     {
       "primitiveName": "artifact_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 573
+      "line": 545
     },
     {
       "primitiveName": "artifact_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 558
+      "line": 530
     },
     {
       "primitiveName": "artifact_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 538
+      "line": 510
     },
     {
       "primitiveName": "artifacts_get",
@@ -486,7 +468,7 @@
       "primitiveName": "campaign_test_send_plan",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 191
+      "line": 170
     },
     {
       "primitiveName": "campaign_test_send_plan",
@@ -618,7 +600,7 @@
       "primitiveName": "email_outreach_initial_drafts_update",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 214
+      "line": 193
     },
     {
       "primitiveName": "email_outreach_initial_drafts_update",
@@ -630,7 +612,7 @@
       "primitiveName": "email_outreach_recipients_update",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 237
+      "line": 216
     },
     {
       "primitiveName": "email_outreach_recipients_update",
@@ -660,7 +642,7 @@
       "primitiveName": "email_test_delivery_parse_action",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 203
+      "line": 182
     },
     {
       "primitiveName": "email_test_delivery_parse_action",
@@ -672,7 +654,7 @@
       "primitiveName": "email_test_delivery_run_send",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 164
+      "line": 143
     },
     {
       "primitiveName": "email_test_delivery_run_send",
@@ -1128,25 +1110,25 @@
       "primitiveName": "skill_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 631
+      "line": 603
     },
     {
       "primitiveName": "skill_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 638
+      "line": 610
     },
     {
       "primitiveName": "skill_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 624
+      "line": 596
     },
     {
       "primitiveName": "skill_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 601
+      "line": 573
     },
     {
       "primitiveName": "skills_catalog_list",
