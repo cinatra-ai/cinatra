@@ -111,7 +111,7 @@
  *           · The four connector-setup surfaces the artifact carries are §II
  *             and belong to sdk-ui's own suites, not this file.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
@@ -119,6 +119,13 @@ const SRC = readFileSync(
   join(__dirname, "..", "connectors-client.tsx"),
   "utf8",
 );
+
+// The white logo tile is ONE shared component (cinatra#4517), shared with the
+// setup AI provider step. The self-declared-logo locks below read the logo's
+// markup in the tile's source (`TILE_SRC`) and the card's use of the tile in
+// `SRC`: the markup moved out of this file, the rules stayed.
+const TILE_PATH = join(__dirname, "..", "..", "..", "sdk-ui", "src", "connector-logo-tile.tsx");
+const TILE_SRC = existsSync(TILE_PATH) ? readFileSync(TILE_PATH, "utf8") : "";
 
 // The connection-status badge was EXTRACTED into the shared
 // `connector-badge.tsx` (consumed by both the card grid here and the
@@ -686,7 +693,8 @@ describe("ConnectorsClient design-system contract", () => {
       // the aspect-ratio contract cannot rest on the asset's own viewBox /
       // preserveAspectRatio: `fill` is the CSS initial value, and a non-square
       // mark under it is stretched to the box. `object-contain` letterboxes it.
-      const img = SRC.match(/<img\s+src=\{connector\.logo\}[\s\S]*?\/>/);
+      // red-first-expect: expected null not to be null
+      const img = TILE_SRC.match(/<img\s+src=\{logo\}[\s\S]*?\/>/);
       expect(img).not.toBeNull();
       expect(img![0]).toMatch(/className="size-5 object-contain"/);
     });
@@ -694,7 +702,10 @@ describe("ConnectorsClient design-system contract", () => {
     it("keeps the host icon map as the FALLBACK for a connector that declares none", () => {
       // The self-describing tier is additive: no cinatra.logo → the render is
       // byte-identical to what it was before the rollout.
-      expect(SRC).toMatch(/\{connector\.logo \? \([\s\S]*?\) : \(\s*iconForSlug\(connector\.slug\)/);
+      // red-first-expect: to match
+      expect(SRC).toMatch(
+        /<ConnectorLogoTile[^>]*\blogo=\{connector\.logo\}[^>]*>\s*\{iconForSlug\(connector\.slug\)\}\s*<\/ConnectorLogoTile>/,
+      );
     });
   });
 });
