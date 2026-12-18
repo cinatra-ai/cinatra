@@ -16,9 +16,12 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
+import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
-import { HITL_PLACEHOLDER_FIELD_NAME } from "./humanize-field-name";
+import { hasSetupFormBinding } from "./field-renderer-registry";
+import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
+import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
 import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
@@ -62,9 +65,10 @@ export function hitlGateIdentityKey(gate: {
 /**
  * Grouped-setup form classification. Both panels match the base renderer
  * id and its `<id>:` prefixed variants; the orchestrator stepper
- * additionally treats `:setup-form` suffixed renderers as grouped-setup
- * (they own their own submit button) — opt in via
- * `includeSetupFormSuffix`.
+ * additionally treats a renderer whose binding declares the setup form kind
+ * as grouped-setup (it owns its own submit button) — opt in via
+ * `includeSetupFormSuffix` (the name is historical: the declared binding is
+ * read, not the end of the id; cinatra#5445).
  */
 export function isGroupedSetupRenderer(
   xRenderer: string,
@@ -76,7 +80,7 @@ export function isGroupedSetupRenderer(
   ) {
     return true;
   }
-  return opts?.includeSetupFormSuffix === true && xRenderer.endsWith(":setup-form");
+  return opts?.includeSetupFormSuffix === true && hasSetupFormBinding(xRenderer);
 }
 
 /**
@@ -452,7 +456,8 @@ export function liftRendererApprovalNote(
       }),
     };
   }
-  if (xRenderer.endsWith(":setup-form")) {
+  // A step whose binding declares the setup form kind (cinatra#5445).
+  if (hasSetupFormBinding(xRenderer)) {
     const { offeringCompanyWebsite, callToAction, senderName } = buffered as {
       offeringCompanyWebsite?: string;
       callToAction?: string;
@@ -618,6 +623,41 @@ export function buildChatGateSubmitPayload(args: {
     },
     payloadFieldName: undefined,
   };
+}
+
+/** The answer of a gate drawn from its A2UI choice surface (cinatra#5785). */
+export type ChoiceGateAnswer = { selected: Array<{ id: string; title: string }> };
+
+/**
+ * The answer of a choice surface's action (cinatra#5785): the picked row ids
+ * with their titles, read from the action's own context alone (`selected`, the
+ * picked ids, and `rows`, the offered rows, as the choice translator binds
+ * them). Nothing about the gate is read, so two gates that offer the same rows
+ * answer a press alike. An action that carries no selection (a retry), a pick
+ * that names no offered row, or a row without a string title gives null:
+ * nothing is sent.
+ */
+export function choiceGateAnswerFromAction(action: { context: Record<string, unknown> }): ChoiceGateAnswer | null {
+  const { selected, rows } = action.context;
+  if (!Array.isArray(selected) || !Array.isArray(rows)) return null;
+  const titles = new Map<string, string>();
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) return null;
+    const { id, title } = row as Record<string, unknown>;
+    if (typeof id !== "string" || typeof title !== "string") return null;
+    if (!titles.has(id)) titles.set(id, title);
+  }
+  const picked: ChoiceGateAnswer["selected"] = [];
+  const seen = new Set<string>();
+  for (const id of selected) {
+    if (typeof id !== "string") return null;
+    const title = titles.get(id);
+    if (title === undefined) return null;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    picked.push({ id, title });
+  }
+  return { selected: picked };
 }
 
 /**
@@ -1053,6 +1093,168 @@ export function readSchemaFieldGate(schema: unknown): SchemaFieldGateReading {
     kind: "fields",
     fields,
     renderSchema: { ...rest, type: "object", properties: kept, required: requiredNames },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The form of a schema-drawn gate as catalogue fields (cinatra#5649)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a text field is drawn as a text area rather than a one-line input,
+ * for the form of a gate as catalogue fields (`readSchemaFieldGateForm`).
+ *
+ * A SECOND COPY of one rule: the schema-field renderer
+ * (`schema-field-renderer.tsx`) keeps its own private `isLikelyMultiline`,
+ * because server code must not import that client file. The table test
+ * `__tests__/form-step-surface-answer-5649.test.ts` draws the real generic
+ * form and holds the two equal over every branch of the rule; a change to
+ * either copy alone turns it red.
+ */
+export function isLikelyMultiline(schema: Record<string, unknown>): boolean {
+  const explicit = (schema as { ["x-multiline"]?: boolean })["x-multiline"];
+  if (typeof explicit === "boolean") return explicit;
+  // `format: "multiline"` is the OAS-authorable spelling of the same hint.
+  // Both inputSchema pipelines (oas-compiler.ts step 7 and
+  // input-schema-resolver.ts deriveFullSchemaFromOas) propagate `format`
+  // verbatim from StartNode inputs, so an extension OAS can opt a prose
+  // field (e.g. blog-pipeline-agent's `brief`) into textarea rendering
+  // without new plumbing. Unrecognized formats are inert everywhere else:
+  // the uri/email branches of the renderer match exact values and
+  // jsonSchemaToZod ignores `format` entirely.
+  if ((schema as { format?: string }).format === "multiline") return true;
+  const description = (schema as { description?: string }).description ?? "";
+  return description.length > 80;
+}
+
+/**
+ * The keys of a gate schema its form as catalogue fields reads; any other key
+ * gives no such form. `x-renderer` names the gate's renderer and the host's
+ * list of run inputs it withholds is a note about the gate's values; the
+ * generic form draws neither.
+ */
+const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "properties",
+  "required",
+  "title",
+  "description",
+  "$schema",
+  "additionalProperties",
+  "x-renderer",
+  GATE_KEYS_NOT_FROM_RUN_INPUTS,
+]);
+
+/**
+ * The keys a field of each type may carry; any other key (an enum, a bound, a
+ * default, a placeholder, a hidden flag, a renderer of its own) gives no such
+ * form, and so does any other type: a number or a whole number among them,
+ * whose generic input is the browser's own number input.
+ */
+const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required"]],
+  ["boolean", ["type", "title", "description", "x-required"]],
+]);
+
+const isAbsentOrText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+
+function readGateFormField(
+  name: string,
+  sub: Record<string, unknown>,
+  required: boolean,
+  value: unknown,
+): FormStepField | null {
+  const type = ownValue(sub, "type");
+  const allowed = FORM_GATE_FIELD_KEYS.get(type);
+  if (allowed === undefined || Object.keys(sub).some((key) => !allowed.includes(key))) return null;
+  const title = ownValue(sub, "title");
+  const description = ownValue(sub, "description");
+  if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;
+  const common = {
+    name,
+    label: resolveFieldLabel(name, title, description),
+    description: description ? description : null,
+    required,
+  };
+  const seed = value === undefined || value === null ? null : value;
+  if (type === "boolean") return typeof seed === "boolean" ? { ...common, kind: "boolean", seed } : null;
+  const format = ownValue(sub, "format");
+  const multiline = ownValue(sub, "x-multiline");
+  if (format !== undefined && format !== "multiline") return null;
+  if (multiline !== undefined && typeof multiline !== "boolean") return null;
+  if (seed !== null && typeof seed !== "string") return null;
+  return { ...common, kind: isLikelyMultiline(sub) ? "longText" : "shortText", seed };
+}
+
+/**
+ * The form of a gate as catalogue fields (cinatra#5649), or null. This is
+ * where it is decided whether a paused step gets a form surface, and with
+ * which fields.
+ *
+ * It is read for a gate the schema-field fallback draws (the adapter that is
+ * given it dispatches on the renderer). A gate has one when it is a gate of
+ * the run (not a setup question), its schema reads as `fields`
+ * (`readSchemaFieldGate`), and the generic form asks exactly fields the
+ * catalogue draws:
+ *  - the schema carries only FORM_GATE_SCHEMA_KEYS, its title and
+ *    description texts;
+ *  - no field is a bookkeeping key (APPROVAL_BOOKKEEPING_KEYS);
+ *  - each field is a string or a boolean carrying only its
+ *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
+ *    a `format` of `multiline` only (a number gives no form);
+ *  - the value the gate gives a field (`values`, which the generic form
+ *    starts its fields with) is one its input holds: a text for a string
+ *    (none or null: empty), and a boolean for a boolean. A boolean's value
+ *    must be given: the generic form leaves an untouched box out of its
+ *    answer, while a drawn box always answers.
+ *
+ * The fields come in the generic form's order (the required ones first, then
+ * the others, each in the schema's order), with its labels
+ * (`resolveFieldLabel`), its text areas (`isLikelyMultiline`) and its required
+ * fields (those it holds its Continue on while blank). The heading and the
+ * description are the gate's own, where the generic form draws them.
+ */
+export function readSchemaFieldGateForm(gate: {
+  schema: unknown;
+  values: unknown;
+  reviewTaskId: string;
+}): FormStep | null {
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  const reading = readSchemaFieldGate(gate.schema);
+  if (reading.kind !== "fields") return null;
+  const schema = gate.schema as Record<string, unknown>;
+  if (Object.keys(schema).some((key) => !FORM_GATE_SCHEMA_KEYS.has(key))) return null;
+  const title = ownValue(schema, "title");
+  const description = ownValue(schema, "description");
+  if (!isAbsentOrText(title) || !isAbsentOrText(description)) return null;
+  const properties = schema.properties as Record<string, Record<string, unknown>>;
+  // A bookkeeping key is never the reader's to fill: a gate that declares one gets no form.
+  for (const name of Object.keys(properties)) {
+    if (APPROVAL_BOOKKEEPING_KEYS.has(name)) return null;
+  }
+  // Every declared property is a field the generic form draws (none is hidden).
+  if (reading.fields.length !== Object.keys(properties).length) return null;
+  const values = isPlainSchemaObject(gate.values) ? gate.values : {};
+  const required = reading.renderSchema.required as string[];
+  const order = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const fields: FormStepField[] = [];
+  for (const name of order) {
+    const field = readGateFormField(
+      name,
+      ownValue(properties, name) as Record<string, unknown>,
+      required.includes(name),
+      ownValue(values, name),
+    );
+    if (field === null) return null;
+    fields.push(field);
+  }
+  const placeholder = hitlRendererFieldName(undefined);
+  const label = resolveFieldLabel(placeholder, title, description);
+  const drawsHeading = label !== resolveFieldLabel(placeholder);
+  return {
+    heading: drawsHeading ? label : null,
+    description: drawsHeading && description ? description : null,
+    fields,
   };
 }
 

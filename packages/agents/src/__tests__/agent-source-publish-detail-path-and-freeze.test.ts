@@ -106,7 +106,12 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
 }));
-vi.mock("../wayflow-preflight", () => ({ preflightWayflowAgent: vi.fn(async () => ({ ok: true })) }));
+// The run preflight is replaced; the shared reading of a reload report
+// (`agentRuntimeNotLoaded`, cinatra#5586) runs as it is.
+vi.mock("../wayflow-preflight", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wayflow-preflight")>()),
+  preflightWayflowAgent: vi.fn(async () => ({ ok: true })),
+}));
 vi.mock("../verdaccio/publish-metadata", () => ({
   derivePublishMetadataFromSnapshot: vi.fn(() => ({ riskLevel: "low", toolAccess: [], hasApprovalGates: false })),
 }));
@@ -645,5 +650,122 @@ describe("agent_source_publish — reload wiring", () => {
     await getSourcePublishHandler()(buildSourcePublishRequest());
 
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5586 — agent_source_publish reads the runtime's reload report for the
+// agent it published and warns, with the runtime's reason, when the runtime
+// could not mount it. The publish stays durable.
+// ---------------------------------------------------------------------------
+
+describe("agent_source_publish — an agent the runtime could not mount is reported (cinatra#5586)", () => {
+  const DEMO = "@example-org/demo-agent";
+
+  function publishedDemo() {
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: DEMO,
+      packageVersion: "0.1.0",
+      registryUrl: "http://127.0.0.1:4873",
+      published: true,
+      alreadyPublished: false,
+    });
+  }
+
+  it("warns with the runtime's reason when the report lists the published agent as failed", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        added: [],
+        changed: [],
+        removed: [],
+        failed: [
+          {
+            label: "example-org/demo-agent",
+            kind: "agent",
+            error: "ValueError: unknown component type 'NoSuchNode'",
+          },
+        ],
+        agents: 3,
+        last_reload_at: "2026-12-07T00:00:00+00:00",
+      },
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      error?: string;
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.error).toBeUndefined();
+    expect(result.published).toBe(true);
+    expect(result.warnings).toEqual([
+      "The agent is installed, but the flow runtime has not loaded it (the runtime refused to mount example-org/demo-agent: ValueError: unknown component type 'NoSuchNode'), so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  it("warns when the reload was not delivered, and the publish stays durable", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: false,
+      reason: "timeout",
+      detail: "aborted after 10000ms",
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      published?: boolean;
+      installedPendingReload?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.published).toBe(true);
+    expect(result.installedPendingReload).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings?.[0]).toContain("the runtime reload did not succeed: timeout");
+  });
+
+  it("a report that cannot be read is a warning, never a failed publish", async () => {
+    publishedDemo();
+    // A delivered answer without its report: reading it throws.
+    mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: null });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      error?: string;
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.error).toBeUndefined();
+    expect(result.published).toBe(true);
+    expect(result.warnings).toEqual([
+      "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+    ]);
+  });
+
+  // This case passes before cinatra#5586 too (no warning was ever given), so it
+  // is declared for the red-first check.
+  // red-first-pin: gives no warning when the report lists the published agent as added
+  it("gives no warning when the report lists the published agent as added", async () => {
+    publishedDemo();
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        added: ["example-org/demo-agent"],
+        changed: [],
+        removed: [],
+        failed: [{ label: "example-org/other-agent", kind: "agent", error: "boom" }],
+        agents: 3,
+        last_reload_at: "2026-12-07T00:00:00+00:00",
+      },
+    });
+
+    const result = (await getSourcePublishHandler()(buildSourcePublishRequest())) as {
+      published?: boolean;
+      warnings?: string[];
+    };
+
+    expect(result.published).toBe(true);
+    expect(result.warnings).toBeUndefined();
   });
 });

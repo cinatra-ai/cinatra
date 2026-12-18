@@ -13,8 +13,7 @@
 // nothing is forked for the primitives.
 //
 // BUILT FROM THE PRODUCT'S OWN COMPONENTS: every export below re-exports a
-// component from `src/components/ui/` — the same files
-// `scripts/extensions/vendor-extension-primitives.mjs` copies from — so the
+// component from `src/components/ui/` — the design registry's source — so the
 // shared module can never drift from the design registry it serves.
 //
 // THE FROZEN LIST is owned by the SDK leaf

@@ -1,5 +1,13 @@
 import { sql, type AnyColumn, type SQL } from "drizzle-orm";
-import { baseReviewTaskId, isDeclaredReviewTaskId } from "@/lib/artifacts/artifact-review-target";
+import {
+  baseReviewTaskId,
+  isDeclaredReviewTaskId,
+  MAX_REVIEW_TARGETS,
+  normalizeReviewTargets,
+  reviewTargetKey,
+  type ArtifactReviewTarget,
+} from "@/lib/artifacts/artifact-review-target";
+import type { PublishRowDeclaration } from "./publish-decision-card";
 
 /**
  * cinatra#4312 — a review gate's created time in microseconds since the epoch, as
@@ -99,4 +107,184 @@ export function laterDeclaredPause(gates: readonly GateTime[], reviewTaskId: str
     const t = timeKey(g);
     return t === null || t >= newest;
   });
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#5649 (owner decision of 2026-12-10): "a review of the same messages in an earlier run counts."
+//
+// The ONE reading of a publish card's items for a run with NO review of its own in its attempt, beside the person
+// rule it rests on (personApproved). It is asked, never cached, at each point that guards a card: the fence when the
+// card opens, at Allow and at the call (publish-decision-actions.ts reviewFenceHolds), and the items checks of the
+// card, the release and the outward call (publish-decision-store.ts publishRowItemsShown, through
+// `cardItemsAdmittedByEarlierReviews`). A run that has a review of its own is never read here as admitted: its fence
+// and its items checks stay as they were. Kept in this module, which every one of those readers already reaches, so no
+// route's graph grows.
+//
+// The run's reviews and the reviews of the items are read through the boot-bound gate seam
+// (`globalThis.__cinatraArtifactReviewGateSeam`, artifact-review-gate-seam.ts), never imported here, so no route's
+// graph grows by the review store either. An unbound seam is a read error.
+// ---------------------------------------------------------------------------
+
+/** One review of a run, as the gate seam's listReviews answers it. */
+export type ReviewOfRun = {
+  id: string; status: string; disposition: string | null; createdAt?: Date; runGeneration: number | null;
+  fingerprint?: string | null; resolvedBy?: string | null; successorGateId?: string | null;
+  reproducedGeneration?: number | null;
+};
+
+/** The gate seam's review reads. `executor`: a transaction to read in (withRunRowLock's, or the call's). */
+type ReviewSeamReads = {
+  listReviews: (runId: string, executor?: unknown) => Promise<ReviewOfRun[]>;
+  hasPendingProducedReview: (input: { orgId: string; runId: string; generation: number }, executor?: unknown) => Promise<boolean>;
+};
+/** The executor argument of a seam read: none when the read runs on the pool. */
+export const via = (executor?: unknown): [] | [unknown] => (executor === undefined ? [] : [executor]);
+export function reviewSeam(): ReviewSeamReads {
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Partial<ReviewSeamReads> }).__cinatraArtifactReviewGateSeam;
+  if (typeof seam?.listReviews !== "function" || typeof seam.hasPendingProducedReview !== "function") {
+    throw new Error("the review store is not bound");
+  }
+  return { listReviews: seam.listReviews, hasPendingProducedReview: seam.hasPendingProducedReview };
+}
+
+/**
+ * The run's own reviews of the attempt `generation`, as approvedReviewPrecedes (publish-decision-actions.ts) reads
+ * them: `own` when the attempt has a review of its own (one of this attempt, or one with no generation that is still
+ * open or settled with anything but an approval, which holds every attempt), and `approved` as approvedReviewPrecedes
+ * answers. Only a run with no review of its own in the attempt may pass on the items of its card.
+ */
+export async function reviewsOfAttempt(runId: string, generation: number, executor?: unknown): Promise<{ own: boolean; approved: boolean }> {
+  const all = (await reviewSeam().listReviews(runId, ...via(executor))).map((g) =>
+    Number.isSafeInteger(g.reproducedGeneration) && g.runGeneration != null && (g.reproducedGeneration as number) > g.runGeneration
+      ? { ...g, runGeneration: g.reproducedGeneration as number } : g);
+  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false };
+  const reviews = all.filter((g) => (g.runGeneration ?? 0) === generation || (g.runGeneration == null && g.disposition !== "approve"));
+  return { own: reviews.length > 0, approved: approvedSet(reviews) };
+}
+
+/** approvedReviewPrecedes over the reviews of the attempt. */
+function approvedSet(reviews: ReviewOfRun[]): boolean {
+  if (!reviews.some(personApproved)) return false;
+  const byId = new Map(reviews.map((g) => [g.id, g] as const));
+  const cleared = (g: ReviewOfRun): boolean => {
+    // Follow the successors; a successor seen again (a malformed lineage) clears nothing.
+    const seen = new Set<string>([g.id]);
+    for (let at = g; ;) {
+      const next = typeof at.successorGateId === "string" ? byId.get(at.successorGateId) : undefined;
+      if (!next || seen.has(next.id)) return false;
+      if (personApproved(next)) return true;
+      if (next.status !== "resolved" || next.disposition !== "changes_requested") return false;
+      seen.add(next.id);
+      at = next;
+    }
+  };
+  return reviews.every((g) => g.status === "resolved" && (g.disposition === "approve" ||
+    (g.disposition === "changes_requested" && cleared(g))));
+}
+
+/** The publish card a reading is asked about, and who answers it. */
+export type CardItems = {
+  /** The rows the card declares and the values it was surfaced. A read that fails, or null, refuses. */
+  card: () => Promise<{ declared: readonly PublishRowDeclaration[]; surfacedValues: Record<string, unknown> } | null>;
+  /** The person who releases the card (the decider at Allow, the recorded decider at the call), or CARD_NOT_ANSWERED
+   *  where no one has answered yet (the park, and the card drawn for a reader, whose own read access the review core
+   *  applies). Anything but a person's id refuses. */
+  releaser: string | null | typeof CARD_NOT_ANSWERED;
+};
+/** The releaser of a card that is only being opened or drawn: the releaser's read access is checked at Allow and at
+ *  the call. */
+export const CARD_NOT_ANSWERED: unique symbol = Symbol("card-not-answered");
+
+/** An artifacts row of the card, read by its OWN `kind` only, as the card's row reader (publishRowKind) reads it. */
+const isArtifactsRow = (row: PublishRowDeclaration): boolean =>
+  Object.prototype.hasOwnProperty.call(row, "kind") && (row as { kind?: unknown }).kind === "artifacts";
+
+/** The targets on the card's artifacts rows: null when it declares none, a declared row has no own value, a value is
+ *  not a valid target list, or there are more than one read takes. Duplicates are folded. */
+function targetsOnCard(declared: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>): ArtifactReviewTarget[] | null {
+  const rows = declared.filter(isArtifactsRow);
+  if (rows.length === 0 || !surfaced || typeof surfaced !== "object") return null;
+  const targets = new Map<string, ArtifactReviewTarget>();
+  for (const row of rows) {
+    if (!Object.prototype.hasOwnProperty.call(surfaced, row.input)) return null;
+    const read = normalizeReviewTargets(surfaced[row.input]);
+    if (!read.ok) return null;
+    for (const t of read.targets) targets.set(reviewTargetKey(t), { artifactId: t.artifactId, representationRevisionId: t.representationRevisionId });
+  }
+  return targets.size > 0 && targets.size <= MAX_REVIEW_TARGETS ? [...targets.values()] : null;
+}
+
+/** The store reads of the items, reached through the same seam. An unbound read is a read error. */
+type ItemReviewReads = {
+  listReviewsOfRevisions: (input: { orgId: string; targets: ArtifactReviewTarget[] }, executor?: unknown) => Promise<Array<ArtifactReviewTarget & {
+    reviews: Array<{ status: string; disposition: string | null; fingerprint?: string | null; resolvedBy?: string | null }>;
+  }>>;
+  releaserMayReadArtifacts: (input: { orgId: string; runId: string; userId: string; artifactIds: string[] }) => Promise<boolean>;
+};
+function itemReviewSeam(): ItemReviewReads {
+  const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Partial<ItemReviewReads> }).__cinatraArtifactReviewGateSeam;
+  if (typeof seam?.listReviewsOfRevisions !== "function" || typeof seam.releaserMayReadArtifacts !== "function") {
+    throw new Error("the review store is not bound");
+  }
+  return { listReviewsOfRevisions: seam.listReviewsOfRevisions, releaserMayReadArtifacts: seam.releaserMayReadArtifacts };
+}
+
+/**
+ * The items of the card when every one of them was reviewed in an earlier run, else null. Answered only when the card
+ * declares an artifacts row, every row's value is a valid target list, and EVERY target (an artifact at an exact
+ * revision) has, in the run's organization, a review a person approved (personApproved) and no review that is open or
+ * settled otherwise; and, once someone answers the card, that person may read every one of the artifacts. An edit makes
+ * a new revision, which no review names, so it refuses. A card that cannot be read refuses; a store read error
+ * propagates, as the run's own review read does. It does not look at the run's own reviews: see
+ * cardItemsAdmittedByEarlierReviews.
+ */
+export async function itemsReviewedElsewhere(input: {
+  runId: string; orgId: string; executor?: unknown; items: CardItems;
+}): Promise<ArtifactReviewTarget[] | null> {
+  const { runId, orgId, executor, items } = input;
+  let card: Awaited<ReturnType<CardItems["card"]>>;
+  try {
+    card = await items.card();
+  } catch {
+    return null;
+  }
+  const targets = card ? targetsOnCard(card.declared, card.surfacedValues) : null;
+  if (!targets) return null;
+  const seam = itemReviewSeam();
+  const read = await seam.listReviewsOfRevisions({ orgId, targets }, ...via(executor));
+  const reviewed = targets.every((t) => {
+    const found = read.find((r) => r.artifactId === t.artifactId && r.representationRevisionId === t.representationRevisionId);
+    if (!found || !Array.isArray(found.reviews)) return false;
+    return found.reviews.some(personApproved) &&
+      found.reviews.every((g) => g.status === "resolved" && g.disposition === "approve");
+  });
+  if (!reviewed) return null;
+  if (items.releaser === CARD_NOT_ANSWERED) return targets;
+  if (!isPersonDecider(items.releaser)) return null;
+  const readable = await seam.releaserMayReadArtifacts({
+    orgId, runId, userId: items.releaser, artifactIds: [...new Set(targets.map((t) => t.artifactId))],
+  });
+  return readable === true ? targets : null;
+}
+
+/**
+ * The items a card of a run with NO review of its own may show, release and send although the run did not make them:
+ * exactly the targets on the card's artifacts rows, and only when the run's attempt has no output still waiting for the
+ * review orchestration, the attempt has no review of its own, and itemsReviewedElsewhere admits them. Null otherwise
+ * (a run with a review of its own always reads null here, so its items checks stay as they were). `generation` is the
+ * attempt the card belongs to; a null or negative generation (a decision older than the column, or of an ended
+ * attempt) admits nothing. Never throws: a read that fails admits nothing.
+ */
+export async function cardItemsAdmittedByEarlierReviews(input: {
+  runId: string; orgId: string; generation: number | null; executor?: unknown; items: CardItems;
+}): Promise<ArtifactReviewTarget[] | null> {
+  const { runId, orgId, generation, executor, items } = input;
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return null;
+  try {
+    if (await reviewSeam().hasPendingProducedReview({ orgId, runId, generation }, ...via(executor))) return null;
+    if ((await reviewsOfAttempt(runId, generation, executor)).own) return null;
+    return await itemsReviewedElsewhere({ runId, orgId, executor, items });
+  } catch {
+    return null;
+  }
 }

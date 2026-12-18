@@ -25,7 +25,7 @@ const EPSILON = 1;
 
 async function setTheme(page: Page, theme: "light" | "dark") {
   await page.evaluate((t) => {
-    document.documentElement.classList.toggle("dark", t === "dark");
+    document.documentElement.setAttribute("data-mode", t === "dark" ? "dark" : "light");
   }, theme);
 }
 

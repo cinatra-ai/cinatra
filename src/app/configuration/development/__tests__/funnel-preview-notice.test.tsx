@@ -238,6 +238,31 @@ describe("PublicBaseUrlForm flyout copy (#2534)", () => {
     return host;
   }
 
+  it("shows a reserved documentation host as the example, in the placeholder and in the hint", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    mounted.push(root);
+    // A path makes the value invalid, which is when the hint shows its example.
+    act(() => {
+      root.render(
+        <PublicBaseUrlForm
+          initialUrl="https://h/with-a-path"
+          tailscaleConnected
+          tailscaleUrl={null}
+        />,
+      );
+    });
+    const placeholder =
+      host.querySelector<HTMLInputElement>("#publicBaseUrl")?.getAttribute("placeholder") ?? "";
+    const hint = host.querySelector("code")?.textContent ?? "";
+    // example.com, example.org, example.net or a name under the `.example`
+    // top-level domain (RFC 2606); never a real service's domain.
+    const reserved = /^https:\/\/([a-z0-9-]+\.)*example(\.(com|org|net))?$/;
+    expect(placeholder).toMatch(reserved);
+    expect(hint).toMatch(reserved);
+  });
+
   it("renders the matching notice for each no-preview reason", () => {
     for (const [reason, state] of NO_PREVIEW_REASONS) {
       const host = openFlyout({ tailscaleUrl: null, tailscaleUrlReason: reason });

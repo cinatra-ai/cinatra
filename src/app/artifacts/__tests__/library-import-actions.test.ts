@@ -241,20 +241,85 @@ describe("importArtifactFromUrl — wiring through the lib service", () => {
 // createArtifactFromTemplate tests.
 // ---------------------------------------------------------------------------
 
+// These cases pass before cinatra#5061 and with it (a name of another scope
+// without the suffix, or of a malformed shape, was refused before too), so each
+// is declared for the red-first check.
+// red-first-pin: rejects malformed package shape: ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @Quillbrook-Labs/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @quillbrook-labs//ledger-sketch-artifact
+// red-first-pin: refuses a package the installed-type resolution does not find as an artifact
 describe("createArtifactFromTemplate", () => {
-  it("rejects non-Cinatra-scoped extensions with reason='invalid-extension'", async () => {
-    const res = await createArtifactFromTemplate("@other/something");
-    expect(res.ok).toBe(false);
-    if (res.ok) return;
-    expect(res.reason).toBe("invalid-extension");
-    expect(res.message).toMatch(/Not a valid/);
+  // cinatra#5466: the action checks the scoped shape only; whether the package
+  // is an artifact extension is decided by the installed-type resolution, which
+  // reads the types its manifest declares. Without a session, a name the shape
+  // check accepted stops at the session check.
+  it.each(["@example-org/vellith", "@example-org/vellith-connector"])(
+    "passes the shape check for a made-up name of any ending: %s",
+    async (name) => {
+      const res = await createArtifactFromTemplate(name);
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.reason).toBe("auth-required");
+    },
+  );
+
+  async function liveCreateWith(materializeResult: Record<string, unknown>) {
+    vi.resetModules();
+    vi.doMock("@/lib/auth-session", () => ({
+      getAuthSession: async () => ({ session: { activeOrganizationId: "org-test" } }),
+      getActorContext: async () => ({
+        principalType: "HumanUser",
+        principalId: "user-test",
+        organizationId: "org-test",
+        authSource: "ui",
+        policyVersion: "v2",
+      }),
+    }));
+    const materialize = vi.fn(async (_input: { extension: string }) => materializeResult);
+    vi.doMock("@/lib/artifacts/artifact-template", () => ({
+      materializeArtifactFromTemplate: materialize,
+    }));
+    vi.doMock("@/lib/artifacts/artifact-extension-access", () => ({
+      canAccessArtifactExtension: async () => true,
+    }));
+    const { createArtifactFromTemplate: liveCreate } = await import("../library-import-actions");
+    return { liveCreate, materialize };
+  }
+
+  it("creates from a made-up package whose name ends in another kind when its manifest declares an artifact", async () => {
+    const { liveCreate, materialize } = await liveCreateWith({
+      ok: true,
+      artifactId: "art-made-up-1",
+      representationRevisionId: "rep-made-up-1",
+    });
+    const res = await liveCreate("@example-org/vellith-connector");
+    expect(res.ok ? res.artifactId : res.reason).toBe("art-made-up-1");
+    expect(materialize.mock.calls[0]?.[0]?.extension).toBe("@example-org/vellith-connector");
   });
 
-  it("rejects extensions without the -artifact suffix", async () => {
-    const res = await createArtifactFromTemplate("@cinatra-ai/something");
+  it("creates from a made-up package whose name has no known ending when its manifest declares an artifact", async () => {
+    const { liveCreate, materialize } = await liveCreateWith({
+      ok: true,
+      artifactId: "art-made-up-2",
+      representationRevisionId: "rep-made-up-2",
+    });
+    const res = await liveCreate("@example-org/vellith");
+    expect(res.ok ? res.artifactId : res.reason).toBe("art-made-up-2");
+    expect(materialize.mock.calls[0]?.[0]?.extension).toBe("@example-org/vellith");
+  });
+
+  it("refuses a package the installed-type resolution does not find as an artifact", async () => {
+    const { liveCreate } = await liveCreateWith({
+      ok: false,
+      reason: "extension-not-found",
+      message: 'No installed artifact type resolves for "@example-org/vellith-artifact"',
+    });
+    const res = await liveCreate("@example-org/vellith-artifact");
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.reason).toBe("invalid-extension");
+    expect(res.message).toMatch(/No installed artifact type resolves/);
   });
 
   it.each([
@@ -263,7 +328,12 @@ describe("createArtifactFromTemplate", () => {
     "@cinatra-ai/UPPERCASE-artifact",
     "@cinatra-ai/foo--artifact",
     "@cinatra-ai/-foo-artifact",
-    "@cinatra-ai/foo-artifact-extra",
+    // cinatra#5061: any scope is accepted, but the name must still be a scoped
+    // npm package name.
+    "ledger-sketch-artifact",
+    "@/ledger-sketch-artifact",
+    "@Quillbrook-Labs/ledger-sketch-artifact",
+    "@quillbrook-labs//ledger-sketch-artifact",
   ])("rejects malformed package shape: %s", async (bad) => {
     const res = await createArtifactFromTemplate(bad);
     if (bad === "@cinatra-ai/foo--artifact") {
@@ -310,6 +380,41 @@ describe("createArtifactFromTemplate", () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.artifactId).toBe("art-test-123");
+  });
+
+  it("cinatra#5061: accepts an artifact package of ANOTHER scope and hands it on unchanged", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/auth-session", () => ({
+      getAuthSession: async () => ({ session: { activeOrganizationId: "org-test" } }),
+      getActorContext: async () => ({
+        principalType: "HumanUser",
+        principalId: "user-test",
+        organizationId: "org-test",
+        authSource: "ui",
+        policyVersion: "v2",
+      }),
+    }));
+    const materialize = vi.fn(async (_input: { extension: string }) => ({
+      ok: true,
+      artifactId: "art-other-scope-1",
+      representationRevisionId: "rep-other-scope-1",
+    }));
+    vi.doMock("@/lib/artifacts/artifact-template", () => ({
+      materializeArtifactFromTemplate: materialize,
+    }));
+    const access = vi.fn(async (_ext: string) => true);
+    vi.doMock("@/lib/artifacts/artifact-extension-access", () => ({
+      canAccessArtifactExtension: access,
+    }));
+    const { createArtifactFromTemplate: liveCreate } = await import(
+      "../library-import-actions"
+    );
+    const res = await liveCreate("@quillbrook-labs/ledger-sketch-artifact");
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.artifactId).toBe("art-other-scope-1");
+    expect(access.mock.calls[0]?.[0]).toBe("@quillbrook-labs/ledger-sketch-artifact");
+    expect(materialize.mock.calls[0]?.[0]?.extension).toBe("@quillbrook-labs/ledger-sketch-artifact");
   });
 
   it("returns access-denied when the actor cannot access the extension", async () => {

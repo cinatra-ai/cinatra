@@ -30,6 +30,29 @@ import { Redis } from "ioredis";
 // ---------------------------------------------------------------------------
 
 const STREAM_MAXLEN = 1000;
+
+// The A2UI publisher writes each frame as one entry whose `channel` key is
+// last (agent-ui-protocol's a2ui-adapter.ts), so an A2UI entry ends with this text.
+const A2UI_ENTRY_END = ',"channel":"a2ui"}';
+
+/** The A2UI entry bound a caller may give the run log reader (cinatra#5680). */
+export type A2UiEntryBoundOptions = {
+  /**
+   * The most UTF-8 bytes of one A2UI entry. An A2UI entry above it is not
+   * parsed: the reader skips it as it skips an entry that does not parse.
+   * The caller that knows A2UI passes the frame bound
+   * (`A2UI_FRAME_MAX_BYTES` of agent-ui-protocol); without it the reader
+   * bounds nothing.
+   */
+  maxA2uiEntryBytes?: number;
+};
+
+function isA2UiEntryAboveBound(data: string, maxBytes: number | undefined): boolean {
+  if (maxBytes === undefined || !data.endsWith(A2UI_ENTRY_END)) return false;
+  // A text of more UTF-16 code units than the bound has more bytes than it.
+  return data.length > maxBytes || Buffer.byteLength(data, "utf8") > maxBytes;
+}
+
 const TERMINAL_TTL_SECONDS = 3600;
 const DEFAULT_INACTIVITY_MS = 5 * 60 * 1000;
 
@@ -158,6 +181,7 @@ export async function expireRunStream(
 export async function readRecentRunEventsReverse(
   runId: string,
   count = 200,
+  opts: A2UiEntryBoundOptions = {},
 ): Promise<Array<{ id: string; event: Record<string, unknown> }>> {
   const r = getPublisher();
   const entries = (await r.xrevrange(
@@ -178,7 +202,7 @@ export async function readRecentRunEventsReverse(
         break;
       }
     }
-    if (dataIdx < 0) continue;
+    if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx], opts.maxA2uiEntryBytes)) continue;
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(fields[dataIdx]) as Record<string, unknown>;
@@ -190,7 +214,7 @@ export async function readRecentRunEventsReverse(
   return out;
 }
 
-export type StreamReadOptions = {
+export type StreamReadOptions = A2UiEntryBoundOptions & {
   /**
    * Lower bound for XRANGE catch-up. The reader yields events with IDs
    * STRICTLY GREATER than this value. Use "0" (or omit) to yield the full
@@ -290,7 +314,7 @@ export async function* readRunEvents(
             break;
           }
         }
-        if (dataIdx < 0) {
+        if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx], opts.maxA2uiEntryBytes)) {
           lastYieldedId = id;
           continue;
         }

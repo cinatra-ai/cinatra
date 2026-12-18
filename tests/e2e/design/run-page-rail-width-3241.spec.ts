@@ -12,7 +12,7 @@ async function openPalette(page: Page, theme: "cinatra" | "dark") {
   await page.evaluate((value) => localStorage.setItem("theme", value), theme);
   await page.reload({ waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
-  await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
+  await expect(page.locator("html")).toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 }
 
 async function expectDrawnWidth(column: Locator) {

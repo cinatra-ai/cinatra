@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.1.0",
+  "pack": "neutral",
+  "spec": "specs/neutral/app.html",
+  "contentHash": "sha256:941c918282c69690e12508eddbb90f4a9ec98dae47a300f165003fdc41c2ccb7",
+  "surfaces": [
+    {
+      "id": "status-pills",
+      "fields": [],
+      "actions": [],
+      "states": []
+    },
+    {
+      "id": "button-variants",
+      "fields": [],
+      "actions": [],
+      "states": []
+    }
+  ]
+}

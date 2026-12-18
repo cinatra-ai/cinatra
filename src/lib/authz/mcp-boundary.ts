@@ -158,9 +158,7 @@ export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "email_test_delivery_run_send",
   "permissions_members_invite",
   // Publishing: posts and packages.
-  "social_media_publish",
   "linkedin_post_publish",
-  "blog_post_publish_linkedin_publish",
   "agent_registry_publish",
   "agent_source_publish",
   "artifact_source_publish",

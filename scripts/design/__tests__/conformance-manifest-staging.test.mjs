@@ -121,11 +121,33 @@ const STAGED = {
     manifestSha256: "25ae9112d640de1b3a083e7cf81789e6c334d330643c33529775a9d1eb55add1",
     contentHash: "sha256:c4366e50ec362c3fef1984ed87c43b068900378eb2a635a454dc247a2cd88850",
   },
+  // The neutral drawing of the application (specs/neutral/app.html), the first
+  // manifest graded in a pack other than retro (design#277, cinatra#4728): schema
+  // 1.1.0 with `pack: "neutral"`, two surfaces (status-pills, button-variants) and
+  // no field, action or state. Staged, not pinned: the design owners keep the
+  // drawing and its manifest unpublished (design CONVENTIONS.md, 2026-12-04), and
+  // a pin follows publication (the ratified order of the conformance lifecycle);
+  // design-pin-drift would be red on main for a pin it cannot fetch. The bytes are
+  // the verbatim copy of design main at design@6e260b2f (design#281). It joins the
+  // pin gate when the manifest publishes beside the drawing.
+  "neutral/app.json": {
+    spec: "specs/neutral/app.html",
+    pack: "neutral",
+    manifestSha256: "b94563b6903df2a9d2be3c8d5f3df8933ef70d193b966ce2c765d6e424756d3b",
+    contentHash: "sha256:941c918282c69690e12508eddbb90f4a9ec98dae47a300f165003fdc41c2ccb7",
+  },
 };
 
 const pins = readJson(path.join(CONF_DIR, "..", "conformance-pins.json"));
 const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-const committedFiles = readdirSync(MANIFEST_DIR)
+// One level of pack folders, the way manifest-loader.ts lists the directory
+// (manifests/<pack>/<file>.json mirrors the design source's conformance/<pack>/).
+const committedFiles = readdirSync(MANIFEST_DIR, { withFileTypes: true })
+  .flatMap((entry) =>
+    entry.isDirectory()
+      ? readdirSync(path.join(MANIFEST_DIR, entry.name)).map((inner) => `${entry.name}/${inner}`)
+      : [entry.name],
+  )
   .filter((f) => f.endsWith(".json"))
   .sort();
 
@@ -167,7 +189,15 @@ describe.each(Object.entries(STAGED))("staged manifest %s", (file, expected) => 
     ).toBe(expected.manifestSha256);
 
     const manifest = JSON.parse(bytes.toString("utf8"));
-    expect(manifest.schemaVersion).toBe("1.0.0");
+    // Two shapes (design#277): a 1.0.0 manifest carries no pack and reads as
+    // retro; a 1.1.0 manifest names the pack the record expects.
+    if (expected.pack === undefined) {
+      expect(manifest.schemaVersion).toBe("1.0.0");
+      expect(manifest.pack).toBeUndefined();
+    } else {
+      expect(manifest.schemaVersion).toBe("1.1.0");
+      expect(manifest.pack).toBe(expected.pack);
+    }
     expect(manifest.spec).toBe(expected.spec);
     expect(
       manifest.contentHash,

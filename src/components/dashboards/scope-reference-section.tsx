@@ -244,7 +244,7 @@ function CandidateRow({
     <li
       className={
         "flex items-start gap-2.5 border-b border-line px-3 py-2.5 last:border-b-0" +
-        (candidate.disposition === "promotion" ? " bg-amber-500/[0.06]" : "")
+        (candidate.disposition === "promotion" ? " bg-warning/[0.06]" : "")
       }
     >
       <span className="min-w-0 flex-1 text-xs text-foreground">

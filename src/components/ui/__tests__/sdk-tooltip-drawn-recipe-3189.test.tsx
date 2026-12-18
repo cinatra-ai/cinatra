@@ -79,9 +79,11 @@ describe("the SDK tooltip: the shadow is set per palette", () => {
   function shadowsByPalette(tokens: string[]) {
     const css = compiled.build(tokens);
     const found: Record<"light" | "dark", string[]> = { light: [], dark: [] };
+    // The dark variant is `&:is(.dark *, [data-mode="dark"] *)` since cinatra#4727
+    // (part 1); before it was `&:is(.dark *)`. Both carry `.dark *`.
     for (const rule of css.matchAll(/\n {2}(\.[^\n{]+) \{\n([\s\S]*?)\n {2}\}/g)) {
       const value = rule[2].match(/--tw-shadow:\s*([^;]+);/)?.[1];
-      if (value) found[rule[2].includes("&:is(.dark *)") ? "dark" : "light"].push(value);
+      if (value) found[rule[2].includes(".dark *") ? "dark" : "light"].push(value);
     }
     return found;
   }

@@ -1,12 +1,12 @@
 /**
  * Provider-specific skill delivery is centralized behind `SkillDeliveryAdapter`.
  *
- * This module keeps one implementation per provider:
+ * This module keeps one implementation per provider that takes an adapter. A
+ * provider whose skills are delivered inline takes none: core expands its
+ * skills itself (`deliverInjectedSkillsInline`) before any adapter is chosen.
  *
  * - `OpenAiShellSkillDelivery`  — delegates verbatim to `buildSkillTools`
  *   (native `type:"shell"` reading SKILL.md off the on-disk `sourcePath`).
- * - `GeminiInlineSkillDelivery` — the existing inline-into-system-prompt
- *   behavior.
  * - `AnthropicContainerSkillDelivery` — references pre-synced Anthropic
  *   Custom Skills via a single `LlmContainerSkillsTool` (translated by the
  *   Anthropic provider into `container.skills` + `code_execution_20250825` +
@@ -114,51 +114,8 @@ export class OpenAiShellSkillDelivery implements SkillDeliveryAdapter {
       systemContext: "",
       exposure: mountedSkillIds.map((skillId) => ({
         skillId,
-        deliveryMode: "openai_shell" as const,
+        deliveryMode: "hosted_shell" as const,
         invocationAttributable: true,
-      })),
-    };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Gemini — inline into system prompt, unchanged
-// ---------------------------------------------------------------------------
-
-/**
- * Reproduces the exact prior `index.ts` Gemini branch: read each skill's
- * content via `readSkillContent`, filter empties, and join the valid bodies
- * into `"\n\nSkill instructions:\n" + … "\n\n---\n\n" …`. No tools.
- */
-export class GeminiInlineSkillDelivery implements SkillDeliveryAdapter {
-  readonly provider = "gemini" as const;
-
-  async deliver(input: {
-    skillIds: string[];
-    // `selectionMode` is intentionally ignored — Gemini inlines skill bodies
-    // into the system prompt; no per-request cap.
-    selectionMode?: SkillSelectionMode;
-    // Gemini inline delivery has no per-skill invocation signal — never called.
-    onSkillRead?: (skillId: string) => void;
-  }): Promise<SkillDeliveryResult> {
-    const resolved = await Promise.all(
-      input.skillIds.map(async (id) => ({ id, content: await readSkillContent(id) })),
-    );
-    // Only skills whose body actually resolved were inlined → only those are
-    // exposed. Byte-identical systemContext to the prior filter(Boolean) join.
-    const withContent = resolved.filter((r) => Boolean(r.content));
-    const systemContext =
-      withContent.length > 0
-        ? "\n\nSkill instructions:\n" +
-          withContent.map((r) => r.content).join("\n\n---\n\n")
-        : "";
-    return {
-      tools: [],
-      systemContext,
-      exposure: withContent.map((r) => ({
-        skillId: r.id,
-        deliveryMode: "gemini_inline" as const,
-        invocationAttributable: false,
       })),
     };
   }
@@ -318,7 +275,7 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // is NON-attributable at our boundary.
     const exposure: SkillExposureEntry[] = selected.map((r) => ({
       skillId: r.catalogSkillId,
-      deliveryMode: "anthropic_container" as const,
+      deliveryMode: "provider_container" as const,
       invocationAttributable: false,
     }));
 
@@ -331,7 +288,6 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
 // ---------------------------------------------------------------------------
 
 const openAiDelivery = new OpenAiShellSkillDelivery();
-const geminiDelivery = new GeminiInlineSkillDelivery();
 const anthropicDelivery = new AnthropicContainerSkillDelivery();
 
 /**
@@ -384,7 +340,13 @@ export function selectSkillDeliveryAdapter(
     case "openai":
       return openAiDelivery;
     case "gemini":
-      return geminiDelivery;
+      // An inline provider takes no delivery adapter: both callers expand its
+      // skills in core (`deliverInjectedSkillsInline`) before an adapter is
+      // chosen, so reaching this arm is a caller's error (cinatra#5112).
+      throw new Error(
+        `Provider "${provider}" receives skills inline: core expands them ` +
+          "(deliverInjectedSkillsInline) and no SkillDeliveryAdapter is chosen for it",
+      );
     case "anthropic":
       return anthropicDelivery;
     default: {

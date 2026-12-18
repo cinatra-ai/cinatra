@@ -16,6 +16,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 
 import { capturePriorOwnershipGrants, recordAndAutoApproveOwnershipGrants, unwindOwnershipGrants } from "@/lib/extension-capability-ownership-grants";
 import { classifyExtensionTrust, UntrustedInstallRefusedError } from "@/lib/extension-trust";
+import { withOwnStoreDirDisposal } from "@/lib/extension-install-pipeline-deps";
 import {
   readAccessDeclarationInertly,
   persistAccessDeclarationAtFinalize,
@@ -31,6 +32,7 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
+import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   computeClosureHash,
@@ -159,7 +161,7 @@ type AcquiredPackage = {
    */
   operatorSuppliedOrigin?: boolean;
   /** The materialized store payload. */
-  mat: { storeDir: string; digest: string; integrity: string; contentHash: string };
+  mat: { storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean };
   /** Road-specific provenance writer (see ProvenanceWrite). */
   writeProvenance: (input: ProvenanceWrite) => Promise<void>;
   /**
@@ -327,7 +329,7 @@ export type SuppliedInstallPipelineDeps = InstallPipelineDeps & {
     tarball: Uint8Array;
     storeRoot?: string;
     expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind;
-  }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string }>;
+  }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; reused?: boolean }>;
   /**
    * Recompute the content digest over the MATERIALIZED tree, so the digest can
    * be VERIFIED rather than believed. Recomputing over what actually landed on
@@ -413,15 +415,13 @@ export async function installExtensionFromSuppliedSnapshot(
 
   // VERIFY THE DIGEST over what actually landed. A mismatch is a refusal, and it
   // is fully inert: `beginInstallOp` has not run, no grant exists, no provenance
-  // was written, and the just-materialized dir is GC'd.
+  // was written, and the dir is GC'd if this attempt placed it.
   const actualDigest = await deps.computeStoreTreeDigest(mat.storeDir);
   if (actualDigest !== provenance.contentDigest) {
-    if (deps.gcStoreDir) {
-      try {
-        await deps.gcStoreDir(mat.storeDir);
-      } catch {
-        /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
-      }
+    try {
+      await withOwnStoreDirDisposal(deps, input, mat).deps.gcStoreDir(mat.storeDir);
+    } catch {
+      /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
     }
     throw new Error(
       `[install-pipeline] ${input.packageName}@${input.version}: the supplied snapshot's content digest ` +
@@ -480,7 +480,7 @@ export async function installExtensionFromSuppliedSnapshot(
  */
 async function runInstallPipelineCore(
   input: InstallPipelineInput,
-  deps: InstallPipelineDeps,
+  callerDeps: InstallPipelineDeps,
   acquired: AcquiredPackage,
 ): Promise<InstallPipelineResult> {
   const {
@@ -496,6 +496,8 @@ async function runInstallPipelineCore(
     writeProvenance,
     untrustedInstallPolicy,
   } = acquired;
+  // Every `gcStoreDir` below deletes only what this attempt placed (cinatra#6094).
+  const { deps, keptShared } = withOwnStoreDirDisposal(callerDeps, input, mat);
   // Minted from `input.version` exactly as the single entry minted it — the id is
   // an opaque journal key, and changing how it is spelled would change how a
   // retry resumes.
@@ -701,6 +703,18 @@ async function runInstallPipelineCore(
     isLiveDigest: materializedDirIsLive,
   });
 
+  // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
+  // repository, over this package; same inert window and GC contract.
+  await enforceKindRoleRulesInertly(deps, {
+    storeDir: mat.storeDir,
+    packageName: input.packageName,
+    isLiveDigest: materializedDirIsLive,
+    // cinatra#3828: judged by the kind the product treats the package as.
+    ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
+    // cinatra#5421: a supplied package (a repository, an uploaded archive) is placed whole.
+    wholeTree: operatorSuppliedOrigin === true,
+  });
+
   // Classify the in-process import trust tier (vendor-agnostic). The host
   // allowlist + bootstrap lever come from the trust-config seam (publicRegistryUrl
   // only — never the instance's own publish target). Computed PURELY (no mutation)
@@ -776,7 +790,7 @@ async function runInstallPipelineCore(
     if (deps.gcStoreDir && !isLiveDigest) {
       try {
         await deps.gcStoreDir(mat.storeDir);
-        bytesRemoved = true;
+        bytesRemoved = !keptShared();
       } catch (gcErr) {
         console.warn(
           "[extension-install-pipeline] refused install left its materialized dir in place for %s: %s",
@@ -792,6 +806,7 @@ async function runInstallPipelineCore(
       priorOp?.phase === "finalized" ? "update" : "install",
       bytesRemoved,
       isLiveDigest,
+      keptShared(),
     );
   }
 
@@ -893,7 +908,7 @@ async function runInstallPipelineCore(
       if (deps.gcStoreDir && !gcIsLiveDigest) {
         try {
           await deps.gcStoreDir(mat.storeDir);
-          gcBytesRemoved = true;
+          gcBytesRemoved = !keptShared();
         } catch (gcErr) {
           console.warn(
             "[extension-install-pipeline] refused install left its materialized dir in place for %s: %s",
@@ -917,7 +932,9 @@ async function runInstallPipelineCore(
         ? "the failed digest was GC'd"
         : gcIsLiveDigest
           ? "the materialized dir was kept because it is the live install's"
-          : "the materialized bytes are still on disk and need clearing";
+          : keptShared()
+            ? "the materialized dir was kept on purpose because another installation may use it"
+            : "the materialized bytes are still on disk and need clearing";
       throw new Error(
         gate.supersedes
           ? `update of ${input.packageName}@${input.version} could not activate the new digest ` +
@@ -1492,6 +1509,7 @@ async function runInstallPipelineCore(
         ...(input.storeRoot ? { storeRoot: input.storeRoot } : {}),
         priorDigest: priorSource?.activeDigest ?? priorOp?.digest ?? null, // cinatra#796
         restoreDurableAnchor,
+        discardNewStoreDir: () => deps.gcStoreDir(mat.storeDir),
       });
       activated = res.activated;
       rolledBack = res.rolledBack ?? false;

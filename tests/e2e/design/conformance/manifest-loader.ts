@@ -37,7 +37,48 @@ export type ConformanceManifest = {
   spec: string;
   contentHash: string;
   surfaces: ManifestSurface[];
+  /** The theme pack the drawing is graded in (cinatra#4728). Absent on a 1.0.x manifest, which is retro. */
+  pack?: string;
 };
+
+/** The theme packs a manifest can name (cinatra#4728): the ids the application ships. */
+export const MANIFEST_PACKS = ["neutral", "retro"] as const;
+export type ManifestPack = (typeof MANIFEST_PACKS)[number];
+
+/**
+ * The pack a manifest is graded in. A 1.0.x manifest predates packs and carries
+ * no `pack`: it was drawn against the look that is now the retro pack, so it
+ * reads as retro. A later schema must name its pack; an unknown pack is refused.
+ */
+export function manifestPack(manifest: Pick<ConformanceManifest, "schemaVersion" | "spec" | "pack">): ManifestPack {
+  if (manifest.pack === undefined) {
+    if (/^1\.0\./.test(manifest.schemaVersion)) return "retro";
+    throw new Error(`${manifest.spec}: a ${manifest.schemaVersion} manifest names no pack; it must name one of ${MANIFEST_PACKS.join(", ")}`);
+  }
+  if (!(MANIFEST_PACKS as readonly string[]).includes(manifest.pack)) {
+    throw new Error(`${manifest.spec}: unknown pack "${manifest.pack}"; it must be one of ${MANIFEST_PACKS.join(", ")}`);
+  }
+  return manifest.pack as ManifestPack;
+}
+
+/**
+ * A surface id is unique within one pack: the same surface may be graded once
+ * per pack, never twice in one. Throws on the first (pack, id) seen twice.
+ */
+export function refuseDuplicatePackSurfaces(manifests: Pick<ConformanceManifest, "schemaVersion" | "spec" | "pack" | "surfaces">[]): void {
+  const seen = new Map<string, string>();
+  for (const manifest of manifests) {
+    const pack = manifestPack(manifest);
+    for (const surface of manifest.surfaces) {
+      const key = `${pack}:${surface.id}`;
+      const first = seen.get(key);
+      if (first !== undefined) {
+        throw new Error(`surface "${surface.id}" is graded twice in the ${pack} pack: ${first} and ${manifest.spec}`);
+      }
+      seen.set(key, manifest.spec);
+    }
+  }
+}
 
 export type SpecPin = {
   id: string;
@@ -128,11 +169,33 @@ export function loadPinnedManifests(pins: SpecPins): PinnedManifest[] {
  *
  * Sorted by file name so the generated test list is deterministic.
  */
+/**
+ * Every manifest committed under manifests/, as the file name conformance-pins.json
+ * would use for it. The directory mirrors the design source's `conformance/`
+ * folder: a drawing graded in the default pack sits at the top (`app.json`), a
+ * drawing of another pack sits in that pack's folder (`neutral/app.json`,
+ * design#277). One level of folders, sorted, so a generated test list is
+ * deterministic.
+ */
+export function listCommittedManifestFiles(): string[] {
+  const dir = path.join(CONFORMANCE_DIR, "manifests");
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const inner of readdirSync(path.join(dir, entry.name))) {
+        if (inner.endsWith(".json")) files.push(`${entry.name}/${inner}`);
+      }
+    } else if (entry.name.endsWith(".json")) {
+      files.push(entry.name);
+    }
+  }
+  return files.sort();
+}
+
 export function loadUnpinnedManifests(pins: SpecPins): PinnedManifest["manifest"][] {
   const dir = path.join(CONFORMANCE_DIR, "manifests");
   const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-  return readdirSync(dir)
-    .filter((file) => file.endsWith(".json") && !pinnedFiles.has(file))
-    .sort()
+  return listCommittedManifestFiles()
+    .filter((file) => !pinnedFiles.has(file))
     .map((file) => JSON.parse(readFileSync(path.join(dir, file), "utf8")) as ConformanceManifest);
 }

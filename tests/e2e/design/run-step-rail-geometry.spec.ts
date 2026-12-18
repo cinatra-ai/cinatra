@@ -394,7 +394,7 @@ for (const theme of ["cinatra", "dark"] as const) {
     await page.evaluate((value) => localStorage.setItem("theme", value), theme);
     await page.reload({ waitUntil: "networkidle" });
     await page.evaluate(() => document.fonts.ready);
-    await expect(page.locator("html"), "§I palette reading").toHaveClass(new RegExp(`\\b${theme}\\b`));
+    await expect(page.locator("html"), "§I palette reading").toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 
     for (const selector of [PLAIN_RAIL, '[data-testid="run-surface-rail-width-host"]']) {
       const column = page.locator(selector).locator("[data-run-step-rail]");

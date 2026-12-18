@@ -31,8 +31,8 @@ import {
   type AssistantRuntimeConfig,
 } from "@/lib/assistant-runtime/ports";
 import {
-  buildCinatraAssistantRuntimeConfig,
   cinatraAssistantConfig,
+  getCinatraAssistantRuntimeConfig,
 } from "@/lib/assistant-runtime/cinatra-assistant-config";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { resolveUserContextForUserId } from "@/lib/auth-session";
@@ -378,7 +378,7 @@ async function resolveRuntimeConfigForTarget(
   // reference config (transitional until its registration link is resolvable);
   // any other principal fails closed.
   if (target.handle === CINATRA_BUILTIN_HANDLE) {
-    return { ok: true, runtimeConfig: buildCinatraAssistantRuntimeConfig() };
+    return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
   }
   return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
 }

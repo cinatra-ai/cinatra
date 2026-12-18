@@ -1317,12 +1317,10 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
     const seen: string[] = [];
     await wedgedNotifier(new Set(runs.map((r) => r.parkId)), seen);
 
-    const startedAt = Date.now();
     const swept = await parkStore.sweepParks({
       releasedParkIds: runs.map((r) => r.parkId),
       limit: PAGE,
     });
-    const elapsed = Date.now() - startedAt;
 
     expect(swept.released).toBe(PAGE);
     expect(swept.holdNotificationsCleared).toBe(0);
@@ -1362,12 +1360,22 @@ describe.skipIf(!HAS_DB)("cinatra#2835 — the hold notification against a real 
       else expect(await attemptedAt(r.parkId)).toBeNull();
     }
 
-    // The wall clock follows from the same property: the timeout contribution no
-    // longer scales with the page. This page pays ceil((E + WAVE - 1) / WAVE) = 2
-    // waves and would pay ceil(12 / 4) = 3 without the breaker — and the gap only
-    // widens with the page, which is the point: at the 500-row cap the breaker
-    // still pays 2 waves and the unbroken drain pays 125.
-    expect(elapsed).toBeLessThan(BOUND_MS * 3);
+    // The timeout contribution no longer scales with the page — COUNTED, not timed
+    // (cinatra#5001: a wall-clock bound here read 2666ms on a loaded runner,
+    // where the sweep's own database work is not bounded). Every launch calls the
+    // port synchronously, in the same tick the drain starts its bound, so `seen`
+    // is exact, and a wedged worker pulls again only after its bound expired. A
+    // fully wedged page therefore launches EXACTLY E + C - 1: C workers in the
+    // first wave, then one more from each of the first C - 1 workers whose expiry
+    // reads the shared count under E. That count is the wave shape itself — a
+    // drain with fewer workers launches fewer (one worker: E, in E sequential
+    // bounds), and one without the breaker launches the whole page. So this page
+    // pays ceil((E + WAVE - 1) / WAVE) = 2 waves and would pay ceil(12 / 4) = 3
+    // without the breaker — and the gap only widens with the page: at the
+    // 500-row cap the breaker still pays 2 waves and the unbroken drain pays 125.
+    expect(seen.length).toBe(BREAKER + WAVE - 1);
+    expect(Math.ceil(seen.length / WAVE)).toBe(2);
+    expect(Math.ceil(seen.length / WAVE)).toBeLessThan(Math.ceil(PAGE / WAVE));
 
     // AND THE SKIPPED ROWS ARE NOT LOST. With the notifier healthy again the very
     // next sweep discharges the entire page — including every obligation this pass

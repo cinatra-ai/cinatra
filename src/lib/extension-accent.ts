@@ -46,9 +46,10 @@ export type AccentTone = {
 /**
  * Hex codes mirror the pinned spec's categorical accent tokens exactly
  * (`--burgundy/--red/--green/--rust/--olive/--plum/--clay`). These ARE
- * raw hex literals — they live here precisely so they appear only ONCE
- * in the codebase and `scripts/design/scan-raw-colors.mjs` can allowlist
- * this single file. Do not add new accent rows by hand: extend the
+ * raw hex literals; they live here so they appear only ONCE in the
+ * application. The raw-colour inventory (`scripts/design/scan-raw-colors.mjs`)
+ * counts them in its baseline; cinatra#4729 turns them into type-tint tokens
+ * of the design package (cinatra#5613). Do not add new accent rows by hand: extend the
  * `EXTENSION_ACCENTS` tuple AND update the DB CHECK constraint via a
  * new migration.
  */

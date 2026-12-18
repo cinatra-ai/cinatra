@@ -38,6 +38,7 @@
 // Fixtures / tests / generated maps are excluded by the gate's walker, not here.
 
 import { createHash } from "node:crypto";
+import { CLAIMED_OBJECT_TYPE_ID_RE } from "../../extensions/artifact-objecttypes-claims.mjs";
 
 /**
  * The curated presentation-identity vocabulary, seeded from the epic #1620
@@ -110,9 +111,12 @@ export const RENDERABLE_VIEW_TYPES_IDENTIFIER = new Set([
  * core literal simply has no G1 arm). Seeded by the gate; empty by default. */
 export const DEFAULT_HITL_BINDING_IDS = new Set([]);
 
-/** Object/artifact type-id shape `@scope/name:local` (M2). Matched only in a
+/** Object/artifact type-id shape `@scope/name:local` (M2): the product's canonical grammar,
+ * CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (letters, digits, `_` and `-` in each
+ * part; no `.`, `/` or `:` in the local part), through its one plain-script mirror
+ * (scripts/extensions/artifact-objecttypes-claims.mjs; cinatra#5399). Matched only in a
  * presentational (.tsx) module (see `isPresentationalModule`). */
-export const OBJECT_TYPE_ID_RE = /^@[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9.-]*:[a-z0-9][a-z0-9.:-]*$/i;
+export const OBJECT_TYPE_ID_RE = CLAIMED_OBJECT_TYPE_ID_RE;
 
 /** Method names whose string argument is an identity LOOKUP (a keying context)
  * when the receiver is a MIME/type/view value. `set`/`push`/`log` are NOT here —

@@ -32,7 +32,7 @@ import "server-only";
 export type AuthorDraftKind = "agent" | "skill" | "connector" | "artifact";
 
 export type AuthorDraftPackage = {
-  /** `@cinatra-ai/<slug>-<kind>` — kind-at-end naming convention. */
+  /** `@<scope>/<slug>`; the kind is `cinatra.kind`, not the name. */
   name: string;
   /** Semver. */
   version: string;
@@ -87,29 +87,15 @@ export class AuthorDraftExtractionError extends Error {
 // STRICT extractor
 // ---------------------------------------------------------------------------
 
-// Two-layer package-name validation.
-//
-// Layer 1: StandardPackageName — the canonical shape every NEW extension
-// must follow. Scope is open ended for connectors to support generic vendors;
-// other kinds are first-party-scoped by naming-conformance tests.
-// `skills` is accepted as a directory-suffix synonym for `cinatra.kind: "skill"`.
-//
-// Layer 2: VENDORED_PACKAGE_NAME_ALLOWLIST — exact-name allowlist for
-// upstream packages that don't follow Cinatra's <slug>-<kind> convention.
-// Today: @anthropics/skills. Future entries are added by amending this set.
-// Naming-conformance tests enforce that the package's cinatra.kind matches.
-const STANDARD_PACKAGE_NAME_REGEX = /^@[a-z0-9-]+\/[a-z0-9-]+-(agent|skill|skills|connector|artifact)$/;
-const VENDORED_PACKAGE_NAME_ALLOWLIST: ReadonlySet<string> = new Set(["@anthropics/skills"]);
+// Package-name validation: the scoped npm shape `@<scope>/<slug>`, with no rule
+// on the ending of the name (cinatra#5466). The extension's kind is the one its
+// manifest declares (`cinatra.kind`, checked against VALID_KINDS below).
+const PACKAGE_NAME_REGEX = /^@[a-z0-9-]+\/[a-z0-9-]+$/;
 
 export function isValidPackageName(name: string): boolean {
-  if (STANDARD_PACKAGE_NAME_REGEX.test(name)) return true;
-  if (VENDORED_PACKAGE_NAME_ALLOWLIST.has(name)) return true;
-  return false;
+  return PACKAGE_NAME_REGEX.test(name);
 }
 
-// Export-compatible regex alias for tests that directly import it.
-// Prefer isValidPackageName() for new package-name checks.
-const PACKAGE_NAME_REGEX = STANDARD_PACKAGE_NAME_REGEX;
 const VALID_KINDS: ReadonlySet<AuthorDraftKind> = new Set(["agent", "skill", "connector", "artifact"]);
 
 // `draft.skills[].relPath` MUST be a package-local path under
@@ -265,7 +251,7 @@ export function extractAuthorDraftFromText(text: string): AuthorDraft {
   if (!isValidPackageName(pkg.name)) {
     throw new AuthorDraftExtractionError(
       "invalid_name_shape",
-      `draft.package.name "${pkg.name}" must match @<scope>/<slug>-(agent|skill|skills|connector|artifact) or appear in the vendored allowlist`,
+      `draft.package.name "${pkg.name}" must match @<scope>/<slug>`,
     );
   }
   if (typeof pkg.version !== "string" || pkg.version.length === 0) {

@@ -28,11 +28,89 @@
  *
  * Both palettes are walked: the page is rendered once in light and once in dark,
  * and the assertions are made in each.
+ *
+ * THE EXTENSION POINTS (cinatra#5057). Each assertion that a made-up package's
+ * contribution reaches the product surface runs through `point(id, ...)` under
+ * an id of ./booted-app-points.ts, which also holds the one expected-failure
+ * list: a listed point must fail for its stated reason, an unlisted one must
+ * pass, and the list only shrinks against the base branch.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { deflateRawSync } from "node:zlib";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import {
+  EXPECTED_FAILURE_REASONS,
+  EXPECTED_FAILURES,
+  type BootedAppPoint,
+} from "./booted-app-points";
+import {
+  judgeListedPoint,
+  listedPointMarkerName,
+  type ListedPointInput,
+} from "./booted-app-point-verdict";
 
 const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
+
+/**
+ * ONE EXTENSION POINT, ASSERTED. An unlisted point must pass. A point on the
+ * expected-failure list must fail, and for the reason the list states: a listed
+ * point that passes fails the walk ("remove it from the list"), and so does one
+ * that fails for another reason. The stated reason is an exact text: the
+ * failure message must EQUAL it, with its `{name}` placeholders filled from
+ * `values`, the facts the cell passes. The in-process border proof words the
+ * rule the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts),
+ * with its own patterns.
+ *
+ * It answers whether the point HELD: true when an unlisted point passed, false
+ * when a listed point failed as stated. What depends on a point lives inside it
+ * or behind its result: a caller runs nothing that needs the asserted state
+ * when the answer is false, and still runs what does not need it.
+ *
+ * A listed point that passed in any attempt of a run fails every later attempt
+ * of that run, so a retry can never hide that it passed: the pass is kept as a
+ * marker file in the project's output folder, which Playwright clears once at
+ * the start of a run and every attempt shares. The decision is
+ * `judgeListedPoint` (./booted-app-point-verdict.ts); an unlisted point touches
+ * no file.
+ */
+async function point(
+  id: BootedAppPoint,
+  run: () => Promise<void>,
+  // The facts the cell knows, for the `{name}` placeholders of a stated reason.
+  values: Readonly<Record<string, string>> = {},
+): Promise<boolean> {
+  const issue = EXPECTED_FAILURES[id];
+  if (issue === undefined) {
+    await test.step(`${id} — passes`, run);
+    return true;
+  }
+  const reason = EXPECTED_FAILURE_REASONS[id]!;
+  const markerDir = path.join(test.info().project.outputDir, "booted-app-points-passed");
+  const marker = path.join(markerDir, listedPointMarkerName(id));
+  await test.step(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
+    const markerExists = existsSync(marker);
+    let outcome: ListedPointInput["outcome"] = null;
+    if (!markerExists) {
+      try {
+        await run();
+        outcome = { threw: false };
+      } catch (error) {
+        outcome = { threw: true, message: String((error as Error)?.message ?? error) };
+      }
+    }
+    const verdict = judgeListedPoint({ id, issue, reason, values, markerExists, outcome });
+    if ("fail" in verdict) {
+      if (verdict.writeMarker) {
+        mkdirSync(markerDir, { recursive: true });
+        writeFileSync(marker, `${id} passed in attempt ${test.info().retry} of this run\n`);
+      }
+      throw new Error(verdict.fail);
+    }
+  });
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // A minimal STORED-method ZIP writer. The upload form reads a real archive, so
@@ -167,6 +245,9 @@ const OAS = JSON.stringify({
       component_type: "StartNode",
       id: "upload-walk-start",
       name: "start",
+      // The install refuses a visible Flow input that has no default and is
+      // not declared required here: setup must be able to ask for it.
+      metadata: { cinatra: { required: ["note"] } },
       inputs: [FLOW_INPUT],
       outputs: [FLOW_INPUT],
       branches: ["next"],
@@ -191,6 +272,12 @@ const OAS = JSON.stringify({
 // question the cell is named for.
 const RUN_TAG = process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36);
 
+// THE MADE-UP VENDOR. Every package this walk supplies is published under the
+// scope of the border proof (src/lib/__tests__/made-up-extension-border-proof.test.ts),
+// a scope that occurs nowhere in core: what installs here installs for an
+// extension core does not know (cinatra#5327, part of cinatra#5057).
+const VENDOR = "quorvane";
+
 // The KIND-AT-END naming convention the product enforces on every road: a
 // package of a kind is named `@<vendor>/<slug>-<kind>` (the skill packaging
 // verdict and the artifact validator both refuse anything else), so the run
@@ -199,7 +286,7 @@ function packageName(
   kind: "agent" | "skill" | "connector" | "artifact",
   tag: string = RUN_TAG,
 ): string {
-  return `@acme/upload-walk-${tag}-${kind}`;
+  return `@${VENDOR}/upload-walk-${tag}-${kind}`;
 }
 
 // THE WALK'S OWN SKILL, NAMED. The catalog stores a skill's name as the
@@ -311,7 +398,7 @@ function packageZip(
 // the package the refusal cell is named for. It carries its own name so it never
 // meets the row the install cell wrote, and the name still ends in the kind, as
 // the product requires on every road.
-const UNDECLARED_CONNECTOR_NAME = `@acme/upload-walk-${RUN_TAG}-undeclared-connector`;
+const UNDECLARED_CONNECTOR_NAME = `@${VENDOR}/upload-walk-${RUN_TAG}-undeclared-connector`;
 
 function undeclaredConnectorZip(): Buffer {
   return storedZip([
@@ -327,11 +414,65 @@ function undeclaredConnectorZip(): Buffer {
   ]);
 }
 
+// THE CONNECTOR THAT ASKS FOR A HOST PORT. The same conforming schema-config
+// connector as the install cell's, under its own name, which requests the
+// `capabilities` host port in its manifest the way a real connector does (the
+// Resend connector's `cinatra.requestedHostPorts`), and whose `register(ctx)`
+// touches that port: it READS `ctx.capabilities.registerProvider` and checks
+// that it is a function. It never calls it. An ungranted port refuses any
+// property read (src/lib/extension-host-context.ts, `unavailablePort`); a
+// granted one answers with its function, and reading it changes nothing.
+//
+// It registers NOTHING on purpose: a made-up email provider that stayed
+// registered would be eligible for the instance's platform mail, so a fixture
+// that registers one needs a cell that removes it again. Installed, this one
+// leaves the application as the install cell's connector does: one more
+// made-up connector, and no provider.
+function hostPortConnectorName(tag: string): string {
+  return `@${VENDOR}/upload-walk-${tag}-port-connector`;
+}
+
+function hostPortConnectorZip(tag: string): Buffer {
+  const server = [
+    "export function register(ctx) {",
+    "  const registerProvider = ctx.capabilities.registerProvider;",
+    '  if (typeof registerProvider !== "function") {',
+    '    throw new Error("the capabilities port has no registerProvider");',
+    "  }",
+    "}",
+  ].join("\n");
+  return storedZip([
+    {
+      name: "package.json",
+      content: JSON.stringify({
+        name: hostPortConnectorName(tag),
+        version: "1.0.0",
+        cinatra: {
+          kind: "connector",
+          serverEntry: "dist/server.js",
+          requestedHostPorts: ["capabilities"],
+          uiSurface: "schema-config",
+          configSchema: {
+            title: "Upload walk port connector",
+            description: "Supplied by the upload walk.",
+            fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+          },
+        },
+      }),
+    },
+    { name: "dist/server.js", content: server },
+    {
+      name: "cinatra/config.json",
+      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+    },
+  ]);
+}
+
 const RETIRED_ZIP = storedZip([
   {
     name: "package.json",
     content: JSON.stringify({
-      name: "@acme/upload-walk-retired",
+      name: `@${VENDOR}/upload-walk-retired`,
       version: "1.0.0",
       cinatra: { kind: "workflow" },
     }),
@@ -343,8 +484,8 @@ const PALETTES = ["light", "dark"] as const;
 async function applyPalette(page: Page, palette: (typeof PALETTES)[number]): Promise<void> {
   await page.emulateMedia({ colorScheme: palette });
   await page.evaluate((mode) => {
-    document.documentElement.classList.toggle("dark", mode === "dark");
-    document.documentElement.setAttribute("data-theme", mode);
+    // The mode is the root's `data-mode`; `data-theme` names the pack and stays as the layout set it (cinatra#4728).
+    document.documentElement.setAttribute("data-mode", mode);
   }, palette);
 }
 
@@ -532,11 +673,10 @@ async function installAtChosenScope(page: Page): Promise<void> {
 
 for (const palette of PALETTES) {
   test.describe(`upload screen — completing the install — ${palette}`, () => {
-    // The three kinds a supplied package can actually reach `finalized` for.
-    // A supplied CONNECTOR is refused on purpose: its install exists to run
-    // `register(ctx)` in this process and an unsigned supplied package is not
-    // admitted to do that. That refusal is its own assertion below — it is the
-    // per-kind execution boundary observed from the screen.
+    // The three kinds whose install lands on a LISTING of that kind. The fourth,
+    // the CONNECTOR, lands on its own configuration surface instead, so it has
+    // its own cell below, beside the connector that declares no access scope
+    // and is refused by name.
     for (const kind of ["agent", "skill", "artifact"] as const) {
       test(`CELL4 ${palette}: a ${kind} package installs and is then visible where that kind lives`, async ({
         page,
@@ -570,7 +710,18 @@ for (const palette of PALETTES) {
                 `a[href="/agents/${packageName(kind).slice(1)}/new"]`,
               )
             : page.getByText(packageName(kind));
-        await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+        if (kind === "agent") {
+          // `/agents` is the run picker: the made-up agent is offered where a
+          // user starts an agent, by the start address its card links to.
+          await point("agent.offered-to-start", async () => {
+            await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+          });
+        } else {
+          // The skills catalog and the installed-extensions list are the
+          // install's landing, not an extension point (see CELL4 below).
+          await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+        }
+        // The shot does not depend on the card, so it runs whatever the point answered.
         await shot(page, `cell4-${kind}-${palette}`);
       });
     }
@@ -597,8 +748,9 @@ for (const palette of PALETTES) {
       // listing. Anchored at the END of the path for the same reason the three
       // cells above are.
       const slug = packageName("connector").split("/")[1] as string;
+      const setupPath = `/connectors/${VENDOR}/${slug}/setup`;
       await page.waitForURL(
-        new RegExp(`/connectors/acme/${slug}/setup/?(?:[?#].*)?$`),
+        (url) => url.pathname === setupPath || url.pathname === `${setupPath}/`,
         { timeout: 60_000 },
       );
       await applyPalette(page, palette);
@@ -606,12 +758,16 @@ for (const palette of PALETTES) {
       // configuration page, rendered — never the not-found page a wrong address
       // or a refusing gate produces.
       await expect(page.getByText("Page not found")).toHaveCount(0);
-      await expect(page.getByRole("heading", { name: slug })).toBeVisible({
-        timeout: 30_000,
+      await point("connector.setup-surface-rendered", async () => {
+        await expect(page.getByRole("heading", { name: slug })).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
+          timeout: 30_000,
+        });
       });
-      await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
-        timeout: 30_000,
-      });
+      // What follows does not depend on the setup surface being drawn (a
+      // refusal on the way, and the shot), so it runs whatever the point answered.
       // Nothing was refused on the way: no toast carries a refusal.
       await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
       await shot(page, `cell4-connector-${palette}`);
@@ -656,6 +812,83 @@ for (const palette of PALETTES) {
       await shot(page, `cell4-connector-refused-${palette}`);
     });
 
+    // -----------------------------------------------------------------------
+    // A CONNECTOR THAT ASKS FOR A HOST PORT INSTALLS (cinatra#5057; the gap is
+    // cinatra#5546). Real connectors request host ports and use them in
+    // `register(ctx)`; the made-up one requests `capabilities` and reads it.
+    // The point holds when the screen hands the admin to the connector's own
+    // setup surface, as the install cell above, with no error toast; a refusal
+    // on the toast surface is the point's failure, in the screen's own words.
+    //
+    // Its own cell, because a refusal leaves an error toast the install cell
+    // asserts is absent. Every wait is bounded here (the suite's own
+    // navigation and action limits are unset): the page load 10, the heading
+    // 5, the file 5, the resolved kind 10, the picker 5, the install click 5,
+    // the one wait for either ending 45, then EITHER the toast's text 5 (a
+    // refusal) OR this connector's heading 5 (an install; its address is read
+    // at once): at worst 90 seconds, inside the suite's 120-second test cap
+    // (tests/e2e/config/extensions-upload.config.ts). The shot is taken only
+    // when E2E_UPLOAD_SHOT_DIR is set. Nothing here restricts the run tag:
+    // the package name and the stated reason take whatever tag the run uses.
+    // -----------------------------------------------------------------------
+    test(`CELL4 ${palette}: a made-up connector that asks for a host port installs`, async ({
+      page,
+    }) => {
+      // Its own tag per palette: a re-install over another cell's row is a
+      // different question.
+      const tag = `${RUN_TAG}p${palette.charAt(0)}`;
+      await page.goto("/configuration/extensions/upload", { timeout: 10_000 });
+      await applyPalette(page, palette);
+      await expect(page.getByRole("heading", { name: "Upload Extension" })).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.locator('input[type="file"]').setInputFiles(
+        { name: "port-connector.zip", mimeType: "application/zip", buffer: hostPortConnectorZip(tag) },
+        { timeout: 5_000 },
+      );
+      await expect(page.getByTestId("upload-resolved-kind")).toHaveText("Connector", {
+        timeout: 10_000,
+      });
+      await expect(page.getByTestId("extension-install-panel-picker")).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.getByTestId("extension-install-panel-submit").click({ timeout: 5_000 });
+
+      const name = hostPortConnectorName(tag);
+      const slug = name.split("/")[1] as string;
+      const setupPath = `/connectors/${VENDOR}/${slug}/setup`;
+      await point(
+        "connector.host-port-install",
+        async () => {
+          // ONE wait for either ending the screen draws.
+          const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+          const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+          await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 45_000 });
+          if ((await refusal.count()) > 0) {
+            const text = (
+              await refusal.locator("[data-title]").first().innerText({ timeout: 5_000 })
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            throw new Error(`the upload screen refused the install: ${text}`);
+          }
+          // THIS connector's own setup page, as the install cell above reads
+          // it: its setup address and its heading, not any setup surface.
+          const pathname = new URL(page.url()).pathname;
+          expect([setupPath, `${setupPath}/`], "the setup address").toContain(pathname);
+          await expect(page.getByRole("heading", { name: slug })).toBeVisible({ timeout: 5_000 });
+          // No error toast stands beside it (read once, no further wait).
+          expect(
+            await page.locator('[data-sonner-toast][data-type="error"]').count(),
+            "error toasts beside the setup surface",
+          ).toBe(0);
+        },
+        // The fact the stated reason names: this upload's package name.
+        { package: name },
+      );
+      // The shot does not depend on the point, so it runs whatever it answered.
+      await shot(page, `cell4-host-port-connector-${palette}`);
+    });
   });
 }
 
@@ -885,7 +1118,7 @@ for (const palette of PALETTES) {
       // strip that page draws, then the card's own Settings link.
       await page.goto("/workspace");
       await applyPalette(page, palette);
-      await page.getByRole("tab", { name: "Agents" }).click();
+      await page.getByRole("tab", { name: "Agents", exact: true }).click();
       await page.waitForURL(/\/workspace\/agents\/?(?:[?#].*)?$/, { timeout: 60_000 });
       await applyPalette(page, palette);
 
@@ -894,12 +1127,14 @@ for (const palette of PALETTES) {
       // title is the flow's own declared name rather than the package name.
       await expect(page.getByTestId("scope-agents-list")).toBeVisible({ timeout: 60_000 });
       const settingsLink = page.locator(
-        `a[href="/workspace/agents/acme/${agentSlug}/settings?tab=skills"]`,
+        `a[href="/workspace/agents/${VENDOR}/${agentSlug}/settings?tab=skills"]`,
       );
       await expect(settingsLink).toHaveCount(1, { timeout: 30_000 });
       await settingsLink.click();
       await page.waitForURL(
-        new RegExp(`/workspace/agents/acme/${agentSlug}/settings\\?(?:.*&)?tab=skills(?:[&#]|$)`),
+        (url) =>
+          url.pathname === `/workspace/agents/${VENDOR}/${agentSlug}/settings` &&
+          url.searchParams.get("tab") === "skills",
         { timeout: 60_000 },
       );
       await applyPalette(page, palette);
@@ -927,32 +1162,39 @@ for (const palette of PALETTES) {
       // OTHER package and a row of some other skill of the same package; the
       // fixture supplies exactly one skill in a package named for this run, so
       // on this instance one row can satisfy them.
-      await chooser.fill(skillName);
-      // The list this chooser opened, named by the chooser itself: the input
-      // publishes its popup's id as `aria-controls`, so the option below is
-      // read out of THAT list rather than out of whatever listbox the page
-      // happens to hold.
-      const listId = await pollAttribute(chooser, "aria-controls");
-      const list = page.locator(`[id="${listId.replaceAll('"', '\\"')}"]`);
-      await expect(list).toBeVisible({ timeout: 60_000 });
-      const offered = list.getByRole("option").filter({ hasText: skillName });
-      await expect(offered).toHaveCount(1, { timeout: 60_000 });
-      await expect(offered.first()).toBeVisible();
-      await expect(offered.first()).toContainText(packageName("skill", tag));
-      await shot(page, `cell4-skill-offered-${palette}`);
+      //
+      // Choosing the offered row depends on the offer, so it lives inside the
+      // point; the negative reading below reads the scope sections of this
+      // page and other scopes, not the offer, so it runs whatever the point
+      // answered.
+      await point("skill.offered-on-card", async () => {
+        await chooser.fill(skillName);
+        // The list this chooser opened, named by the chooser itself: the input
+        // publishes its popup's id as `aria-controls`, so the option below is
+        // read out of THAT list rather than out of whatever listbox the page
+        // happens to hold.
+        const listId = await pollAttribute(chooser, "aria-controls");
+        const list = page.locator(`[id="${listId.replaceAll('"', '\\"')}"]`);
+        await expect(list).toBeVisible({ timeout: 60_000 });
+        const offered = list.getByRole("option").filter({ hasText: skillName });
+        await expect(offered).toHaveCount(1, { timeout: 60_000 });
+        await expect(offered.first()).toBeVisible();
+        await expect(offered.first()).toContainText(packageName("skill", tag));
+        await shot(page, `cell4-skill-offered-${palette}`);
 
-      // …and the card TAKES it: choosing the offered row leaves the skill on
-      // the card as a chosen row of its own, saved and active. An offer the
-      // card cannot accept would stop here.
-      await offered.first().click();
-      const chosen = section.locator(
-        '[data-slot="scope-skills-row"]:not([data-status="saving"])',
-      );
-      await expect(chosen).toHaveCount(1, { timeout: 60_000 });
-      await expect(chosen).toHaveAttribute("data-status", "ok");
-      await expect(chosen).toContainText(skillName);
-      await expect(section.locator('[data-slot="scope-skills-error"]')).toHaveCount(0);
-      await shot(page, `cell4-skill-chosen-${palette}`);
+        // …and the card TAKES it: choosing the offered row leaves the skill on
+        // the card as a chosen row of its own, saved and active. An offer the
+        // card cannot accept would stop here.
+        await offered.first().click();
+        const chosen = section.locator(
+          '[data-slot="scope-skills-row"]:not([data-status="saving"])',
+        );
+        await expect(chosen).toHaveCount(1, { timeout: 60_000 });
+        await expect(chosen).toHaveAttribute("data-status", "ok");
+        await expect(chosen).toContainText(skillName);
+        await expect(section.locator('[data-slot="scope-skills-error"]')).toHaveCount(0);
+        await shot(page, `cell4-skill-chosen-${palette}`);
+      });
 
       // ---------------------------------------------------------------------
       // THE NEGATIVE READING.
@@ -1003,7 +1245,7 @@ for (const palette of PALETTES) {
       await page.goto("/personal/agents");
       await applyPalette(page, palette);
       await expect(
-        page.locator(`a[href^="/personal/agents/acme/${agentSlug}/"]`).first(),
+        page.locator(`a[href^="/personal/agents/${VENDOR}/${agentSlug}/"]`).first(),
       ).toBeVisible({ timeout: 60_000 });
 
       // Back to the organization, and on through the scope's own tab strip as
@@ -1012,7 +1254,7 @@ for (const palette of PALETTES) {
       await page.goto(`/organizations/${orgId}/assistants`);
       await applyPalette(page, palette);
       await expect(page.getByTestId("scope-assistants-list")).toBeVisible({ timeout: 60_000 });
-      await page.getByRole("tab", { name: "Agents" }).click();
+      await page.getByRole("tab", { name: "Agents", exact: true }).click();
       await page.waitForURL(new RegExp(`/organizations/${orgId}/agents(?:[?#]|$)`), {
         timeout: 60_000,
       });
@@ -1022,7 +1264,7 @@ for (const palette of PALETTES) {
       // the honest placeholder. The absence is read only once one of the two
       // is on the screen, so an empty list cannot be a list that had not
       // arrived yet.
-      await expect(page.getByRole("tab", { name: "Agents" })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole("tab", { name: "Agents", exact: true })).toBeVisible({ timeout: 60_000 });
       const orgList = page.getByTestId("scope-agents-list");
       const orgEmpty = page.getByTestId("scope-agents-empty");
       await expect(orgList.or(orgEmpty)).toBeVisible({ timeout: 60_000 });
@@ -1030,7 +1272,7 @@ for (const palette of PALETTES) {
       // THE SENTENCE'S OTHER HALF: the package the install anchored at the
       // workspace has no card at this scope.
       await expect(
-        page.locator(`a[href^="/organizations/${orgId}/agents/acme/${agentSlug}/"]`),
+        page.locator(`a[href^="/organizations/${orgId}/agents/${VENDOR}/${agentSlug}/"]`),
       ).toHaveCount(0);
       await shot(page, `cell4-skill-not-offered-${palette}`);
     });
@@ -1070,8 +1312,13 @@ for (const palette of PALETTES) {
       // The DECLARED type is on offer — not the built-in floor alone.
       const declaredType = `${packageName("artifact", DEEP_TAG)}:note`;
       const row = page.getByTestId("artifacts-picker-type").filter({ hasText: declaredType });
-      await expect(row).toHaveCount(1, { timeout: 60_000 });
+      const offered = await point("artifact.object-type-listed", async () => {
+        await expect(row).toHaveCount(1, { timeout: 60_000 });
+      });
       await shot(page, `cell4-artifact-type-offered-${palette}`);
+      // Everything below chooses that one offered row and reads the object filed
+      // under it, so it runs only when the point held.
+      if (!offered) return;
       await row.scrollIntoViewIfNeeded();
       await row.click();
       await page.getByTestId("artifacts-picker-confirm").click();
@@ -1079,16 +1326,19 @@ for (const palette of PALETTES) {
       // …and the object is FILED under it: the area's own type filter now
       // carries the pack, and the row reads as that type rather than as Text.
       const label = packLabel(DEEP_TAG);
-      await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
-        timeout: 60_000,
+      await point("artifact.object-filed-under-type", async () => {
+        await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
+          timeout: 60_000,
+        });
+        await page.getByTestId("artifacts-facet").click();
+        const option = page.getByRole("option").filter({ hasText: label });
+        await expect(option.first()).toBeVisible({ timeout: 30_000 });
+        await option.first().click();
+        await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
+          timeout: 30_000,
+        });
       });
-      await page.getByTestId("artifacts-facet").click();
-      const option = page.getByRole("option").filter({ hasText: label });
-      await expect(option.first()).toBeVisible({ timeout: 30_000 });
-      await option.first().click();
-      await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      // The shot does not depend on the filter, so it runs whatever the point answered.
       await shot(page, `cell4-artifact-filed-${palette}`);
     });
   });

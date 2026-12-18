@@ -37,6 +37,7 @@ import {
   RoadScannerError,
 } from "../connector-artifact-road-gate.mjs";
 import { discoverExtensionDirs } from "../extension-produces-deps-gate.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 const BASELINE_PATH = join(import.meta.dirname, "..", "connector-artifact-road-gate.baseline.json");
@@ -153,6 +154,29 @@ describe("T-B1 class 6 — a connector's staged change makes the application cre
     expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
     expect(live.creatingModules).toContain("src/lib/example-review-capture.ts");
     expect(live.creatingModules).not.toContain("src/lib/example-witness-reexport.ts");
+  });
+});
+
+// cinatra#5399: the typeHint creating form knows a type id by the product's canonical grammar
+// (CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts). On the base (the older presentation
+// pattern) the dotted case fails by assertion.
+describe("T-B1b the typeHint form reads the canonical type id grammar", () => {
+  const withHint = (hint) => ({
+    ...CASE_TWO,
+    "src/lib/example-review-capture.ts": CASE_TWO["src/lib/example-review-capture.ts"].replace("@example-org/widget:card", hint),
+  });
+
+  it("a typeHint with a dot, a colon or a slash in its local part is not a type id, so it creates nothing", () => {
+    for (const hint of ["@example-org/widget:card.v2", "@example-org/widget:card:v2", "@example-org/widget:cards/list"]) {
+      const live = scan(withHint(hint));
+      expect(live.creatingModules, hint).toEqual([]);
+      expect(live.roads, hint).toEqual({});
+    }
+  });
+
+  it("a canonical typeHint under a claimed namespace is the creating form", () => {
+    const live = scan(withHint("@example-org/widget:other_card"));
+    expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
   });
 });
 
@@ -354,12 +378,26 @@ describe("T-B4 the floor mechanics and the edge rule", () => {
   });
 });
 
-describe("test of record: the connector artifact roads over the real tree", () => {
+// The real-tree cases need every pinned extension on disk. They skip only in
+// the required-only suite (its runner sets the signal); every other run reads
+// the whole tree and fails closed when an extension is missing (cinatra#5323).
+// The call is guarded so the file still loads on a script without the helper
+// (before cinatra#5323); the case below then fails by assertion.
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
+it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
+  expect(typeof requiredOnlyTree).toBe("function");
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
+});
+it.runIf(REQUIRED_ONLY)(`the test of record is skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs it`, () => {
+  expect(requiredOnlyTree()).toBe(true);
+});
+
+describe.skipIf(REQUIRED_ONLY)("test of record: the connector artifact roads over the real tree", () => {
   let committed;
   let live;
 
   beforeAll(() => {
-    // Fail closed on an absent tree: never skip, never a vacuous pass.
+    // Fail closed on an absent tree: no vacuous pass (the one skip is the signal above).
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     const expected = Object.keys(pkg.cinatra?.devExtensions ?? {}).length;
     const found = discoverExtensionDirs(join(REPO_ROOT, "extensions")).length;

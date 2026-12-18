@@ -166,7 +166,8 @@ async function realDepsWithPlan(
     getActiveGrantContext: () => null,
     withGlobalLifecycleLock: async (fn) => fn(),
     withSagaOwnedFanout: async (_root, fn) => fn(),
-    triggerAgentRuntimeReload: async () => ({ ok: true as const }),
+    triggerAgentRuntimeReload: async () => ({ ok: false as const, reason: "no_base_url" as const }),
+    agentRuntimeNotLoaded: async () => null,
     // No declaration on disk for these synthetic packages; assert the decision
     // explicitly rather than depending on a filesystem miss.
     isMemberProtected: async () => false,

@@ -6,28 +6,11 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
-import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
+import { findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { isSafePathSegment, assertSafePathSegment } from "@cinatra-ai/registries";
-
-// ---------------------------------------------------------------------------
-// 4-rung agent definition path resolution.
-// New canonical layout: <installDir>/cinatra/<slug>-agent/cinatra/oas.json
-// the resolver introduces a 4-rung probe so legacy installs still resolve
-// while we migrate forward:
-//   1. <installDir>/cinatra/<slug>/cinatra/oas.json    — NEW canonical
-//   2. <installDir>/cinatra/<slug>/cinatra/agent.json  — transitional (same dir, old filename)
-//   3. <installDir>/<legacySlug>/cinatra/agent.json    — legacy
-//   4. <installDir>/<legacySlug>/agent.json            — legacy (older layout)
-// LEGACY_SLUG_MAP handles the two slugs whose legacy directory names differed from the slug.
-// ---------------------------------------------------------------------------
-
-export const LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
 
 // Default on-disk vendor segment when no instance identity is configured.
 // This is the first-party scope (`@cinatra-ai`) WITHOUT npm's leading "@" —
@@ -91,51 +74,40 @@ export function safeVendorSegmentsForRead(): string[] {
   return out;
 }
 
-export function resolveAgentJsonPathForRead(packageSlug: string): {
-  path: string;
-  relPath: string;
-  /** Agent package root dir (parent of cinatra/ for rungs 1–3; the file's own
-   *  dir for the flat rung-4 layout). Sibling reads (package.json, LICENSE,
-   *  skills/) resolve against this so they cannot disagree with `path`. */
-  rootDir: string;
-} | null {
+export type AgentOasRead = { path: string; relPath: string; rootDir: string };
+
+/**
+ * By-slug read of an agent definition (cinatra#4920): `cinatra/oas.json` only.
+ * The directory order and the old-layout error live in findAgentDefinition
+ * (../agent-definition-order), shared with the compiler: the first directory
+ * that holds ANY definition file decides (the operator's vendor segment, then
+ * first-party, then the flat `<root>/<slug>/` directory). Returns `null`
+ * when nothing is there, and `{ error }` when that directory holds only an old
+ * definition file. Never reads an old file.
+ */
+export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | { error: string } | null {
   const root = resolveDevExtensionSourceRoot();
-  // Fail-closed: never probe with a slug that isn't a single safe segment
-  // (cinatra#537 hardening — a `..`/separator slug must not reach path.join).
   if (!isSafePathSegment(packageSlug)) return null;
-  // Rungs 1–2 probe the NEW canonical `<root>/<vendor>/<slug>/cinatra/` layout.
-  // We probe the operator's OWN vendor segment FIRST (where agents authored on
-  // this instance are now written — cinatra#537), then fall back to the
-  // first-party "cinatra-ai" segment so bundled/installed first-party agents
-  // still resolve. Only filesystem-safe vendor segments are probed.
-  for (const vendor of safeVendorSegmentsForRead()) {
-    const newRoot = join(root, vendor, packageSlug);
-    // Rung 1 — NEW canonical
-    const rung1 = join(newRoot, "cinatra", "oas.json");
-    if (existsSync(rung1)) return { path: rung1, relPath: relative(process.cwd(), rung1), rootDir: newRoot };
-    // Rung 2 — transitional (same dir, old filename)
-    const rung2 = join(newRoot, "cinatra", "agent.json");
-    if (existsSync(rung2)) return { path: rung2, relPath: relative(process.cwd(), rung2), rootDir: newRoot };
-  }
-  // Rung 3 — legacy: explicit map for renamed slugs, otherwise keep slug as-is
-  const legacySlug = LEGACY_SLUG_MAP[packageSlug] ?? packageSlug;
-  const legacyRoot = join(/* turbopackIgnore: true */ root, legacySlug);
-  const rung3 = join(legacyRoot, "cinatra", "agent.json");
-  if (existsSync(rung3)) return { path: rung3, relPath: relative(process.cwd(), rung3), rootDir: legacyRoot };
-  // Rung 4 — legacy (older layout)
-  const rung4 = join(legacyRoot, "agent.json");
-  if (existsSync(rung4)) return { path: rung4, relPath: relative(process.cwd(), rung4), rootDir: legacyRoot };
-  return null;
+  const found = findAgentDefinition({
+    root,
+    vendors: safeVendorSegmentsForRead(),
+    slug: packageSlug,
+  });
+  if (!found) return null;
+  if (found.kind === "old") return { error: found.message };
+  return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };
 }
 
 // Resolves the on-disk directory that contains the agent (for sibling reads
-// like package.json, skills/). Delegates to resolveAgentJsonPathForRead so
-// the two resolvers can never disagree about which package a slug maps to.
+// like package.json, skills/). Delegates to resolveAgentOasPathForRead so the
+// two resolvers can never disagree about which package a slug maps to. An
+// old-layout directory has no root here (null), like an absent one.
 export function resolveAgentRootDirForRead(packageSlug: string): string | null {
-  return resolveAgentJsonPathForRead(packageSlug)?.rootDir ?? null;
+  const resolved = resolveAgentOasPathForRead(packageSlug);
+  return resolved && "rootDir" in resolved ? resolved.rootDir : null;
 }
 
-export function resolveAgentJsonPathForWrite(packageSlug: string): {
+export function resolveAgentOasPathForWrite(packageSlug: string): {
   dir: string;
   path: string;
   relPath: string;
@@ -148,11 +120,11 @@ export function resolveAgentJsonPathForWrite(packageSlug: string): {
   // OAS always writes to `<installDir>/<vendor>/<slug>/cinatra/oas.json` under
   // the operator's OWN vendor segment — the SAME `<vendor>/<slug>/` dir that
   // handleAgentBuilderGitWriteFiles writes package.json + skills/ into. We do
-  // NOT honor a pre-existing legacy-flat `<installDir>/<legacySlug>/agent.json`
+  // NOT honor a pre-existing legacy-flat `<installDir>/<slug>/agent.json`
   // for WRITES: doing so split the agent's identity (oas.json under the legacy
   // root, package.json under the canonical vendor root) and broke the read-side
-  // sibling lookup, which is exactly what #602 removes. Legacy installs stay
-  // READABLE via resolveAgentJsonPathForRead's rungs 3–4; only writes converge.
+  // sibling lookup, which is exactly what #602 removes. An old-layout file is
+  // not read (resolveAgentOasPathForRead); writes converge on the canonical file.
   const root = resolveDevExtensionSourceRoot();
   const canonicalDir = join(root, resolveInstanceVendorSegment(), packageSlug, "cinatra");
   const canonicalPath = join(canonicalDir, "oas.json");

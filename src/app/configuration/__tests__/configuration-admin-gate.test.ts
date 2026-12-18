@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 34 page routes and all 6 route-handler methods, named one by one.
+ * all 35 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,11 +70,15 @@ type RouteEntry = {
 };
 
 /**
- * All 34 page routes, keyed by their path under `src/app/configuration`.
+ * All 35 page routes, keyed by their path under `src/app/configuration`.
  * The 12 entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
   "page.tsx": { gateFile: "src/app/configuration/page.tsx", gate: "requireAdminSession" },
+  "appearance/page.tsx": {
+    gateFile: "src/app/configuration/appearance/page.tsx",
+    gate: "requireAdminSession",
+  },
   "access-control/page.tsx": {
     gateFile: "src/app/configuration/access-control/page.tsx",
     gate: "requireAdminSession",
@@ -324,8 +328,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 34 page routes and the 6 handler methods the epic enumerates", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(34);
+  it("covers the 35 page routes and the 6 handler methods the epic enumerates", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,

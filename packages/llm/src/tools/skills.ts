@@ -918,7 +918,7 @@ export function createMcpServerTool(input: {
     authorization: input.authorization,
     serverDescription:
       "Cinatra MCP server — exposes the platform's agents, workflows, data objects " +
-      "(accounts, contacts, campaigns, lists, projects, custom types), content publishing, " +
+      "(the workspace's objects, with the types the installed extensions declare), content publishing, " +
       "connectors, analytics, and skills. " +
       "Does NOT have access to permissions, settings, or auth functions.",
     allowedTools: input.allowedTools,
@@ -1081,7 +1081,7 @@ export async function deliverInjectedSkillsInline(input: {
       deliveryMode:
         m.deliveryMode === "inline"
           ? ("personal_inline" as const)
-          : ("gemini_inline" as const),
+          : ("system_prompt_inline" as const),
       // Inline delivery has no per-skill invocation signal on any provider.
       invocationAttributable: false,
     }));

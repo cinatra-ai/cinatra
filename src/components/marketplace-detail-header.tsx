@@ -138,7 +138,7 @@ export function MarketplaceDetailHeader({
       className="mx-auto mb-6 w-full max-w-7xl px-5 sm:px-8 lg:px-0"
     >
       <div className="flex items-center justify-between gap-4">
-        <p className="font-mono text-xs uppercase tracking-[0.3em] text-muted-foreground">
+        <p className="font-mono text-xs uppercase tracking-page-label text-muted-foreground">
           Marketplace
         </p>
         <Button asChild variant="outline" size="sm">

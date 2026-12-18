@@ -31,9 +31,12 @@ export {
 export {
   subscribeToAgUiEvents,
   subscribeToAgUiEventsWithId,
+  subscribeToRunStreamWithId,
   readLatestAgUiInterrupt,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
+  type RunStreamItem,
+  type RunStreamSubscribeOptions,
 } from "./ag-ui-subscriber";
 
 export {
@@ -49,9 +52,6 @@ export { DualAdapterDispatch } from "./dual-adapter";
 export {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
-  translateRecipientsOutputToA2Ui,
-  translateDraftsOutputToA2Ui,
-  translateSendOutputToA2Ui,
   A2UI_DEFAULT_CATALOG_ID,
   type MidRunTranslator,
 } from "./a2ui-translator";

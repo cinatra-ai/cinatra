@@ -25,6 +25,7 @@ import type {
   ExtensionHostContext,
   HostLoggerPort,
   HostRuntimePort,
+  HostChosenCapabilityProvider,
   HostDevInstanceIsolation,
   HostPortName,
   HostUsageEvent,
@@ -34,18 +35,28 @@ import type {
 // The per-port ABI tier table — the canonical source for the fail-loud
 // "not-implemented" branch below (a granted `reserved`-tier port is
 // wired-but-unavailable until a future MINOR flips its tier to `stable`).
-import { HOST_PORT_TIER } from "@cinatra-ai/sdk-extensions";
+import { HOST_PORT_TIER, SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 // Manifest-declared env-override layer (cinatra#982): validates the RAW
 // `cinatra.envOverrides` pass-through carried on the loader record (the
 // namespaced-vs-legacy security guard) and splits it into per-port
 // (settings/secrets) reverse lookup maps the port factories below consume.
 import { validateEnvOverrides, splitEnvOverridesByPort } from "@cinatra-ai/sdk-extensions";
+// cinatra#5115: the tolerant reader of a connector's `cinatra.llmProvider` block,
+// and the process-wide store of the ACTIVATED declarations it feeds.
+import { parseLlmProvider } from "@cinatra-ai/sdk-extensions";
+import {
+  recordActivatedLlmProviderDeclaration,
+  clearActivatedLlmProviderDeclarationForPackage,
+} from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
+import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
+import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
+  registerExtensionJobWorker,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
@@ -69,7 +80,10 @@ import {
 // access (a package compiled into the host is first-party regardless of whether
 // it activates via the static bundle OR the runtime package store — cinatra#161
 // republishes first-party connectors through the store).
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import {
+  STATIC_EXTENSION_MANIFEST,
+  GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
+} from "@/lib/generated/extensions.server";
 import {
   registerExtensionSetupSurface,
   registerExtensionSettingsSurface,
@@ -110,11 +124,9 @@ import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 // rationale (retires extension-side `node:fs` logging).
 import { captureExtensionLogEntry, resolveExtensionCaptureDirectory } from "@/lib/extension-log-capture";
 
-// Kept in lockstep with SDK_EXTENSIONS_ABI_VERSION (cinatra#981 bumped 2.2.0 ->
-// 2.3.0 for the additive `logger.capture`/`logger.captureDirectory` methods;
-// cinatra#1392 bumped 2.3.0 -> 2.4.0 for the additive `objects.resolveType`
-// edge-bound object-type consume method).
-const ABI_VERSION = "2.4.0";
+// `ctx.abiVersion` is the host's SDK ABI: the same constant the loader admits
+// an extension's `sdkAbiRange` against, so the two cannot drift (cinatra#5319).
+const ABI_VERSION = SDK_EXTENSIONS_ABI_VERSION;
 
 function makeLogger(packageName: string): HostLoggerPort {
   const tag = `[ext:${packageName}]`;
@@ -411,6 +423,22 @@ export type ExtensionRecordIdentityInput = {
    * ctx registers carries it beside its handler.
    */
   loadedIdentity?: LoadedExtensionIdentity | null;
+  /**
+   * cinatra#4894: the record's raw `cinatra.consumes` declaration, handed over
+   * by a loader that read the pack's own manifest (the runtime package store).
+   * `ctx.mcp.callPrimitive` refuses every primitive this declaration does not
+   * name. `null` = the loader could not read it (every call is refused); omit
+   * it for a compiled-in pack, whose declaration comes from the generated map.
+   */
+  consumesDeclaration?: ConsumesDeclaration | null;
+  /**
+   * cinatra#5115: the record's RAW `cinatra.llmProvider` block, handed over by a
+   * loader that read the pack's own manifest (the runtime package store). `null`
+   * = the loader read the manifest and it declares no block. Omit it for a
+   * compiled-in pack, whose block comes from the generated map
+   * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
+   */
+  llmProviderDeclaration?: unknown;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -699,9 +727,70 @@ function resolveProvidersEdgeBound(
   return providers;
 }
 
+/**
+ * cinatra#5115 — record the `cinatra.llmProvider` declaration of a connector that
+ * has just registered its LLM provider ADAPTER on the live port (never from a
+ * register probe or a non-default side-by-side version: those use their own
+ * `registerProvider`). The block is the one the loader handed over (store road)
+ * or, when none was handed over, the generated map's entry (compiled-in pack).
+ *
+ * Recorded only when the block parses AND names the provider the adapter itself
+ * serves (`impl.providerId`). A malformed block or a provider mismatch records
+ * nothing and logs one diagnostic; nothing here ever makes activation fail.
+ *
+ * The package's record always ends up as exactly what THIS registration yields:
+ * every path that records nothing CLEARS an earlier record. At boot the store
+ * version of a package replaces its bundled adapter without a teardown, so a
+ * store manifest without a (usable) block must not leave the bundled one behind.
+ */
+function recordLlmProviderDeclarationOnAdapterRegister(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+  impl: unknown,
+  logger: HostLoggerPort,
+): void {
+  try {
+    let raw: unknown;
+    if (identity?.llmProviderDeclaration !== undefined) {
+      raw = identity.llmProviderDeclaration;
+    } else if (Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS, packageName)) {
+      raw = GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS[packageName];
+    }
+    if (raw === undefined || raw === null) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      return;
+    }
+    const parsed = parseLlmProvider(raw);
+    if (!parsed.ok) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      logger.warn(`cinatra.llmProvider not recorded: ${parsed.diagnostic}`);
+      return;
+    }
+    const adapterProviderId =
+      typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
+    if (parsed.declaration.provider !== adapterProviderId) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      logger.warn(
+        `cinatra.llmProvider not recorded: it declares provider "${parsed.declaration.provider}", ` +
+          `but the registered LLM provider adapter serves ${JSON.stringify(adapterProviderId ?? null)}`,
+      );
+      return;
+    }
+    recordActivatedLlmProviderDeclaration(packageName, parsed.declaration);
+  } catch (err) {
+    try {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+    } catch {
+      // The clear is a Map delete; never let it make activation fail.
+    }
+    logger.warn(`cinatra.llmProvider not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function makeCapabilities(
   packageName: string,
-  identity?: ExtensionRecordIdentityInput,
+  identity: ExtensionRecordIdentityInput | undefined,
+  logger: HostLoggerPort,
 ): ExtensionHostContext["capabilities"] {
   return {
     registerProvider: (capability, provider) => {
@@ -709,6 +798,9 @@ function makeCapabilities(
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       registerCapabilityProvider(capability, bindProviderIdentity(packageName, provider));
+      if (capability === LLM_PROVIDER_ADAPTER_CAPABILITY) {
+        recordLlmProviderDeclarationOnAdapterRegister(packageName, identity, provider?.impl, logger);
+      }
     },
     resolveProviders: (capability) => {
       if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
@@ -724,7 +816,21 @@ function makeCapabilities(
       // fail-closed (torn retention throws; no pins = the global set unchanged).
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
   };
+}
+
+/**
+ * `ctx.capabilities.resolveChosenProvider` (cinatra#5120): the core chooser's
+ * answer for a capability (`chosenCapabilityProviderId`, the same rule the
+ * host's own facades use), as a provider id only. A capability this package
+ * may not resolve on the port answers "none", as `resolveProviders` answers [].
+ */
+function resolveChosenProviderFor(packageName: string, capability: string): HostChosenCapabilityProvider {
+  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+    return { kind: "none" };
+  }
+  return chosenCapabilityProviderId(capability);
 }
 
 // ---------------------------------------------------------------------------
@@ -745,6 +851,9 @@ function makeCallPrimitive(
 ): ExtensionHostContext["mcp"]["callPrimitive"] {
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
   return async (primitiveName, input) => {
+    // cinatra#4894: a pack may call only the host primitives it declares in
+    // `cinatra.consumes`. Checked on the run-time name, before anything runs.
+    await assertPrimitiveDeclared(packageName, primitiveName, identity?.consumesDeclaration);
     const [{ callHostPrimitive }, actor] = await Promise.all([
       import("@/lib/extension-self-mcp"),
       resolveExtensionActorContext(),
@@ -1078,31 +1187,198 @@ function makeObjects(
 }
 
 // ---------------------------------------------------------------------------
-// jobs — background job enqueue (the BullMQ queue). `registerWorker` is NOT
-// supported: the host dispatcher is a static switch keyed by `BACKGROUND_JOB_NAMES`,
-// not a dynamic registry, and no in-scope extension registers a worker. Fail
-// loud rather than silently no-op.
+// jobs — background job enqueue (the BullMQ queue) and, for the package's own
+// namespaced job names, worker registration (cinatra#5075). The dispatcher runs
+// a package job's worker as the person whose action queued it.
 // ---------------------------------------------------------------------------
+
+// cinatra#5249: a package may pass scheduling values only. Every other key of
+// `enqueueBackgroundJob`'s options is refused by name: `actorContext` and
+// `inheritActorContext` would let the package choose the job's actor; `jobId`,
+// `skipWorker` and `overwriteIfStale` are host bootstrap/dedup controls. The
+// actor is the one the host already knows for the calling frame (the
+// auto-attribution cascade in `enqueueBackgroundJob`).
+const EXTENSION_JOB_OPTION_KEYS: ReadonlySet<string> = new Set(["delay", "attempts", "backoff", "priority"]);
+
+function extensionJobOptions(packageName: string, opts: Record<string, unknown> | undefined): Record<string, unknown> {
+  const allowed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(opts ?? {})) {
+    if (!EXTENSION_JOB_OPTION_KEYS.has(key)) {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue option "${key}" is not allowed — a package may ` +
+          `pass only delay, attempts, backoff and priority; the host attaches the job's actor.`,
+      );
+    }
+    allowed[key] = value;
+  }
+  return extensionJobPlainData(packageName, "options", allowed) as Record<string, unknown>;
+}
+
+// cinatra#5249: the package's value is read ONCE, through JSON, and only that
+// plain copy is handed on. An own `toJSON`, a getter or a Proxy therefore cannot
+// put different data (a forged `__actorContext`) on the queue's wire than the
+// host checked. A value that JSON cannot carry (a cycle, a BigInt) is refused.
+function extensionJobPlainData(packageName: string, what: string, value: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (err) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${what} cannot be serialised as JSON ` +
+        `(${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+// cinatra#5249: the payload is plain JSON data and a plain object (undefined
+// stays `{}` as before; null, an array or a primitive is refused). A top-level
+// `__actorContext` is refused: the host attaches the job's actor. Nested
+// occurrences are inert data.
+function extensionJobPayload(packageName: string, payload: unknown): Record<string, unknown> {
+  const data = extensionJobPlainData(packageName, "payload", payload === undefined ? {} : payload);
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload must be a plain JSON object.`,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "__actorContext")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload key "__actorContext" is not allowed — ` +
+        `the host attaches the job's actor.`,
+    );
+  }
+  return data as Record<string, unknown>;
+}
+
+// cinatra#5249: a package queues jobs in its OWN namespace. It passes a LOCAL
+// name; the host queues `<package name>/<local name>`. A local name is lowercase
+// letters, digits and single hyphens (no `/`, `@`, `:`, `.`), so the full name
+// splits back unambiguously: an npm package name holds at most one `/` and only
+// after a leading `@scope`, and a local name holds none. A full name always
+// contains `/`; no core job name (`BACKGROUND_JOB_NAMES`) does, so no package job
+// can equal a core job, and two packages' full names differ in their prefix.
+const EXTENSION_JOB_LOCAL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const EXTENSION_JOB_LOCAL_NAME_MAX = 64;
+
+function extensionJobRefusal(packageName: string, message: string): Error {
+  return new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${message}`);
+}
+
+/**
+ * cinatra#5249: the full job name a package's `ctx.jobs.enqueue(jobName, …)`
+ * queues. A core job name is admitted only when that core job opts in with a
+ * generic `queueableByPackage` rule: the package must currently provide the
+ * capability the job calls back into, and the payload's principal fields must
+ * equal the organisation and person of the trusted actor the host resolves for
+ * the call (`resolveExtensionActorSummary`, the store `ctx.authSession` reads).
+ * Every other core job name is refused. Any other name is a local name.
+ */
+async function extensionJobFullName(
+  packageName: string,
+  jobName: unknown,
+  data: Record<string, unknown>,
+  corePackageQueueRule: (name: string) => {
+    readonly rule: {
+      readonly providerOfCapability: string;
+      readonly payloadPrincipal: { readonly orgField: string; readonly userField: string };
+    } | null | undefined;
+  } | null,
+): Promise<string> {
+  if (typeof jobName !== "string") throw extensionJobRefusal(packageName, "job name must be a string.");
+  const core = corePackageQueueRule(jobName);
+  if (core) {
+    const rule = core.rule;
+    if (!rule) {
+      throw extensionJobRefusal(packageName, `cannot queue the core job "${jobName}" — a package queues only its own jobs.`);
+    }
+    const provides = resolveCapabilityProviders(rule.providerOfCapability).some((p) => p.packageName === packageName);
+    if (!provides) {
+      throw extensionJobRefusal(
+        packageName,
+        `cannot queue the core job "${jobName}" — only a provider of the capability it calls may queue it.`,
+      );
+    }
+    const actor = await resolveExtensionActorSummary();
+    const { orgField, userField } = rule.payloadPrincipal;
+    if (
+      !actor?.organizationId ||
+      !actor.userId ||
+      data[orgField] !== actor.organizationId ||
+      data[userField] !== actor.userId
+    ) {
+      throw extensionJobRefusal(
+        packageName,
+        `cannot queue the core job "${jobName}" — its payload "${orgField}" and "${userField}" must be the ` +
+          `organisation and person of the current actor.`,
+      );
+    }
+    return jobName;
+  }
+  if (jobName.length > EXTENSION_JOB_LOCAL_NAME_MAX || !EXTENSION_JOB_LOCAL_NAME.test(jobName)) {
+    throw extensionJobRefusal(
+      packageName,
+      `job name "${jobName}" is not a local job name — use lowercase letters, digits and single hyphens ` +
+        `(at most ${EXTENSION_JOB_LOCAL_NAME_MAX}); the host adds the package's namespace.`,
+    );
+  }
+  return `${packageName}/${jobName}`;
+}
 
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      const data = extensionJobPayload(packageName, payload);
+      const options = extensionJobOptions(packageName, opts);
+      // cinatra#5075: a job queued from inside a job worker is no person's
+      // action (owner decision 1371 A) — a worker cannot re-queue itself or
+      // chain. The package-job dispatcher (`extension-job-dispatch.ts`) marks a
+      // worker's run in an AsyncLocalStorage held on this globalThis key; it is
+      // read structurally (no import edge).
+      const runningJob = (
+        globalThis as unknown as Record<symbol, { getStore(): { jobName: string } | undefined } | undefined>
+      )[Symbol.for("@cinatra-ai/host:package-job-worker-frame")]?.getStore()?.jobName;
+      if (runningJob) {
+        throw extensionJobRefusal(
+          packageName,
+          `a job cannot be queued from inside a job worker (running: "${runningJob}").`,
+        );
+      }
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+      const { corePackageQueueRule } = await import("@/lib/background-jobs-registry");
+      const fullName = await extensionJobFullName(packageName, jobName, data, corePackageQueueRule);
       const id = await enqueueBackgroundJob(
-        jobName as Parameters<typeof enqueueBackgroundJob>[0],
-        (payload ?? {}) as Record<string, unknown>,
-        opts as Parameters<typeof enqueueBackgroundJob>[2],
+        fullName as Parameters<typeof enqueueBackgroundJob>[0],
+        data,
+        options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
     },
-    registerWorker: () => {
-      throw new Error(
-        `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker is not supported — the host ` +
-          `runs a static background-job dispatcher (BACKGROUND_JOB_NAMES). Use ctx.jobs.enqueue against ` +
-          `a host-recognised job name.`,
-      );
+    // cinatra#5075: the worker for the package's own job `<package name>/<local
+    // name>` (the name `enqueue` queues for the same local name). The dispatcher
+    // hands it the job's plain payload, run as the person who queued the job.
+    registerWorker: (jobName, handler) => {
+      assertExtensionJobWorker(packageName, jobName, handler);
+      registerExtensionJobWorker(`${packageName}/${jobName}`, { packageName, handler });
     },
   };
+}
+
+function assertExtensionJobWorker(packageName: string, jobName: unknown, handler: unknown): void {
+  if (
+    typeof jobName !== "string" ||
+    jobName.length > EXTENSION_JOB_LOCAL_NAME_MAX ||
+    !EXTENSION_JOB_LOCAL_NAME.test(jobName)
+  ) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker job name "${String(jobName)}" is not a ` +
+        `local job name — use lowercase letters, digits and single hyphens (at most ` +
+        `${EXTENSION_JOB_LOCAL_NAME_MAX}); the host adds the package's namespace.`,
+    );
+  }
+  if (typeof handler !== "function") {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker handler must be a function.`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,7 +1606,7 @@ export function createExtensionHostContext(
     jobs: gated("jobs", () => makeJobs(packageName)),
     notifications: gated("notifications", () => makeNotifications(packageName)),
     ui: gated("ui", () => makeUi(packageName)),
-    capabilities: gated("capabilities", () => makeCapabilities(packageName, identity)),
+    capabilities: gated("capabilities", () => makeCapabilities(packageName, identity, logger)),
     telemetry: gated("telemetry", () => makeTelemetry(packageName, logger)),
   };
 }
@@ -1430,6 +1706,7 @@ export function createExtensionProbeHostContext(
       // pre-verify must resolve what the real activation would.
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
   };
   const probeObjects: ExtensionHostContext["objects"] = granted.has("objects")
     ? {
@@ -1471,8 +1748,10 @@ export function createExtensionProbeHostContext(
   // register that reads config to decide what to register still sees real values.
   const probeJobs: ExtensionHostContext["jobs"] = {
     enqueue: async () => ({ id: "probe-noop" }),
-    registerWorker: () => {
-      throw new Error(`[probe] ${packageName}: ctx.jobs.registerWorker is not supported`);
+    // An inert registration sink, like the other register channels: the same
+    // checks as the live port, nothing registered.
+    registerWorker: (jobName, handler) => {
+      assertExtensionJobWorker(packageName, jobName, handler);
     },
   };
   const probeNotifications: ExtensionHostContext["notifications"] = {
@@ -1656,9 +1935,11 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertRunStepToolAllowed, consumeRunActionDecision, readCurrentRunStepToolPolicy, RunStepToolPolicyRefusal,
-  type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity } from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE } from "@cinatra-ai/mcp-server/capability-plan";
+import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues, readCurrentRunStepToolPolicy,
+  RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
+  from "@cinatra-ai/agents/store";
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration }
+  from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
 export class ArtifactActionCheckRefusal extends Error {
@@ -1753,9 +2034,13 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
  * an extension module or connector wire call made inside an outer tool whose
  * name the step's declaration already admitted. Its source is still proven; its
- * own name is not the step's tool offer, so the offer check is not repeated. */
+ * own name is not the step's tool offer, so the offer check is not repeated.
+ * `outward` (host only): the tool's outward declaration as its registration
+ * was planned. When it declares `bind` (cinatra#4860), the host fills the
+ * call's arguments from the released decision (`fillBoundRunToolArguments`);
+ * a tool without `bind` is prepared exactly as before. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true }): Promise<unknown> {
+  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
   // Capture before the first asynchronous source lookup; the effect and CHECK
@@ -1763,6 +2048,9 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   // Absent MCP arguments are the empty argument object; every other value,
   // null included, is copied as it is or refused.
   const frozenArguments = immutableActionJson(args === undefined ? {} : args);
+  // cinatra#4860: a bound call carries the item and its revision and nothing
+  // else; anything more is refused here, before any store is read.
+  const bound = options?.outward?.bind ? readBoundCall(options.outward, frozenArguments) : null;
   const proof = parseVerifiedExecutedRunSource(frame.verifiedExecutedSource);
   if (!frame.orgId || !proof || proof.stepId !== frame.verifiedStepId) {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
@@ -1777,11 +2065,122 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
-  if (options?.inner === true) return frozenArguments;
-  assertRunStepToolAllowed({ policy,
-    contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
-    stepId: proof.stepId, toolName });
-  return frozenArguments;
+  if (options?.inner !== true) {
+    assertRunStepToolAllowed({ policy,
+      contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
+      stepId: proof.stepId, toolName });
+  }
+  if (bound === null) return frozenArguments;
+  return fillBoundRunToolArguments({ frame, proof, toolName, bound });
+}
+
+/** A bound call (cinatra#4860): the tool's declared subject fields and bind, and the call's item and revision. */
+type BoundRunCall = Readonly<{
+  fields: OutwardActionSubjectFields;
+  bind: NonNullable<PlannedOutwardDeclaration["bind"]>;
+  subject: RunActionSubject;
+}>;
+
+/** The bound call of a tool that declares `bind`: its frozen arguments must be an object of exactly the two subject
+ * fields, each a non-empty string (`readCallSubject`). Throws `action_bound_argument_refused` for any other argument
+ * (one with an undefined value included), and the subject refusals of `readCallSubject`. */
+function readBoundCall(outward: PlannedOutwardDeclaration, args: ActionJson): BoundRunCall {
+  const fields = outward.subject;
+  const bind = outward.bind;
+  if (!bind || !fields || typeof fields !== "object") throw new OutwardActionRefusal("action_subject_invalid");
+  const subject = readCallSubject(fields, args);
+  const allowed = new Set([fields.artifactId, fields.representationRevisionId]);
+  if (Object.keys(args as object).some((key) => !allowed.has(key))) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
+  return Object.freeze({ fields, bind, subject });
+}
+
+/**
+ * Fill a bound call's arguments (cinatra#4860), after the run's source and the step's tool were proven. In order:
+ *   1. the frame names its visit's decision (`verifiedPublishDecisionId`), else `action_bound_decision_missing`, and
+ *      carries the run's write authority, else `action_write_authority_missing`;
+ *   2. the run store reads that decision with the consumption's own checks and takes each `bind.fromRow` value from a
+ *      row the card draws (`readBoundRunActionValues`: its refusals pass on with their codes, any other failure is
+ *      `action_person_decision_unavailable`); each value must be text, else `action_bound_value_not_text`;
+ *   3. for `bind.revisionText`, the item's pinned revision is read through the one text reader of a representation:
+ *      `action_bound_revision_not_text` (not a text form), `action_bound_revision_cut_off` (longer than the cap),
+ *      `action_bound_revision_unreadable` (any other failure, or an answer for another item or revision);
+ *   4. the arguments are the item, its revision, the bound values and the revision text, copied once more as frozen
+ *      plain JSON (`immutableActionJson`, with its size cap).
+ * Nothing is consumed here: the boundary's consumption of the decision follows unchanged.
+ */
+async function fillBoundRunToolArguments(input: { frame: object; proof: VerifiedExecutedRunSource; toolName: string;
+  bound: BoundRunCall }): Promise<ActionJson> {
+  const { frame, proof, toolName, bound } = input;
+  const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value;
+  if (typeof publishDecisionId !== "string" || publishDecisionId.length === 0) {
+    throw new OutwardActionRefusal("action_bound_decision_missing");
+  }
+  const authority = Object.getOwnPropertyDescriptor(frame, "orgWriteAuthority")?.value;
+  if (!authority || typeof authority !== "object") throw new OutwardActionRefusal("action_write_authority_missing");
+  const orgId = ownString(frame, "orgId");
+  const runId = ownString(frame, "runId");
+  if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
+  let values: unknown;
+  try {
+    const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
+      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
+    // cinatra#5649: only a call whose text is read from the item's pinned revision may act on an item the run did not
+    // make (a run with no review of its own, every item approved by a person in an earlier run).
+    values = bound.bind.revisionText !== null
+      ? await readBoundRunActionValues(read, { contentFromRevision: true })
+      : await readBoundRunActionValues(read);
+  } catch (err) {
+    if (runActionRefusalClassCode(err)) throw err;
+    throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+  const names = Object.keys(bound.bind.fromRow);
+  if (!values || typeof values !== "object" || Object.keys(values).length !== names.length ||
+      names.some((name) => typeof Object.getOwnPropertyDescriptor(values, name)?.value !== "string")) {
+    throw new OutwardActionRefusal("action_bound_value_not_text");
+  }
+  const filled: Record<string, unknown> = Object.create(null);
+  filled[bound.fields.artifactId] = bound.subject.artifactId;
+  filled[bound.fields.representationRevisionId] = bound.subject.representationRevisionId;
+  for (const name of names) filled[name] = Object.getOwnPropertyDescriptor(values, name)!.value;
+  if (bound.bind.revisionText !== null) {
+    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
+  }
+  const prepared = immutableActionJson(filled);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
+      contentFromRevision: bound.bind.revisionText !== null }));
+  }
+  return prepared;
+}
+
+/** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
+ * the item, and (cinatra#5649) whether the text it sends was read from the item's pinned revision. Only
+ * `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
+const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject;
+  contentFromRevision: boolean }>>();
+
+/** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
+ * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
+async function readBoundRevisionText(orgId: string, subject: RunActionSubject): Promise<string> {
+  let read: { artifactId?: unknown; representationRevisionId?: unknown; text?: unknown; truncated?: unknown };
+  try {
+    const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
+    read = await readArtifactRepresentationText({ orgId, artifactId: subject.artifactId,
+      representationRevisionId: subject.representationRevisionId });
+  } catch (err) {
+    const reason = err && typeof err === "object" ? Object.getOwnPropertyDescriptor(err, "reason")?.value : undefined;
+    throw new OutwardActionRefusal(reason === "not-text" ? "action_bound_revision_not_text" : "action_bound_revision_unreadable");
+  }
+  if (!read || read.artifactId !== subject.artifactId ||
+      read.representationRevisionId !== subject.representationRevisionId || typeof read.text !== "string") {
+    throw new OutwardActionRefusal("action_bound_revision_unreadable");
+  }
+  if (read.truncated !== false) throw new OutwardActionRefusal("action_bound_revision_cut_off");
+  return read.text;
 }
 
 // ---------------------------------------------------------------------------
@@ -1833,6 +2232,12 @@ export type CheckedOutwardRunAction = Readonly<{
    * runtime signed none. Passed to the consumption as it is, which applies the
    * rule for a call with and without one. */
   publishDecisionId: string | undefined;
+  /** cinatra#4860: the call's arguments are ones the host filled from the decision (a tool that declares `bind`), so
+   * its consumption uses up the pair (decision, item), one call per drawn item. */
+  perItem: boolean;
+  /** cinatra#5649: the host filled the text the call sends from the item's pinned revision (`bind.revisionText`); only
+   * such a call may act on an item a person approved in an earlier run (a run with no review of its own). */
+  contentFromRevision?: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -1936,8 +2341,16 @@ export function checkOutwardRunAction(input: {
   // The frame's verified decision of this visit, read once from its own data
   // property and handed on unchanged (the consumption refuses a malformed one).
   const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value as string | undefined;
+  // cinatra#4860: arguments the host filled from a released decision are consumed per item. They must be for the
+  // decision this frame names and carry the item they were filled for, else the call is refused.
+  const filled = input.args && typeof input.args === "object" ? FILLED_BOUND_CALLS.get(input.args) : undefined;
+  if (filled && (filled.publishDecisionId !== publishDecisionId || !subject ||
+      subject.artifactId !== filled.subject.artifactId ||
+      subject.representationRevisionId !== filled.subject.representationRevisionId)) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId });
+    publishDecisionId, perItem: filled !== undefined, contentFromRevision: filled?.contentFromRevision === true });
 }
 
 /**
@@ -1961,9 +2374,27 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   try {
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
-      publishDecisionId: checked.publishDecisionId });
+      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}),
+      ...(checked.perItem && checked.contentFromRevision ? { contentFromRevision: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+/**
+ * cinatra#5196: the deterministic passthrough road's outward call under a released decision uses that decision up
+ * once, as the model road's boundary does (`enforceMcpBoundary` step 3): the same checks of the request frame
+ * (`checkOutwardRunAction`, with the host built-in owner the passthrough's direct handlers are) and the same
+ * consumption (`consumeOutwardRunAction`). It runs inside the run's frame, after the arguments were prepared: before
+ * the tool runs, or, for a handler that uses its release itself, from that handler right before it sends (the frame's
+ * `spendPublishRelease`, cinatra#5196). A refusal, and any failure, throws one of the refusal classes with a fixed
+ * code; the decision is then not used (the consumption writes nothing when it refuses). A handler that fails after a
+ * consumption leaves the decision used, as on the model road.
+ */
+export async function consumePassthroughOutwardCall(toolName: string, args: unknown): Promise<RunActionDecisionConsumption> {
+  const checked = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
+    owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+    subject: null, args });
+  return consumeOutwardRunAction(checked);
 }

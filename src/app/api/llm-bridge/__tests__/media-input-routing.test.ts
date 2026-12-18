@@ -39,7 +39,9 @@ import * as path from "node:path";
 import { meterLlmProviderAdapter } from "@cinatra-ai/llm/usage-metering";
 import type { LlmProviderAdapter } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
 
-type LlmProviderId = "openai" | "anthropic" | "gemini";
+// "acme-media" / "acme-text" are made-up provider ids (cinatra#5113): the media
+// branch must key on what a provider declares, never on which provider it is.
+type LlmProviderId = "openai" | "anthropic" | "gemini" | "acme-media" | "acme-text";
 
 // ---------------------------------------------------------------------------
 // Hoisted mock handles (must be available before any vi.mock factory runs).
@@ -53,6 +55,7 @@ const {
   emitUsageEventMock,
   consoleWarnSpy,
   adapterMock,
+  mediaInputProviders,
 } = vi.hoisted(() => {
   const adapter = {
     provider: "gemini" as const,
@@ -110,6 +113,9 @@ const {
     emitUsageEventMock: vi.fn(),
     consoleWarnSpy: vi.spyOn(console, "warn").mockImplementation(() => {}),
     adapterMock: adapter,
+    // Providers whose declaration carries media_input. Mutated per test; reset
+    // to the build-known answer (gemini only) in beforeEach.
+    mediaInputProviders: new Set<string>(["gemini"]),
   };
 });
 
@@ -137,6 +143,23 @@ vi.mock("@cinatra-ai/llm", () => ({
     }
   },
 }));
+
+// The route reads the declared capability through this subpath. Only the
+// media_input answer follows the per-test declaration set; every other
+// capability keeps the real catalog answer.
+vi.mock("@cinatra-ai/agents/llm-provider-policy", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/agents/llm-provider-policy")>();
+  return {
+    ...actual,
+    canProviderSatisfyCapability: (provider: string, capability: string): boolean =>
+      capability === "media_input"
+        ? mediaInputProviders.has(provider)
+        : actual.canProviderSatisfyCapability(
+            provider as Parameters<typeof actual.canProviderSatisfyCapability>[0],
+            capability as Parameters<typeof actual.canProviderSatisfyCapability>[1],
+          ),
+  };
+});
 
 vi.mock("@cinatra-ai/metric-usage-api", () => ({
   emitUsageEvent: emitUsageEventMock,
@@ -177,7 +200,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     canProviderSatisfyCapability: (provider: string, capability: string): boolean => {
       switch (capability) {
         case "media_input":
-          return provider === "gemini";
+          return mediaInputProviders.has(provider);
         case "function_tools":
           return provider === "openai" || provider === "anthropic" || provider === "gemini";
         case "native_mcp":
@@ -218,7 +241,9 @@ vi.mock("@cinatra-ai/agents", async () => {
     },
     OasCinatraLlmSchema: z
       .object({
-        preferredProvider: z.enum(["openai", "anthropic", "gemini"]).optional(),
+        preferredProvider: z
+          .enum(["openai", "anthropic", "gemini", "acme-media", "acme-text"])
+          .optional(),
         preferredModel: z.string().min(1).optional(),
         capabilityRequired: z
           .enum(["media_input", "function_tools", "native_mcp"])
@@ -306,6 +331,8 @@ let POST: (req: Request) => Promise<Response>;
 beforeEach(async () => {
   vi.clearAllMocks();
   consoleWarnSpy.mockClear();
+  mediaInputProviders.clear();
+  mediaInputProviders.add("gemini");
   process.env.CINATRA_BRIDGE_TOKEN = BRIDGE_TOKEN;
 
   // Re-bind adapter spy defaults after clearAllMocks resets implementations.
@@ -850,5 +877,123 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+// cinatra#5113 — the media branch asks WHAT the provider in play can do (its
+// declared media_input capability) and uses THAT provider's adapter; it never
+// asks WHO the provider is.
+describe("/api/llm-bridge media-input branch: keyed on the declared capability", () => {
+  function makeOtherAdapter(provider: string) {
+    return {
+      provider,
+      defaultModel: `${provider}-model`,
+      uploadFile: vi.fn(async (_input: unknown) => ({ id: `${provider}-file-1`, provider })),
+      generateFromMediaFile: vi.fn(async (_input: unknown) => ({
+        text: `${provider}-transcript-from-file`,
+        status: "completed",
+        incompleteReason: null,
+        rawBody: "{}",
+      })),
+      deleteFile: vi.fn(async (_ref: unknown) => undefined),
+      generate: vi.fn(async (_input: unknown) => ({
+        text: `${provider}-transcript-from-youtube`,
+        status: "completed",
+        incompleteReason: null,
+        rawBody: "{}",
+      })),
+    };
+  }
+
+  function useAdapterFor(provider: string, adapter: unknown): void {
+    resolveProviderAdapterMock.mockImplementation(
+      async (p: LlmProviderId): Promise<unknown> =>
+        p === provider ? adapter : p === "gemini" ? adapterMock : { provider: p },
+    );
+  }
+
+  function mediaReq(provider: string, url: string): Request {
+    return makeReq({
+      user: "transcribe",
+      cinatra_llm: { preferredProvider: provider, capabilityRequired: "media_input" },
+      media: { url },
+      agent_id: "media-transcript-agent",
+    });
+  }
+
+  it("a made-up provider that declares media_input takes the file path with its own adapter", async () => {
+    mediaInputProviders.add("acme-media");
+    const acme = makeOtherAdapter("acme-media");
+    useAdapterFor("acme-media", acme);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ text: "acme-media-transcript-from-file" });
+      expect(acme.uploadFile).toHaveBeenCalledTimes(1);
+      expect(acme.generateFromMediaFile).toHaveBeenCalledTimes(1);
+      const genArg = acme.generateFromMediaFile.mock.calls[0]?.[0] as { mediaFileUri: string };
+      expect(genArg.mediaFileUri).toBe("acme-media-file-1");
+      await flushPromises();
+      expect(acme.deleteFile).toHaveBeenCalledTimes(1);
+      expect(adapterMock.uploadFile).not.toHaveBeenCalled();
+      expect(adapterMock.generateFromMediaFile).not.toHaveBeenCalled();
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("a made-up provider that declares media_input takes the YouTube path with its own adapter", async () => {
+    mediaInputProviders.add("acme-media");
+    const acme = makeOtherAdapter("acme-media");
+    useAdapterFor("acme-media", acme);
+    const res = await POST(mediaReq("acme-media", "https://www.youtube.com/watch?v=abc"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "acme-media-transcript-from-youtube" });
+    expect(acme.generate).toHaveBeenCalledTimes(1);
+    expect(adapterMock.generate).not.toHaveBeenCalled();
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+  });
+
+  it("a declared media provider whose adapter lacks the media methods answers 503 naming that provider", async () => {
+    mediaInputProviders.add("acme-media");
+    useAdapterFor("acme-media", { provider: "acme-media", defaultModel: "m", generate: vi.fn() });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        error: "preferred_provider_unavailable",
+        code: "PREFERRED-PROVIDER-UNAVAILABLE",
+        requestedProvider: "acme-media",
+      });
+      expect(adapterMock.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  // red-first-pin: a provider that does not declare media_input is refused exactly as a non-media provider, even with media methods
+  it("a provider that does not declare media_input is refused exactly as a non-media provider, even with media methods", async () => {
+    const acme = makeOtherAdapter("acme-text");
+    useAdapterFor("acme-text", acme);
+    const res = await POST(mediaReq("acme-text", "https://example.com/clip.mp3"));
+    const openaiRes = await POST(mediaReq("openai", "https://example.com/clip.mp3"));
+    expect(res.status).toBe(503);
+    expect(openaiRes.status).toBe(503);
+    const body = (await res.json()) as Record<string, unknown>;
+    const openaiBody = (await openaiRes.json()) as Record<string, unknown>;
+    expect(body.error).toBe("capability_unsatisfiable");
+    expect(body.code).toBe(openaiBody.code);
+    expect(body.error).toBe(openaiBody.error);
+    expect(body.capability).toBe("media_input");
+    expect(acme.uploadFile).not.toHaveBeenCalled();
+    expect(acme.generateFromMediaFile).not.toHaveBeenCalled();
+    expect(acme.generate).not.toHaveBeenCalled();
   });
 });

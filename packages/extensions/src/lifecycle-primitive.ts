@@ -822,12 +822,13 @@ const DEV_RECORD_ACTOR_SOURCES: ReadonlySet<string> = new Set(["dev-compile", "d
 /**
  * Source-switch — explicit reinstall-with-provenance.
  * Identity (package name + scope) preserved; lifecycle status preserved;
- * provenance replaced.
+ * provenance replaced. A supplied source names no version of its own, so a
+ * caller that replaces one by another version passes it as `opts.version`.
  */
 export async function sourceSwitchExtension(
   id: string,
   newSource: ExtensionSource,
-  opts: TransitionOpts,
+  opts: TransitionOpts & { version?: string },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
   if (!ext) {
@@ -947,7 +948,7 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource);
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
   return updated;
 }
 

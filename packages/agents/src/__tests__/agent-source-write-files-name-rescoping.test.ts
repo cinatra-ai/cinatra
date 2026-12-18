@@ -1,3 +1,4 @@
+// red-first-expect: is not a function
 /**
  * Server-side `package.json#name` rescoping in `agent_source_write_files`.
  *
@@ -343,9 +344,9 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
 
     // (a) The oas.json writer's resolver — previously hardcoded "cinatra-ai".
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => { dir: string; path: string };
+      __resolveAgentOasPathForWrite: (slug: string) => { dir: string; path: string };
     };
-    const oasTarget = mod.__resolveAgentJsonPathForWrite(SLUG);
+    const oasTarget = mod.__resolveAgentOasPathForWrite(SLUG);
     // oas.json lands at <root>/<vendor>/<slug>/cinatra/oas.json — the vendor/slug
     // root is the dir two levels up from the cinatra/ dir.
     const oasVendorSlugRoot = path.dirname(path.dirname(oasTarget.path));
@@ -386,9 +387,9 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
     await fs.writeFile(path.join(tmpRoot, SLUG, "agent.json"), "{}", "utf-8");
 
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => { dir: string; path: string };
+      __resolveAgentOasPathForWrite: (slug: string) => { dir: string; path: string };
     };
-    const oasTarget = mod.__resolveAgentJsonPathForWrite(SLUG);
+    const oasTarget = mod.__resolveAgentOasPathForWrite(SLUG);
     // OAS now ALWAYS resolves to the canonical <vendor>/<slug>/cinatra/oas.json,
     // NOT the legacy flat <slug>/agent.json — the same root as package.json.
     const oasVendorSlugRoot = path.dirname(path.dirname(oasTarget.path));
@@ -414,19 +415,19 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
   it("the write resolver FAILS CLOSED on a traversal slug (cinatra#537 hardening)", async () => {
     mockReadInstanceIdentity.mockReturnValue({ vendorName: HYPHEN_VENDOR });
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => unknown;
-      __resolveAgentJsonPathForRead: (slug: string) => unknown;
+      __resolveAgentOasPathForWrite: (slug: string) => unknown;
+      __resolveAgentOasPathForRead: (slug: string) => unknown;
     };
     // A `..` / separator / leading-~ / leading-@ slug must never reach path.join.
-    expect(() => mod.__resolveAgentJsonPathForWrite("..")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("a/b")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("@..")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("@~evil")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("..")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("a/b")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("@..")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("@~evil")).toThrow(/unsafe/);
     // The read resolver returns null (no throw) for an unsafe slug — a read miss.
-    expect(mod.__resolveAgentJsonPathForRead("..")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("../../etc")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("@..")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("@~evil")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("..")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("../../etc")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("@..")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("@~evil")).toBeNull();
   });
 
   it("resolveInstanceVendorSegment FAILS CLOSED on an unsafe identity-derived vendor", async () => {

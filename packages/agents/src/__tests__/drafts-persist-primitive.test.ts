@@ -415,7 +415,9 @@ describe("handleEmailOutreachInitialDraftsUpdate", () => {
   it("rejects a run whose declaring package is NOT a drafts-review gate (registry-derived, not hardcoded)", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/other-agent" });
     const res = await withVerifiedRun(RUN_ID, () => invoke(editsInput));
-    expect(res.error).toMatch(/serves an email-drafts-review mid-run HITL gate/);
+    // red-first-expect: AssertionError: expected 'email_outreach_initial_drafts_update …' to match /serves a mid-run HITL drafts review g…/
+    expect(res.error).toMatch(/serves a mid-run HITL drafts review gate\.$/);
+    expect(res.error).not.toContain("email-drafts-review");
     expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 

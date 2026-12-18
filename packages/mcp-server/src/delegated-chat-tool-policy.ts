@@ -220,7 +220,6 @@ const DENIED_VERB_TOKENS = new Set<string>([
 // These ARE prefix checks (privilege / system / job-control namespaces).
 const DENIED_FAMILY_PREFIXES = [
   "permissions_",
-  "apollo_jobs_",
 ] as const;
 
 const DENIED_FAMILY_SUBSTRINGS = [

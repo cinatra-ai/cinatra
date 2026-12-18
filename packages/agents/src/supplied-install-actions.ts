@@ -36,7 +36,6 @@ import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
   resolveInstallAccessTargetContract,
-  isWorkspaceRowAnchor,
   type InstallAccessTarget,
 } from "@cinatra-ai/extensions/install-access-target";
 import {
@@ -45,6 +44,8 @@ import {
 } from "@cinatra-ai/extensions/supplied-install-access";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
+import type { ReloadResult } from "./wayflow-reload-client";
+import { runtimeMountFailureReason } from "./wayflow-preflight";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -628,12 +629,32 @@ async function installAtScope(
 
   const isSkill = candidate.kind === "skill";
 
-  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+  const installUnderLock = async (): Promise<SuppliedInstallResult> => {
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
     // live row must never be uninstalled by the compensation below.
     const preRow = await readInstalledExtensionByIdentity(identity as never);
     const hadLiveRowBefore =
       preRow != null && (preRow.status === "active" || preRow.status === "locked");
+    // What stood before, so an undo takes back this install and nothing else.
+    const { incompleteUndoMessage, readBeforeSuppliedInstall, undoSuppliedInstall } = await import(
+      "./supplied-install-undo"
+    );
+    const before = await readBeforeSuppliedInstall(candidate);
+    // The undo acts as the person installing, with the platform role their own
+    // session carries: the authority of the install it undoes, and no more.
+    const undoInstall = async () => {
+      const { isPlatformAdmin } = await import("@/lib/auth-session");
+      return undoSuppliedInstall({
+        identity,
+        version: candidate.version,
+        provenance: candidate.provenance,
+        actor: {
+          ...actor,
+          ...(isPlatformAdmin(session) ? { platformRole: "platform_admin" as const } : {}),
+        },
+        before,
+      });
+    };
 
     // The catalog as it stands BEFORE this install, so the consent closure below
     // is what THIS install added and not the whole catalog. Taken under the same
@@ -756,26 +777,22 @@ async function installAtScope(
           refusalDetail,
         );
         // A row that was already live before this install is never rolled
-        // back — this road's existing rule, unchanged. What is NOT said is
-        // that the previous version survived: the dispatcher has already run,
-        // so the bytes on disk are this upload's (convergence finding).
+        // back — this road's existing rule, unchanged. The flow runtime is not
+        // asked to reload: there is no registered agent to serve, so it keeps
+        // what it has until a later install succeeds.
         if (hadLiveRowBefore) {
           return {
             ok: false,
             error: `${refusal} A version of it was already installed, so nothing was uninstalled — check it on the installed-extensions list before retrying.`,
           };
         }
-        const rolledBack = await rollbackFreshSuppliedInstall({
-          identity,
-          packageName: candidate.packageName,
-          version: candidate.version,
-          workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
-        });
+        const undo = await undoInstall();
         return {
           ok: false,
-          error: rolledBack
-            ? `${refusal} The install was rolled back, so nothing was left installed.`
-            : `${refusal} The install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.`,
+          error:
+            undo === "undone"
+              ? `${refusal} The install was rolled back, so nothing was left installed.`
+              : `${refusal} ${incompleteUndoMessage(undo)}`,
         };
       }
     }
@@ -815,6 +832,8 @@ async function installAtScope(
         "[supplied-install-actions] install-time access write failed:",
         accessErr instanceof Error ? accessErr.message : accessErr,
       );
+      // Over a live row the installed version stays, with its previous access, and
+      // the flow runtime is not asked to reload: it keeps serving what it has.
       if (hadLiveRowBefore) {
         return {
           ok: false,
@@ -823,18 +842,14 @@ async function installAtScope(
           stage: "access-partial",
         };
       }
-      const rolledBack = await rollbackFreshSuppliedInstall({
-        identity,
-        packageName: candidate.packageName,
-        version: candidate.version,
-        workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
-      });
+      const undo = await undoInstall();
       return {
         ok: false,
-        error: rolledBack
-          ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
-          : "The access scope could not be saved and the install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.",
-        stage: rolledBack ? "access" : "access-partial",
+        error:
+          undo === "undone"
+            ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
+            : `The access scope could not be saved. ${incompleteUndoMessage(undo)}`,
+        stage: undo === "undone" || undo === "undone-shared" ? "access" : "access-partial",
       };
     }
 
@@ -888,15 +903,130 @@ async function installAtScope(
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  };
+
+  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+    const result = await installUnderLock();
+    // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The
+    // dispatcher writes the agent's files into the flow runtime's mount, but the
+    // agent handler installs a supplied package root-only and leaves the reload
+    // to the batch saga, which this road does not run. So the reload is asked
+    // for here, once, for an agent install that FULLY succeeded (the package is
+    // installed and its access is written), a fresh install or an update alike.
+    // Agent kind only, as the batch saga reloads only when an agent was
+    // installed. Every partial outcome (a refused template registration, a
+    // failed access write, a rollback) is unchanged here and asks for no
+    // reload; loading in those outcomes is tracked in a follow-up issue.
+    //
+    // INSIDE THE LOCK, ON PURPOSE. The reload makes the runtime rescan EVERY
+    // agent folder in its mount, not only this one. `withInstallLock` takes the
+    // global extension-lifecycle lock first (materialize-agent-package.ts,
+    // `withGlobalExtensionLifecycleLock`), which serializes every install,
+    // update and uninstall across all packages; while it is held, no other
+    // upload can have written bytes it may still roll back. Released first, the
+    // rescan could mount another upload's uncommitted agent. The cost: the lock
+    // is held for the reload, up to the reload client's timeout
+    // (wayflow-reload-client.ts: `DEFAULT_TIMEOUT_MS = 10_000`), and, when the
+    // report names nothing for this agent, for the card read after it.
+    if (result.ok && candidate.kind === "agent") {
+      return withRuntimeReload(result, candidate.packageName);
+    }
+    return result;
   });
 }
 
 /**
- * Undo a FRESH supplied install whose access write failed. Follows the anchor,
- * exactly as the store road's compensation does: an org-anchored row goes through
- * the package-scoped uninstall, a workspace-anchored (org-NULL) row through the
- * row-scoped inverse the org-pinned resolver cannot address.
+ * Ask the flow runtime to reload and read its report for THIS agent, with the
+ * agent import road's own verdict (`runtimeMountFailureReason`), and, where the
+ * report names nothing for it, with the agent's own card (see
+ * `notServedReason`). The verdict never depends on this install's row: a
+ * re-anchored install has a new row for an agent the runtime already serves.
+ * Best-effort, as on the batch saga and `agent_source_publish`: a reload that
+ * is not delivered, that throws, or that reports this agent as not mounted
+ * never fails the install. The server log gets the reason and the result
+ * carries it as a warning. Called only for a fully successful install.
  */
+async function withRuntimeReload(
+  result: SuppliedInstallResult,
+  packageName: string,
+): Promise<SuppliedInstallResult> {
+  let reload: ReloadResult;
+  try {
+    const { triggerWayflowReload } = await import("./wayflow-reload-client");
+    reload = await triggerWayflowReload();
+  } catch (reloadErr) {
+    reload = {
+      ok: false,
+      reason: "network",
+      detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
+    };
+  }
+  // `wasReinstall: true` turns off only the shared verdict's rule that a fresh
+  // mount must be named in `added`, which this road cannot decide from its row;
+  // the card read below takes that question instead.
+  const unmounted =
+    runtimeMountFailureReason(reload, packageName, true) ??
+    (await notServedReason(reload, packageName));
+  if (!unmounted) return result;
+  // eslint-disable-next-line no-console
+  console.warn(
+    "[supplied-install-actions] %s is installed, but the flow runtime has not loaded it: %s",
+    packageName,
+    unmounted,
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    warnings: [
+      ...(result.warnings ?? []),
+      `The agent is installed, but the flow runtime has not loaded it (${withoutServerPaths(unmounted)}), so it may not run until the runtime reloads or restarts.`,
+    ],
+  };
+}
+
+/**
+ * Why the runtime is not serving THIS agent when its reload report names
+ * nothing for it, or null when it is. Read only after the shared verdict found
+ * no failure in the report.
+ */
+async function notServedReason(
+  reload: ReloadResult,
+  packageName: string,
+): Promise<string | null> {
+  if (!reload.ok) return null;
+  const label = packageName.startsWith("@") ? packageName.slice(1) : packageName;
+  // Named as mounted by this reload: newly (`added`) or with new bytes
+  // (`changed`). `failed` and `removed` were judged by the shared verdict.
+  if (reload.report.added.includes(label) || reload.report.changed.includes(label)) {
+    return null;
+  }
+  // NO DELTA FOR IT. Either the runtime already serves these exact bytes (an
+  // unchanged mount is in no list), or the loader skipped the folder without a
+  // word: a folder whose published marker is not valid and that was never
+  // mounted is a silent skip (docker/wayflow/agent_loader.py, the reload
+  // discovery). The report carries only a count of mounted agents, not their
+  // labels, so the agent's own card answers instead: the runtime routes it only
+  // for a mounted agent. The chat preflight reads the same card at the same
+  // address, but on a 404 it reloads by itself; this read only asks, so the
+  // upload sends exactly one reload. A 404 means not mounted; any other answer
+  // means mounted, as the preflight reads it.
+  const [{ resolveWayflowUrl }, { wayflowAgentCardUrl, WAYFLOW_PREFLIGHT_TIMEOUT_MS }] =
+    await Promise.all([import("./wayflow-url"), import("./wayflow-preflight")]);
+  let status: number;
+  try {
+    const res = await fetch(wayflowAgentCardUrl(resolveWayflowUrl(packageName)), {
+      method: "GET",
+      signal: AbortSignal.timeout(WAYFLOW_PREFLIGHT_TIMEOUT_MS),
+    });
+    status = res.status;
+  } catch (probeErr) {
+    return `the runtime's card for ${label} could not be read: ${
+      probeErr instanceof Error ? probeErr.message : String(probeErr)
+    }`;
+  }
+  return status === 404 ? `the runtime does not serve ${label} after the reload` : null;
+}
+
 /**
  * An operator's answer never carries a server filesystem path (convergence
  * finding, cinatra#3534). The agent loader reads a pack by absolute path, so
@@ -905,41 +1035,6 @@ async function installAtScope(
  */
 function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
-}
-
-async function rollbackFreshSuppliedInstall(input: {
-  identity: {
-    organizationId: string | null;
-    ownerLevel: string;
-    ownerId: string | null;
-    packageName: string;
-  };
-  packageName: string;
-  version: string;
-  workspaceAnchored: boolean;
-}): Promise<boolean> {
-  try {
-    const { readInstalledExtensionByIdentity } = await import(
-      "@cinatra-ai/extensions/canonical-store"
-    );
-    const row = await readInstalledExtensionByIdentity(input.identity as never);
-    if (!row) return true;
-    const { extensionRegistry } = await import("@cinatra-ai/extensions");
-    await extensionRegistry.uninstall(
-      row.kind,
-      { registryUrl: "", packageName: input.packageName, version: input.version } as never,
-      { actorType: "system", source: "ui" } as never,
-    );
-    const after = await readInstalledExtensionByIdentity(input.identity as never);
-    return after == null || (after.status !== "active" && after.status !== "locked");
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error(
-      "[supplied-install-actions] rollback of a fresh supplied install FAILED — recovery required:",
-      err instanceof Error ? err.message : err,
-    );
-    return false;
-  }
 }
 
 /** The typed `REQUIRES_REBUILD` state a connector handler raises. */

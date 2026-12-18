@@ -483,7 +483,7 @@ export function ListControls({
                         {availableColumnsBySection.length > 0 ? (
                           availableColumnsBySection.map((section) => (
                             <div key={section.key}>
-                              <p className="mb-2 text-[10px] font-semibold uppercase tracking-kicker text-muted-foreground">
+                              <p className="mb-2 text-badge-xs font-semibold uppercase tracking-kicker text-muted-foreground">
                                 {section.label}
                               </p>
                               <div className="grid gap-2">

@@ -2204,7 +2204,7 @@ export function dayOfMonthOptions(stated: number): number[] {
 
 /**
  * A HALF OF A SEGMENTED PAIR (Quarter Start / End, On Day / Weekday), AS THE
- * SCHEDULING STEP DRAWS IT: the pressed half is filled indigo with white ink,
+ * SCHEDULING STEP DRAWS IT: the pressed half is filled indigo with white ink (`indigo-ink-foreground`),
  * the other half stands on the reserved surface in the ink colour.
  *
  * THE VARIANT CARRIES THE STATE, as it does for the weekday chips. The
@@ -2224,7 +2224,7 @@ const segmentVariant = (on: boolean): "default" | "outline" => (on ? "default" :
 const segmentClass = (on: boolean) =>
   `rounded-none border-0 px-3 py-1 transition-colors ${
     on
-      ? "bg-indigo-ink text-white"
+      ? "bg-indigo-ink text-indigo-ink-foreground"
       : "bg-surface-strong text-foreground hover:bg-muted dark:bg-surface-strong dark:hover:bg-muted"
   }`;
 

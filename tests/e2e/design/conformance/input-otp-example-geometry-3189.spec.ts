@@ -17,8 +17,7 @@ for (const palette of PALETTES) {
     }, palette.theme);
     await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
     await expect.poll(() => page.evaluate((theme) =>
-      document.documentElement.classList.contains(theme) &&
-      !document.documentElement.classList.contains(theme === "dark" ? "cinatra" : "dark"),
+      document.documentElement.getAttribute("data-mode") === (theme === "dark" ? "dark" : "light"),
     palette.theme)).toBe(true);
     await page.evaluate(async () => { await document.fonts.ready; });
 

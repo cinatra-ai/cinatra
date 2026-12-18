@@ -8,7 +8,7 @@ for (const palette of ["cinatra", "dark"] as const) {
   test(`specs/app-components.html#Dialog default corners stay 8px in ${palette}`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem("theme", theme), palette);
     await page.goto("/design-fixtures");
-    await expect(page.locator("html")).toHaveClass(new RegExp(`(?:^|\\s)${palette}(?:\\s|$)`));
+    await expect(page.locator("html")).toHaveAttribute("data-mode", palette === "dark" ? "dark" : "light");
     const trigger = page.getByRole("button", { name: "Open dialog", exact: true });
     const dialog = page.locator('[data-slot="dialog-content"]');
     await expect(trigger).toBeVisible();

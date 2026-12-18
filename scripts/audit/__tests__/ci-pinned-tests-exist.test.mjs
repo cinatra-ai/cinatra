@@ -2139,6 +2139,44 @@ describe("direction 3 — round-8 fail-open closures", () => {
     ).toEqual([]);
   });
 
+  it("reads a literal runs-on value label by label, never as one joined string", () => {
+    const job = (...value) => ["jobs:", "  a:", ...value.map((v, i) => (i === 0 ? "    runs-on: " + v : v)), "    steps:", "      - run: x"];
+    // A label that only CONTAINS the word is not a Linux label.
+    expect(jobRunsOnLinux(job("windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, windows-linux-tools]"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job('["self-hosted", "windows-linux-tools"]'), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: windows-linux-tools"), 4)).toBe(false);
+    // A group NAME is not a label either.
+    expect(jobRunsOnLinux(job("", "      group: linux-pool", "      labels: windows-8core"), 4)).toBe(false);
+    // The real Linux spellings keep their reading in every literal form.
+    expect(jobRunsOnLinux(job("ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("ubuntu-24.04"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("'ubuntu-latest'"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, linux, x64, cinatra-ci]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job('["self-hosted","linux","x64","cinatra-ci"]'), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, linux-arm64]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - linux"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: [self-hosted, linux]"), 4)).toBe(true);
+    // Other labels without Linux stay refused.
+    expect(jobRunsOnLinux(job("windows-latest"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("macos-latest"), 4)).toBe(false);
+    // The expression forms the repository's workflows use keep their reading.
+    expect(
+      jobRunsOnLinux(
+        job("${{ inputs.cohort == 'large' && fromJSON('{\"group\":\"ci-build-trial-3316\",\"labels\":\"ci-build-trial-3316-8core\"}') || 'ubuntu-24.04' }}"),
+        4,
+      ),
+    ).toBe(false);
+    expect(
+      jobRunsOnLinux(
+        job("${{ (github.event_name != 'pull_request') && fromJSON(vars.CI_RUNNER_DEV_SMOKE || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"),
+        4,
+      ),
+    ).toBe(false);
+  });
+
   it("READS the variable-driven fromJSON runs-on form by the expression's DEFAULT literal", () => {
     const job = (value) => ["jobs:", "  a:", "    runs-on: " + value, "    steps:", "      - run: x"];
     // The plain scalar is the reference classification every other spelling of
@@ -2928,5 +2966,29 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
     });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/cannot be compared with the base: the base "origin\/no-such-base-3832" did not resolve/);
+  });
+});
+
+// cinatra#5528: `pnpm -C <package> exec vitest run <files>` (a form the
+// workflows use) runs in that package, so its pins resolve there, not root-wide.
+describe("a pin under `pnpm -C <package>` resolves in that package (cinatra#5528)", () => {
+  const fixture = (run) => {
+    const root = mkdtempSync(join(tmpdir(), "pin-c-"));
+    const workflowDir = join(root, ".github", "workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(join(workflowDir, "w.yml"), `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`);
+    return { root, workflowDir };
+  };
+  const tracked = ["packages/q/src/live.test.ts", "packages/r/src/stale.test.ts"];
+
+  it("reports a stale pin that only another package's file would satisfy", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect(findMissingPinnedTests(root, workflowDir, tracked, new Map()).map((m) => m.resolved)).toEqual(["packages/q/src/stale.test.ts"]);
+  });
+
+  it("credits only the package's own file as run", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect([...resolveWorkflowPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
+    expect([...resolveEnforcedPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
   });
 });

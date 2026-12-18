@@ -59,6 +59,10 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // DECLARATION, never a host roster — a package absent here is one that has
   // not spoken, and the host's package-id derivation floors it.
   "src/lib/generated/artifact-kind-labels.ts",
+  // The short names of the catalogued extensions by declared kind
+  // (cinatra#4519): import-free data with no server-only guard, so plain Node
+  // modules may import it.
+  "src/lib/generated/extension-short-names.ts",
   // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 — M3):
   // the CLIENT-safe literal-import BUILD table of extension-shipped HITL
   // field-renderer modules, keyed by field-renderer BINDING id (own keyspace,

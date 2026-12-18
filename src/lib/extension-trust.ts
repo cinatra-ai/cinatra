@@ -34,8 +34,9 @@
 //
 // A signed marketplace artifact verified against a host-configured key is NOT
 // untrusted code — the signature is the boundary that lets ANY marketplace vendor
-// activate in-process WITHOUT container isolation. Isolation remains required only
-// for unsigned / non-marketplace / instance-local code, which stays DENIED.
+// activate in-process. There is no sandbox for any vendor (cinatra#5063): the
+// marketplace's review and signature, or the admin's own supply, is the trust
+// boundary. Code that meets neither is DENIED.
 // In prod an UNTRUSTED package is NEVER imported in-process (fail-closed).
 //
 // IMPORT-trust here is DECOUPLED from privileged host capability (ports + DDL):
@@ -259,6 +260,10 @@ export class UntrustedInstallRefusedError extends Error {
      *  because a cleanup failed. The two need different operator copy: one is
      *  correct behaviour, the other is leftover state to clear. */
     public readonly dirIsLiveInstall: boolean = false,
+    /** The dir was KEPT deliberately because another installation may use it:
+     *  the store is shared by all organizations (cinatra#6094). Not leftover
+     *  state, so the message never asks anybody to clear it. */
+    public readonly dirIsShared: boolean = false,
   ) {
     super(
       `${operation} of ${packageName}@${packageVersion} was refused before anything was ` +
@@ -268,7 +273,9 @@ export class UntrustedInstallRefusedError extends Error {
           ? `the materialized bytes were removed, `
           : dirIsLiveInstall
             ? `the materialized dir was kept because it is the live install's, `
-            : `the materialized bytes are still on disk and need clearing, `) +
+            : dirIsShared
+              ? `the materialized dir was kept on purpose because another installation may use it, `
+              : `the materialized bytes are still on disk and need clearing, `) +
         `and the version bundled in the image stays in service.`,
     );
     this.name = "UntrustedInstallRefusedError";

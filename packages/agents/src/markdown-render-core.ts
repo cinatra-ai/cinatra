@@ -223,7 +223,7 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
 
         // audit-allow: markdown-content
         const ths = headerCells
-          .map((c) => `<th class="border-b border-line bg-surface px-4 py-3 text-left text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">${c}</th>`)
+          .map((c) => `<th class="border-b border-line bg-surface px-4 py-3 text-left text-xs font-semibold uppercase tracking-widest text-muted-foreground">${c}</th>`)
           .join("");
         const pageSize = hooks.tablePageSize ?? Number.POSITIVE_INFINITY;
         const pageCount = Math.ceil(bodyRows.length / pageSize);

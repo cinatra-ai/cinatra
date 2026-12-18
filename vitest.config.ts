@@ -43,17 +43,6 @@ export default defineConfig({
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
       },
-      // src/__tests__/a2a-dev-auto-connect.test.ts imports from
-      // @cinatra-ai/nango-connector. The real package pulls in @/lib/nango +
-      // auth + DB access that the dev-auto-connect tests mock via vi.mock(),
-      // so we redirect to a minimal stub.
-      {
-        find: "@cinatra-ai/nango-connector",
-        replacement: path.join(
-          __dirname,
-          "tests/__stubs__/connector-nango.ts",
-        ),
-      },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
       // pull @cinatra-ai/llm and other modules that aren't
@@ -75,11 +64,11 @@ export default defineConfig({
         find: /^@cinatra-ai\/skills$/,
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-skills.ts"),
       },
-      // @cinatra-ai/mcp-client and @cinatra-ai/trigger-email-send are light
-      // barrel leaves (no heavy transitive deps) imported by several
-      // root-vitest-covered modules (e.g. src/app/api/chat, src/app/api/agents,
-      // src/lib/trigger-email-send-use-cases). Map them straight to source so
-      // the barrels resolve without the tsconfig/vitest path gap.
+      // @cinatra-ai/mcp-client is a light barrel leaf (no heavy transitive
+      // deps) imported by several root-vitest-covered modules (e.g.
+      // src/app/api/chat, src/app/api/agents,
+      // src/lib/trigger-email-send-use-cases). Map it straight to source so
+      // the barrel resolves without the tsconfig/vitest path gap.
       {
         find: "@cinatra-ai/mcp-client",
         replacement: path.join(
@@ -150,13 +139,6 @@ export default defineConfig({
         find: "@cinatra-ai/objects/classifier-signals",
         replacement: path.join(__dirname, "packages/objects/src/classifier-signals.ts"),
       },
-      {
-        find: "@cinatra-ai/trigger-email-send",
-        replacement: path.join(
-          __dirname,
-          "packages/trigger-email-send/src/index.ts",
-        ),
-      },
       // src/lib/__tests__/background-jobs-actor-context.test.ts imports
       // getActorContext from @cinatra-ai/llm. The actor-context
       // module is a leaf with no transitive heavy deps, so map the sub-path
@@ -197,16 +179,6 @@ export default defineConfig({
         replacement: path.join(
           __dirname,
           "packages/llm/src/anthropic-logging-state.ts",
-        ),
-      },
-      // Dependency-free capability leaf (hosted-shell support per OpenAI
-      // model). Imported by src/app/api/chat/shell-skill-gate.ts and its
-      // test; like /actor-context it must be aliased BEFORE the bare entry.
-      {
-        find: "@cinatra-ai/llm/openai-model-capabilities",
-        replacement: path.join(
-          __dirname,
-          "packages/llm/src/providers/openai-model-capabilities.ts",
         ),
       },
       // Dependency-light deterministic UAT provider leaf (node:crypto + a type

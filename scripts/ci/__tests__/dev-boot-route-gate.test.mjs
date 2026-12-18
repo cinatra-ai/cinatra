@@ -15,7 +15,7 @@
 // two minutes later. Before this gate existed there was no code between the
 // poisoned boot and the suite at all — the readiness probe could only report it.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -473,6 +473,22 @@ describe("requestTimeoutMs", () => {
   it("never hands out a non-positive timeout", () => {
     expect(requestTimeoutMs(0)).toBe(1);
     expect(requestTimeoutMs(-5_000)).toBe(1);
+  });
+
+  /**
+   * THE HEALTH REQUEST TAKES THE SAME RULE (cinatra#5458). It used to be cut off
+   * at 30 s whatever was left of the health bound — the same kind of undeclared
+   * sub-cap #3553 removed from the route probes, on the request that is the
+   * runtime's FIRST, and so the most likely to arrive while the route compiles.
+   */
+  it("bounds the health request by the route probes' rule, and by nothing else", () => {
+    const source = readFileSync(GATE, "utf8");
+    const health = source.slice(
+      source.indexOf("async function waitForHealth("),
+      source.indexOf("export function requestTimeoutMs("),
+    );
+    const signals = [...health.matchAll(/AbortSignal\.timeout\(([^\n]*)\),\n/g)].map((m) => m[1]);
+    expect(signals).toEqual(["requestTimeoutMs(remainingMs)"]);
   });
 });
 

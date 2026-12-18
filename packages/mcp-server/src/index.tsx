@@ -65,7 +65,7 @@ import {
 import { grantDevAdminBypassThroughPort } from "./dev-admin-bypass";
 import { PageHeader } from "@/components/page-header";
 import { PasswordToggleA11y } from "@/components/password-toggle-a11y";
-import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, LLM_BLOCKED_TOOL_PATTERNS, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
+import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
 import { z } from "zod";
 
 const SELF_MCP_CLIENT_ID = "cinatra-app-mcp-client";
@@ -1404,7 +1404,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="grid gap-5 p-6 sm:p-8">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">MCP Access</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">MCP Access</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">
                 {path === "sign-up" ? "Create your account" : path === "sign-out" ? "Sign out" : "Sign in"}
               </h1>
@@ -1768,7 +1768,6 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             clientSecret,
             clientName,
             scope: "mcp:connect",
-            blockedToolPatterns: LLM_BLOCKED_TOOL_PATTERNS,
           });
 
           return NextResponse.json({ clientId: client.client_id, clientSecret });

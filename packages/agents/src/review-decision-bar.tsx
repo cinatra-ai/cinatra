@@ -264,14 +264,18 @@ export function ReviewDecisionBar({
                   work, which opens the review again on the next revision. It
                   settles this gate (as superseded), so it needs decision access.
                   Not destructive: nothing is thrown away. The drawing's
-                  `btn outline` — a `--surface` fill inside the control stroke,
-                  named for BOTH palettes because the shared outline variant
-                  carries its own dark ground and stroke. */}
+                  `btn outline` — a `--surface` fill inside the control stroke.
+                  The fill is named under `dark:` as well because the shared
+                  outline variant carries its own dark ground
+                  (`dark:bg-input-fill/30`) and tailwind-merge drops it only
+                  against a class under the same variant. The stroke needs no
+                  twin: `border-input` resolves per mode and the variant's own
+                  `dark:border-input` names the same token (cinatra#4727). */}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="border-input bg-surface text-foreground dark:border-input dark:bg-surface"
+                className="border-input bg-surface text-foreground dark:bg-surface"
                 data-action="regenerate-review -> successor-gate-opened"
                 disabled={!permissions.canDecide || regenerateRefused || pending}
                 aria-disabled={!permissions.canDecide || regenerateRefused}
@@ -326,7 +330,7 @@ export function ReviewDecisionBar({
             <p
               role="status"
               data-review-outcome="annotated"
-              className="border-t border-line px-4 py-2.5 text-xs text-green"
+              className="border-t border-line px-4 py-2.5 text-xs text-success"
             >
               Comment recorded. The gate stays open — nothing has resumed.
             </p>
@@ -371,7 +375,7 @@ function ReviewDecidedNotice({
       data-review-disposition={outcome.disposition}
       className="flex items-center gap-2 border-t border-line px-4 py-3 text-xs text-foreground"
     >
-      <CheckCheck aria-hidden="true" className="size-4 text-green" />
+      <CheckCheck aria-hidden="true" className="size-4 text-success" />
       Continued. The gate is resolved and the run has been released to continue.
       {outcome.idempotent ? " (This decision had already been recorded.)" : ""}
     </p>

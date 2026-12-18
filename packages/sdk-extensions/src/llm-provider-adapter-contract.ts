@@ -392,25 +392,38 @@ export type LlmUsageData = {
 };
 
 /**
- * The transport a skill's instructions reached the model through. Each mode
- * differs in whether a per-skill INVOCATION signal is observable at our
- * boundary (S10 efficacy loop, cinatra#1368):
+ * The transport a skill's instructions reached the model through. Members are
+ * named by TRANSPORT, not by vendor, so any provider adapter (in core or in an
+ * extension) can report the transport it actually used. Each mode differs in
+ * whether a per-skill INVOCATION signal is observable at our boundary (S10
+ * efficacy loop, cinatra#1368):
  *
- * - `"openai_shell"`      — native `type:"shell"` tool; the model reads a named
- *   `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation signal.
- * - `"gemini_inline"`     — skill body inlined into the system prompt; no
+ * - `"hosted_shell"`         — a hosted shell tool; the model reads a named
+ *   mounted `/skills/<slug>/SKILL.md`, so a read IS an attributable invocation
+ *   signal.
+ * - `"system_prompt_inline"` — skill body inlined into the system prompt; no
  *   per-skill signal → NON-attributable.
- * - `"anthropic_container"` — pre-synced Custom Skills applied automatically
- *   inside the code-execution container; no per-skill read at our boundary →
- *   NON-attributable.
- * - `"personal_inline"`   — a personal-delta SKILL.md injected as
+ * - `"provider_container"`   — pre-synced skills applied automatically inside
+ *   the provider's code-execution container; no per-skill read at our
+ *   boundary → NON-attributable.
+ * - `"personal_inline"`      — a personal-delta SKILL.md injected as
  *   system-prompt content (all providers); no per-skill signal → NON-attributable.
+ *
+ * The three vendor-named members below are the legacy names of the first three
+ * transports (SDK ABI 2.7.0, cinatra#5111). The host still accepts them and
+ * reads them as their transport name; new adapters report the transport names.
  */
 export type SkillDeliveryMode =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container"
+  | "personal_inline"
+  /** @deprecated legacy name; use `"hosted_shell"`; removed with the next major version (cinatra#5128) */
   | "openai_shell"
+  /** @deprecated legacy name; use `"system_prompt_inline"`; removed with the next major version (cinatra#5128) */
   | "gemini_inline"
-  | "anthropic_container"
-  | "personal_inline";
+  /** @deprecated legacy name; use `"provider_container"`; removed with the next major version (cinatra#5128) */
+  | "anthropic_container";
 
 /**
  * One skill made available to the model on a single LLM call, carrying its
@@ -999,6 +1012,35 @@ export type LlmImageResponse = {
   usage?: LlmImageUsage;
 };
 
+/**
+ * The media input a provider accepts, stated by the provider's own adapter
+ * (cinatra#5113). Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * NOT READ YET. The host does not read this member before a later change; until
+ * then it decides media input as it does today. Setting it changes nothing yet.
+ *
+ * Two ways a media item can reach the provider, one field each. What each field
+ * says the host does is what it does once it reads this member:
+ *
+ * - `mimeTypes` — BY FILE. The media types the provider accepts as a file: the
+ *   host fetches the bytes, uploads them with `uploadFile` and asks
+ *   `generateFromMediaFile` with one of these types. Each entry is a bare media
+ *   type (`type/subtype`, lowercase, no parameters), for example `"audio/mpeg"`
+ *   or `"video/mp4"`. A media item of any other type is refused before upload.
+ * - `urlHosts` — BY URL. The host names whose URLs the provider reads itself:
+ *   the host does not fetch such a URL and hands it to `generate` as is. Each
+ *   entry is one EXACT host name, lowercase, without scheme, port, path or
+ *   wildcard (`"media.example.com"`); list every spelling the provider reads
+ *   (`"www.media.example.com"` is a separate entry). The host compares a URL's
+ *   host name with these entries exactly; a sub-domain that is not listed does
+ *   not match. Absent or empty ⇒ the provider reads no URL itself.
+ */
+export type LlmMediaInputSurface = {
+  readonly mimeTypes: readonly string[];
+  readonly urlHosts?: readonly string[];
+};
+
 // ---------------------------------------------------------------------------
 // Provider adapter interface
 // ---------------------------------------------------------------------------
@@ -1033,6 +1075,15 @@ export interface LlmProviderAdapter {
     mimeType: string;
     logLabel?: string;
   }): Promise<LlmResponse>;
+
+  /**
+   * The media types and URL hosts this provider accepts as media input
+   * ({@link LlmMediaInputSurface}; cinatra#5113). Optional and additive: an
+   * adapter without it keeps working unchanged. Absent ⇒ media input by file is
+   * not offered through this member, and no URL is read by the provider itself.
+   * The host does not read it before a later change.
+   */
+  readonly mediaInput?: LlmMediaInputSurface;
 
   /**
    * Generate an image from a text prompt.

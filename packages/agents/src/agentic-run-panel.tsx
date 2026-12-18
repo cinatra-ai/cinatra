@@ -36,8 +36,11 @@ import { useRunWindowConversation } from "./use-run-window-conversation";
 import {
   AgentHitlScreenCard,
   AgentHitlScreenSetupContinue,
+  GateSurfaceMount,
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
+  selectGateSurface,
+  type GateSurfaceSend,
 } from "./agent-hitl-screen-card";
 import type { AgentRunMessageBody } from "./store";
 import {
@@ -978,6 +981,9 @@ export function AgenticRunPanel({
   // Empty array when the hook has not seen any DATA_PART yet (including
   // internal runs, which never emit them).
   const dataPartFrames = streamResult.dataPartFrames ?? [];
+  // The run's A2UI surfaces (cinatra#5650), per surface id; empty when the
+  // stream is off.
+  const a2uiSurfaces = streamResult.a2uiSurfaces ?? {};
 
   // Rendering guards use the SSE-merged status (drives badge + HITL bubble visibility).
   const isLive = status === "running" || status === "queued";
@@ -1539,6 +1545,36 @@ export function AgenticRunPanel({
       });
     },
     [performGateSubmit, gateValidity],
+  );
+
+  // THE GATE'S CHOICE SURFACE (cinatra#5785). A paused gate that publishes an
+  // A2UI choice surface is drawn by the shared mount (`GateSurfaceMount`, in
+  // the step card's module), which reads the answer from the pressed action; it goes
+  // through the same submit core as every other gate.
+  const surfaceGate = effectiveHitlContext
+    ? {
+        reviewTaskId: effectiveHitlContext.reviewTaskId,
+        xRenderer: effectiveHitlContext.xRenderer,
+        fieldName: effectiveHitlContext.fieldName,
+      }
+    : null;
+  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  const sendGateSurfaceAnswer = useCallback(
+    async (send: GateSurfaceSend) => {
+      const ctx = latestHitlContextRef.current;
+      if (!ctx) return;
+      await performGateSubmit({
+        reviewTaskId: ctx.reviewTaskId,
+        xRenderer: ctx.xRenderer,
+        payload: send.payload,
+        trackApproving: true,
+        suppressGate: true,
+        clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
+        errorMode: "toast",
+        holdKey: hitlGateIdentityKey(ctx),
+      });
+    },
+    [performGateSubmit],
   );
 
   // cinatra#2566 — the SERVER-MINTED opaque ref a marked review gate carries.
@@ -3175,7 +3211,16 @@ export function AgenticRunPanel({
               it can be selected". Nothing replaces it — the settled chips above
               the card are the reading. */}
           {drawSkillPicker ? <HitlSkillChips skills={hitlSkills} /> : null}
-          {hitlRendererEntry?.entry || hitlPresentationHint ? (
+          {gateSurface !== undefined && surfaceGate !== null ? (
+            <GateSurfaceMount
+              surface={gateSurface}
+              gate={surfaceGate}
+              submitting={isApproving}
+              blocked={gateBlocked}
+              readPendingAttachments={() => pendingAttachmentsRef.current}
+              onSend={sendGateSurfaceAnswer}
+            />
+          ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
               data-conformance-id="hitl-screen-fields"

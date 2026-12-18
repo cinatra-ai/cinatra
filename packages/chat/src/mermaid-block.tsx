@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTheme } from "next-themes";
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
 // ---------------------------------------------------------------------------
 // MermaidBlock — renders a mermaid fenced code block as an SVG diagram.
@@ -34,7 +34,8 @@ async function getMermaid() {
 }
 
 export function MermaidBlock({ source, id }: MermaidBlockProps) {
-  const { resolvedTheme } = useTheme();
+  // Mermaid follows the MODE, never the palette's name (cinatra#4727).
+  const mode = useMode();
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
@@ -52,11 +53,11 @@ export function MermaidBlock({ source, id }: MermaidBlockProps) {
     void (async () => {
       try {
         const mermaid = await getMermaid();
-        // Re-initialize theme when next-themes changes.
+        // Re-initialize the drawing theme when the mode changes.
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
-          theme: resolvedTheme === "dark" ? "dark" : "default",
+          theme: mode === "dark" ? "dark" : "default",
         });
         const uniqueId = `mermaid-${id}-${Date.now()}`;
         const { svg: rendered } = await mermaid.render(uniqueId, capped);
@@ -71,7 +72,7 @@ export function MermaidBlock({ source, id }: MermaidBlockProps) {
     return () => {
       cancelled = true;
     };
-  }, [source, id, resolvedTheme]);
+  }, [source, id, mode]);
 
   // `data-mermaid-block` is the stable presence hook the two-surface regression
   // suite reads (cinatra#2683). Passive test observability on the SHARED block,

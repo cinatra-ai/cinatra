@@ -66,7 +66,8 @@ const FALLBACK_AUTHOR_SYSTEM =
   `You are the ${AUTHOR_AGENT_PACKAGE_NAME}. Draft a new Cinatra agent extension ` +
   "package from the supplied creation spec. Emit ONLY the JSON envelope " +
   '`{"draft":{"package":{…},"oas":{…},"skills":[…]}}`. No prose, no code fences. ' +
-  "Follow the kind-at-end naming convention (`@cinatra-ai/<slug>-(agent|skill|connector|artifact)`). " +
+  "Name the package `@<scope>/<slug>` and declare its kind in `cinatra.kind` " +
+  "(agent, skill, connector or artifact); the ending of the name decides nothing. " +
   "See the agent-authoring SKILL.md (delivered via the catalog).";
 
 /**
@@ -158,7 +159,7 @@ function buildAuthorAgentUserPrompt(input: { packageSlug: string; spec: string }
 }
 
 export type RunAuthorAgentInput = {
-  /** Target package slug. The author MUST emit a `draft.package.name` matching the kind-at-end shape. */
+  /** Target package slug. The author MUST emit a scoped `draft.package.name` (`@<scope>/<slug>`); the kind is the one `cinatra.kind` declares, never the ending of the name. */
   packageSlug: string;
   /** Free-form creation request — what should the new agent do? */
   spec: string;

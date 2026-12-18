@@ -165,7 +165,7 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // carries it onto the ActorContext for edge-bound serving (cinatra#1392 Gap 2).
     dependentInstallId: row.dependentInstallId ?? null,
     // current attempt id for the OBO token's `att` claim (cinatra#1939 S3).
-    executionAttemptId: row.executionAttemptId ?? null, humanWaitAttemptId: row.humanWaitAttemptId ?? null, // cinatra#3062: read by recommendationRunHasStartedForRow
+    executionAttemptId: row.executionAttemptId ?? null, humanWaitAttemptId: row.humanWaitAttemptId ?? null, executionLeg: row.executionLeg ?? null, // cinatra#3062: read by recommendationRunHasStartedForRow; cinatra#5961: executionLeg, the leg a resume replay hands to its end record
     // run-start presence discriminator (cinatra#2067). Drizzle returns the typed
     // boolean column directly; null on pre-backfill / headless rows.
     humanPresent: row.humanPresent ?? null,
@@ -778,7 +778,7 @@ export function assertRunStepToolAllowed(input: {
 /** Trusted loader selection BEFORE dispatch. Credentials never leave the configured origin. */
 export async function selectWayflowRunStepToolPolicy(input: {
   agentUrl: string; contextId: string;
-}, fetchImpl: typeof fetch = fetch): Promise<RunStepToolPolicy & { readonly mountedSource?: string }> {
+}, fetchImpl: typeof fetch = fetch): Promise<RunStepToolPolicy & { readonly mountedSource?: string; readonly mountedManifest?: string }> {
   const base = process.env.WAYFLOW_BASE_URL;
   const bridgeToken = process.env.CINATRA_BRIDGE_TOKEN;
   if (!base || !bridgeToken) throw new RunStepToolPolicyRefusal("step_tool_loader_unavailable");
@@ -818,9 +818,17 @@ export async function selectWayflowRunStepToolPolicy(input: {
       (mountedSource !== undefined && (!text(mountedSource) || sha256(mountedSource) !== b.sourceSha256))) {
     throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
   }
+  // cinatra#5630: the package manifest the loader mounted beside that file. It goes with the mounted source only, and
+  // the dispatch reads from it only the `produces` its compile checks the source's artifact bindings against.
+  const mountedManifest = b.mountedManifest;
+  if (mountedManifest !== undefined && (!text(mountedManifest) || !text(mountedSource))) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
+  }
   const policy = createRunStepToolPolicy({ contextId: input.contextId, rawSource: b.declarationSource,
     selectedRawSourceSha256: b.sourceSha256, selectedExecutedSourceSha256: b.executedSourceSha256 });
-  return text(mountedSource) ? Object.freeze({ ...policy, mountedSource }) : policy;
+  return text(mountedSource)
+    ? Object.freeze({ ...policy, mountedSource, ...(text(mountedManifest) ? { mountedManifest } : {}) })
+    : policy;
 }
 
 /** The loader's answer holds the agent's graph up to three times (its composed document, the bound source and, when the
@@ -863,17 +871,25 @@ import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { guardedRunWrite } from "./org-write-run-seam";
 
 export type RunActionPolicyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-/** The org-write guard owns transaction/lock order; never accepts a caller DB handle. */
+/** The org-write guard owns transaction/lock order; never accepts a caller DB handle.
+ * `capability`: what the authority must hold. The dispatch that binds a run's source holds `run.execute`. A live run's
+ * own authority never does: it holds `content.write`, so a run's use of its released decision asks for that. An archived
+ * organization refuses both. */
 export function withRunActionPolicyTransaction<T>(input: {
-  orgId: string; runId: string; authority: OrgWriteAuthority;
+  orgId: string; runId: string; authority: OrgWriteAuthority; capability: "run.execute" | "content.write";
 }, body: (tx: RunActionPolicyTx) => Promise<T>): Promise<T> {
   return guardedRunWrite(input.authority, { orgId: input.orgId, runId: input.runId,
-    capability: "run.execute" }, (tx) => body(tx as unknown as RunActionPolicyTx));
+    capability: input.capability }, (tx) => body(tx as unknown as RunActionPolicyTx));
 }
 /** cinatra#3089: the steps that classify the pauses of a run, compiled at dispatch from the source the loader mounted
  *  and bound with that source, in the same row and write. Never derived from the template row. */
 export const RUN_PAUSE_STEPS_KEY = "pauseSteps";
 export type RunPauseSteps = { approvalPolicy: unknown };
+/** cinatra#5629: whether the mounted source binds an end output to an artifact, from the same compile as the steps and
+ *  stored beside them. The run-completion materializer reads it for a run that pins no package version.
+ *  cinatra#5630: `artifactBindings` is that compile's full declaration (serialized as the install writes it), present
+ *  when the loader sent the manifest mounted with the source; the same materializer resolves the run's outputs by it. */
+export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean; artifactBindings?: string };
 /** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
  *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
  *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
@@ -896,18 +912,23 @@ export async function bindRunStepToolPolicy(input: {
   orgId: string; runId: string; executionAttemptId: string;
   policy: RunStepToolPolicy; authority: OrgWriteAuthority;
   /** cinatra#3089: the steps compiled from the mounted source of `policy`; null when they could not be. */
-  pauseSteps?: RunPauseSteps | null;
+  pauseSteps?: BoundRunPauseSteps | null;
 }): Promise<void> {
   const policy = parseRunStepToolPolicy(input.policy);
-  await withRunActionPolicyTransaction(input, async (tx) => {
+  await withRunActionPolicyTransaction({ orgId: input.orgId, runId: input.runId, authority: input.authority,
+    capability: "run.execute" }, async (tx) => {
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.runId),
       eq(agentRuns.orgId, input.orgId))).for("update");
     if (!run || run.status !== "running" || !input.executionAttemptId ||
         run.executionAttemptId !== input.executionAttemptId || run.a2aContextId !== policy.contextId) {
       throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
     }
+    const presence = input.pauseSteps?.hasArtifactBindings;
+    const declaration = input.pauseSteps?.artifactBindings;
     const pauseSteps = input.pauseSteps === undefined ? undefined
-      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null };
+      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
+        ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}),
+        ...(typeof declaration === "string" && declaration.length > 0 ? { artifactBindings: declaration } : {}) };
     // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.
     await tx.insert(agentRunOutwardActionPolicies).values({ runId: input.runId, orgId: input.orgId,
       executionAttemptId: input.executionAttemptId,

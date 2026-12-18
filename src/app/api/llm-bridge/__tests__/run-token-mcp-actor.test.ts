@@ -18,9 +18,10 @@
  * `resolveAgentRunMcpActor` is only called when a run was selected for minting,
  * so its (non-)invocation is the load-bearing assertion.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 type LlmProviderId = "openai" | "anthropic" | "gemini";
 
@@ -209,6 +210,16 @@ vi.mock("@cinatra-ai/agents", async () => {
     LLM_CAPABILITIES: ["media_input", "function_tools", "native_mcp"] as const,
   };
 });
+
+// cinatra#5115: the native-MCP gate reads the ACTIVATED provider declarations
+// (the host records them when a provider connector registers its adapter).
+// Record the generated map's declarations, as for an installation where every
+// provider connector is active.
+let clearLlmProviderDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearLlmProviderDeclarations());
 
 let POST: (req: Request) => Promise<Response>;
 const BRIDGE_TOKEN = "test-token-32chars-XYZXYZXYZXYZ";

@@ -369,6 +369,42 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/a2ui-surface-renderer.tsx",
+    tokens: 7,
+    sites: [
+      {
+        anchor: 'node.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the catalogue's CheckBox component compared with a surface node's kind, to list the surface's inputs: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "checked={valueOf(node)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "the box of a CheckBox component on an A2UI surface: a tick only sets the renderer's local value for it, and the surface's button sends every box's value with its action",
+        tagIncludes: ["onCheckedChange={(on) => setValue(node, on === true)}"],
+        fileIncludes: ["const press = () => {", "onClick={press}", "const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));"],
+      },
+      {
+        anchor: "checked={selected.includes(o.value)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "one option of a several-pick choice on an A2UI surface: a tick only marks the option in the renderer's local selection, and the surface's button sends the picks",
+        tagIncludes: ["onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}"],
+        fileIncludes: ["const press = () => {", "onClick={press}"],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/context-selector-renderer.tsx",
     tokens: 3,
     sites: [
@@ -500,6 +536,81 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 1,
     mentions: "a comment on the box state of one scope-filter row; the row is drawn by the access picker",
     sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
+    tokens: 4,
+    mentions:
+      "the display style literal of the mirrored upstream choice component type, and the mirrored upstream CheckBox message type (its name, its kind literal and the comment above it); no checkbox is drawn here",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/index.ts",
+    tokens: 1,
+    mentions: "the type-only export of the mirrored CheckBox message type from the package entry; no checkbox is drawn here",
+    sites: [],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
+    tokens: 13,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of the checked shape the surface reader's CheckBox property check returns: a name in a plain object, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: "CheckBox: checkCheckBox",
+        tag: "checkCheckBox",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the CheckBox entry of the surface catalogue: its property check, a function that checks a component message and returns its checked shape, so it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'c.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a checked component's kind while the reader builds the surface model: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+      {
+        anchor: 'n.component === "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the name of the CheckBox component compared with a model node's kind, to find the inputs an action answers: a comparison of a name, it draws nothing",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
+  },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-choice-translator.ts",
+    tokens: 5,
+    sites: [
+      {
+        anchor: 'component: "CheckBox"',
+        tag: '"CheckBox"',
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "the kind of a CheckBox component message the form step builder writes into a surface's components frame: a name in a plain object, it draws nothing; the surface renderer draws it and is read at its own file",
+        tagIncludes: [],
+        fileIncludes: [],
+      },
+    ],
   },
 
   // ---- inputs whose type the scan cannot read (rule 3: unresolved), read by hand -------------------------------------
@@ -726,11 +837,6 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   // ---- G1: module objects handed on whole, and loads of modules outside the tree ----------------------------------
   {
-    file: "packages/agents/src/cli/extract-agent-package-cli.ts",
-    tokens: 0,
-    sites: [{ anchor: "createRedactingPacote(pacoteImpl)", tag: "pacoteImpl", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['import * as pacoteImpl from "pacote";'] }],
-  },
-  {
     file: "packages/agents/src/regenerate-segment.ts",
     tokens: 0,
     sites: [],
@@ -790,8 +896,8 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "packages/cli/src/prod-extension-acquisition.mjs",
     tokens: 0,
     sites: [
-      { anchor: "inspectTarball(tarBuffer, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar }) {"] },
-      { anchor: "extractVerifiedTarball(tarBuffer, tmpDir, { tar })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {"] },
+      { anchor: "inspectTarball(tarBuffer, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ['const tar = await import("tar");', "export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {"] },
+      { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
@@ -815,7 +921,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     file: "src/lib/generated/field-renderer-components.ts",
     tokens: 0,
     sites: [],
-    loads: { count: 14, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
+    loads: { count: 12, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+|@cinatra-ai/email-artifacts/src/renderers/[a-z-]+", reading: EXTENSION_LOADS },
   },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];

@@ -38,6 +38,7 @@ export { channelFor } from "./channel";
 // ---------------------------------------------------------------------------
 
 export type {
+  A2UiFrame,
   A2UiMessage,
   A2UiMessageType,
   CreateSurfaceMessage,
@@ -45,16 +46,22 @@ export type {
   UpdateDataModelMessage,
   DeleteSurfaceMessage,
   ComponentDefinition,
+  A2UiDynamicString,
+  ChoicePickerOption,
+  ChoicePickerComponent,
+  A2UiDynamicBoolean,
+  A2UiCheckBounds,
+  A2UiCheckCall,
+  A2UiCheckRule,
+  CheckBoxComponent,
+  TextFieldComponent,
+  DateTimeInputComponent,
 } from "./a2ui-messages";
 
-export { A2UI_MESSAGE_TYPES } from "./a2ui-messages";
-
-// ---------------------------------------------------------------------------
-// Email sender field whitelist (tier-neutral, provider-neutral)
-// Consumed by both the host gmail-sender condition module and the server-only
-// schema enricher.
-// ---------------------------------------------------------------------------
 export {
-  EMAIL_SENDER_FIELD_WHITELIST,
-  normalizeEmailSenderFieldName,
-} from "./email-sender-field-whitelist";
+  A2UI_MESSAGE_TYPES,
+  A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
+  a2uiSerialisedBytes,
+  readA2UiFrame,
+} from "./a2ui-messages";

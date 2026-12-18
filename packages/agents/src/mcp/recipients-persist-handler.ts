@@ -301,7 +301,7 @@ export async function handleEmailOutreachRecipientsUpdate(
       return {
         error:
           "email_outreach_recipients_update is only callable by a run whose declaring " +
-          "package serves a campaign-recipients-review mid-run HITL gate.",
+          "package serves a mid-run HITL recipients review gate.",
       };
     }
 

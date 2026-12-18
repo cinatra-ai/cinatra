@@ -18,7 +18,7 @@ import { triggerSchemaQueries } from "@/lib/trigger-schema"; // cinatra#2569 —
 import { triggerScheduleProposalSchemaQueries } from "@/lib/trigger-schedule-proposal-schema"; // cinatra#2569 — the two NET-NEW proposal tables, born in their leaf
 import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/lib/assistant-registry-schema";
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
-import { extensionUpdateReadModelSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
+import { extensionUpdateReadModelSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
 import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
@@ -1547,6 +1547,8 @@ END $$`,
     // gated_steps, has_artifact_bindings, artifact_bindings) — their own
     // bootstrap-DDL leaf, spread in at the position they have always held.
     ...agentTemplateRunGateSchemaQueries(schemaName),
+    // seeded_flow_digest: cinatra#4903 — the digest of the flow the seed or package install wrote (packages/agents/src/schema.ts). Additive, nullable, no backfill; operator-upgrade twin in migrations/core/core__0137.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS seeded_flow_digest text` },
     // external_mcp_servers table for the external MCP server registry
     // scope values: 'global' | 'org' | 'team' | 'user'
     // API keys stored in Nango; nango_connection_id references the Nango connection per row
@@ -1591,11 +1593,10 @@ END $$`,
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS source_id text` },
     { text: `CREATE INDEX IF NOT EXISTS agent_runs_source_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (source_type, source_id, created_at DESC)` },
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_runs" SET title = input_params::jsonb ->> '__agent_run_name' WHERE title IS NULL AND input_params::jsonb ? '__agent_run_name'` },
-    // Insert synthetic system:* templates for scrape, research, enrichment.
-    // execution_mode column omitted; it is retired by the DROP later in this chain.
-    // package_name NOT NULL is set by a later migration; seed valid placeholders here so this INSERT does not fail on fresh-schema bootstrap. These rows are DELETEd by the next cleanup in this chain.
-    { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."agent_templates" (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name) VALUES ('system:scrape', 'Scrape Agent', 'System template for scrape agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-scrape'), ('system:research', 'Research Agent', 'System template for research agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-research'), ('system:enrichment', 'Enrichment Agent', 'System template for enrichment agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-enrichment') ON CONFLICT DO NOTHING` },
-    // Remove system:* agent templates (scrape/research/enrichment packages archived).
+    // Remove the system:* agent templates (scrape/research/enrichment packages
+    // archived) that older builds seeded. Nothing seeds them any more: a seed
+    // INSERT runs after every structural statement (see the end of this
+    // function), so a seed here would come back after this DELETE.
     { text: `DELETE FROM "${schemaName.replaceAll('"', '""')}"."agent_templates" WHERE id IN ('system:scrape', 'system:research', 'system:enrichment')` },
     // agent_template_versions: immutable per-save snapshots with semver + diff support
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_template_versions" (
@@ -2130,7 +2131,7 @@ $body$` },
     { text: `CREATE INDEX IF NOT EXISTS objects_agent_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (agent_id) WHERE agent_id IS NOT NULL` },
     // cinatra#1456: partial expression indexes on the email correlation keys in
     // the JSONB `data` column, backing the indexed thread / campaign / contact
-    // query seam (email-correlation-queries.ts → listObjectsByFilter dataEquals).
+    // lookups (listObjectsByFilter dataEquals).
     // Partial (WHERE key IS NOT NULL) → only correlation-carrying rows enter, so
     // each index is tiny + selective. Mirrored onto the operator upgrade path by
     // migrations/core/core__0062_email-correlation-data-indexes.mjs (core__0050
@@ -2197,6 +2198,10 @@ $body$` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS dispatch_publish_rows text` },
     // reset_generation: cinatra#4150 — raised by 1 by each retry's reset in its compare-and-set; a publish decision stamps it at the park and belongs to the run's current attempt only while the two are equal. NOT NULL DEFAULT 0 (a constant default: catalog-only, every existing row reads 0). Its own NEW line. Operator-upgrade twin in migrations/core/core__0133.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS reset_generation integer NOT NULL DEFAULT 0` },
+    // execution_leg: cinatra#5961 — raised by 1 by the status compare-and-set on every edge into `running` (one leg of the run's execution starts). Additive and nullable (NULL reads as 0), its own NEW line. Operator-upgrade twin in migrations/core/core__0142.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_leg integer` },
+    // execution_leg_ended_at: cinatra#5961 — written by the worker's first dispatch of a run and by the resume roads on which one handler runs per leg (cinatra#6074), once the runtime answered that leg's task in a final state and its handler returned (the leg's produced work written and its status move decided; work the handler starts without awaiting it, and a tool call the runtime gave up on before it answered, are not covered), only while execution_leg is still that leg's number; no other road writes it, the review-gate resume delivery included (see the column comment in packages/agents/src/schema.ts); cleared by every edge into `running`. Read by the repair completer (runExecutionIsOver in packages/agents/src/run-status.ts). Additive and nullable, its own NEW line. Operator-upgrade twin in migrations/core/core__0142.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_leg_ended_at timestamptz` },
     // a2a_context_id: fasta2a conversation context ID for WayFlow resume.
     // Resume sends a new message into the same context so the flow continues from
     // the input-required checkpoint rather than starting a fresh conversation.
@@ -2263,7 +2268,7 @@ $body$` },
     // agent_runs.org_id: org-scoping for run lists. Nullable; existing rows stay
     // NULL (platform-admin cross-org reads only, via skipOrgFilter). No backfill.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS org_id text` },
-    { text: `CREATE INDEX IF NOT EXISTS agent_runs_org_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (org_id)` }, ...agentRunStartedBySchemaQueries(schemaName), ...agentRunPauseClaimSchemaQueries(schemaName), ...agentRunConnectorInstanceBindingSchemaQueries(schemaName),
+    { text: `CREATE INDEX IF NOT EXISTS agent_runs_org_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (org_id)` }, ...agentRunStartedBySchemaQueries(schemaName), ...agentRunPauseClaimSchemaQueries(schemaName), ...agentRunConnectorInstanceBindingSchemaQueries(schemaName), ...agentRunPauseSendAliveSchemaQueries(schemaName),
     // agent_runs.project_id inheritance
     // carrier). Nullable refinement, never an ownership tier. agent_runs has
     // created_at (added earlier in this array) + status. Partial indexes:

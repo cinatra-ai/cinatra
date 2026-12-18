@@ -88,7 +88,7 @@ vi.mock("node:fs", () => ({
 }));
 
 import { selectSkillDeliveryAdapter } from "../tools/skill-delivery";
-import { createLocalSkillShellTool } from "../tools/skills";
+import { createLocalSkillShellTool, deliverInjectedSkillsInline } from "../tools/skills";
 import {
   setAnthropicSkillSyncMap,
   resetAnthropicSkillSyncMap,
@@ -100,6 +100,7 @@ import {
   resolveSkillDeliveryMechanism,
   extractOneHopReferences,
   planInlineExpansion,
+  resolveInjectedSkillSet,
   type InlineExpansionUnit,
 } from "@cinatra-ai/skills/injection";
 import { AnthropicSkillNotSyncedError } from "../errors";
@@ -192,6 +193,31 @@ function syncMapForBundle() {
       };
     },
   });
+}
+
+/**
+ * The inline route as a run takes it (cinatra#5112): an inline provider gets no
+ * delivery adapter; core resolves the injected set and expands it itself
+ * (`deliverInjectedSkillsInline`), exactly as `index.ts` and the assistant
+ * runtime do before any adapter is chosen.
+ */
+async function deliverInline(skillIds: readonly string[]) {
+  const set = await resolveInjectedSkillSet(
+    { kind: "agent-run", agentId: "a", runId: "r" },
+    {
+      authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: null }),
+      resolveDeclaredDependencySkills: async () => skillIds.map((skillId) => ({ skillId })),
+      resolveRunRecommendedSkills: async () => [],
+    },
+  );
+  const result = await deliverInjectedSkillsInline({ set });
+  return { tools: [] as unknown[], systemContext: result.systemContext, exposure: result.exposure };
+}
+
+/** One route per provider: the inline mechanism through core, every other through its adapter. */
+async function deliverRoute(provider: "openai" | "gemini" | "anthropic", skillIds: readonly string[]) {
+  if (resolveSkillDeliveryMechanism(provider) === "inline") return deliverInline(skillIds);
+  return selectSkillDeliveryAdapter(provider).deliver({ skillIds: [...skillIds] });
 }
 
 beforeEach(() => {
@@ -402,13 +428,17 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
       expect(plan.totalBytes).toBe(new TextEncoder().encode(plan.systemContext).length);
     });
 
-    it("the Gemini adapter delivers the SAME bundle inline, with no tools", async () => {
-      const result = await selectSkillDeliveryAdapter("gemini").deliver({
-        skillIds: [...BUNDLE_IDS],
-      });
+    it("core's inline expansion delivers the SAME bundle for Gemini, with no tools", async () => {
+      const result = await deliverInline(BUNDLE_IDS);
       expect(result.tools).toEqual([]);
       expect(result.systemContext).toContain(ROUTER_BODY);
       expect(result.systemContext).toContain(HELPER_BODY);
+    });
+
+    it("Gemini takes no delivery adapter: the switch refuses it with a stated reason", () => {
+      expect(() => selectSkillDeliveryAdapter("gemini")).toThrow(
+        /receives skills inline: core expands them/,
+      );
     });
   });
 
@@ -494,9 +524,7 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
       const openai = await selectSkillDeliveryAdapter("openai").deliver({
         skillIds: [...BUNDLE_IDS],
       });
-      const gemini = await selectSkillDeliveryAdapter("gemini").deliver({
-        skillIds: [...BUNDLE_IDS],
-      });
+      const gemini = await deliverInline(BUNDLE_IDS);
       const anthropic = await selectSkillDeliveryAdapter("anthropic").deliver({
         skillIds: [...BUNDLE_IDS],
       });
@@ -506,16 +534,16 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
         expect(result.exposure.map((e) => e.skillId)).toEqual([...BUNDLE_IDS]);
       }
       expect(openai.exposure.map((e) => e.deliveryMode)).toEqual([
-        "openai_shell",
-        "openai_shell",
+        "hosted_shell",
+        "hosted_shell",
       ]);
       expect(gemini.exposure.map((e) => e.deliveryMode)).toEqual([
-        "gemini_inline",
-        "gemini_inline",
+        "system_prompt_inline",
+        "system_prompt_inline",
       ]);
       expect(anthropic.exposure.map((e) => e.deliveryMode)).toEqual([
-        "anthropic_container",
-        "anthropic_container",
+        "provider_container",
+        "provider_container",
       ]);
       // Only the shell mount yields an attributable per-skill invocation.
       expect(openai.exposure.every((e) => e.invocationAttributable)).toBe(true);
@@ -610,9 +638,7 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
       const delivered: Record<string, string[]> = {};
       for (const route of routes) {
         expect(resolveSkillDeliveryMechanism(route.provider)).toBe(route.mechanism);
-        const result = await selectSkillDeliveryAdapter(route.provider).deliver({
-          skillIds: [...BUNDLE_IDS],
-        });
+        const result = await deliverRoute(route.provider, BUNDLE_IDS);
         delivered[route.provider] = result.exposure.map((e) => e.skillId);
 
         // Each mechanism must produce ITS artifact and not another's.
@@ -640,9 +666,7 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
     it("no route delivers more members than the single cap allows", async () => {
       syncMapForBundle();
       for (const provider of ["openai", "gemini", "anthropic"] as const) {
-        const result = await selectSkillDeliveryAdapter(provider).deliver({
-          skillIds: [...BUNDLE_IDS],
-        });
+        const result = await deliverRoute(provider, BUNDLE_IDS);
         expect(result.exposure.length).toBeLessThanOrEqual(INJECTED_SKILL_CAP);
       }
     });

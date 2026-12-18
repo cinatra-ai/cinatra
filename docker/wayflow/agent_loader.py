@@ -72,7 +72,7 @@ import tempfile
 import time
 import urllib.parse as _urlparse
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import uvicorn
 from starlette.applications import Starlette
@@ -155,6 +155,13 @@ _WAYFLOW_RUN_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_WAYFLOW_RUN_TOKEN", default=""
 )
 
+#: cinatra#5686: True while the patched ApiCallStep._execute_request sends a
+#: call it gave no bridge token. The httpx.AsyncClient.send patch then adds no
+#: bridge token to that call either.
+_WAYFLOW_BRIDGE_TOKEN_WITHHELD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_WAYFLOW_BRIDGE_TOKEN_WITHHELD", default=False
+)
+
 #: cinatra#4264: the step-snapshot recorder of the task executing in this
 #: asyncio task (None when the message lists no node). Set per leg in the
 #: patched run_task, read by the patched Step.invoke_async, reset after.
@@ -176,6 +183,45 @@ CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY = "__cinatra_execution_attempt__"
 #: release names its decision. MUST equal CINATRA_PUBLISH_DECISION_MESSAGE_KEY
 #: in src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
 CINATRA_PUBLISH_DECISION_MESSAGE_KEY = "__cinatra_publish_decision__"
+
+#: cinatra#5989: the reserved message-metadata key that marks a message as an
+#: ANSWER to a run that waits in its conversation (every host resume road sets
+#: it; a first dispatch never does). MUST equal CINATRA_ANSWER_MESSAGE_KEY in
+#: src/lib/agent-run-token.ts (a cross-language ABI with no shared import).
+CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__"
+
+#: cinatra#5989: the data-part key and the one code of a refused answer, read by
+#: the host's handler (packages/agents/src/execution.ts refusedAnswerReason).
+#: MUST equal CINATRA_TASK_REFUSAL_SENTINEL and CONVERSATION_UNKNOWN_REFUSAL there.
+CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__"
+CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown"
+
+
+def _is_answer_message(message: Any) -> bool:
+    """True when a task's A2A message is marked as an answer (cinatra#5989).
+
+    Read only from ``message["metadata"]``, and only the literal ``True``: any
+    other value, or no metadata, is a first message, as before.
+    """
+    if not isinstance(message, dict):
+        return False
+    metadata = message.get("metadata")
+    return isinstance(metadata, dict) and metadata.get(CINATRA_ANSWER_MESSAGE_KEY) is True
+
+
+def _conversation_unknown_refusal(task_id: str) -> Dict[str, Any]:
+    """The one agent message a refused answer's task is stored with (cinatra#5989)."""
+    return {
+        "kind": "message",
+        "role": "agent",
+        "message_id": f"cinatra-answer-refused-{task_id}",
+        "parts": [
+            {
+                "kind": "data",
+                "data": {CINATRA_TASK_REFUSAL_SENTINEL: CONVERSATION_UNKNOWN_REFUSAL},
+            }
+        ],
+    }
 
 #: cinatra#3745: the longest context id, step id or attempt the runtime signs in
 #: an ``s2`` pair. MUST equal RUN_SOURCE_PROOF_FIELD_MAX_CHARS in
@@ -790,41 +836,147 @@ def _json_escape(s: str) -> str:
     return json.dumps(s)[1:-1]
 
 
+class FlowPlaceholderError(ValueError):
+    """A flow carries a `{{UPPER_CASE}}` placeholder other than the base URL.
+
+    Raised by `_substitute_placeholders`. On the mount path it fails that one
+    agent's mount (recorded in /.health `failed_agents`, logged with this
+    reason); the service and the other agents are not affected.
+    """
+
+
+#: The one placeholder name a flow may carry in `{{NAME}}` form (cinatra#5062).
+_ALLOWED_PLACEHOLDER = "CINATRA_BASE_URL"
+
+#: The form of an environment placeholder: uppercase letters, digits and
+#: underscore, starting with an uppercase letter or underscore, no spaces.
+#: Lower-case and spaced `{{ name }}` forms are Jinja-style flow inputs, not
+#: placeholders, and never matched.
+_PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
+
+#: The one written `url` of a flow step that calls the host passthrough route
+#: (cinatra#5686): this exact text, compared whole (no trimming, no case
+#: folding). It is core's form (HOST_PASSTHROUGH_URL in
+#: scripts/ci/lib/passthrough-steps.mjs).
+HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+
+#: cinatra#5686: the host routes this service sends run credentials to, each by
+#: the one `url` a flow writes for it, compared whole with the text of the flow
+#: before the base URL fill. A step whose written `url` is not one of these keys
+#: has no route here: it gets no context id, run token or signed header, and no
+#: bridge token on a call whose path resolves to one of these routes.
+_HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
+    HOST_PASSTHROUGH_URL: "passthrough",
+    "{{CINATRA_BASE_URL}}/api/llm-bridge": "llm-bridge",
+    "{{CINATRA_BASE_URL}}/api/context-resolve": "context",
+    "{{CINATRA_BASE_URL}}/api/context-finalize": "context",
+    "{{CINATRA_BASE_URL}}/api/auditor/run-skills": "auditor",
+    "{{CINATRA_BASE_URL}}/api/auditor/apply": "auditor",
+}
+
+#: The paths of those routes, lower case, for `_resolved_path`.
+_HOST_ROUTE_PATHS = frozenset(
+    url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
+)
+
+#: The written `url` of each ApiNode id of the flow text being loaded (set by
+#: `_load_flow_text` around the load only). An id whose nodes write different
+#: urls, or no string, is left out.
+_WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
+    contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
+)
+
+#: The ApiCallSteps built while a waiting conversation is loaded again (set by
+#: `_load_waiting_conversation` around that load only).
+_REBUILT_API_CALL_STEPS: contextvars.ContextVar[Optional[List[Any]]] = (
+    contextvars.ContextVar("_REBUILT_API_CALL_STEPS", default=None)
+)
+
+#: The keys through which a flow component holds other components, a copy of
+#: the product's nesting keys (NESTING_KEYS in
+#: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
+#: step's `data`, `metadata`, headers or query among them, is payload and is
+#: never entered. Stated limit: if the product adds a key, a step under it gets
+#: no host route until this copy follows, unless it reuses the id of a collected
+#: ApiNode: WayFlow builds one step per id, so that step is read by the
+#: collected node's written url.
+_NESTING_KEYS = (
+    "$referenced_components",
+    "start_node",
+    "nodes",
+    "control_flow_connections",
+    "data_flow_connections",
+    "from_node",
+    "to_node",
+    "source_node",
+    "destination_node",
+    "subflow",
+    "subflows",
+    "flow",
+    "agent",
+    "agents",
+    "tools",
+    "toolboxes",
+    "tool",
+    "workers",
+    "group_manager",
+    "first_agent",
+    "relationships",
+)
+
+#: A refusal names at most this many placeholders, then the count of the rest.
+_MAX_LISTED_NAMES = 10
+
+
 def _substitute_placeholders(content: str) -> str:
-    """Replace {{CINATRA_BASE_URL}} and any {{ENV_VAR}} placeholder in OAS text.
+    """Replace {{CINATRA_BASE_URL}} in OAS text; refuse any other {{NAME}}.
 
     WayFlow's A2AAgent constructor validates `agent_url` at load time using
     httpx URL parsing; an unsubstituted `{{CINATRA_BASE_URL}}/...` placeholder
-    is rejected as malformed (Pitfall 2 / F-22). The legacy loader's behavior
-    is preserved here so the loader loads the same agents the production
-    loader did.
+    is rejected as malformed (Pitfall 2 / F-22).
 
-    Substitution rules:
-      - {{CINATRA_BASE_URL}} → os.environ['CINATRA_BASE_URL']
+    A flow is data that comes with an extension, so it must not be able to read
+    the environment of this service (cinatra#5062). Substitution rules:
+      - {{CINATRA_BASE_URL}} -> os.environ['CINATRA_BASE_URL']
         (default: http://host.docker.internal:3000)
-      - {{ANY_OTHER_ENV_VAR}} → os.environ[name] if defined, else unchanged
-      - Identifier syntax: uppercase letters, digits, underscore; must start
-        with an UPPERCASE letter or underscore. Lowercase identifiers are
-        intentionally rejected to keep substitutions explicit.
+      - any other {{UPPER_CASE}} placeholder (same identifier syntax as before:
+        uppercase letters, digits, underscore; starts with an uppercase letter
+        or underscore) raises `FlowPlaceholderError` naming the offending
+        names. No environment variable is read for it, whether set or not.
+      - Lower-case and spaced `{{ name }}` forms are flow inputs and are left
+        for the flow's own templating.
 
-    Every substituted value is JSON-escaped via `_json_escape` so a
-    misconfigured env var (e.g. `CINATRA_BASE_URL` containing a quote,
-    backslash, newline, or control char) cannot corrupt the surrounding JSON
-    document.
+    The base URL value is JSON-escaped via `_json_escape` so a misconfigured
+    `CINATRA_BASE_URL` (a quote, backslash, newline or control char) cannot
+    corrupt the surrounding JSON document.
     """
+    refused: Dict[str, None] = {}
+    for name in _PLACEHOLDER_FORM.findall(content):
+        if name != _ALLOWED_PLACEHOLDER:
+            refused.setdefault(name)
+    if refused:
+        names = list(refused)
+        listed = ", ".join("{{" + n + "}}" for n in names[:_MAX_LISTED_NAMES])
+        if len(names) > _MAX_LISTED_NAMES:
+            listed += f" and {len(names) - _MAX_LISTED_NAMES} more"
+        raise FlowPlaceholderError(
+            "flow refused: it carries "
+            + listed
+            + f"; the only environment placeholder a flow may carry is "
+            f"{{{{{_ALLOWED_PLACEHOLDER}}}}} (cinatra#5062). Remove the "
+            "placeholder from the flow; no environment variable was read for it."
+        )
     base_url = os.environ.get(
         "CINATRA_BASE_URL", "http://host.docker.internal:3000"
     )
-    content = content.replace("{{CINATRA_BASE_URL}}", _json_escape(base_url))
-
-    def _repl(m: "re.Match[str]") -> str:
-        var_name = m.group(1)
-        raw = os.environ.get(var_name)
-        if raw is None:
-            return m.group(0)
-        return _json_escape(raw)
-
-    return re.sub(r"\{\{([A-Z_][A-Z0-9_]*)\}\}", _repl, content)
+    # Limit (cinatra#5062): this reads the text it is given and fills only the
+    # literal `{{CINATRA_BASE_URL}}`. An escaped spelling of the allowed name
+    # (`{{CINATRA_BASE_\u0055RL}}`) is not substituted when the text reaches
+    # here in escaped form, so that flow fails at mount; no spelling makes this
+    # function substitute any other name.
+    return content.replace(
+        "{{" + _ALLOWED_PLACEHOLDER + "}}", _json_escape(base_url)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -857,6 +1009,145 @@ def _effective_host_port(url: str) -> Tuple[Optional[str], Optional[int]]:
     if port is None:
         port = 443 if (parsed.scheme or "").lower() == "https" else 80
     return (host.lower(), port)
+
+
+# ---------------------------------------------------------------------------
+# cinatra#5686: which host route a step calls is read from the step's `url` as
+# the flow WROTE it, before the base URL fill, never from the rendered request
+# url. The loader records that text on each ApiCallStep it builds
+# (`_load_flow_text`); `_step_host_route` is the one decision every attach site
+# of the ApiCallStep patch reads.
+# ---------------------------------------------------------------------------
+
+
+def _written_api_node_urls(raw_text: str) -> Dict[str, str]:
+    """The written `url` of each ApiNode id in flow text, before any fill,
+    reached only through `_NESTING_KEYS`."""
+    seen: Dict[str, set] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for value in node:
+                walk(value)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("component_type") == "ApiNode" and isinstance(node.get("id"), str):
+            url = node.get("url")
+            seen.setdefault(node["id"], set()).add(url if isinstance(url, str) else None)
+        for key in _NESTING_KEYS:
+            child = node.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry)
+            else:
+                walk(child)
+
+    try:
+        walk(json.loads(raw_text))
+    except ValueError:
+        return {}
+    return {
+        node_id: next(iter(urls))
+        for node_id, urls in seen.items()
+        if len(urls) == 1 and isinstance(next(iter(urls)), str)
+    }
+
+
+def _record_written_url(step: Any, written: Optional[str]) -> None:
+    """Record on `step` the url its node wrote, when the step's `url` is that
+    text with the one base URL fill; otherwise record that it has none."""
+    base_url = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+    filled = (
+        written.replace("{{" + _ALLOWED_PLACEHOLDER + "}}", base_url)
+        if isinstance(written, str)
+        else None
+    )
+    try:
+        step._cinatra_written_url = (
+            written if filled is not None and getattr(step, "url", None) == filled else None
+        )
+    except Exception:  # a step that takes no attribute keeps no route
+        pass
+
+
+def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
+    """Fill the base URL in flow text and load it; return (flow, filled text).
+
+    Every ApiCallStep the load builds records the url its node wrote in
+    `raw_text` (the patched ApiCallStep constructor reads the map set here).
+    """
+    substituted = _substitute_placeholders(raw_text)
+    written = MappingProxyType(_written_api_node_urls(raw_text))
+    mark = _WRITTEN_API_NODE_URLS.set(written)
+    try:
+        flow = loader.load_json(substituted)
+    finally:
+        _WRITTEN_API_NODE_URLS.reset(mark)
+    # `_load_waiting_conversation` reads it for the steps built again.
+    setattr(flow, "_cinatra_written_api_node_urls", written)
+    return flow, substituted
+
+
+async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> Any:
+    """Await `load`, a stored conversation's load, and return the conversation.
+
+    The store builds the whole flow again from the conversation's text, so its
+    ApiCallSteps are new objects without a recorded url. Each one records the
+    url the MOUNTED flow wrote for its id, never one from the stored text, and
+    only when its own `url` is still that text with the base URL fill
+    (`_record_written_url`); any other step records that it has none.
+    """
+    built: List[Any] = []
+    mark = _REBUILT_API_CALL_STEPS.set(built)
+    try:
+        conversation = await load
+    finally:
+        _REBUILT_API_CALL_STEPS.reset(mark)
+    written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
+    for step in built:
+        _record_written_url(step, written.get(getattr(step, "id", None)))
+    return conversation
+
+
+def _resolved_path(url: str) -> Optional[str]:
+    """The path of `url` as the token check compares it, lower case: percent
+    escapes decoded, backslashes as slashes, empty and dot segments resolved, no
+    trailing slash.
+    None when the url does not parse."""
+    try:
+        path = _urlparse.urlsplit(re.sub(r"[\t\r\n]", "", url)).path
+    except ValueError:
+        return None
+    for _ in range(8):
+        decoded = _urlparse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    segments: List[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return ("/" + "/".join(segments)).lower()
+
+
+def _step_host_route(step: Any, request_url: str, base_url: str) -> Optional[str]:
+    """The host route of this call (a value of `_HOST_ROUTE_WRITTEN_URLS`), or
+    None. A route only when the step's recorded written `url` is that route's
+    exact form and the request is that form with the one base URL fill."""
+    written = getattr(step, "_cinatra_written_url", None)
+    route = _HOST_ROUTE_WRITTEN_URLS.get(written) if isinstance(written, str) else None
+    if route is None:
+        return None
+    if request_url != written.replace("{{" + _ALLOWED_PLACEHOLDER + "}}", base_url):
+        return None
+    return route
 
 
 # ---------------------------------------------------------------------------
@@ -1131,12 +1422,31 @@ def _patch_api_call_step_bridge_token() -> None:
             "— host-anchored ApiNode credential/attestation injection will match NO "
             "host; internal callbacks will 403. Fix CINATRA_BASE_URL."
         )
-
     try:
         from wayflowcore.steps import ApiCallStep  # type: ignore[import-not-found]
     except Exception as exc:  # pragma: no cover
         print(f"[agent_loader] WARNING: bridge token patch import failed: {exc}")
         return
+
+    # cinatra#5686: an ApiCallStep built while `_load_flow_text` loads flow text
+    # records the url its node wrote there, before the base URL fill.
+    _init = ApiCallStep.__init__
+    if not getattr(_init, "__cinatra_patched__", False):
+
+        def _init_recording_written_url(self: Any, *args: Any, **kwargs: Any) -> None:
+            _init(self, *args, **kwargs)
+            written = _WRITTEN_API_NODE_URLS.get()
+            if written is not None:
+                _record_written_url(self, written.get(getattr(self, "id", None)))
+            # A step of a waiting conversation gets its id only after this
+            # constructor; `_load_waiting_conversation` records its url then.
+            rebuilt = _REBUILT_API_CALL_STEPS.get()
+            if rebuilt is not None:
+                rebuilt.append(self)
+
+        _init_recording_written_url.__cinatra_patched__ = True  # type: ignore[attr-defined]
+        _init_recording_written_url.__wrapped__ = _init  # type: ignore[attr-defined]
+        ApiCallStep.__init__ = _init_recording_written_url  # type: ignore[method-assign]
 
     _current = ApiCallStep._execute_request
     if getattr(_current, "__cinatra_patched__", False):
@@ -1162,6 +1472,12 @@ def _patch_api_call_step_bridge_token() -> None:
         # internal → nothing injected (fail closed). Mirrors the sibling
         # httpx.AsyncClient.send patch's host gate.
         _req_host, _req_port = _effective_host_port(_ctx_url)
+        # cinatra#5686: the host route of this call, read from the step's url
+        # as its flow wrote it (`_step_host_route`); every header below that is
+        # tied to a route is attached on that decision only. A step with no
+        # route gets no bridge token on a call whose path resolves to one of the
+        # routes; it is sent as a call to another host is.
+        _route = _step_host_route(self, _ctx_url, base_url)
         # An unset token adds no header at all (token is None: never internal).
         _is_internal = (
             token is not None
@@ -1169,6 +1485,7 @@ def _patch_api_call_step_bridge_token() -> None:
             and _req_host is not None
             and _req_host == proxy_host
             and _req_port == proxy_port
+            and (_route is not None or _resolved_path(_ctx_url) not in _HOST_ROUTE_PATHS | {None})
         )
         if _is_internal:
             request["headers"]["X-Cinatra-Bridge-Token"] = token
@@ -1179,21 +1496,13 @@ def _patch_api_call_step_bridge_token() -> None:
             # for every in-conversation internal call keeps them context-bound
             # (not body-trusting).
             _ctx_id = _WAYFLOW_CONTEXT_ID.get()
-            if _ctx_id and (
-                "llm-bridge" in _ctx_url
-                or "context-resolve" in _ctx_url
-                or "context-finalize" in _ctx_url
-                # The bridge callbacks below derive actor authority from a
-                # body-selected agent_run_id. Inject the auth-path context id so
-                # the server can bind that id to the run actually executing this
-                # callback (it fails closed when the header is absent). The
-                # header is set from a per-task ContextVar and is NOT writable by
-                # the OAS author, so it is a trustworthy "which run is running"
-                # statement.
-                or "/agents/passthrough" in _ctx_url
-                or "/auditor/run-skills" in _ctx_url
-                or "/auditor/apply" in _ctx_url
-            ):
+            # The passthrough and auditor callbacks derive actor authority from
+            # a body-selected agent_run_id. Inject the auth-path context id so
+            # the server can bind that id to the run actually executing this
+            # callback (it fails closed when the header is absent). The header
+            # is set from a per-task ContextVar and is NOT writable by the OAS
+            # author, so it is a trustworthy "which run is running" statement.
+            if _ctx_id and _route is not None:
                 request["headers"]["X-Cinatra-A2A-Context-Id"] = _ctx_id
             # #1193 run-token spine: attach the RAW per-run token on the
             # host-anchored first-party callbacks so the server resolves "which
@@ -1211,11 +1520,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # before reaching it. Read from a ContextVar the OAS author cannot
             # write, and only ever sent to the internal host (_is_internal above).
             _run_tok = _WAYFLOW_RUN_TOKEN.get()
-            if _run_tok and (
-                "context-resolve" in _ctx_url
-                or "context-finalize" in _ctx_url
-                or "llm-bridge" in _ctx_url
-            ):
+            if _run_tok and _route in ("context", "llm-bridge"):
                 request["headers"]["X-Cinatra-Run-Token"] = _run_tok
             # #907/#1192: mint the per-node context-callback attestation for the
             # internal context-resolution ApiNodes. `self` IS the executing
@@ -1230,14 +1535,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # server re-anchors nodeId against the run OAS structure, so the id
             # SHAPE is not trusted — only a genuine, uniquely-marked context node
             # for the claimed slot passes.
-            if (
-                attest_key
-                and _ctx_id
-                and (
-                    "context-resolve" in _ctx_url
-                    or "context-finalize" in _ctx_url
-                )
-            ):
+            if attest_key and _ctx_id and _route == "context":
                 _node_id = getattr(self, "id", "") or ""
                 if _node_id:
                     _expiry = int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS
@@ -1264,7 +1562,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # id, attempt or mount binding, or the context id, the step id or
             # the attempt holds a line break or is longer than 512 characters,
             # the length the application's verifier accepts).
-            if "llm-bridge" in _ctx_url or "/agents/passthrough" in _ctx_url:
+            if _route in ("llm-bridge", "passthrough"):
                 for _hname in list(request["headers"].keys()):
                     if str(_hname).lower() in (
                         "x-cinatra-step-node",
@@ -1371,10 +1669,15 @@ def _patch_api_call_step_bridge_token() -> None:
         # that exact status and code stop; every other answer keeps WayFlow's
         # handling as before.
         _install_step_declared_failure_stop(request)
+        # The httpx.AsyncClient.send patch reads this, so a call this patch
+        # gave no bridge token gets none there either (cinatra#5686).
+        _withheld_mark = _WAYFLOW_BRIDGE_TOKEN_WITHHELD.set(not _is_internal)
         try:
             resp = await _original(self, request)
         except _StepDeclaredFailureAnswer as stop:
             raise stop.failure from None
+        finally:
+            _WAYFLOW_BRIDGE_TOKEN_WITHHELD.reset(_withheld_mark)
 
         # Actionable capability errors (engineering#417).
         #
@@ -1548,6 +1851,7 @@ def _patch_a2a_agent_bridge_token() -> None:
         if (
             (request.url.host or "").lower() == proxy_host
             and request.url.port == proxy_port
+            and not _WAYFLOW_BRIDGE_TOKEN_WITHHELD.get()
         ):
             request.headers["X-Cinatra-Bridge-Token"] = token
         return await _orig_send(self, request, **kwargs)
@@ -1790,15 +2094,50 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 # stored task history get the message without them.
                 params["message"] = _regenerate_segment.redact_segment_request(params.get("message"))
             elif prioritize_task:
-                conversation = await self.storage.load_task_conversation(
-                    task_id=task["id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_task_conversation(
+                        task_id=task["id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
             else:
-                conversation = await self.storage.load_context_conversation(
-                    context_id=task["context_id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_context_conversation(
+                        context_id=task["context_id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
+
+            # cinatra#5989: an ANSWER (the host marks every resume) for a context
+            # this runtime has no conversation for is refused here, before
+            # anything below could start the flow from its beginning: the
+            # runtime restarted, or the agent was installed again, while the run
+            # waited, and its conversation lived only in memory. The task is
+            # stored failed with one agent message carrying the refusal code; the
+            # host turns that into the run's failure reason. ONLY "no
+            # conversation" is refused: a conversation that exists but is not
+            # waiting for an answer keeps today's road below (the operator's
+            # resume of a stopped orchestrator may rely on it). The mark is not
+            # authenticated: a message without it is treated as today, so
+            # dropping it restores today's behaviour and adding it only refuses
+            # that message's own task.
+            if (
+                _segment_request is None
+                and conversation is None
+                and _is_answer_message(params.get("message"))
+            ):
+                print(
+                    f"[agent_loader] _patched_run_task: answer refused, no "
+                    f"conversation for its context task={task['id']}"
+                )
+                await self.storage.update_task(
+                    task["id"],
+                    state="failed",
+                    new_messages=[_conversation_unknown_refusal(str(task["id"]))],
+                )
+                return
 
             needs_new_conv = _segment_request is None and (
                 conversation is None
@@ -2111,7 +2450,7 @@ def _start_segment_conversation(
                 _regenerate_segment.REGENERATE_SEGMENT_INVALID,
                 "the mounted agent has no loader for its segment",
             )
-        flow = loader.load_json(_substitute_placeholders(json.dumps(derivation["doc"])))
+        flow, _ = _load_flow_text(loader, json.dumps(derivation["doc"]))
         cache[key] = flow
     print(
         f"[agent_loader] regenerate segment step={request['step']} "
@@ -4088,7 +4427,7 @@ def _read_bridge_token() -> Optional[str]:
 # The ROOT additionally carries `required` (EVERY declared output) and
 # `additionalProperties: false`. That is not decoration: this schema is
 # forwarded VERBATIM into the OpenAI Responses API `text.format.json_schema`
-# (`extensions/cinatra-ai/openai-connector/src/adapter/openai-adapter.ts`), and
+# (by the provider connector's adapter), and
 # the strict structured-output contract requires `required` to name every key in
 # `properties` — an under-specified `required` is a deterministic 400 at the real
 # provider (cinatra#1891 walk-2 DEFECT-2, pinned in
@@ -4971,9 +5310,19 @@ def _insert_publish_gates(doc: Any, label: str) -> List[Dict[str, Any]]:
 
 
 def _mount_one_sync(
-    loader: Any, vendor: str, slug: str, oas_path: Path, fingerprint: str, base_url: str
+    loader: Any,
+    vendor: str,
+    slug: str,
+    oas_path: Path,
+    fingerprint: str,
+    base_url: str,
+    kept_storage: Any = None,
 ) -> MountedAgent:
     """Build A2AServer + sub_app + Mount synchronously. No lifespan entered.
+
+    `kept_storage` is the store of an earlier mount of the SAME flow
+    (cinatra#5989, `MountedAgentRegistry._kept_storage_for`): the new server
+    then knows the runs that wait in it. None: a new, empty store.
 
     Raises on any error — the caller decides whether to log + skip or
     propagate (used by both startup and reload paths).
@@ -4997,9 +5346,19 @@ def _mount_one_sync(
     # cinatra#3089: the mounted file's own text (sha256 = fingerprint), sent to
     # the host with the binding: it compiles the run's pause steps from it.
     mounted_text = raw_text
+    # cinatra#5630: the package manifest beside it (`<slug>/package.json`), read
+    # once at mount and sent with the mounted text: the host checks the source's
+    # artifact bindings against its `produces`. Absent or unreadable: not sent.
+    mounted_manifest: Optional[str] = None
+    try:
+        mounted_manifest = (oas_path.parent.parent / "package.json").read_text(
+            encoding="utf-8"
+        ) or None
+    except (OSError, UnicodeDecodeError):
+        mounted_manifest = None
 
     # cinatra#1194 — loader-owned context-subflow injection. Runs on the
-    # parsed PRE-substitution document (the template carries {{ENV}}
+    # parsed PRE-substitution document (the template carries {{CINATRA_BASE_URL}}
     # placeholders of its own). When NO slot needs injection the original
     # raw text reaches _substitute_placeholders byte-identically (legacy
     # agents keep their exact historical mount path). A malformed declaration
@@ -5101,8 +5460,7 @@ def _mount_one_sync(
                 )
             )
 
-    substituted = _substitute_placeholders(raw_text)
-    agent = loader.load_json(substituted)
+    agent, substituted = _load_flow_text(loader, raw_text)
     source_binding = MappingProxyType({
         "sourceSha256": fingerprint,
         "executedSourceSha256": hashlib.sha256(substituted.encode("utf-8")).hexdigest(),
@@ -5115,6 +5473,7 @@ def _mount_one_sync(
             if mounted_text == raw_text
             else {"mountedSource": mounted_text}
         ),
+        **({"mountedManifest": mounted_manifest} if mounted_manifest else {}),
     })
     # Frozen host-only selection snapshot; a failed attachment
     # refuses the mount rather than minting step-only authority.
@@ -5166,6 +5525,9 @@ def _mount_one_sync(
         print(f"[agent_loader] WARNING: {label}: segment source not attached; Regenerate segments unavailable")
 
     server = A2AServer()
+    if kept_storage is not None:
+        # Before serve_agent and get_app, which hand it to the worker and the app.
+        server._storage = kept_storage
     mount_url = f"{base_url}/agents/{vendor}/{slug}/"
     server.serve_agent(agent, url=mount_url)
 
@@ -5362,6 +5724,11 @@ class MountedAgentRegistry:
 
     DEFERRED_CLOSE_SECONDS: float = 5.0
 
+    #: cinatra#5989: how long the store of a removed agent is kept in memory for
+    #: the same flow to come back (an agent that is installed again is absent
+    #: from disk for a moment, and a reload can run in that moment).
+    REMOVED_STORAGE_KEPT_SECONDS: float = 900.0
+
     def __init__(
         self,
         parent_app: Starlette,
@@ -5382,6 +5749,8 @@ class MountedAgentRegistry:
         self._active: Dict[str, MountedAgent] = {}
         # Startup-time mount failures (carried into /.health).
         self._startup_failed: List[str] = []
+        # cinatra#5989: label -> (fingerprint, store) of removed agents.
+        self._kept_storage: Dict[str, Tuple[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._last_reload_at: Optional[str] = None
         self._base_routes: List[Any] = []
@@ -5430,7 +5799,32 @@ class MountedAgentRegistry:
         """Shut down the lifecycle lane (closes all active lifespans). Called from parent_lifespan shutdown."""
         async with self._lock:
             self._active.clear()
+            self._kept_storage.clear()
         await self._lane.shutdown()
+
+    # ------------------------------------------------------------------
+    # The store of a removed agent (cinatra#5989)
+    # ------------------------------------------------------------------
+
+    def _keep_storage(self, agent: MountedAgent) -> None:
+        """Keep a removed agent's store, with the runs that wait in it, for a
+        limited time."""
+        kept = (agent.fingerprint, agent.server._storage)
+        self._kept_storage[agent.label] = kept
+
+        def _drop() -> None:
+            # A later removal of the same label has a time limit of its own.
+            if self._kept_storage.get(agent.label) is kept:
+                del self._kept_storage[agent.label]
+
+        asyncio.get_running_loop().call_later(self.REMOVED_STORAGE_KEPT_SECONDS, _drop)
+
+    def _kept_storage_for(self, label: str, fingerprint: str) -> Any:
+        """The kept store when the flow that comes back is byte for byte the
+        removed one, else None: a waiting conversation holds its own copy of the
+        flow, so under a changed flow it would run the old one."""
+        kept = self._kept_storage.get(label)
+        return kept[1] if kept is not None and kept[0] == fingerprint else None
 
     # ------------------------------------------------------------------
     # Reload
@@ -5493,10 +5887,17 @@ class MountedAgentRegistry:
                     continue
                 try:
                     new_agent = _mount_one_sync(
-                        self._loader, vendor, slug, oas_path, fingerprint, self._base_url
+                        self._loader,
+                        vendor,
+                        slug,
+                        oas_path,
+                        fingerprint,
+                        self._base_url,
+                        kept_storage=self._kept_storage_for(label, fingerprint),
                     )
                     await _enter_lifespan(self._lane, new_agent)
                     self._active[label] = new_agent
+                    self._kept_storage.pop(label, None)
                     added.append(label)
                 except Exception as exc:  # noqa: BLE001
                     failed.append(
@@ -5554,6 +5955,7 @@ class MountedAgentRegistry:
                 if label in present_labels:
                     continue
                 prior = self._active.pop(label)
+                self._keep_storage(prior)
                 agents_to_close.append(prior)
                 removed.append(label)
 

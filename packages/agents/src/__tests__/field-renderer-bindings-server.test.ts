@@ -174,25 +174,50 @@ describe("resolveRendererIdForKind", () => {
 });
 
 describe("buildA2UiMidRunTranslatorResolver", () => {
-  it("maps the four email :output gates to their translator kinds", () => {
+  it("core holds no translator of its own, so no binding in the build resolves to one (cinatra#5849)", () => {
+    expect(Object.keys(A2UI_MID_RUN_TRANSLATOR_KINDS)).toEqual([]);
     const resolve = buildA2UiMidRunTranslatorResolver();
-    expect(resolve("@cinatra-ai/email-recipient-selection-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"],
-    );
-    expect(resolve("@cinatra-ai/email-drafting-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["drafts-output"],
-    );
-    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["followups-output"],
-    );
-    expect(resolve("@cinatra-ai/email-delivery-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["send-output"],
-    );
+    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) expect(resolve(b.id), b.id).toBeUndefined();
   });
 
   it("returns undefined for ids without an a2uiTranslator binding", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/agent-builder:grouped-setup-form")).toBeUndefined();
     expect(resolve("@cinatra-ai/blog-pipeline-agent:idea-selection")).toBeUndefined();
+    // cinatra#5444: the follow-up agent no longer declares its unused `:output` binding.
+    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBeUndefined();
+  });
+
+  it("a package installed at run time keeps its binding whatever translator it names, and the name draws nothing (cinatra#5849)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    writePkg("example-org", "follow-up-agent", {
+      name: "@example-org/follow-up-agent",
+      cinatra: {
+        fieldRenderers: [
+          {
+            id: "@example-org/follow-up-agent:output",
+            kind: "email-drafts-review",
+            priority: 80,
+            a2uiTranslator: "followups-output",
+          },
+          {
+            id: "@example-org/follow-up-agent:drafts",
+            kind: "email-drafts-review",
+            priority: 80,
+            a2uiTranslator: "constructor",
+          },
+        ],
+      },
+    });
+    const resolve = buildA2UiMidRunTranslatorResolver();
+    expect(collectInstalledFieldRendererBindings().map((b) => b.id).sort()).toEqual([
+      "@example-org/follow-up-agent:drafts",
+      "@example-org/follow-up-agent:output",
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+    // A name every object inherits is no translator either.
+    expect(resolve("@example-org/follow-up-agent:output")).toBeUndefined();
+    expect(resolve("@example-org/follow-up-agent:drafts")).toBeUndefined();
+    warn.mockRestore();
   });
 });

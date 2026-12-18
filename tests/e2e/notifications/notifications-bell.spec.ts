@@ -72,10 +72,12 @@ test.describe("notifications bell (badge + link, spec §IV)", () => {
     await expect(bell).toHaveAttribute("aria-label", "Notifications, 5 need your attention");
 
     // COMPUTED colors, not class names (PR #2472 review): the digit is WHITE
-    // and the fill is the spec red (#a6384f = rgb(166, 56, 79)) in BOTH
-    // themes — the pill never flips with the theme. Theme forcing mirrors
-    // design-fixtures.spec.ts (next-themes localStorage key + reload).
-    for (const theme of ["cinatra", "dark"] as const) {
+    // and the fill is one red in BOTH modes — the pill never flips with the
+    // mode. The page opens in the default pack, neutral (cinatra#4728), whose
+    // filled bad is #c9341c = rgb(201, 52, 28) in light and dark
+    // (scripts/design/pack-map.json `--destructive`); the retro pack keeps
+    // #a6384f. Mode forcing: the next-themes localStorage key + reload.
+    for (const theme of ["light", "dark"] as const) {
       await page.evaluate((t) => window.localStorage.setItem("theme", t), theme);
       await page.reload({ waitUntil: "domcontentloaded" });
       const themedBadge = page
@@ -88,7 +90,7 @@ test.describe("notifications bell (badge + link, spec §IV)", () => {
       );
       await expect(themedBadge, `${theme}: solid spec red fill`).toHaveCSS(
         "background-color",
-        "rgb(166, 56, 79)",
+        "rgb(201, 52, 28)",
       );
     }
   });

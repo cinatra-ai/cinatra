@@ -14,12 +14,22 @@
  * localStorage write is the same path a real user takes via the theme
  * switcher.
  *
+ * Packs (cinatra#4728): the suite opens every page in the retro pack (the
+ * person's pack cookie, set in tests/e2e/config/design.config.ts), so the two
+ * committed baselines `design-fixtures-{light,dark}.png` stay the retro
+ * drawing. The neutral pack, the product's default, has its own two baselines
+ * `design-fixtures-neutral-{light,dark}.png`: its tests set the cookie to
+ * `neutral`. Until the CI runner draws them (the baseline refresh workflow),
+ * a missing neutral baseline skips its test by name instead of failing it.
+ *
  * axe-core gate: zero `serious` or `critical` violations on this route.
  * Site-wide accessibility cleanup is out of scope for this harness (it
  * would convert this work into unrelated cleanup).
  */
+import { existsSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
 
 const FIXTURE_PATH = "/design-fixtures";
 
@@ -133,4 +143,28 @@ test.describe("/design-fixtures visual + a11y harness", () => {
 
     await expectAxeClean(page, "design-fixtures (dark)");
   });
+});
+
+test.describe("/design-fixtures in the neutral pack (cinatra#4728)", () => {
+  for (const [mode, theme] of [
+    ["light", "cinatra"],
+    ["dark", "dark"],
+  ] as const) {
+    test(`neutral ${mode} theme: pixel-diff + axe clean`, async ({ page, context, baseURL }, testInfo) => {
+      const baseline = `design-fixtures-neutral-${mode}.png`;
+      const drawing = testInfo.config.updateSnapshots === "all" || testInfo.config.updateSnapshots === "changed";
+      test.skip(
+        !drawing && !existsSync(testInfo.snapshotPath(baseline)),
+        `the neutral baseline ${baseline} is pending: the CI runner draws it (design-baselines-refresh)`,
+      );
+      await context.addCookies([{ name: THEME_PACK_COOKIE, value: "neutral", url: baseURL! }]);
+      await setTheme(page, theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "neutral");
+      await expect(page.locator("html")).toHaveAttribute("data-mode", mode);
+
+      await expect(page).toHaveScreenshot(baseline, { fullPage: true });
+
+      await expectAxeClean(page, `design-fixtures (neutral, ${mode})`);
+    });
+  }
 });

@@ -2,6 +2,7 @@
 
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { BrandMark } from "@/components/brand-mark";
+import { BrandingSlot } from "@/components/branding-slot";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -346,6 +347,10 @@ export function AppSidebar({
               collapsible-icon state hides the wordmark — we drop back to the
               bare <CinatraLogo> there to preserve the existing 32px chip
               size. */}
+          {/* The branding slot (cinatra#4730): the operator's mark replaces the
+              lockup when the slot is filled; otherwise the children render as
+              they always did. */}
+          <BrandingSlot size={26}>
           <span className="group-data-[collapsible=icon]:hidden">
             <BrandMark
               size={28}
@@ -355,6 +360,7 @@ export function AppSidebar({
             />
           </span>
           <CinatraLogo className="hidden size-8 shrink-0 text-brand-mustard group-data-[collapsible=icon]:block dark:text-foreground" />
+          </BrandingSlot>
         </Link>
       </SidebarHeader>
 

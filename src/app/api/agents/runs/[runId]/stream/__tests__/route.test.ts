@@ -12,7 +12,7 @@ import { AuthzError } from "@/lib/authz";
 const requireAuthSession = vi.fn();
 const isPlatformAdmin = vi.fn();
 const readAgentRunById = vi.fn();
-const subscribeToAgUiEventsWithId = vi.fn();
+const subscribeToRunStreamWithId = vi.fn();
 const deriveRecommendationHoldSnapshot = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
@@ -32,7 +32,7 @@ vi.mock("@cinatra-ai/agents", () => ({
     run.templateId && run.templateId.length > 0 ? run.templateId : run.id,
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: (...a: unknown[]) => subscribeToAgUiEventsWithId(...a),
+  subscribeToRunStreamWithId: (...a: unknown[]) => subscribeToRunStreamWithId(...a),
 }));
 
 import { GET } from "../route";
@@ -51,7 +51,7 @@ describe("GET /api/agents/runs/[runId]/stream", () => {
   beforeEach(() => {
     isPlatformAdmin.mockReturnValue(false);
     // Default: an immediately-completing subscription (used by allow path).
-    subscribeToAgUiEventsWithId.mockImplementation(async function* () {
+    subscribeToRunStreamWithId.mockImplementation(async function* () {
       /* no events */
     });
     // Default: the run is NOT held, so the S4 snapshot adds no frame and the
@@ -86,7 +86,7 @@ describe("GET /api/agents/runs/[runId]/stream", () => {
 
     const res = await GET(streamReq(), ctx("run-1"));
     expect(res.status).toBe(403);
-    expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
+    expect(subscribeToRunStreamWithId).not.toHaveBeenCalled();
   });
 
   it("returns 404 on a hidden AuthzError and NEVER subscribes to the stream", async () => {
@@ -97,7 +97,7 @@ describe("GET /api/agents/runs/[runId]/stream", () => {
 
     const res = await GET(streamReq(), ctx("run-1"));
     expect(res.status).toBe(404);
-    expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
+    expect(subscribeToRunStreamWithId).not.toHaveBeenCalled();
   });
 
   it("opens the SSE stream once access is granted", async () => {
@@ -109,6 +109,6 @@ describe("GET /api/agents/runs/[runId]/stream", () => {
     expect(res.headers.get("Content-Type")).toBe("text/event-stream");
     // Drain the stream so the subscription generator is entered and cleaned up.
     await res.body?.getReader().read();
-    expect(subscribeToAgUiEventsWithId).toHaveBeenCalledWith("run-1", expect.anything());
+    expect(subscribeToRunStreamWithId).toHaveBeenCalledWith("run-1", expect.anything());
   });
 });

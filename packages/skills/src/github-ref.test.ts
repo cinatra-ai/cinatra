@@ -3,7 +3,6 @@
  *  - parseGitHubRepositoryReference rejects non-github hosts
  *  - installSkillPackageFromGitHub clones at the resolved tree sha when a
  *    ref is supplied (annotated tag, lightweight tag, branch)
- *  - fetchGitHubRepoMetadata filters draft releases and preserves ordering
  *
  * The tests fully mock Octokit and the store layer — no network, no DB.
  */
@@ -31,7 +30,6 @@ const {
       repos: {
         get: vi.fn(),
         getBranch: vi.fn(),
-        listReleases: vi.fn(),
       },
       git: {
         getRef: vi.fn(),
@@ -41,11 +39,6 @@ const {
         getBlob: vi.fn(),
       },
     },
-    paginate: vi.fn(async (_method: unknown, params: { owner: string; repo: string }) => {
-      // Default behavior: forward to octokitInstance.rest.repos.listReleases.
-      const result = await octokitInstance.rest.repos.listReleases(params);
-      return result.data;
-    }),
   };
   return {
     upsertMock,
@@ -84,12 +77,15 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: compileMock,
 }));
 
+// The actions module reads these at its top level.
+vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
+vi.mock("@/lib/agents-store", () => ({ readAgentsForSkillMatching: vi.fn() }));
+
 import {
   parseGitHubRepositoryReference,
   parseGitHubArchiveLink,
   gitHubArchiveZipUrl,
   installSkillPackageFromGitHub,
-  fetchGitHubRepoMetadata,
 } from "./github";
 
 describe("parseGitHubRepositoryReference (host validation)", () => {
@@ -478,74 +474,6 @@ describe("installSkillPackageFromGitHub (ref resolution)", () => {
   });
 });
 
-describe("fetchGitHubRepoMetadata (release listing)", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    getGitHubAccessTokenMock.mockResolvedValue({ accessToken: "ghp_test", connection: {} });
-    getGitHubOAuthSettingsMock.mockResolvedValue({ selectedRepositoryFullName: null });
-    octokitInstance.rest.repos.get.mockResolvedValue({
-      data: {
-        default_branch: "main",
-        description: "Sample",
-        html_url: "https://github.com/owner/repo",
-        license: { spdx_id: "MIT" },
-        owner: { login: "owner" },
-      },
-    });
-  });
-
-  it("returns null when the URL is not a github.com repository", async () => {
-    const result = await fetchGitHubRepoMetadata("https://gitlab.com/owner/repo");
-    expect(result).toBeNull();
-    expect(octokitInstance.rest.repos.get).not.toHaveBeenCalled();
-  });
-
-  it("filters out draft releases but preserves prerelease and stable", async () => {
-    octokitInstance.rest.repos.listReleases.mockResolvedValue({
-      data: [
-        { tag_name: "release-2.0.0", name: "Two-oh", draft: false, prerelease: false, published_at: "2026-05-01T00:00:00Z", html_url: "u1" },
-        { tag_name: "release-2.0.0-rc1", name: null, draft: false, prerelease: true, published_at: "2026-04-25T00:00:00Z", html_url: "u2" },
-        { tag_name: "draft-tag", name: "Draft", draft: true, prerelease: false, published_at: null, html_url: "u3" },
-        { tag_name: "release-1.0.0", name: "One-oh", draft: false, prerelease: false, published_at: "2026-03-01T00:00:00Z", html_url: "u4" },
-      ],
-    });
-
-    const result = await fetchGitHubRepoMetadata("https://github.com/owner/repo");
-
-    expect(result).not.toBeNull();
-    expect(result?.fullName).toBe("owner/repo");
-    expect(result?.defaultBranch).toBe("main");
-    expect(result?.licenseSpdxId).toBe("MIT");
-    expect(result?.releases.map((r) => r.tagName)).toEqual(["release-2.0.0", "release-2.0.0-rc1", "release-1.0.0"]);
-    expect(result?.releases.find((r) => r.tagName === "release-2.0.0-rc1")?.prerelease).toBe(true);
-  });
-
-  it("returns empty releases when the repository has none", async () => {
-    octokitInstance.rest.repos.listReleases.mockResolvedValue({ data: [] });
-
-    const result = await fetchGitHubRepoMetadata("owner/repo");
-
-    expect(result?.releases).toEqual([]);
-  });
-
-  it("normalizes NOASSERTION license to null", async () => {
-    octokitInstance.rest.repos.get.mockResolvedValueOnce({
-      data: {
-        default_branch: "main",
-        description: null,
-        html_url: "https://github.com/owner/repo",
-        license: { spdx_id: "NOASSERTION" },
-        owner: { login: "owner" },
-      },
-    });
-    octokitInstance.rest.repos.listReleases.mockResolvedValue({ data: [] });
-
-    const result = await fetchGitHubRepoMetadata("owner/repo");
-
-    expect(result?.licenseSpdxId).toBeNull();
-  });
-});
-
 describe("installSkillPackageFromGitHub (clobber guard)", () => {
   let tmpRoot: string;
   let cwdSpy: ReturnType<typeof vi.spyOn>;
@@ -756,5 +684,17 @@ describe("installSkillPackageFromGitHub (path-injection containment)", () => {
     expect(existsSync(path.join(tmpRoot, "data", "skills", "escape.md"))).toBe(false);
     // The legitimate sibling entry IS materialized inside the confined target.
     expect(await readFile(path.join(target, "ok.md"), "utf8")).toBe("safe");
+  });
+});
+
+describe("repository install exports", () => {
+  it("no longer carries the upload-form actions or the release lookup that only they called", async () => {
+    const actions = await import("./actions");
+    const github = await import("./github");
+    const exported = [...Object.keys(actions), ...Object.keys(github)];
+
+    expect(exported).not.toContain("fetchGitHubSkillRepoMetadata");
+    expect(exported).not.toContain("installGitHubSkillExtension");
+    expect(exported).not.toContain("fetchGitHubRepoMetadata");
   });
 });

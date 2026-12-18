@@ -95,6 +95,7 @@ import {
   sameDeclaredReviewPlan,
   type DeclaredReviewPlan,
   reviewTargetKey,
+  MAX_REVIEW_TARGETS,
   type ArtifactReviewTarget,
 } from "@/lib/artifacts/artifact-review-target";
 import type {
@@ -565,6 +566,60 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
     createdAt: row.createdAt,
     createdAtMicros: row.createdAtMicros,
     runGeneration: row.runGeneration,
+  }));
+}
+
+/** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
+export type ReviewOfRevision = {
+  status: string;
+  disposition: string | null;
+  fingerprint: string | null;
+  resolvedBy: string | null;
+};
+
+/**
+ * cinatra#5649 — the reviews of exactly these revisions in ONE organization, in any run of it: for each target, every
+ * gate of `orgId` whose pinned set names that artifact at that revision. A gate of another organization, or one that
+ * pins another revision of the same artifact (an edit makes a new revision), is never one of them. The database narrows
+ * by organization and by containment of the pair; each row is then checked again here, pair for pair, so only an exact
+ * match counts. At most MAX_REVIEW_TARGETS targets are read at once (the caller's list is already bounded); an empty
+ * list reads nothing. A plain read; authorization is the caller's job, as for listReviewGatesForRun.
+ */
+export async function listReviewsOfRevisionsInOrg(
+  input: { orgId: string; targets: readonly ArtifactReviewTarget[] },
+  executor: GateStoreExecutor = db,
+): Promise<Array<ArtifactReviewTarget & { reviews: ReviewOfRevision[] }>> {
+  const { orgId } = input;
+  const targets = [...new Map(input.targets.map((t) => [reviewTargetKey(t), t] as const)).values()];
+  if (typeof orgId !== "string" || orgId.length === 0 || targets.length === 0) return [];
+  if (targets.length > MAX_REVIEW_TARGETS) throw new Error("too many revisions to read their reviews at once");
+  const contains = targets.map((t) =>
+    sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
+  const rows = await executor
+    .select({
+      orgId: artifactReviewGates.orgId,
+      status: artifactReviewGates.status,
+      pinnedTargets: artifactReviewGates.pinnedTargets,
+      disposition: artifactReviewGates.disposition,
+      fingerprint: artifactReviewGates.fingerprint,
+      resolvedBy: artifactReviewGates.resolvedBy,
+    })
+    .from(artifactReviewGates)
+    .where(and(eq(artifactReviewGates.orgId, orgId), or(...contains)));
+  return targets.map((t) => ({
+    artifactId: t.artifactId,
+    representationRevisionId: t.representationRevisionId,
+    reviews: rows
+      .filter((row) => row.orgId === orgId && Array.isArray(row.pinnedTargets) &&
+        (row.pinnedTargets as unknown[]).some((p) => typeof p === "object" && p !== null &&
+          (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
+          (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
+      .map((row) => ({
+        status: row.status,
+        disposition: row.disposition ?? null,
+        fingerprint: row.fingerprint ?? null,
+        resolvedBy: row.resolvedBy ?? null,
+      })),
   }));
 }
 

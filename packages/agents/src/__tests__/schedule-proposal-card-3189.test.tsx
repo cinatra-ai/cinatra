@@ -426,7 +426,7 @@ describe("the pressed half of a segmented pair draws as the scheduling step draw
       const pressed = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="true"]`);
       expect(pressed, "no pressed half").not.toBeNull();
       expect(fills(pressed!)).toEqual(["bg-indigo-ink"]);
-      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-white(\s|$)/);
+      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-indigo-ink-foreground(\s|$)/);
       expect(modifiedInks(pressed!)).toEqual([]);
     });
 

@@ -29,6 +29,7 @@ import {
   CRM_LIST_READER_CAPABILITY_ID,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guards: a capability impl is `unknown` by contract.
 function isCrmSyncBootstrap(impl: unknown): impl is CrmSyncBootstrapProvider {
@@ -60,12 +61,11 @@ export function ensureCrmSyncRegistrations(): void {
   }
 }
 
-/** The live CRM pointer writer, or null when no provider is registered. */
+/** The live CRM pointer writer: the configured choice (pm-work-store-selection)
+ *  among several providers, else the only registered provider, else null (no
+ *  provider, or several and no valid choice). */
 export function resolveCrmPointerWriter(): CrmPointerWriterProvider | null {
-  const match = resolveCapabilityProviders(CRM_POINTER_WRITER_CAPABILITY).find((p) =>
-    isCrmPointerWriter(p.impl),
-  );
-  return match?.impl ?? null;
+  return chooseCapabilityProvider(CRM_POINTER_WRITER_CAPABILITY, isCrmPointerWriter);
 }
 
 function isCrmListReader(impl: unknown): impl is CrmListReader {
@@ -76,14 +76,13 @@ function isCrmListReader(impl: unknown): impl is CrmListReader {
 /**
  * The live CRM list-read surface (cinatra#151 Stage 4: the agent-builder list
  * picker resolves `crm-list-reader` instead of value-importing the
- * crm-connector's facade), or null when no provider is registered (connector
- * absent/inactive — acquirable-on-demand, not required). The IMPL fails loud
+ * crm-connector's facade): the configured choice (pm-work-store-selection)
+ * among several providers, else the only registered provider, else null (no
+ * provider, or several and no valid choice; connector absent/inactive —
+ * acquirable-on-demand, not required). The IMPL fails loud
  * when the connector is active but no CRM provider extension is registered;
  * the caller owns degraded-to-empty.
  */
 export function resolveCrmListReader(): CrmListReader | null {
-  const match = resolveCapabilityProviders(CRM_LIST_READER_CAPABILITY_ID).find((p) =>
-    isCrmListReader(p.impl),
-  );
-  return match?.impl ?? null;
+  return chooseCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, isCrmListReader);
 }

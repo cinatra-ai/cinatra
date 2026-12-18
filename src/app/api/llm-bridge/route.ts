@@ -26,6 +26,7 @@ import {
   readSkillsCatalog,
   registerExtensionSkill,
   resolveDeclaredSkillEdgeForExtensionDir,
+  resolveDeclaredSkillEdgeForExtensionPackage,
 } from "@cinatra-ai/skills";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { readSkillLifecycleStates } from "@/lib/database";
@@ -217,14 +218,14 @@ const RequestSchema = z.object({
   // @cinatra-ai/agents/llm-provider-policy (single source of truth). When
   // undefined, dispatch remains backward-compatible.
   cinatra_llm: OasCinatraLlmSchema,
-  // Optional media payload for the Gemini media-input branch. `kind` uses
+  // Optional media payload for the media-input branch. `kind` uses
   // z.preprocess to normalize "" and null to undefined because the OAS
   // ApiNode renders `kind: '{{ kind }}'`, which evaluates to '' when the
   // caller omits the field; the enum would otherwise 400 reject. Activated
   // by the media branch in POST() only when:
   //   dispatch.kind === "dispatch" &&
-  //   dispatch.effectiveProvider === "gemini" &&
-  //   body.cinatra_llm?.capabilityRequired === "media_input"
+  //   body.cinatra_llm?.capabilityRequired === "media_input" &&
+  //   the provider in play declares media_input
   // Otherwise the field is silently ignored for backward compatibility.
   media: z
     .object({
@@ -268,7 +269,7 @@ const RequestSchema = z.object({
 // ---------------------------------------------------------------------------
 // resolveBridgeSkillContent
 //
-// Reads SKILL.md content as a plain string for the Gemini media branch's
+// Reads SKILL.md content as a plain string for the media branch's
 // `system` prompt. Mirrors the path-traversal guard logic used by the legacy
 // text-dispatch branch (allowed-skill-roots containment, realpathSync against
 // symlinks, *.md/SKILL.md suffix gate). Returns "" on any failure so the
@@ -276,7 +277,7 @@ const RequestSchema = z.object({
 //
 // Important: this helper does NOT replace the legacy `extraTools` SKILL
 // shell-tool injection — the text-dispatch path continues to use that.
-// This helper exists so the media branch (which goes direct to the Gemini
+// This helper exists so the media branch (which goes direct to the provider
 // adapter, NOT through runResolvedSkillAwareDeterministicLlmTask) can still
 // inject SKILL.md instructions via `system`.
 // ---------------------------------------------------------------------------
@@ -301,31 +302,58 @@ function isSafeMountSegment(s: string): boolean {
   );
 }
 
+// The agent's full package identity `@<vendor>/<slug>`, split into the two
+// segments of its projection `<root>/<vendor>/<slug>/`. Null for a name that is
+// not scoped or whose segments are not filesystem-safe.
+function splitAgentPackageName(packageName: string): { vendor: string; slug: string } | null {
+  const m = /^@([^/]+)\/([^/]+)$/.exec(packageName);
+  if (!m || !isSafeMountSegment(m[1]) || !isSafeMountSegment(m[2])) return null;
+  return { vendor: m[1], slug: m[2] };
+}
+
 // Conventional SKILL.md auto-discovery for an agent id (cinatra#793).
 //
-// Scope-derived multi-vendor (cinatra#1196): the request carries only the BARE
-// agent slug (never a `@vendor/slug` — the caller guard rejects any `/`), so the
-// vendor cannot be split off the name the way the sibling run-mount slice does.
-// Instead the vendor scope is DERIVED from the projection actually on disk: each
-// root is probed for the first-party `<root>/cinatra-ai/<slug>/skills/<slug>/
-// SKILL.md` FIRST (first-party precedence is byte-identical to the legacy
-// single-vendor probe), and only on a first-party miss do we consider the OTHER
-// vendor dirs projected under the mount (`<root>/<vendor>/<slug>/…`), each vendor
-// segment validated filesystem-safe. Because a bare slug cannot disambiguate two
-// vendors shipping the same slug, resolution FAILS CLOSED when 2+ vendor dirs
-// project the slug (returns the non-existent first-party path — the downstream
-// existsSync gate then rejects it, identical to a probe-miss). The legacy flat
-// `<root>/<slug>/…` fallback is preserved when no vendor projects the slug.
+// By the full package name (cinatra#5563): the request carries only the BARE
+// agent slug (the caller guard rejects any `/`), but a request bound to a
+// verified run knows the run's agent package `@<vendor>/<slug>` from the run's
+// own template row. When that name is given (and its slug is the requested
+// one), ONLY that vendor's projection is probed, in each root in order — the
+// runtime mount first, then the authoring tree — so two vendors that ship the
+// same slug each get their own skill, a first-party agent of the same slug
+// never shadows it, and another vendor's skill is never delivered in its place
+// (a miss stays a miss).
+//
+// Without a package name the scope is DERIVED from the projection on disk
+// (cinatra#1196): each root is probed for the first-party `<root>/cinatra-ai/
+// <slug>/skills/<slug>/SKILL.md` FIRST, and only on a first-party miss do we
+// consider the OTHER vendor dirs projected under the roots (`<root>/<vendor>/
+// <slug>/…`), each vendor segment validated filesystem-safe. A bare slug cannot
+// disambiguate two vendors shipping the same slug, so resolution FAILS CLOSED
+// when 2+ DISTINCT vendors project the slug (returns the non-existent
+// first-party path — the downstream existsSync gate then rejects it, identical
+// to a probe-miss). One vendor projected in BOTH roots (the in-product authoring
+// road writes the mount and the source tree) is one vendor, not an ambiguity:
+// the mount copy is taken. The legacy flat `<root>/<slug>/…` fallback is
+// preserved when no vendor projects the slug.
 // No registries import (the route-graph ratchet).
-function discoverBridgeSkillPath(agentId: string): string {
+function discoverBridgeSkillPath(agentId: string, agentPackageName?: string): string {
   // Defense-in-depth: a `.`-only / otherwise-unsafe slug (which the caller's
   // `..`/`/`/`\\` guard lets through) must not collapse into a probe path.
   if (!isSafeMountSegment(agentId)) return "";
 
+  const roots = [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")];
+  const scoped = agentPackageName ? splitAgentPackageName(agentPackageName) : null;
+  if (scoped && scoped.slug === agentId) {
+    const own = roots.map((root) =>
+      path.join(root, scoped.vendor, agentId, "skills", agentId, "SKILL.md"),
+    );
+    return own.find((candidate) => existsSync(candidate)) ?? own[0];
+  }
+
   const firstPartyCandidates: string[] = [];
-  const vendorCandidates: string[] = [];
+  const vendorCandidates: Array<{ vendor: string; path: string }> = [];
   const flatCandidates: string[] = [];
-  for (const root of [resolveAgentRuntimeMountDir(), path.join(process.cwd(), "extensions")]) {
+  for (const root of roots) {
     firstPartyCandidates.push(
       path.join(root, "cinatra-ai", agentId, "skills", agentId, "SKILL.md"),
     );
@@ -344,9 +372,10 @@ function discoverBridgeSkillPath(agentId: string): string {
       // Root absent / unreadable — no additional vendors from this root.
     }
     for (const vendor of vendors) {
-      vendorCandidates.push(
-        path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
-      );
+      vendorCandidates.push({
+        vendor,
+        path: path.join(root, vendor, agentId, "skills", agentId, "SKILL.md"),
+      });
     }
     flatCandidates.push(
       path.join(root, agentId, "skills", agentId, "SKILL.md"),
@@ -358,11 +387,12 @@ function discoverBridgeSkillPath(agentId: string): string {
     if (existsSync(candidate)) return candidate;
   }
   // Scope-derived multi-vendor: resolve ONLY when exactly one vendor projects
-  // the slug. 2+ = ambiguous (no vendor in the bare-slug request to pick one) →
-  // fail closed to the miss path below.
-  const vendorHits = vendorCandidates.filter((c) => existsSync(c));
-  if (vendorHits.length === 1) return vendorHits[0];
-  if (vendorHits.length === 0) {
+  // the slug (in one root or in both). 2+ vendors = ambiguous (no vendor in the
+  // bare-slug request to pick one) → fail closed to the miss path below.
+  const vendorHits = vendorCandidates.filter((c) => existsSync(c.path));
+  const hitVendors = new Set(vendorHits.map((c) => c.vendor));
+  if (hitVendors.size === 1) return vendorHits[0].path;
+  if (hitVendors.size === 0) {
     for (const candidate of flatCandidates) {
       if (existsSync(candidate)) return candidate;
     }
@@ -370,6 +400,48 @@ function discoverBridgeSkillPath(agentId: string): string {
   // Miss (or ambiguous multi-vendor): the first-party canonical path — the
   // downstream existsSync gate rejects it (identical to the legacy fallback).
   return firstPartyCandidates[0];
+}
+
+// The full package name of the agent a VERIFIED run executes (cinatra#5563),
+// read from the run's own template row. Returned only when its slug is the
+// requested bare `agent_id`, so a step that names another agent keeps the
+// bare-slug probe. Any read failure or an unscoped name yields undefined (the
+// bare-slug probe, as before). Takes the server-verified run only, never a
+// body id.
+async function readRunAgentPackageName(
+  run: { templateId?: string | null } | null | undefined,
+  agentId: string | undefined,
+): Promise<string | undefined> {
+  if (!run?.templateId || typeof agentId !== "string" || !isSafeMountSegment(agentId)) {
+    return undefined;
+  }
+  try {
+    const template = await readAgentTemplateById(run.templateId);
+    const name = template?.packageName;
+    if (typeof name !== "string") return undefined;
+    const scoped = splitAgentPackageName(name);
+    return scoped && scoped.slug === agentId ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The declared skill edge of the requesting agent (cinatra#2090 S3). With the
+// run's full package name the consumer is found by that name (cinatra#5563), so
+// two vendors' agents of the same slug each reach their own edge; without it
+// the bare directory slug is used, as before (ambiguous → none).
+async function resolveAgentDeclaredSkillEdge(
+  agentId: string,
+  agentPackageName: string | undefined,
+): Promise<Awaited<ReturnType<typeof resolveDeclaredSkillEdgeForExtensionDir>>> {
+  if (agentPackageName) {
+    try {
+      return await resolveDeclaredSkillEdgeForExtensionPackage(agentPackageName);
+    } catch {
+      return null;
+    }
+  }
+  return resolveDeclaredSkillEdgeForExtensionDir(agentId);
 }
 
 // Derive the extension package name from a RESOLVED SKILL.md path (cinatra#1196).
@@ -477,10 +549,13 @@ async function isBridgeSkillPathRuntimeDeliverable(resolvedPath: string): Promis
   return isBridgeSkillRuntimeDeliverable(skillId);
 }
 
-async function resolveBridgeSkillContent(body: {
-  agent_id?: string;
-  skill_source_path?: string;
-}): Promise<string> {
+async function resolveBridgeSkillContent(
+  body: {
+    agent_id?: string;
+    skill_source_path?: string;
+  },
+  run: { templateId?: string | null } | null,
+): Promise<string> {
   // Resolve a candidate path (explicit input OR conventional auto-discovery).
   const autoDiscoverSkillPath = discoverBridgeSkillPath;
   const agentIdLooksLikePath =
@@ -488,10 +563,15 @@ async function resolveBridgeSkillContent(body: {
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(run, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3): an extension that no longer
   // EMBEDS its bundle names the skill extension it depends on. Consulted only
@@ -503,7 +583,7 @@ async function resolveBridgeSkillContent(body: {
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    const edge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    const edge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (edge) candidateSkillPath = edge.sourcePath;
   }
   if (!candidateSkillPath) return "";
@@ -837,6 +917,14 @@ function logToken(value: string, max: number): string {
 }
 
 /**
+ * The label of a media-input call that names no agent (`agent_id` absent).
+ * It names what core does here, the media road of this route, and is used for
+ * the usage record, the provider log label and the declared-failure log line.
+ * A call that names its agent keeps that name.
+ */
+const UNNAMED_MEDIA_CALLER_LABEL = "llm-bridge-media";
+
+/**
  * A step's answer that ends the step FAILED, or null.
  *
  * A bridge step answers a failure in its own declared `error` output: an object
@@ -1031,7 +1119,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // #1193 RUN-IDENTITY GATE — runs BEFORE dispatch resolution, the media branch,
   // skill loading and any provider call.
   //
-  // Placement is load-bearing. The Gemini media-input branch below RETURNS a
+  // Placement is load-bearing. The media-input branch below RETURNS a
   // response of its own, so an identity check placed after it would never run for
   // those requests: a caller could claim `agent_run_id` with no credential, have
   // the provider actually execute, and receive 200 with the claim silently
@@ -1215,7 +1303,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       : undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
-  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3).
+  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
+  // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
@@ -1253,9 +1342,23 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // before any provider is reached. The run is the one the token proved, else the
   // one the context-id header names; the step is the verified step above, or none.
   const publishRun = runFromToken ?? runFromContextId;
-  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, holdRelease))) {
+  let claimedDecisionId: string | undefined;
+  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
+    holdRelease(release);
+    claimedDecisionId = claim?.decisionId;
+  }))) {
     return NextResponse.json(
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
+      { status: 403 },
+    );
+  }
+  // cinatra#6042 — a call that took a claim is a publishing step's call. It must carry the verified decision of
+  // exactly that claim, as on the passthrough road, with the same answers; POST releases the claim.
+  if (claimedDecisionId && verifiedPublishDecisionId !== claimedDecisionId) {
+    return NextResponse.json(
+      verifiedPublishDecisionId === undefined
+        ? { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" }
+        : { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
       { status: 403 },
     );
   }
@@ -1289,19 +1392,22 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
 
   // ---------------------------------------------------------------------------
-  // Media-input dispatch (Gemini-only, skill-aware,
-  // telemetry-emitting). Activates ONLY when all four gates are true:
+  // Media-input dispatch (skill-aware, telemetry-emitting). Activates ONLY
+  // when all four gates are true:
   //   - dispatch.kind === "dispatch"  (caller declared cinatra_llm)
-  //   - dispatch.effectiveProvider === "gemini"
   //   - body.cinatra_llm?.capabilityRequired === "media_input"
+  //   - the provider in play DECLARES media_input (cinatra#5113: the gate
+  //     asks what the provider can do, never which provider it is; under the
+  //     build-known catalog only one provider declares it, so this is
+  //     behaviour-identical to the former provider-id check)
   //   - body.media !== undefined
   // When any gate fails, body.media is silently ignored — the legacy text
   // dispatch handles the request via body.user.
   // ---------------------------------------------------------------------------
   const wantsMediaInput =
     dispatch.kind === "dispatch" &&
-    dispatch.effectiveProvider === "gemini" &&
     body.cinatra_llm?.capabilityRequired === "media_input" &&
+    canProviderSatisfyCapability(dispatch.effectiveProvider, "media_input") &&
     body.media !== undefined;
 
   if (wantsMediaInput && dispatch.kind === "dispatch" && body.media) {
@@ -1321,10 +1427,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       throw err;
     }
     try {
-    // SKILL.md content reaches Gemini via `system`. SKILL goes first
+    // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
-    const skillContent = await resolveBridgeSkillContent(body);
+    const skillContent = await resolveBridgeSkillContent(body, runFromToken);
     const combinedSystem = [skillContent, body.system ?? ""]
       .filter((s) => s && s.length > 0)
       .join("\n\n");
@@ -1332,16 +1438,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const dispatchPreferredModel = dispatch.preferredModel;
     const dispatchRequestedProvider = dispatch.requestedProvider;
     // What the metering seam cannot infer for this branch: which agent is
-    // spending, and that the dispatcher asked for gemini and got it.
+    // spending, and which provider the dispatcher resolved.
+    const mediaCallerLabel = body.agent_id ?? UNNAMED_MEDIA_CALLER_LABEL;
     const mediaUsageAttribution = {
-      agentLabel: body.agent_id ?? "media-transcript-agent",
+      agentLabel: mediaCallerLabel,
       skillLabel: null,
       // Passed through UNCHANGED. A caller that set `capabilityRequired`
       // without `preferredProvider` expressed no preference, and defaulting the
-      // column to "gemini" would record one — inflating the requested-vs-
+      // column to the effective provider would record one — inflating the requested-vs-
       // effective honor rate the column exists to measure.
       requestedProvider: dispatchRequestedProvider,
-      effectiveProvider: "gemini",
+      effectiveProvider: dispatch.effectiveProvider,
     } as const;
 
     // Host-allowlist only: do not trust `kind === "youtube"` by itself.
@@ -1351,15 +1458,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const isYouTube = isYouTubeUrlStrict(body.media.url);
 
     if (isYouTube) {
-      // YouTube branch — Gemini handles native ingestion of YouTube URLs
-      // via the text adapter.generate path.
-      const adapter = await resolveProviderAdapter("gemini");
+      // YouTube branch — the URL goes to the media provider's text
+      // adapter.generate path, which ingests YouTube URLs natively.
+      const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
       if (!adapter) {
         return NextResponse.json(
           {
             error: "preferred_provider_unavailable",
             code: "PREFERRED-PROVIDER-UNAVAILABLE",
-            requestedProvider: "gemini",
+            requestedProvider: dispatch.effectiveProvider,
           },
           { status: 503 },
         );
@@ -1378,7 +1485,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       const youTubeFailure = declaredStepFailureBody(
         youTubeText,
         body.completed_error_codes,
-        body.agent_id ?? "media-transcript-agent",
+        mediaCallerLabel,
       );
       if (youTubeFailure) return NextResponse.json(youTubeFailure, { status: 422 });
       return NextResponse.json({ text: youTubeText });
@@ -1472,13 +1579,13 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
 
     // Upload → generate → emit telemetry → best-effort delete.
-    const adapter = await resolveProviderAdapter("gemini");
+    const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
     if (!adapter || !adapter.uploadFile || !adapter.generateFromMediaFile) {
       return NextResponse.json(
         {
           error: "preferred_provider_unavailable",
           code: "PREFERRED-PROVIDER-UNAVAILABLE",
-          requestedProvider: "gemini",
+          requestedProvider: dispatch.effectiveProvider,
         },
         { status: 503 },
       );
@@ -1494,8 +1601,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     });
 
     try {
-      // uploadResult.id is the Gemini File resource path "files/abc";
-      // the Gemini SDK accepts this resource-path form as a fileUri.
+      // fileRef.id is the provider's own file reference from uploadFile;
+      // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
       const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
       if (fileRead.refused) return fileRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
@@ -1504,14 +1611,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           mediaFileUri: fileRef.id,
           mimeType,
           model: dispatchPreferredModel,
-          logLabel: body.agent_id ?? "media-transcript-agent",
+          logLabel: mediaCallerLabel,
         }),
       );
       const fileText = result.text ?? "";
       const fileFailure = declaredStepFailureBody(
         fileText,
         body.completed_error_codes,
-        body.agent_id ?? "media-transcript-agent",
+        mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
       return NextResponse.json({ text: fileText });
@@ -1616,10 +1723,16 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
+  // cinatra#5563: the verified run's full agent package name, when known — the
+  // step skill is then found by that identity, not by the bare slug alone.
+  const agentPackageName =
+    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
+      ? await readRunAgentPackageName(runFromToken, body.agent_id)
+      : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
-      ? autoDiscoverSkillPath(body.agent_id)
+      ? autoDiscoverSkillPath(body.agent_id, agentPackageName)
       : "";
   // Declared-edge projection (cinatra#2090 S3, epic #2086). The separation rule
   // moves a genuine knowledge bundle OUT of the producing extension into its own
@@ -1639,7 +1752,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     !agentIdLooksLikePath &&
     !existsSync(candidateSkillPath)
   ) {
-    declaredSkillEdge = await resolveDeclaredSkillEdgeForExtensionDir(body.agent_id);
+    declaredSkillEdge = await resolveAgentDeclaredSkillEdge(body.agent_id, agentPackageName);
     if (declaredSkillEdge) candidateSkillPath = declaredSkillEdge.sourcePath;
   }
 
@@ -1680,8 +1793,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // S2's singular-native-shell rule, cinatra#1707). So no `type:"shell"` can
       // reach such a model, and gating here only produced a SILENT
       // no-delivery — the agent ran without its SKILL.md while reporting
-      // success. The capability leaf (@cinatra-ai/llm/openai-model-capabilities)
-      // stays the single source of truth for the ADAPTER's choice.
+      // success.
       {
         // Bridge-side preflight: register the auto-discovered SKILL.md into
         // the catalog so its on-disk copy lives under the default
@@ -2146,6 +2258,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                     (await isInAdminCmsContentEditorPackage(
                       template?.packageName,
                     )),
+                  // cinatra#4150: a step that declares tools gets the tool list
+                  // the server serves this run, so the offer filter keeps the
+                  // server with the declared names it serves. A failed read is
+                  // no tool (fail closed); an undeclared step keeps null.
+                  stepToolPolicy?.kind === "declared" && stepToolPolicy.tools.length > 0
+                    ? await import("@/lib/mcp-server")
+                        .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
+                        .catch(() => [])
+                    : null,
                 );
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
@@ -2363,14 +2484,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         if (exposures.length > 0) {
           recordSkillExposure({ runId, exposures });
         }
-        // invokedSkillIds are attributable OpenAI shell reads — installed
-        // catalog skills, always openai_shell.
+        // invokedSkillIds are attributable hosted shell reads — installed
+        // catalog skills, always hosted_shell.
         for (const skillId of result.invokedSkillIds ?? []) {
           incrementSkillInvocation({
             runId,
             skillId,
             skillKind: "installed",
-            deliveryMode: "openai_shell",
+            deliveryMode: "hosted_shell",
           });
         }
         // cinatra#2091 S4: a skill the contract RESOLVED but did not deliver

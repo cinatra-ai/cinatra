@@ -44,30 +44,6 @@
       "src": "await writeFile("
     },
     {
-      "file": "packages/skills/src/github.ts",
-      "rule": "data-skills-write",
-      "line": 525,
-      "src": "await mkdir(targetDirectory, { recursive: true });"
-    },
-    {
-      "file": "packages/skills/src/github.ts",
-      "rule": "data-skills-write",
-      "line": 543,
-      "src": "await mkdir(destinationPath, { recursive: true });"
-    },
-    {
-      "file": "packages/skills/src/github.ts",
-      "rule": "data-skills-write",
-      "line": 545,
-      "src": "await mkdir(path.dirname(destinationPath), { recursive: true });"
-    },
-    {
-      "file": "packages/skills/src/github.ts",
-      "rule": "data-skills-write",
-      "line": 546,
-      "src": "await writeFile(destinationPath, content);"
-    },
-    {
       "file": "packages/skills/src/relocate-worker.ts",
       "rule": "data-skills-write",
       "line": 232,

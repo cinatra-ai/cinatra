@@ -253,7 +253,8 @@ vi.mock("@/lib/extension-install-batch", async (importOriginal) => {
         return actual.installExtensionWithDependencies(input, {
           ...real,
           isGatekeptInstallEnabled: () => false,
-          triggerAgentRuntimeReload: async () => ({ ok: true as const }),
+          triggerAgentRuntimeReload: async () => ({ ok: false as const, reason: "no_base_url" as const }),
+          agentRuntimeNotLoaded: async () => null,
           installMember: async (member, actor) => {
             const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
             const organizationId = member.rowOwnership?.organizationId ?? actor.orgId ?? null;

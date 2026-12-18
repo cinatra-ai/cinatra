@@ -88,6 +88,7 @@ describe("agent_run_publish_decisions — DDL parity", () => {
     });
   });
 
+  // red-first-expect: to deeply equal
   it("the Drizzle table matches the DDL's columns, nullability and indexes", async () => {
     const mod = await loadMigration();
     const config = getTableConfig(agentRunPublishDecisions);
@@ -104,6 +105,8 @@ describe("agent_run_publish_decisions — DDL parity", () => {
       { name: "run_generation", notNull: false },
       { name: "released_pause_generation", notNull: false },
       { name: "calls_in_flight", notNull: false },
+      { name: "release_basis", notNull: false },
+      { name: "first_call_at", notNull: false },
     ]);
     const indexes = config.indexes.map((i) => ({ name: i.config.name, unique: i.config.unique }));
     expect(indexes).toEqual([
@@ -154,9 +157,10 @@ describe("agent_run_publish_decisions.declared_rows — DDL parity (core__0133)"
     return out;
   };
 
+  // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap leaf adds the column, idempotently, once, after the table and its indexes, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-4)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS declared_rows text');
+    expect(leaf.at(-6)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS declared_rows text');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => /agent_run_publish_decisions.* ADD COLUMN IF NOT EXISTS declared_rows text/.test(t))).toHaveLength(1);
   });
@@ -217,11 +221,13 @@ describe("agent_run_publish_decisions.run_generation, agent_runs.reset_generatio
   const load = async () =>
     (await import("../../../migrations/core/core__0133_publish-decision-declared-rows.mjs")) as unknown as Mod;
 
+  // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap adds each column, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    expect(leaf.at(-3)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer');
-    // cinatra#4762 (core__0135): the publishing calls in flight, last.
-    expect(leaf.at(-1)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer');
+    expect(leaf.at(-5)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS run_generation integer');
+    // cinatra#4762 (core__0135): the publishing calls in flight, before core__0138's release basis (cinatra#5649) and
+    // core__0141's first call time (cinatra#5983).
+    expect(leaf.at(-3)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS calls_in_flight integer');
     const all = buildCreateStoreSchemaQueries('we"ird').map((q) => q.text);
     expect(all.filter((t) => t.includes("superseded_at") && t.includes("agent_run_publish_decisions"))).toEqual([]);
     expect(all.filter((t) => /agent_run_publish_decisions.* ADD COLUMN IF NOT EXISTS run_generation/.test(t))).toHaveLength(1);
@@ -273,10 +279,12 @@ describe("agent_run_publish_decisions.released_pause_generation — DDL parity (
     return out;
   };
 
+  // red-first-expect: to be 'ALTER TABLE
   it("the bootstrap leaf adds the column after run_generation, idempotently, exactly once, with the schema quoted", () => {
     const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
-    // core__0135 (cinatra#4762) adds calls_in_flight after it.
-    expect(leaf.at(-2)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_pause_generation bigint');
+    // core__0135 (cinatra#4762) adds calls_in_flight after it, core__0138 (cinatra#5649) release_basis and core__0141
+    // (cinatra#5983) first_call_at.
+    expect(leaf.at(-4)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_pause_generation bigint');
     const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
     expect(all.filter((t) => t.includes("released_pause_generation"))).toHaveLength(1);
   });
@@ -315,5 +323,122 @@ describe("agent_run_publish_decisions.released_pause_generation — DDL parity (
     expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgBigInt53" });
     const runs = getTableConfig(agentRuns).columns.find((c) => c.name === "pause_generation");
     expect(runs?.columnType).toBe("PgBigInt53");
+  });
+});
+
+// cinatra#5649: the rule of the review fence a release passed on, stored with the release. In every home.
+describe("agent_run_publish_decisions.release_basis — DDL parity (core__0138)", () => {
+  type Pgm = { sql: (s: string) => void; noTransaction: () => void };
+  type Mod = { publishDecisionReleaseBasisDdlSql: string; up: (pgm: Pgm) => void; down: (pgm: Pgm) => void };
+  const load = async () =>
+    (await import("../../../migrations/core/core__0138_publish-decision-release-basis.mjs")) as unknown as Mod;
+  const record = (fn: (pgm: Pgm) => void) => {
+    const out = { sql: [] as string[], noTransaction: 0 };
+    fn({ sql: (s) => out.sql.push(s), noTransaction: () => (out.noTransaction += 1) });
+    return out;
+  };
+
+  // red-first-expect: to be 'ALTER TABLE
+  it("the bootstrap leaf adds the column before core__0141's, idempotently, exactly once, with the schema quoted", () => {
+    const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
+    expect(leaf.at(-2)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS release_basis text');
+    const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
+    expect(all.filter((t) => t.includes("release_basis"))).toHaveLength(1);
+  });
+
+  it("the migration adds the same column, idempotently, outside a transaction, under a bounded lock wait, with no backfill", async () => {
+    const mod = await load();
+    expect(mod.publishDecisionReleaseBasisDdlSql).toBe(
+      "ALTER TABLE agent_run_publish_decisions ADD COLUMN IF NOT EXISTS release_basis text",
+    );
+    const up = record(mod.up);
+    expect(up.noTransaction).toBe(1);
+    expect(up.sql).toEqual([
+      "SET lock_timeout = 5000",
+      "ALTER TABLE agent_run_publish_decisions ADD COLUMN IF NOT EXISTS release_basis text",
+      "RESET lock_timeout",
+    ]);
+    expect(record(mod.down).sql).toEqual([
+      "ALTER TABLE agent_run_publish_decisions DROP COLUMN IF EXISTS release_basis",
+    ]);
+  });
+
+  it("the manifest fragment names the migration and its one table, not destructive", () => {
+    const fragment = JSON.parse(
+      readFileSync(join(process.cwd(), "migrations/manifest.d/core__0138_publish-decision-release-basis.json"), "utf8"),
+    ) as { seq: string; file: string; destructive: boolean; tables: string[] };
+    expect(fragment).toMatchObject({
+      seq: "0138",
+      file: "core/core__0138_publish-decision-release-basis.mjs",
+      destructive: false,
+      tables: ["agent_run_publish_decisions"],
+    });
+  });
+
+  it("the Drizzle column is nullable text with no default", () => {
+    const column = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "release_basis");
+    expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgText" });
+  });
+});
+
+// cinatra#5983: when the first publishing call under a decision was started, stamped once by the call's claim. In every
+// home.
+describe("agent_run_publish_decisions.first_call_at — DDL parity (core__0141)", () => {
+  type Pgm = { sql: (s: string) => void; noTransaction: () => void };
+  type Mod = { publishDecisionFirstCallDdlSql: string; up: (pgm: Pgm) => void; down: (pgm: Pgm) => void };
+  const load = async () =>
+    (await import("../../../migrations/core/core__0141_publish-decision-first-call.mjs")) as unknown as Mod;
+  const record = (fn: (pgm: Pgm) => void) => {
+    const out = { sql: [] as string[], noTransaction: 0 };
+    fn({ sql: (s) => out.sql.push(s), noTransaction: () => (out.noTransaction += 1) });
+    return out;
+  };
+
+  // red-first-expect: to be 'ALTER TABLE
+  it("the bootstrap leaf adds the column last, idempotently, exactly once, with the schema quoted", () => {
+    const leaf = publishDecisionSchemaQueries('we"ird').map((q) => q.text);
+    expect(leaf.at(-1)).toBe('ALTER TABLE "we""ird"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz');
+    const all = buildCreateStoreSchemaQueries("cinatra").map((q) => q.text);
+    expect(all.filter((t) => t.includes("first_call_at"))).toHaveLength(1);
+  });
+
+  // red-first-expect: Cannot find module
+  it("the migration adds the same column, idempotently, outside a transaction, under a bounded lock wait, with no backfill", async () => {
+    const mod = await load();
+    expect(mod.publishDecisionFirstCallDdlSql).toBe(
+      "ALTER TABLE agent_run_publish_decisions ADD COLUMN IF NOT EXISTS first_call_at timestamptz",
+    );
+    const up = record(mod.up);
+    expect(up.noTransaction).toBe(1);
+    expect(up.sql).toEqual([
+      "SET lock_timeout = 5000",
+      "ALTER TABLE agent_run_publish_decisions ADD COLUMN IF NOT EXISTS first_call_at timestamptz",
+      "RESET lock_timeout",
+    ]);
+    // Run twice: the same guarded statements, nothing else.
+    expect(record(mod.up).sql).toEqual(up.sql);
+    expect(record(mod.down).sql).toEqual([
+      "ALTER TABLE agent_run_publish_decisions DROP COLUMN IF EXISTS first_call_at",
+    ]);
+  });
+
+  // red-first-expect: ENOENT
+  it("the manifest fragment names the migration and its one table, not destructive", () => {
+    const fragment = JSON.parse(
+      readFileSync(join(process.cwd(), "migrations/manifest.d/core__0141_publish-decision-first-call.json"), "utf8"),
+    ) as { seq: string; file: string; destructive: boolean; tables: string[] };
+    expect(fragment).toMatchObject({
+      seq: "0141",
+      file: "core/core__0141_publish-decision-first-call.mjs",
+      destructive: false,
+      tables: ["agent_run_publish_decisions"],
+    });
+  });
+
+  // red-first-expect: expected undefined to match object
+  it("the Drizzle column is a nullable timestamp with time zone and no default (no backfill)", () => {
+    const column = getTableConfig(agentRunPublishDecisions).columns.find((c) => c.name === "first_call_at");
+    expect(column).toMatchObject({ notNull: false, hasDefault: false, columnType: "PgTimestamp" });
+    expect((column as unknown as { withTimezone?: boolean }).withTimezone).toBe(true);
   });
 });

@@ -1244,7 +1244,7 @@ function StandingScheduleLine({
       // Passive: it names WHICH reading drew the line, for a test and for
       // a rendered reading of the screen. The words are what is drawn.
       data-schedule-standing-line={reading}
-      className="-mb-1 max-w-none text-[15px] leading-relaxed text-foreground"
+      className="-mb-1 max-w-none text-message leading-relaxed text-foreground"
     >
       {line}
     </p>
@@ -1593,7 +1593,7 @@ function OrderedPartsSection({
               key={`text-${idx}`}
               data-embed-content
               data-transcript-slot={idx}
-              className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+              className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
             />
           );
@@ -1859,7 +1859,7 @@ function MentionBadge({ m }: { m: Mentionable }) {
     <span
       className="mention-chip inline-flex items-center gap-1 align-middle bg-surface-muted border border-line rounded-full pl-0.5 pr-1.5 py-0.5 text-xs leading-none select-none mx-1"
     >
-      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-[8px] font-semibold">
+      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-badge-xs font-semibold">
         {m.image ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={m.image} alt="" className="size-full object-cover" />
@@ -2566,7 +2566,7 @@ function FlatAssistantContent({
   return (
     <div
       data-embed-content
-      className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
       dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
@@ -2772,7 +2772,7 @@ export function ChatMessagesView({
         const shikiPre = temp.querySelector("pre");
         if (shikiPre) {
           // Preserve our layout classes on the <pre> element.
-          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-[0.8rem]", "leading-relaxed", "font-mono");
+          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-reading", "leading-relaxed", "font-mono");
           pre.replaceWith(shikiPre);
         }
         el.removeAttribute("data-shiki-code");

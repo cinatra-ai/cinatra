@@ -412,6 +412,26 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     ],
   },
   {
+    // cinatra#5961: the record that a run's latest leg of execution has ended (agent_runs.execution_leg_ended_at), an
+    // UPDATE of ONE run row guarded by `guardedRunWrite` with run.execute, org-scoped and bound to the leg number. Its
+    // callers: the leg handler in execution.ts (the first dispatch and, cinatra#6074, three resume roads, after the
+    // handler returned on a final answer), and, cinatra#5995, the review-gate resume delivery, which records the end
+    // only after its intent was marked done under its own lease (the answer taken exactly once). No other module may
+    // write it, so the allowlist is those two files. Not re-exported through store.ts or the agents barrel.
+    module: "packages/agents/src/run-transition.ts",
+    exportName: "recordExecutionLegEnded",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (input.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [
+      "packages/agents/src/execution.ts",
+      // cinatra#5995: the review-gate resume delivery records the end of its leg after its intent is marked done.
+      "packages/agents/src/artifact-review-resume-delivery.ts",
+    ],
+  },
+  {
     // The HITL setup-resume CAS (cinatra#1939 wave 2 §7.1): the setup-{runId}
     // approval's inputParams merge + pending_approval->queued flip, run inside
     // the org-write kernel guard. A dispatch edge (pending_approval->queued is
@@ -495,6 +515,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       "packages/agents/src/run-resume-under-claim.ts",
       "packages/agents/src/publish-decision-actions.ts",
     ],
+  },
+  {
+    // cinatra#5983: the keeper of a send's alive time. Each write is ONE
+    // guarded UPDATE of pause_send_alive_at on ONE run row (run.execute,
+    // org-scoped), only while the caller's token is still in phase
+    // `sending`. Only the publish card's Allow starts it, so only it imports this.
+    module: "packages/agents/src/run-pause-claim.ts",
+    exportName: "keepSenderAlive",
+    capability: "run.execute",
+    orgIdExtractor: "agent_runs.org_id (authority.orgId; the UPDATE is org-scoped, NOT NULL)",
+    storageReferences: ["agent_runs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["packages/agents/src/publish-decision-actions.ts"],
   },
   {
     // The change request's end mark: it writes the claim columns (and heals

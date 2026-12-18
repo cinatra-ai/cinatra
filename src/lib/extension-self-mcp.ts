@@ -289,8 +289,11 @@ export async function callHostPrimitive(
       // step's offer (`inner`).
       if (ctx?.runId) {
         const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
+        // cinatra#4860: an inner call of a tool that declares `bind` is filled
+        // from the released decision too, never served with its own arguments.
         input = await mcpRequestContextStorage.run(ctx, () =>
-          prepareDeclaredRunToolArguments(primitiveName, input, { inner: true }));
+          prepareDeclaredRunToolArguments(primitiveName, input,
+            { inner: true, outward: captured.planned.declaredOutward }));
       }
       // cinatra#3745: an inner outward call of a run takes the same guarded
       // outward run action as the transport (the boundary decides; its step

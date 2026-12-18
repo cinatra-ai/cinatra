@@ -77,14 +77,15 @@ afterEach(cleanup);
 // The stylesheets, parsed as structure rather than searched as text.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../app/globals.css"),
-  "utf8",
-);
-const TOKENS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../packages/design/src/tokens.css"),
-  "utf8",
-);
+const REPO = path.resolve(__dirname, "../../../..");
+const TOKENS_CSS = readFileSync(path.join(REPO, "packages/design/src/tokens.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  TOKENS_CSS,
+  readFileSync(path.join(REPO, "packages/design/src/theme.css"), "utf8"),
+  readFileSync(path.join(REPO, "src/app/globals.css"), "utf8"),
+].join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -158,7 +159,7 @@ const PALETTE = {
 } as const;
 type Palette = keyof typeof PALETTE;
 
-/** The portable mirror the app ships to other surfaces. */
+/** The token source alone, as the package ships it to other surfaces. */
 const TOKENS_ROOT = blockOf(TOKENS_RULES, ":root", "tokens.css");
 const TOKENS_PALETTE = {
   light: blockOf(TOKENS_RULES, ".cinatra", "tokens.css"),
@@ -449,10 +450,10 @@ describe("the alternate-row band in the DARK palette", () => {
 // ---------------------------------------------------------------------------
 describe("the alternate-row band in the LIGHT palette", () => {
   it("keeps the fabric stripe literal in every light block of both token layers (media placeholders)", () => {
+    // `:root` declares no colour since cinatra#5613; the retro light block is
+    // the one light declaration in each layer.
     for (const [where, tokens] of [
-      ["globals.css :root", ROOT_TOKENS],
       ["globals.css .cinatra", PALETTE.light],
-      ["tokens.css :root", TOKENS_ROOT],
       ["tokens.css .cinatra", TOKENS_PALETTE.light],
     ] as const) {
       expect(tokens.get("--stripe-light")?.toLowerCase(), where).toBe("#e3e8ee");

@@ -76,6 +76,8 @@ function classify(file, globs) {
 const RUN_WINDOW_HIGH_RISK = [
   // item 5: the one request builder, the window's server road and client bridge
   "src/lib/assistant-runtime/cinatra-assistant-config.ts",
+  // its leaf with the persona and the in-code skill list (cinatra#1927)
+  "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts",
   "src/lib/lifecycle/run-window-turn.ts",
   "packages/agents/src/run-window-actions.ts",
   // item 1 and item 5: the two structural invariants

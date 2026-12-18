@@ -19,27 +19,49 @@
  *     (active once conformance-pins.json flips source to "published").
  *   - Pixel-diff + axe (design-fixtures.spec.ts) remain supporting evidence,
  *     never the sole gate.
+ *
+ * Packs (cinatra#4728, design#277): a manifest names the theme pack its drawing
+ * is graded in (a 1.0.0 manifest reads as retro). The suite opens every page in
+ * the retro pack (tests/e2e/config/design.config.ts); the surfaces of a manifest
+ * graded in another pack run inside one describe per pack whose `test.use` sets
+ * that pack's cookie (tests/e2e/design/pack-state.ts), so a drawing is always
+ * read against the pack it was drawn in. The pack-independent checks (the
+ * allowlist, the composer family, pin integrity, duplicate surfaces) run once.
  */
 import { test, expect } from "@playwright/test";
 
 import {
   loadAllowlist,
   loadPinnedManifests,
+  MANIFEST_PACKS,
+  manifestPack,
+  refuseDuplicatePackSurfaces,
   loadSpecPins,
   loadUnpinnedManifests,
   sha256Hex,
+  type ConformanceManifest,
+  type ManifestPack,
   type ManifestSurface,
 } from "./manifest-loader";
 import {
   COMPOSER_FAMILY_DEFERRED_ASPECTS,
   COMPOSER_FAMILY_DRIVERS,
   ensureSeeded,
+  HARNESS_PATH,
   SURFACE_DRIVERS,
 } from "./contract";
+import { DESIGN_SUITE_DEFAULT_PACK, designSuitePackState } from "../pack-state";
 
 const pins = loadSpecPins();
 const manifests = loadPinnedManifests(pins);
 const unpinnedManifests = loadUnpinnedManifests(pins);
+
+// Packs (cinatra#4728): a surface id is unique within one pack, and every
+// manifest names a pack the application ships (manifestPack throws otherwise).
+// The surfaces of each pack are generated below under that pack's state.
+refuseDuplicatePackSurfaces([...manifests.map((pm) => pm.manifest), ...unpinnedManifests]);
+const inPack = <T extends { manifest: ConformanceManifest } | ConformanceManifest>(items: T[], pack: ManifestPack): T[] =>
+  items.filter((item) => manifestPack("manifest" in item ? item.manifest : item) === pack);
 const allowlist = loadAllowlist();
 const allowBySurface = new Map(allowlist.map((entry) => [entry.surface, entry]));
 
@@ -354,54 +376,92 @@ function describeSurface(surface: ManifestSurface, requireEveryAspect: boolean):
   });
 }
 
-for (const pm of manifests) {
-  test.describe(`conformance:${pm.pin.id} (${pm.manifest.spec})`, () => {
-    test("spec pin integrity — committed manifest matches conformance-pins.json", () => {
-      expect(
-        pm.repoSha256,
-        `PIN INTEGRITY: manifests/${pm.pin.file} bytes do not hash to conformance-pins.json manifestSha256 — the committed copy must be the VERBATIM generated artifact; re-copy the generated artifact from the design-system source of truth (published under docs.cinatra.ai/references/design/conformance/) and update the pin in the same commit`,
-      ).toBe(pm.pin.manifestSha256);
-      expect(
-        pm.manifest.contentHash,
-        `PIN INTEGRITY: manifests/${pm.pin.file} embeds contentHash ${pm.manifest.contentHash} but conformance-pins.json pins ${pm.pin.specContentHash} — the pin no longer names the spec bytes this manifest was generated from`,
-      ).toBe(pm.pin.specContentHash);
-      expect(pm.manifest.schemaVersion, "unsupported manifest schemaVersion").toBe("1.0.0");
-    });
-
-    test("published manifest matches the spec pin (upstream drift)", async ({ request }) => {
-      test.skip(
-        pm.pin.source !== "published",
-        `repo-pin fallback active (source: "repo") until the docs wave publishes ${pm.publishedUrl}; flip source to "published" in conformance-pins.json — no code change`,
-      );
-      const res = await request.get(pm.publishedUrl);
-      expect(res.ok(), `could not fetch published manifest ${pm.publishedUrl} (HTTP ${res.status()})`).toBe(true);
-      const body = await res.body();
-      expect(
-        sha256Hex(body),
-        `UPSTREAM DRIFT: published manifest ${pm.publishedUrl} no longer matches the pinned artifact (conformance-pins.json manifestSha256). Upstream regenerated the manifest — review the spec change, re-pin (update manifests/${pm.pin.file} + both hashes) and extend/adjust coverage in the same PR`,
-      ).toBe(pm.pin.manifestSha256);
-    });
-
-    for (const surface of pm.manifest.surfaces) {
-      describeSurface(surface, true);
-    }
+/**
+ * The batteries of ONE pack: every pinned manifest of that pack (ratchet on),
+ * then every committed-but-unpinned one (ratchet off), in the order above.
+ * Called inside the describe that holds that pack's state, so a page a driver
+ * opens is drawn in the pack the manifest was generated for.
+ */
+function describePack(pack: ManifestPack): void {
+  test(`the harness opens in the ${pack} pack`, async ({ page }) => {
+    await page.goto(HARNESS_PATH, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
   });
+
+  for (const pm of inPack(manifests, pack)) {
+    test.describe(`conformance:${pm.pin.id} (${pm.manifest.spec})`, () => {
+      test("spec pin integrity — committed manifest matches conformance-pins.json", () => {
+        expect(
+          pm.repoSha256,
+          `PIN INTEGRITY: manifests/${pm.pin.file} bytes do not hash to conformance-pins.json manifestSha256 — the committed copy must be the VERBATIM generated artifact; re-copy the generated artifact from the design-system source of truth (published under docs.cinatra.ai/references/design/conformance/) and update the pin in the same commit`,
+        ).toBe(pm.pin.manifestSha256);
+        expect(
+          pm.manifest.contentHash,
+          `PIN INTEGRITY: manifests/${pm.pin.file} embeds contentHash ${pm.manifest.contentHash} but conformance-pins.json pins ${pm.pin.specContentHash} — the pin no longer names the spec bytes this manifest was generated from`,
+        ).toBe(pm.pin.specContentHash);
+        // Two shapes (design#277, cinatra#4728): 1.0.0 without pack reads as retro; 1.1.0 names its pack.
+        expect(["1.0.0", "1.1.0"], "unsupported manifest schemaVersion").toContain(pm.manifest.schemaVersion);
+        expect(pm.manifest.pack === undefined ? "1.0.0" : "1.1.0", "pack field and schemaVersion disagree").toBe(pm.manifest.schemaVersion);
+        expect(() => manifestPack(pm.manifest), "the manifest names no known pack").not.toThrow();
+      });
+
+      test("published manifest matches the spec pin (upstream drift)", async ({ request }) => {
+        test.skip(
+          pm.pin.source !== "published",
+          `repo-pin fallback active (source: "repo") until the docs wave publishes ${pm.publishedUrl}; flip source to "published" in conformance-pins.json — no code change`,
+        );
+        const res = await request.get(pm.publishedUrl);
+        expect(res.ok(), `could not fetch published manifest ${pm.publishedUrl} (HTTP ${res.status()})`).toBe(true);
+        const body = await res.body();
+        expect(
+          sha256Hex(body),
+          `UPSTREAM DRIFT: published manifest ${pm.publishedUrl} no longer matches the pinned artifact (conformance-pins.json manifestSha256). Upstream regenerated the manifest — review the spec change, re-pin (update manifests/${pm.pin.file} + both hashes) and extend/adjust coverage in the same PR`,
+        ).toBe(pm.pin.manifestSha256);
+      });
+
+      for (const surface of pm.manifest.surfaces) {
+        describeSurface(surface, true);
+      }
+    });
+  }
+
+  // Committed but NOT yet pinned (cinatra#3156). One wave at a time lands the
+  // drivers for a drawing; the drawing joins the pin gate above only once EVERY
+  // one of its surfaces is covered (epic #3155, independent pinning). Until then
+  // this is where a landed wave proves itself: the same battery, on the same
+  // harness, generated for the surfaces that have a driver today.
+  for (const manifest of inPack(unpinnedManifests, pack)) {
+    test.describe(`conformance:unpinned (${manifest.spec})`, () => {
+      test("committed manifest is a readable conformance artifact", () => {
+        // Two shapes (design#277, cinatra#4728): 1.0.0 without pack reads as retro; 1.1.0 names its pack.
+        expect(["1.0.0", "1.1.0"], "unsupported manifest schemaVersion").toContain(manifest.schemaVersion);
+        expect(manifest.pack === undefined ? "1.0.0" : "1.1.0", "pack field and schemaVersion disagree").toBe(manifest.schemaVersion);
+        expect(manifestPack(manifest), "the manifest is generated for another pack").toBe(pack);
+        expect(manifest.surfaces.length, "a manifest with no surfaces is not a contract").toBeGreaterThan(0);
+      });
+
+      for (const surface of manifest.surfaces) {
+        describeSurface(surface, false);
+      }
+    });
+  }
 }
 
-// Committed but NOT yet pinned (cinatra#3156). One wave at a time lands the
-// drivers for a drawing; the drawing joins the pin gate above only once EVERY
-// one of its surfaces is covered (epic #3155, independent pinning). Until then
-// this is where a landed wave proves itself: the same battery, on the same
-// harness, generated for the surfaces that have a driver today.
-for (const manifest of unpinnedManifests) {
-  test.describe(`conformance:unpinned (${manifest.spec})`, () => {
-    test("committed manifest is a readable conformance artifact", () => {
-      expect(manifest.schemaVersion, "unsupported manifest schemaVersion").toBe("1.0.0");
-      expect(manifest.surfaces.length, "a manifest with no surfaces is not a contract").toBeGreaterThan(0);
+// The default pack runs under the project's own state (the retro cookie in
+// tests/e2e/config/design.config.ts). Every other pack the application ships
+// gets one describe whose `test.use` swaps the cookie for that pack; it is
+// generated only when a committed manifest is graded in that pack, so the
+// test list names no pack the suite has nothing to prove in.
+describePack(DESIGN_SUITE_DEFAULT_PACK);
+for (const pack of MANIFEST_PACKS) {
+  if (pack === DESIGN_SUITE_DEFAULT_PACK) continue;
+  if (inPack(manifests, pack).length === 0 && inPack(unpinnedManifests, pack).length === 0) continue;
+  test.describe(`pack:${pack}`, () => {
+    test.use({
+      storageState: async ({ baseURL }, use) => {
+        await use(designSuitePackState(pack, baseURL!));
+      },
     });
-
-    for (const surface of manifest.surfaces) {
-      describeSurface(surface, false);
-    }
+    describePack(pack);
   });
 }

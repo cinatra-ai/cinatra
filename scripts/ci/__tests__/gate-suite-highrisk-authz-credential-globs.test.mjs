@@ -241,9 +241,6 @@ const CENTRAL_DEFAULT_ANCHORS = [
 //     TOKENIZER by name; it must not become a mention-wide rule.
 //   packages/org-write-kernel/tests/kernel-core.test.ts — the kernel glob is
 //     src/**-scoped.
-//   packages/llm/src/providers/openai-model-capabilities.ts — a MODEL capability
-//     is a feature list, not a grant of authority; the capability rule is
-//     deliberately src/lib-scoped so this stays out.
 //   packages/metric-usage-api/src/components/token-by-provider-table.tsx — a
 //     BILLING token is not a credential; the '.ts' anchor keeps it out.
 //   src/lib/__tests__/organization-default-team-slug.test.ts — the organization
@@ -255,7 +252,6 @@ const KNOWN_NORMAL = [
   "packages/chat/src/mentions.ts",
   "packages/chat/src/classify-mentions.ts",
   "packages/org-write-kernel/tests/kernel-core.test.ts",
-  "packages/llm/src/providers/openai-model-capabilities.ts",
   "packages/metric-usage-api/src/components/token-by-provider-table.tsx",
   "src/lib/__tests__/organization-default-team-slug.test.ts",
   "src/lib/drizzle-store.ts",
@@ -315,6 +311,12 @@ describe("gate-suite highRiskPaths authz/credential/session coverage (2026-08 wi
     }
   });
 
+  it("cinatra#5109: the model-fact file of a single provider is gone from core and from the benign list", () => {
+    const file = "packages/llm/src/providers/openai-model-capabilities.ts";
+    expect(fs.existsSync(path.join(REPO_ROOT, file))).toBe(false);
+    expect(KNOWN_NORMAL).not.toContain(file);
+  });
+
   it("keeps every widened glob present in highRiskPaths", () => {
     for (const g of WIDENED_GLOBS) {
       expect(globs).toContain(g);
@@ -342,6 +344,6 @@ describe("gate-suite highRiskPaths authz/credential/session coverage (2026-08 wi
   // ENGINE's rule (checkSuiteVersionBump), not this assertion's, and stays the
   // gate's job.
   it("carries the CalVer the widened glob set shipped under", () => {
-    expect(loadSuite().version).toBe("2026.10.4");
+    expect(loadSuite().version).toBe("2026.12.1");
   });
 });

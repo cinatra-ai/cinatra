@@ -89,6 +89,9 @@ export type ArtifactPageCaptureToolDeps = {
   loadProducesRefs: (input: {
     templateId: string;
     packageVersion: string | null;
+    /** cinatra#5559: the run, so the declaration its own dispatch stored answers
+     *  for an uploaded agent, which is in no registry. */
+    run: { runId: string; orgId: string };
   }) => Promise<readonly SemanticArtifactProducesRef[]>;
   resolveOwnership: (input: { templateId: string; runId: string; orgId: string }) => Promise<ScopeDerivedOwnership>;
   capturePage: (input: { orgId: string; url: string }) => Promise<CaptureRegisteredPageOutcome>;
@@ -163,6 +166,7 @@ export async function captureArtifactPage(
     const producesRefs = await deps.loadProducesRefs({
       templateId: input.templateId,
       packageVersion: input.packageVersion,
+      run: { runId: input.runId, orgId: input.orgId },
     });
     const declared = producesRefs.map((r) => r.extension);
     if (!declared.includes(input.extension)) {

@@ -2,7 +2,6 @@ import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/pr
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Octokit } from "octokit";
-import { unzipSync } from "fflate";
 // The GitHub connection client is CONNECTOR-owned since cinatra#975 Wave 3 —
 // the push/install token mints resolve the relocated client lazily and FAIL
 // LOUD when the owning connector is absent (`requireGitHubConnectionClient`),
@@ -619,7 +618,7 @@ async function cloneGitHubRepoToDirectory(input: {
     // sanitizer output makes the mkdir/writeFile/chmod sinks below tracked as
     // confined (js/path-injection).
     const destinationPath = path.join(targetDirectory, entry.path);
-    // Per-entry realpath containment (#300), mirroring the ZIP-install loop's
+    // Per-entry realpath containment (#300) for this tree-entry loop, through
     // `isEntryContainedInBase`. Git tree paths cannot contain `..`, but a tree
     // CAN carry a symlink blob (mode 120000) pointing outside; an earlier
     // symlink entry would then let a later `mkdir`/`writeFile` traverse OUT of
@@ -876,145 +875,6 @@ export async function installSkillPackageFromGitHub(
   }
 
   return { repository, repositoryPath: targetDirectory, packageId, ...result, agentSkills };
-}
-
-// ---------------------------------------------------------------------------
-// Repository metadata + release discovery for the
-// /configuration/extensions/upload GitHub-skill flow.
-// ---------------------------------------------------------------------------
-
-export type GitHubRepoReleaseSummary = {
-  tagName: string;
-  name: string | null;
-  draft: boolean;
-  prerelease: boolean;
-  publishedAt: string | null;
-  htmlUrl: string;
-};
-
-export type GitHubRepoMetadata = {
-  owner: string;
-  repo: string;
-  fullName: string;
-  description: string | null;
-  defaultBranch: string;
-  htmlUrl: string;
-  licenseSpdxId: string | null;
-  releases: GitHubRepoReleaseSummary[];
-};
-
-/**
- * Fetch repository metadata + non-draft releases for the upload form preview.
- * Returns null when the URL is not a github.com repo reference. The caller
- * decides whether the missing-ref case is user-fixable.
- */
-export async function fetchGitHubRepoMetadata(
-  repoRef: string,
-  options?: { connectionId?: string },
-): Promise<GitHubRepoMetadata | null> {
-  const repository = parseGitHubRepositoryReference(repoRef);
-  if (!repository) return null;
-
-  const { octokit } = await getGitHubOctokit({ connectionId: options?.connectionId });
-
-  const repoResponse = await octokit.rest.repos.get({ owner: repository.owner, repo: repository.repo });
-  const releases = await octokit.paginate(octokit.rest.repos.listReleases, {
-    owner: repository.owner,
-    repo: repository.repo,
-    per_page: 100,
-  });
-
-  const summaries: GitHubRepoReleaseSummary[] = releases
-    .filter((release) => !release.draft && typeof release.tag_name === "string" && release.tag_name.length > 0)
-    .map((release) => ({
-      tagName: release.tag_name,
-      name: release.name ?? null,
-      draft: Boolean(release.draft),
-      prerelease: Boolean(release.prerelease),
-      publishedAt: release.published_at ?? null,
-      htmlUrl: release.html_url,
-    }));
-
-  return {
-    owner: repository.owner,
-    repo: repository.repo,
-    fullName: `${repository.owner}/${repository.repo}`,
-    description: repoResponse.data.description ?? null,
-    defaultBranch: repoResponse.data.default_branch || "main",
-    htmlUrl: repoResponse.data.html_url,
-    licenseSpdxId:
-      repoResponse.data.license?.spdx_id && repoResponse.data.license.spdx_id !== "NOASSERTION"
-        ? repoResponse.data.license.spdx_id
-        : null,
-    releases: summaries,
-  };
-}
-
-export async function installSkillPackageFromZip(zipBuffer: Buffer, slug: string) {
-  const packageSlug = slugify(slug) || "zip-package";
-  const packageId = `zip:${packageSlug}`;
-  // Target the ownership-first layout. ZIP-uploaded packages are workspace-tier
-  // user-authored installs; they land at workspace/uploaded/<slug>/.
-  // Fail-closed base confinement (#300). Confine the install base to the
-  // skills data root BEFORE the destructive `rm`/`mkdir` and per-entry writes.
-  // The slug is slugified, so a legitimate upload never trips this; a symlinked
-  // ancestor under workspace/uploaded that resolves the base outside the root
-  // is rejected here. Reassign so the sanitizer output feeds the sinks below.
-  const targetDirectory = assertWithinSkillsRoot(
-    path.join(
-      getSkillsDataRootPath(),
-      "workspace",
-      "uploaded",
-      packageSlug,
-    ),
-    `Refusing to install ${packageId}: resolved target escapes the skills data root.`,
-  );
-
-  await rm(targetDirectory, { recursive: true, force: true });
-  await mkdir(targetDirectory, { recursive: true });
-
-  // Unzip using fflate
-  const unzipped = unzipSync(new Uint8Array(zipBuffer));
-
-  // Detect if there's a common root directory prefix (e.g., repo-main/) in the zip
-  const allPaths = Object.keys(unzipped);
-  const firstSlash = allPaths[0]?.indexOf("/") ?? -1;
-  const rootPrefix = firstSlash > 0 && allPaths.every((p) => p.startsWith(allPaths[0]!.slice(0, firstSlash + 1)))
-    ? allPaths[0]!.slice(0, firstSlash + 1)
-    : "";
-
-  // The extraction base for the per-entry zip-slip check is the confined target.
-  const resolvedTarget = path.resolve(targetDirectory);
-  for (const [zipPath, content] of Object.entries(unzipped)) {
-    const relativePath = rootPrefix ? zipPath.slice(rootPrefix.length) : zipPath;
-    if (!relativePath) continue; // root directory entry
-
-    // ZIP-SLIP / symlink-escape (#300). Resolve each entry against the confined
-    // base and SKIP any entry whose resolved real path escapes it — covers a
-    // `../` lexical traversal baked into the entry name AND a symlinked
-    // ancestor/leaf already materialized inside the base by an earlier entry.
-    const destinationPath = path.join(targetDirectory, relativePath);
-    if (!isEntryContainedInBase(resolvedTarget, path.resolve(destinationPath))) {
-      continue;
-    }
-    if (zipPath.endsWith("/")) {
-      await mkdir(destinationPath, { recursive: true });
-    } else {
-      await mkdir(path.dirname(destinationPath), { recursive: true });
-      await writeFile(destinationPath, content);
-    }
-  }
-
-  const result = await upsertRepositoryBackedSkillPackage({
-    packageId,
-    name: slug,
-    slug: packageSlug,
-    description: `Skills package installed from ZIP: ${slug}.`,
-    repositoryUrl: "",
-    repositoryPath: targetDirectory,
-  });
-
-  return { packageId, repositoryPath: targetDirectory, ...result };
 }
 
 // ---------------------------------------------------------------------------

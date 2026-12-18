@@ -22,6 +22,7 @@ import {
   invalidateProvidersForPackage,
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
+import { registerBlogConnectorViaProvider } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 
 function fakeBlogConnector(id: string) {
@@ -100,5 +101,25 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
   it("activation fails loud when the host blog-routing service is absent", () => {
     __resetCapabilityRegistry();
     expect(() => registerBlogExtension(fakeActivationCtx())).toThrow(/blog-routing/);
+  });
+
+  it("the facade at the pinned commit lists a connector registered under `blog-provider` only", () => {
+    registerCapabilityProvider("blog-provider", {
+      packageName: "blog-provider-slot:site-n",
+      impl: fakeBlogConnector("site-n"),
+    });
+    expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).toContain("site-n");
+  });
+
+  it("the facade at the pinned commit lists a slot connector once, and on one id under both keys the `blog-provider` one wins", () => {
+    registerBlogConnectorViaProvider(fakeBlogConnector("site-c") as never);
+    expect(listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-c")).toHaveLength(1);
+
+    const current = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "current" } };
+    const older = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "older" } };
+    registerCapabilityProvider("blog-connector", { packageName: "@v/older-site-d", impl: older });
+    registerCapabilityProvider("blog-provider", { packageName: "@v/current-site-d", impl: current });
+    const listed = listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-d");
+    expect(listed.map((c) => c.definition.name)).toEqual(["current"]);
   });
 });

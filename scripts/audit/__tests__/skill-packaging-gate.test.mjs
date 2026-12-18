@@ -259,12 +259,34 @@ describe("skill extension package verdict", () => {
     expect(validateSkillExtensionPackage(pkg())).toEqual([]);
   });
 
-  it("rejects the retired PLURAL suffix", () => {
-    expect(codes(validateSkillExtensionPackage(pkg({ packageName: "@cinatra-ai/my-skills" })))).toEqual([
-      "package-suffix",
-    ]);
-    expect(SKILL_PACKAGE_NAME_RE.test("@cinatra-ai/my-skill")).toBe(true);
-    expect(SKILL_PACKAGE_NAME_RE.test("@cinatra-ai/my-skills")).toBe(false);
+  it("accepts a manifest-declared skill whatever the ending of its name (cinatra#5466)", () => {
+    for (const packageName of [
+      "@example-org/vellith-connector",
+      "@example-org/vellith-artifact",
+      "@example-org/vellith-skills",
+      "@example-org/vellith",
+    ]) {
+      expect({ packageName, codes: codes(validateSkillExtensionPackage(pkg({ packageName }))) }).toEqual({
+        packageName,
+        codes: [],
+      });
+    }
+  });
+
+  it("refuses a `-skill` name whose manifest declares no kind or another kind", () => {
+    for (const manifest of [{}, { kind: "connector" }, { kind: "artifact" }, { kind: "agent" }]) {
+      expect(
+        codes(validateSkillExtensionPackage(pkg({ packageName: "@example-org/vellith-skill", manifest }))),
+      ).toEqual(["manifest-kind"]);
+    }
+  });
+
+  it("refuses a name that is not a well-formed scoped name", () => {
+    for (const packageName of ["vellith", "@Example-Org/vellith", "@example-org/a/b", "@example-org/..", 42]) {
+      expect(codes(validateSkillExtensionPackage(pkg({ packageName })))).toEqual(["package-name"]);
+    }
+    expect(SKILL_PACKAGE_NAME_RE.test("@example-org/vellith")).toBe(true);
+    expect(SKILL_PACKAGE_NAME_RE.test("@example-org/.vellith")).toBe(false);
   });
 
   it("rejects TWO bundles and rejects ZERO bundles", () => {
@@ -361,9 +383,17 @@ describe("legacy exception ledger", () => {
     expect(ledger.exceptions).toEqual([]);
   });
 
+  it("the embeddedSkills ratchet is EMPTY — no pinned non-skill pack ships a SKILL.md (cinatra#4524)", () => {
+    // The ledger's note declares an empty `embeddedSkills` array the proof the
+    // separation rule holds org-wide. The last entry went stale when the agent
+    // folded its embedded skill into its own configuration; `--strict` reported
+    // it. A NEW embedded skill fails CI, store install and publish instead.
+    expect(ledger.embeddedSkills).toEqual([]);
+  });
+
   it("waives ONLY the recorded (package, code) pairs (synthetic entry — the committed ledger is empty)", () => {
     const violations = [
-      { code: "package-suffix", message: "m" },
+      { code: "package-name", message: "m" },
       { code: "dangling-reference", message: "m" },
     ];
     const listed = applyLegacyExceptions(violations, {
@@ -373,24 +403,24 @@ describe("legacy exception ledger", () => {
         exceptions: [
           {
             packageName: "@cinatra-ai/synthetic-legacy-skills",
-            codes: ["package-suffix"],
+            codes: ["package-name"],
             reason: "synthetic fixture — the committed ledger is empty",
             migratedBy: "cinatra#2090",
           },
         ],
       },
     });
-    expect(codes(listed.waived)).toEqual(["package-suffix"]);
+    expect(codes(listed.waived)).toEqual(["package-name"]);
     expect(codes(listed.blocking)).toEqual(["dangling-reference"]);
   });
 
   it("waives NOTHING for a package that is not listed (fail closed for new packages)", () => {
-    const unlisted = applyLegacyExceptions([{ code: "package-suffix", message: "m" }], {
+    const unlisted = applyLegacyExceptions([{ code: "package-name", message: "m" }], {
       packageName: "@cinatra-ai/brand-new-skills",
       ledger,
     });
     expect(unlisted.waived).toEqual([]);
-    expect(codes(unlisted.blocking)).toEqual(["package-suffix"]);
+    expect(codes(unlisted.blocking)).toEqual(["package-name"]);
   });
 
   it("every entry names the issue that will delete it", () => {
@@ -441,9 +471,9 @@ describe("gate binary", () => {
   });
 
   it("renders one canonical verdict text", () => {
-    const text = formatViolations([{ code: "package-suffix", message: "bad name" }], "@x/y-skills");
+    const text = formatViolations([{ code: "package-name", message: "bad name" }], "@x/y-skills");
     expect(text).toContain("skill-packaging verdict v");
-    expect(text).toContain("[package-suffix] bad name");
+    expect(text).toContain("[package-name] bad name");
   });
 });
 

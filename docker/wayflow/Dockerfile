@@ -64,10 +64,20 @@ WORKDIR /app
 # tests. starlette is also a transitive dependency of wayflowcore[a2a] but we
 # declare it explicitly so the import surface is stable. pytest-asyncio is
 # required by the production test suite (asyncio_mode="auto").
+# opentelemetry-api and opentelemetry-sdk are transitive dependencies
+# (wayflowcore 26.1.2 allows >=1.33,<2; fastapi floors the api at >=1.44).
+# Release 1.46.0 (2026-12-04) made the arguments of `_logs.get_logger`
+# keyword-only, while fastapi's request telemetry still passes them by position
+# (every fastapi release up to 0.165.1). An unpinned resolve therefore built an
+# image in which every request to a mounted agent answered 500 with
+# "TypeError: get_logger() takes 1 positional argument". Keep both on the 1.45
+# line; a deliberate move off it arrives as its own reviewed pull request.
 RUN pip install --no-cache-dir \
     "wayflowcore[a2a]==${WAYFLOWCORE_VERSION}" \
     "pyagentspec==${PYAGENTSPEC_VERSION}" \
     'fasta2a==0.6.1' \
+    'opentelemetry-api>=1.44,<1.46' \
+    'opentelemetry-sdk>=1.44,<1.46' \
     'pydantic>=2.12.5,<2.14' \
     'starlette' \
     'uvicorn' \

@@ -89,14 +89,28 @@ for (const pin of pins.manifests) {
 // the pin will later be granted for. PIN INTEGRITY above stays exactly as it
 // was — it is a statement about pinned bytes, and an unpinned file has no pin
 // to be checked against.
+// The directory mirrors the design source's conformance/ folder: a drawing of
+// another pack sits in that pack's folder (manifests/neutral/app.json, design#277),
+// so one level of folders is read (the same listing manifest-loader.ts takes).
 const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-const unpinnedManifestFiles = readdirSync(path.join(CONF_DIR, "manifests"))
+const manifestsDir = path.join(CONF_DIR, "manifests");
+const unpinnedManifestFiles = readdirSync(manifestsDir, { withFileTypes: true })
+  .flatMap((entry) =>
+    entry.isDirectory()
+      ? readdirSync(path.join(manifestsDir, entry.name)).map((inner) => `${entry.name}/${inner}`)
+      : [entry.name],
+  )
   .filter((file) => file.endsWith(".json") && !pinnedFiles.has(file))
   .sort();
 for (const file of unpinnedManifestFiles) {
   const manifest = JSON.parse(readFileSync(path.join(CONF_DIR, "manifests", file), "utf8"));
-  if (manifest.schemaVersion !== "1.0.0") {
-    errors.push(`manifests/${file} declares unsupported schemaVersion ${manifest.schemaVersion}`);
+  // Two shapes exist (design#277, cinatra#4728): a 1.0.0 manifest without
+  // `pack` reads as the retro pack; a 1.1.0 manifest names its pack.
+  const shapeOk =
+    (manifest.schemaVersion === "1.0.0" && manifest.pack === undefined) ||
+    (manifest.schemaVersion === "1.1.0" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(manifest.pack)));
+  if (!shapeOk) {
+    errors.push(`manifests/${file} declares unsupported schemaVersion ${manifest.schemaVersion} (pack: ${manifest.pack ?? "none"})`);
     continue;
   }
   for (const surface of manifest.surfaces) {

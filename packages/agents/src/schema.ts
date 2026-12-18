@@ -223,6 +223,13 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // publishingSteps by the same writers. NULLABLE, no default, no backfill:
   // null = unknown, never "no rows".
   publishRows: text("publish_rows"),
+  // seededFlowDigest (cinatra#4903): digestOfStoredFlow (store-template-versions.ts)
+  // of the flow columns as the bundled seed or the package install wrote them, in
+  // the same write. Instance edits (agent_update, recompile) leave it, so a stored
+  // flow that no longer matches it was edited on the installation. NULLABLE, no
+  // default, no backfill: null = unknown (a row written before the column existed,
+  // or by another writer).
+  seededFlowDigest: text("seeded_flow_digest"),
   // lifecycleConfig: the agent-manifest LIFECYCLE declarations (cinatra#2038,
   // epic #2037 S0) compiled onto the template trigger-style (like trigger_mode /
   // gated_steps): requestedSkips / producedTypes / repairCapable as JSON-as-text.
@@ -350,6 +357,56 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // pre-dispatch, including the #1058 human wait (fires from queued).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS).
   humanWaitAttemptId: text("human_wait_attempt_id"),
+  // cinatra#5961: THE RECORD THAT THE LATEST LEG OF A RUN'S EXECUTION HAS ENDED.
+  // A leg is one stretch of execution that starts with an edge into `running`
+  // (a dispatch or a resume claim) and sends one task to the runtime.
+  // `execution_leg` counts those starts: the status CAS raises it by 1 on EVERY
+  // edge into `running` (every road: they all move the run through that one
+  // CAS), in the same statement, and clears `execution_leg_ended_at`.
+  // FOUR ROADS WRITE `execution_leg_ended_at`: the worker's first dispatch of a
+  // WayFlow run (execution.ts) and, since cinatra#6074, the resume tool,
+  // Continue and the publish card's Allow. On each, one handler runs per leg. It
+  // is written once the runtime has answered that leg's task in a final state
+  // (completed, failed, canceled, rejected, or paused for input) and the handler
+  // RETURNED (see WHAT "ENDED" MEANS below); the write lands only while
+  // `execution_leg` is still that leg's number, so it never marks a later leg.
+  // A handler that throws (an unrecordable review hold, a status write that
+  // failed) writes nothing, and the recovery of an unrecordable hold writes
+  // nothing either. A resume writes it only when its answer was applied AND the
+  // leg before it had recorded its own end (the pause claim reads that): a resume
+  // keeps the execution attempt, so an earlier leg whose send failed may still write.
+  // NO OTHER ROAD WRITES IT: not the external agent dispatch, not the review-gate
+  // resume delivery and its two replays (a replay can overlap the first handler),
+  // not the operator's resume of a stopped orchestrator, not the host content
+  // editor carrier, not the in-chat send to an external agent (whose run never
+  // enters `running`). Each resume still raises the counter and clears the record,
+  // so after one of those the column stays NULL and the run reads as "may still write".
+  // WHAT "ENDED" MEANS HERE, and no more: the HANDLING OF THE LEG'S ANSWER
+  // ended. The runtime answered the leg's task in a final state, and the
+  // handler that took that answer returned: the leg's artifacts and their
+  // produced-work events are written (the runtime's own tool calls before its
+  // answer; the handler's step snapshots, segment receipt, materialization and
+  // default-road pickup before its status move), and its status move is
+  // decided. So, but for the timed-out tool call named below, nothing of this
+  // leg can still write PRODUCED WORK, the rows of `artifact_produced_outbox`
+  // and the segment receipt a repair's completion claims. It does NOT say
+  // that everything the handler started has settled: the skill autosave a
+  // completed run starts (execution.ts) is not awaited and may still save a
+  // personal skill after this record, and the terminal Redis
+  // stream TTL and the AG-UI interrupt frames are fire-and-forget too; none of
+  // them is produced work a repair claims. Nor does it cover a tool call whose
+  // request the runtime gave up on (timed out) before it answered: the host may
+  // still finish that call's write after this record.
+  // It does NOT mean the run is terminal (a paused run's first leg has ended
+  // too), and it does NOT cover a worker that died or a send that failed or
+  // timed out: then no answer was handled and the column stays NULL.
+  // One reader: the repair completer (`runExecutionIsOver`, run-status.ts,
+  // cinatra#5961) escalates a repair whose run's execution is over with nothing
+  // claimable; an empty record reads as "may still write".
+  // Migration: migrations/core/core__0142 (operator twin of the
+  // src/lib/drizzle-store.ts bootstrap lines).
+  executionLeg: integer("execution_leg"),
+  executionLegEndedAt: timestamp("execution_leg_ended_at", { withTimezone: true }),
   // streamed_text: accumulated external A2A peer text output persisted
   // on clean RUN_FINISHED by startExternalSseProxyFromStream (see packages/a2a/src/
   // external-sse-proxy.ts). NULL for: (a) internal LangGraph runs (never emit
@@ -517,6 +574,11 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   pauseClaimToken: text("pause_claim_token"),
   pauseClaimPhase: text("pause_claim_phase"),
   pauseClaimExpiresAt: timestamp("pause_claim_expires_at", { withTimezone: true }),
+  // cinatra#5983: when the sender of a Publish send last showed that it is alive. Written only by the keeper of that
+  // send (run-pause-claim.ts keepSenderAlive), and only while the sender's token is in phase `sending`; it means
+  // something only together with that phase. Nothing reads it yet. NULL: no such send has written it. Additive
+  // nullable column: the bootstrap leaf agentRunPauseSendAliveSchemaQueries.
+  pauseSendAliveAt: timestamp("pause_send_alive_at", { withTimezone: true }),
 }, (t) => ({
   templateIdIdx:    index("agent_runs_template_id_idx").on(t.templateId),
   statusIdx:        index("agent_runs_status_idx").on(t.status),
@@ -967,6 +1029,17 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   // claimPublishCall). While a decision of the run's current attempt has one, no output or review of the run is
   // written. null = none.
   callsInFlight:  integer("calls_in_flight"),
+  // cinatra#5649 (core__0138): the rule of the review fence the release passed on, written in the releasing UPDATE and
+  // never changed: 'own_review' or 'earlier_reviews' (items a person approved in an earlier run; such a decision serves
+  // only the per-item calls whose text the host reads from the item's pinned revision). null = not released, or released
+  // by code older than the column, which behaves as a release on the run's own review.
+  releaseBasis:   text("release_basis"),
+  // cinatra#5983 (core__0141): when the first publishing call under this released decision was started (stamped once by
+  // publish-decision-store claimPublishCall, in the claim's own UPDATE, and never changed or cleared afterwards). It
+  // means a publishing call was STARTED under this decision. It does NOT prove that the action outside Cinatra
+  // completed (the call may have failed, timed out or been cut off). null = no publishing call was ever started under
+  // it, or every call under it was started by code older than the column. Nothing reads it yet.
+  firstCallAt:    timestamp("first_call_at", { withTimezone: true }),
 }, (t) => ({
   parkUniq: uniqueIndex("agent_run_publish_decisions_park_uniq").on(t.runId, t.nodeId, t.gateTaskId),
   dueIdx:   index("agent_run_publish_decisions_due_idx").on(t.expiresAt).where(sql`status = 'parked'`),
@@ -1023,23 +1096,6 @@ export const runSelectedSkillRevisions = cinatraSchema.table("run_selected_skill
 }, (t) => ({
   runSkillUniq: uniqueIndex("run_selected_skill_revisions_uniq").on(t.runId, t.skillId),
   runIdx:       index("run_selected_skill_revisions_run_idx").on(t.runId),
-}));
-
-/** DECIDED SCHEMA (S5): a CMS snapshot-as-target + its apply binding. */
-export const cmsSnapshotTargets = cinatraSchema.table("cms_snapshot_targets", {
-  id:                   text("id").primaryKey(),
-  artifactId:           text("artifact_id").notNull(),
-  snapshotRevisionId:   text("snapshot_revision_id").notNull(),
-  scopeManifest:        jsonb("scope_manifest").notNull().default(sql`'{"paths":[]}'::jsonb`),
-  connectorInstance:    text("connector_instance").notNull(),
-  resourceType:         text("resource_type").notNull(),
-  resourceId:           text("resource_id"),
-  baseRemoteRevisionRef:text("base_remote_revision_ref"),
-  operationId:          text("operation_id").notNull(),
-  createdAt:            timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  operationUniq: uniqueIndex("cms_snapshot_targets_operation_uniq").on(t.operationId),
-  artifactIdx:   index("cms_snapshot_targets_artifact_idx").on(t.artifactId),
 }));
 
 /** DECIDED SCHEMA (S4 auditor re-home): gate-bound immutable suggestion snapshots. */
@@ -1210,6 +1266,12 @@ export const lifecycleRepair = cinatraSchema.table("lifecycle_repair", {
   regenerateNodeId:                text("regenerate_node_id"),
   sourceArtifactId:                text("source_artifact_id"),
   sourceRepresentationRevisionId:  text("source_representation_revision_id"),
+  // cinatra#5961 (core__0143): the notice a repair escalated because its run
+  // ended with nothing owes the reviewed run's initiator. 'owed' is written in
+  // the escalation's own commit; 'sent' in the same statement as the
+  // notification row; 'none' when the reviewed run names no one to tell.
+  // NULL: no such notice (every other repair, and every row older than it).
+  endedNotice:                     text("ended_notice"),
 }, (t) => ({
   gateUniq:    uniqueIndex("lifecycle_repair_gate_uniq").on(t.gateId),
   lineageIdx:  index("lifecycle_repair_lineage_idx").on(t.lineageId),

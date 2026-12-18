@@ -42,9 +42,13 @@ vi.mock("@cinatra-ai/agents/project-lease-store", () => ({
 vi.mock("@/lib/project-instantiation", () => ({
   instantiateProject: mocks.instantiateProject,
 }));
-vi.mock("@/lib/project-dispatch", () => ({
-  dispatchProjectWorker: mocks.dispatchProjectWorker,
-}));
+vi.mock("@/lib/project-dispatch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/project-dispatch")>();
+  return {
+    ...actual,
+    dispatchProjectWorker: mocks.dispatchProjectWorker,
+  };
+});
 vi.mock("@/lib/pm-work-store-selection", () => ({
   resolvePersistedPmWorkStore: mocks.resolvePersistedPmWorkStore,
 }));

@@ -15,7 +15,7 @@ const decisions = vi.hoisted(() => ({
   insertParkedDecision: vi.fn(),
   // cinatra#4762: the run-row lock; its callback gets the lock's transaction and the locked run.
   withRunRowLock: vi.fn(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-    fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0 })),
+    fn("the run-row lock's transaction", { orgId: "org-1", resetGeneration: 0, status: "running" })),
   decide: vi.fn(),
   // cinatra#4762: a served publishing call takes its released decision, and gives it back when the call ends.
   claimPublishCall: vi.fn(async () => true),
@@ -71,7 +71,7 @@ describe("a verified step the template lists as publishing", () => {
   it("is refused when a reset moved the run to a newer attempt after the released decision was read", async () => {
     decisions.readDecisionForRunNode.mockResolvedValue(row("released"));
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
+      fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
   });
 
@@ -81,13 +81,13 @@ describe("a verified step the template lists as publishing", () => {
     decisions.readDecisionForRunNode.mockImplementation(async (_runId: string, _nodeId: string, executor?: unknown) =>
       executor === TX ? null : { ...row("released"), runGeneration: null });
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
+      fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
     reviewSeam.listReviews.mockResolvedValue([{ ...APPROVED_REVIEW, runGeneration: 1 }]);
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(false);
     // A row with no generation still current under the lock is served under the run's own generation.
     decisions.readDecisionForRunNode.mockImplementation(async () => ({ ...row("released"), runGeneration: null }));
     decisions.withRunRowLock.mockImplementationOnce(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
-      fn(TX, { orgId: "org-1", resetGeneration: 1 }));
+      fn(TX, { orgId: "org-1", resetGeneration: 1, status: "running" }));
     expect(await publishCallAllowed(RUN, "publish", ENDED)).toBe(true);
     expect(decisions.readDecisionForRunNode).toHaveBeenCalledWith("run-1", "publish", TX);
   });

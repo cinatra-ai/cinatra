@@ -47,21 +47,28 @@ import "server-only";
 // the input that gets the reviewer's findings, for every base.)
 //
 // NOTHING SILENTLY DROPS, and nothing silently finalizes. A repair run still
-// working is `pending` and re-checked next pass. A run that reached a terminal
-// status having produced nothing this drain can claim leaves the repair OPEN
-// (`dispatched`) and counts `unresolved` — ops sees it through the existing
-// status — rather than closing a review on work that does not exist.
+// working is `pending` and re-checked next pass. A run that left nothing this
+// drain can claim never closes a review on work that does not exist: while a
+// leg of it may still write, the repair stays OPEN (`dispatched`) and counts
+// `unresolved`; once its execution is over (cinatra#5961, `runExecutionIsOver`)
+// the repair is ESCALATED and owes the reviewed run's initiator a notice.
 // ---------------------------------------------------------------------------
 
 import { and, asc, desc, eq, ne, notInArray, sql } from "drizzle-orm";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
-import { agentRunStepSnapshots, agentRuns, artifactProducedOutbox, lifecycleRepair } from "./schema";
-import { TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { agentRunStepSnapshots, agentRuns, artifactProducedOutbox, artifactReviewGates, lifecycleRepair } from "./schema";
+import { TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
+import {
+  dispatchRepairEndedWithoutWork,
+  REPAIR_ENDED_NOTICE_NONE,
+  REPAIR_ENDED_NOTICE_OWED,
+} from "./run-wait-notifier";
 import { readRepair, submitRepairResponse } from "./lifecycle-repair-store";
 import {
   escalateRegenerateRepairOfUndeclaredRun,
+  escalateRepairOfEndedRun,
   repairRunId,
   readDeliveredRepairRequest,
 } from "./lifecycle-repair-dispatch-store";
@@ -223,7 +230,9 @@ export interface ProducerRepairCompletionSummary {
   unresolved: number;
   /**
    * A Regenerate repair whose finished run's inputs are not the declared-input
-   * form (cinatra#4264): escalated, its run's work never applied.
+   * form (cinatra#4264): escalated, its run's work never applied. And a repair
+   * whose run's execution is over with nothing claimable (cinatra#5961):
+   * escalated, the requested change not made, a notice owed.
    */
   escalated: number;
   failed: number;
@@ -313,6 +322,65 @@ async function resolveCurrentBaseRevisionId(
     return expectedBaseRevisionId;
   }
   return pointer;
+}
+
+/** What one pass of the owed-notice sender did (cinatra#5961). */
+export interface RepairEndedNoticePass {
+  /** Owed notices handed to the notifier; each is written at most once (its fence). */
+  attempted: number;
+  /** Owed notices whose reviewed run names no one to tell: discharged as 'none'. */
+  none: number;
+}
+
+/**
+ * cinatra#5961 — write the notices still owed by repairs escalated because their
+ * run ended with nothing. The escalation sets `ended_notice = 'owed'` in its own
+ * commit; this pass hands each owed notice to the notifier, which writes the
+ * notification row and moves the repair to 'sent' in ONE fenced statement
+ * (`buildRepairEndedNoticeFence`). A notifier that fails, is not wired, or a
+ * process that stops before it runs leaves the notice owed, and the next pass
+ * tries again; a notice is never written twice (the fence). A reviewed run that
+ * names no initiator (or no longer exists) has no one to tell: its notice is
+ * discharged as 'none'.
+ */
+export async function sendOwedRepairEndedNotices(opts?: { limit?: number }): Promise<RepairEndedNoticePass> {
+  const limit = Math.max(1, Math.min(opts?.limit ?? 50, 200));
+  const pass: RepairEndedNoticePass = { attempted: 0, none: 0 };
+  const owed = await db
+    .select({ id: lifecycleRepair.id, gateId: lifecycleRepair.gateId, orgId: lifecycleRepair.orgId })
+    .from(lifecycleRepair)
+    .where(and(eq(lifecycleRepair.status, "escalated"), eq(lifecycleRepair.endedNotice, REPAIR_ENDED_NOTICE_OWED)))
+    .orderBy(asc(lifecycleRepair.updatedAt), asc(lifecycleRepair.id))
+    .limit(limit);
+  for (const repair of owed) {
+    try {
+      const [gate] = await db
+        .select({ runId: artifactReviewGates.runId })
+        .from(artifactReviewGates)
+        .where(and(eq(artifactReviewGates.id, repair.gateId), eq(artifactReviewGates.orgId, repair.orgId)))
+        .limit(1);
+      const [reviewed] = gate
+        ? await db.select({ runBy: agentRuns.runBy }).from(agentRuns).where(eq(agentRuns.id, gate.runId)).limit(1)
+        : [];
+      if (!gate || !reviewed?.runBy) {
+        await db
+          .update(lifecycleRepair)
+          .set({ endedNotice: REPAIR_ENDED_NOTICE_NONE, updatedAt: sql`now()` })
+          .where(and(eq(lifecycleRepair.id, repair.id), eq(lifecycleRepair.endedNotice, REPAIR_ENDED_NOTICE_OWED)));
+        pass.none += 1;
+        continue;
+      }
+      pass.attempted += 1;
+      await dispatchRepairEndedWithoutWork({ runId: gate.runId, repairId: repair.id });
+    } catch (err) {
+      console.error(
+        `[lifecycle-repair-producer-completion-store] the notice of repair ${repair.id} stays owed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+  return pass;
 }
 
 /**
@@ -417,7 +485,16 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // past, with no way back. A run that is still going has not answered yet:
       // it is `pending`, and the next pass asks again.
       const [run] = await db
-        .select({ status: agentRuns.status, inputParams: agentRuns.inputParams })
+        .select({
+          status: agentRuns.status,
+          inputParams: agentRuns.inputParams,
+          producedReviewPark: agentRuns.producedReviewPark,
+          stepResults: agentRuns.stepResults,
+          // cinatra#5961: what `runExecutionIsOver` reads.
+          executionLegEndedAt: agentRuns.executionLegEndedAt,
+          executionAttemptId: agentRuns.executionAttemptId,
+          executionLeg: agentRuns.executionLeg,
+        })
         .from(agentRuns)
         .where(eq(agentRuns.id, runId))
         .limit(1);
@@ -427,7 +504,23 @@ export async function completeDispatchedProducerRepairs(opts?: {
         summary.unresolved += 1;
         continue;
       }
-      if (!TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+      // cinatra#5959 — A RUN PARKED ON THE REVIEW OF ITS OWN WORK HAS FINISHED
+      // PRODUCING. The hold for produced work parks a run only at its terminal
+      // edge, after its writes were recorded and in place of the terminal status
+      // it then withholds (`holdRunForProducedReview`); nothing but the release of
+      // that park moves the run again, and the release only performs the withheld
+      // terminal write. A repair run always parks there: its answer stays pending
+      // while the repair is open, so the hold cannot clear before this completer
+      // answers. Waiting for a terminal status here waited for the hold, which
+      // waited for this completer. Such a run is read as finished; the hold stays
+      // in force, so the run reaches its end only when every ordinary review its
+      // work opened (a sibling's included) is decided, as for any run.
+      // A run parked at a gate its flow declares carries no withheld write and is
+      // still waiting for a person (below).
+      const parkedOnItsOwnWork =
+        run.status === "pending_approval" &&
+        (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
+      if (!parkedOnItsOwnWork && !TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
         if (WEDGED_RUN_STATUSES.has(run.status)) {
           // A repair run WAITING FOR A PERSON is not working (cinatra#3080).
           // This is the exact shape the first capture
@@ -495,6 +588,12 @@ export async function completeDispatchedProducerRepairs(opts?: {
             segmentClaimDeps,
           )
         : await claimProduction(repair.orgId, runId);
+      // cinatra#5961: the same claim, asked again inside the escalation's
+      // transaction (the same two readers on the same inputs).
+      const claimAgain = () =>
+        segmentIntent && regenerateInput
+          ? claimSegmentProduction({ orgId: repair.orgId, runId, record: regenerateInput }, segmentClaimDeps)
+          : claimProduction(repair.orgId, runId);
       if (production === SEGMENT_RECEIPT_MISMATCH) {
         if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
           summary.escalated += 1;
@@ -506,6 +605,31 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
       if (!production) {
+        // cinatra#5961 — NOTHING TO CLAIM. When the repair run's execution is
+        // over (`runExecutionIsOver`: its latest leg recorded its own end and no
+        // leg followed, or it never began, and no later leg is expected), its
+        // produced work is written, so no answer is still to come (but for a
+        // tool call the runtime gave up on before it answered: the record does
+        // not cover it, see the column comment in ./schema.ts):
+        // the repair is escalated, which closes its lineage without a successor,
+        // lets a declared review's parked run go on with the review's latest
+        // decision, and owes the reviewed run's initiator a notice. Otherwise it
+        // stays open (unresolved), and a write that still lands is taken as the
+        // answer by a later pass. The escalation re-reads the run under a share
+        // lock with the same rule and asks the same claim again.
+        if (
+          runExecutionIsOver({
+            status: run.status,
+            executionLegEndedAt: run.executionLegEndedAt ?? null,
+            executionAttemptId: run.executionAttemptId ?? null,
+            executionLeg: run.executionLeg ?? null,
+            parkedOnItsOwnWork,
+          }) &&
+          (await escalateRepairOfEndedRun(repair.id, async () => !(await claimAgain())))
+        ) {
+          summary.escalated += 1;
+          continue;
+        }
         summary.unresolved += 1;
         continue;
       }

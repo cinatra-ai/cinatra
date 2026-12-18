@@ -51,6 +51,8 @@ describe("extension-reference classification taxonomy", () => {
       // extension declares `cinatra.views` (S9-b+).
       "src/lib/generated/chat-views.ts",
       "src/lib/generated/connector-setup-pages.ts",
+      // The short names of the catalogued extensions by kind (cinatra#4519).
+      "src/lib/generated/extension-short-names.ts",
       "src/lib/generated/extensions.client.tsx",
       "src/lib/generated/extensions.server.ts",
       // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 —
