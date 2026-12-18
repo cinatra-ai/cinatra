@@ -1056,6 +1056,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     provider: input.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Byte-identical when no cue (passthrough): preserve resolved.system exactly.
   const system = exec.systemCue
@@ -1254,6 +1255,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     provider: input.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Execution-capability injection — exactly once, alongside (independent of)
   // MCP + skill injection. S1 is byte-identical at the provider boundary (the
@@ -1470,6 +1472,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Usage is emitted by the metering proxy (cinatra#2578); the frame carries the
   // skill attribution the transport seam cannot see.
@@ -1607,6 +1610,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   const { messages: _smuggledMessages, ...restNoMessages } = rest as typeof rest & {
     messages?: unknown;

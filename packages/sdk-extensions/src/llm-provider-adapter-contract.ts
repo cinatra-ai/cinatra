@@ -1041,6 +1041,139 @@ export type LlmMediaInputSurface = {
   readonly urlHosts?: readonly string[];
 };
 
+/**
+ * One rule of a provider's attachment input (cinatra#5113): for the models it
+ * names, which files a chat or agent attachment may hand to the provider as
+ * the provider's own file reference, how large one may be, and what the host
+ * passes on. Plain data: a provider author fills it from the provider's
+ * documentation, with no knowledge of the host's internals.
+ *
+ * - `modelPrefixes` — the model ids the rule covers: a model id matches when it
+ *   starts with one of these entries, ignoring the case of the letters A-Z.
+ *   Each entry is non-empty and written in lowercase (`"gpt-5"`, `"claude"`).
+ * - `mimeTypes` — the media types accepted. An entry is either one exact
+ *   media type (`type/subtype`, lowercase, no parameters, for example
+ *   `"application/pdf"`) or a whole family, written as the type with its
+ *   slash and nothing after it (`"image/"` accepts every `image/...` type).
+ *   The host compares an attachment's type, lowercased, with these entries.
+ * - `maxBytes` — the largest size of one attachment, in bytes (a positive
+ *   whole number). A larger attachment is not handed to the provider.
+ * - `nativeKind` — the name the host hands back to this adapter on each
+ *   resolved attachment (`AdapterAttachmentPart.nativeKind`), so the adapter
+ *   knows how to put the file into its request. The host does not interpret
+ *   it; it is the adapter's own label (non-empty).
+ * - `cacheTtlMs` — how long, in milliseconds, the host may reuse an uploaded
+ *   file's reference before it uploads the file again (a whole number, 0 or
+ *   more).
+ * - `providerFileIdIsUrl` — `true` when the provider's file reference is a
+ *   URL (`scheme://...`); the host then treats a stored reference that is not
+ *   a URL as stale and uploads the file again. Absent ⇒ `false`.
+ *
+ * The rules are tried in order; the first rule whose `modelPrefixes` match the
+ * model decides. A model no rule matches takes no attachment as a file.
+ */
+export type LlmAttachmentRule = {
+  readonly modelPrefixes: readonly string[];
+  readonly mimeTypes: readonly string[];
+  readonly maxBytes: number;
+  readonly nativeKind: string;
+  readonly cacheTtlMs: number;
+  readonly providerFileIdIsUrl?: boolean;
+};
+
+/**
+ * The attachment input a provider accepts, stated by the provider's own
+ * adapter (cinatra#5113): its {@link LlmAttachmentRule}s. An empty list states
+ * that no model of this provider takes an attachment as a file.
+ */
+export type LlmAttachmentInputSurface = {
+  readonly rules: readonly LlmAttachmentRule[];
+};
+
+/** The answer of {@link validateLlmAttachmentInput}. */
+export type LlmAttachmentInputValidation =
+  | { readonly ok: true; readonly value: LlmAttachmentInputSurface }
+  | { readonly ok: false; readonly problems: readonly string[] };
+
+const ATTACHMENT_MIME_ENTRY = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:[a-z0-9][a-z0-9!#$&^_.+-]*)?$/;
+
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === "string");
+}
+
+/**
+ * Check a value against {@link LlmAttachmentInputSurface}. Pure; it never
+ * throws. The host reads an adapter's `attachmentInput` only through this
+ * check: a value that fails it is not used, and no attachment is handed to
+ * that provider as a file. The answer on success is a frozen copy, so a later
+ * change to the adapter's own object does not change what the host read.
+ */
+export function validateLlmAttachmentInput(value: unknown): LlmAttachmentInputValidation {
+  const problems: string[] = [];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { ok: false, problems: ["attachmentInput must be an object with a `rules` list"] };
+  }
+  const rules = (value as { rules?: unknown }).rules;
+  if (!Array.isArray(rules)) {
+    return { ok: false, problems: ["attachmentInput.rules must be a list"] };
+  }
+  const copies: LlmAttachmentRule[] = [];
+  rules.forEach((rule: unknown, index) => {
+    const at = `attachmentInput.rules[${index}]`;
+    if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+      problems.push(`${at} must be an object`);
+      return;
+    }
+    const r = rule as Record<string, unknown>;
+    const before = problems.length;
+    if (!isStringList(r.modelPrefixes) || r.modelPrefixes.length === 0) {
+      problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
+    } else {
+      for (const p of r.modelPrefixes) {
+        if (p.length === 0 || p !== p.toLowerCase()) {
+          problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
+        }
+      }
+    }
+    if (!isStringList(r.mimeTypes) || r.mimeTypes.length === 0) {
+      problems.push(`${at}.mimeTypes must be a non-empty list of strings`);
+    } else {
+      for (const m of r.mimeTypes) {
+        if (!ATTACHMENT_MIME_ENTRY.test(m)) {
+          problems.push(
+            `${at}.mimeTypes: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`,
+          );
+        }
+      }
+    }
+    if (typeof r.maxBytes !== "number" || !Number.isSafeInteger(r.maxBytes) || r.maxBytes <= 0) {
+      problems.push(`${at}.maxBytes must be a positive whole number`);
+    }
+    if (typeof r.nativeKind !== "string" || r.nativeKind.length === 0) {
+      problems.push(`${at}.nativeKind must be a non-empty string`);
+    }
+    if (typeof r.cacheTtlMs !== "number" || !Number.isSafeInteger(r.cacheTtlMs) || r.cacheTtlMs < 0) {
+      problems.push(`${at}.cacheTtlMs must be a whole number, 0 or more`);
+    }
+    if (r.providerFileIdIsUrl !== undefined && typeof r.providerFileIdIsUrl !== "boolean") {
+      problems.push(`${at}.providerFileIdIsUrl must be true or false when set`);
+    }
+    if (problems.length > before) return;
+    copies.push(
+      Object.freeze({
+        modelPrefixes: Object.freeze([...(r.modelPrefixes as string[])]),
+        mimeTypes: Object.freeze([...(r.mimeTypes as string[])]),
+        maxBytes: r.maxBytes as number,
+        nativeKind: r.nativeKind as string,
+        cacheTtlMs: r.cacheTtlMs as number,
+        ...(r.providerFileIdIsUrl === true ? { providerFileIdIsUrl: true } : {}),
+      }),
+    );
+  });
+  if (problems.length > 0) return { ok: false, problems };
+  return { ok: true, value: Object.freeze({ rules: Object.freeze(copies) }) };
+}
+
 // ---------------------------------------------------------------------------
 // Provider adapter interface
 // ---------------------------------------------------------------------------
@@ -1084,6 +1217,16 @@ export interface LlmProviderAdapter {
    * The host does not read it before a later change.
    */
   readonly mediaInput?: LlmMediaInputSurface;
+
+  /**
+   * The files this provider takes as chat or agent attachments, per model
+   * ({@link LlmAttachmentInputSurface}; cinatra#5113). Optional and additive:
+   * an adapter without it keeps working unchanged, and the host then decides
+   * as it did before this member existed. When set, the host reads it through
+   * {@link validateLlmAttachmentInput} and decides by these rules alone; a
+   * value that fails the check hands no attachment to this provider as a file.
+   */
+  readonly attachmentInput?: LlmAttachmentInputSurface;
 
   /**
    * Generate an image from a text prompt.
