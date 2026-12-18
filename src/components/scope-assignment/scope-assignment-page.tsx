@@ -191,7 +191,7 @@ function ArtifactsPane({ model }: { model: ScopeAssignmentPageModel }) {
 }
 
 export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel }) {
-  const { bg } = ACCENT_PALETTE[deriveExtensionAccent(model.packageName)];
+  const { mark } = ACCENT_PALETTE[deriveExtensionAccent(model.packageName)];
   const vendor = resolveAgentCardVendor({ host: "local", ref: model.packageName });
   const kindLabel = model.surface === "agent" ? "Agent" : "Assistant";
   const scopeId = "id" in model.routeScope ? model.routeScope.id : undefined;
@@ -212,7 +212,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
         <div
           data-slot="scope-assignment-tile"
           className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
-          style={{ color: bg }}
+          style={{ color: mark }}
         >
           {extensionKindEmblem("agent", "size-8.5")}
         </div>
@@ -231,7 +231,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
             {model.displayName}
           </h1>
           <p className="mt-2 flex items-center gap-1.25 text-sm text-muted-foreground">
-            <span aria-hidden="true" className="shrink-0" style={{ color: bg }}>
+            <span aria-hidden="true" className="shrink-0" style={{ color: mark }}>
               {extensionKindEmblem("agent", "size-3.5")}
             </span>
             <span className="min-w-0 truncate">

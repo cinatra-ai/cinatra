@@ -78,19 +78,15 @@ async function render(node: React.ReactElement) {
   });
 }
 
-/** Hex "#a6384f" as the rgb() text jsdom reports for an inline background. */
-function rgbOf(hex: string): string {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-}
-
 /** The drawn fallback carries a palette accent, its ground, initials, and no icon. */
 function expectInitialsOnAccent(fallback: Element | null | undefined, initials: string) {
   expect(fallback).toBeTruthy();
   const el = fallback as HTMLElement;
   const accent = el.getAttribute("data-accent");
   expect(EXTENSION_ACCENTS as readonly (string | null)[]).toContain(accent);
-  expect(el.style.background).toBe(rgbOf(ACCENT_PALETTE[accent as ExtensionAccent].bg));
+  // The ground names the token of the accent. The theme pack gives the token
+  // its colour (the host test extension-accent-guard holds the value of each pack).
+  expect(el.style.background).toBe(ACCENT_PALETTE[accent as ExtensionAccent].bg);
   // The fallback is the stock shadcn file (cinatra#5902): it keeps its stock
   // class `bg-muted`, and the accent ground is an inline style, which wins
   // against a class. The line above reads that ground.

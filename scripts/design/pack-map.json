@@ -510,6 +510,111 @@
     "--logo-tile": {
       "kind": "mapped",
       "from": "logo-tile"
+    },
+    "--extension-accent-red": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-red-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-red-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-burgundy": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-burgundy-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-burgundy-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-green": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-green-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-green-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-rust": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-rust-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-rust-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-olive": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-olive-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-olive-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-plum": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-plum-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-plum-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
+    },
+    "--extension-accent-clay": {
+      "kind": "derived",
+      "value": "var(--muted)",
+      "rule": "the default pack holds no categorical colour; each extension accent reads the ground of the stock avatar fallback"
+    },
+    "--extension-accent-clay-foreground": {
+      "kind": "derived",
+      "value": "var(--foreground)",
+      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+    },
+    "--extension-accent-clay-mark": {
+      "kind": "derived",
+      "value": "var(--muted-foreground)",
+      "rule": "the accent as an ink on a plain surface reads the muted ink"
     }
   }
 }

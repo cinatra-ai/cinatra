@@ -27,6 +27,7 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Avatar, AvatarBadge, AvatarFallback, AvatarGroup, AvatarGroupCount, AvatarImage } from "@/components/ui/avatar";
 import { ACCENT_PALETTE, EXTENSION_ACCENTS } from "@/lib/extension-accent";
+import { PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
 import { avatarAccentProps } from "@/lib/user-avatar";
 
 import { RETRO_RULES, retroAdditive, retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
@@ -132,9 +133,15 @@ describe('clause: "random accent ground" / "never indigo or navy"', () => {
     // The clause's exclusion is graded at the palette, which is where it can be
     // enforced once: no accent may resolve to the action indigo (#364e81) or
     // the ink navy (#15213a).
+    // The palette names tokens; the retro pack, which this drawing belongs
+    // to, gives them their colours. So the exclusion is read on the values of
+    // that pack, in both modes.
     const forbidden = new Set(["#364e81", "#15213a"]);
-    for (const accent of EXTENSION_ACCENTS) {
-      expect(forbidden.has(ACCENT_PALETTE[accent].bg.toLowerCase())).toBe(false);
+    for (const mode of PACK_MODES) {
+      for (const accent of EXTENSION_ACCENTS) {
+        expect(ACCENT_PALETTE[accent].bg).toBe(`var(--extension-accent-${accent})`);
+        expect(forbidden.has(seenAccent("retro", mode, accent).bg), `${mode} ${accent}`).toBe(false);
+      }
     }
   });
 

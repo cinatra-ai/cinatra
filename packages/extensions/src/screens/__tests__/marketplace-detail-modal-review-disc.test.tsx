@@ -25,7 +25,8 @@ import { JSDOM } from "jsdom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { deriveExtensionAccent } from "@/lib/extension-accent";
+import { ACCENT_PALETTE, deriveExtensionAccent } from "@/lib/extension-accent";
+import { PACKS, PACK_MODES, seenAccent } from "../../../../../src/lib/__tests__/accent-in-pack";
 import type { MarketplaceDetailView } from "@/lib/marketplace-detail-view";
 import { contrastAgainst } from "../../../../../src/lib/color-contrast";
 import type { MarketplaceCardData } from "../marketplace-card-model";
@@ -134,12 +135,24 @@ describe("extension-detail modal review-author disc on the rose ground (cinatra#
   it("draws the author's initials in the approved opaque rose/white pair", () => {
     const disc = authorDisc();
     expect(disc.textContent).toBe("RP");
-    expect(disc.style.background).toBe("rgb(162, 102, 109)");
-    expect(disc.style.color).toBe("rgb(255, 255, 255)");
+    // The disc names the two clay tokens (the palette holds no colour value,
+    // cinatra#5613). The retro pack gives them the approved rose and white.
+    expect(disc.style.background).toBe(ACCENT_PALETTE.clay.bg);
+    expect(disc.style.color).toBe(ACCENT_PALETTE.clay.fg);
+    for (const mode of PACK_MODES) {
+      expect(seenAccent("retro", mode, "clay")).toMatchObject({ bg: "#a2666d", fg: "#ffffff" });
+    }
   });
 
   it("carries the initials at the 4.5 contrast floor for ordinary text", () => {
     const disc = authorDisc();
-    expect(contrastAgainst(disc.style.color, disc.style.background)).toBeGreaterThanOrEqual(4.5);
+    expect(disc.style.background).toBe(ACCENT_PALETTE.clay.bg);
+    expect(disc.style.color).toBe(ACCENT_PALETTE.clay.fg);
+    for (const pack of PACKS) {
+      for (const mode of PACK_MODES) {
+        const drawn = seenAccent(pack, mode, "clay");
+        expect(contrastAgainst(drawn.fg, drawn.bg), `${pack} ${mode}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });

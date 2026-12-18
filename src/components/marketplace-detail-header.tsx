@@ -123,7 +123,7 @@ export function MarketplaceDetailHeader({
   bannerUrl?: string | null;
 }) {
   const accent = deriveExtensionAccent(packageName);
-  const { bg, fg } = ACCENT_PALETTE[accent];
+  const { bg, fg, mark } = ACCENT_PALETTE[accent];
   const banner = typeof bannerUrl === "string" && bannerUrl.trim() !== "" ? bannerUrl.trim() : null;
   const badge = resolveMarketplaceDetailBadge(license);
   const freshnessDate = freshnessAt ? new Date(freshnessAt) : null;
@@ -183,7 +183,7 @@ export function MarketplaceDetailHeader({
           {/* Kind emblem — white pill on the coloured ground, like the cards. */}
           <span
             className="inline-grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-surface-strong shadow-sm"
-            style={{ color: bg }}
+            style={{ color: mark }}
           >
             {extensionKindEmblem(kind)}
           </span>
