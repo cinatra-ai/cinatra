@@ -25,7 +25,7 @@
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "d0b058c1f98aac4486de8759c9dd03ad689c28bf"
+      "resolvedSha": "d4098fd32632f3c7f8f4aeab08d64ed17f949134"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
