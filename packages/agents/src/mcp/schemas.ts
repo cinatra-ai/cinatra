@@ -390,7 +390,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
     }),
   },
@@ -401,7 +401,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
       content: z
         .string()
@@ -433,7 +433,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       packageJson: z
         .string()
@@ -477,7 +477,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Directory name under agents/ (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
         ),
     }),
   },
@@ -488,7 +488,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ whose oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` whose cinatra/oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
     }),
   },
@@ -499,7 +499,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       changelog: z.string().optional().describe("Optional changelog note for this release."),
       // Publish destination (private | public). Defaults to "private".
@@ -565,7 +565,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "artifact_source_compile": {
     description:
-      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. An artifact package is purely declarative — there is NO agent_templates DB sync. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. There is NO agent_templates DB sync: an artifact package is not an agent template. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z.string().describe("Artifact package slug. Must not contain path separators."),
     }),
@@ -722,7 +722,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           .string()
           .optional()
           .describe(
-            "Directory name under agents/<root>/<packageSlug>/. Mutually exclusive with content.",
+            "Package directory name under `extensions/<instance namespace>/<packageSlug>/`. Mutually exclusive with content.",
           ),
         content: z
           .string()
