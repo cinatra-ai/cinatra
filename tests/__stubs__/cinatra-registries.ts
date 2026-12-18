@@ -47,6 +47,7 @@ export {
 export {
   loadVerdaccioConfigAsync,
   InstanceNamespaceNotConfiguredError,
+  RegistrySettingsUnusableError,
 } from "../../packages/registries/src/verdaccio/config";
 export type { VerdaccioConfig } from "../../packages/registries/src/types";
 

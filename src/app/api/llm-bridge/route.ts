@@ -218,11 +218,12 @@ const RequestSchema = z.object({
   // @cinatra-ai/agents/llm-provider-policy (single source of truth). When
   // undefined, dispatch remains backward-compatible.
   cinatra_llm: OasCinatraLlmSchema,
-  // Optional media payload for the media-input branch. `kind` uses
-  // z.preprocess to normalize "" and null to undefined because the OAS
-  // ApiNode renders `kind: '{{ kind }}'`, which evaluates to '' when the
-  // caller omits the field; the enum would otherwise 400 reject. Activated
-  // by the media branch in POST() only when:
+  // Optional media payload for the media-input branch. `kind` is accepted and
+  // never read: the OAS ApiNode renders `kind: '{{ kind }}'`, which is '' when
+  // the caller omits the field, and an older caller may send null or any
+  // string, so none of those values is refused. The route decides by the
+  // provider's declared media_input capability and the URL's host only.
+  // Activated by the media branch in POST() only when:
   //   dispatch.kind === "dispatch" &&
   //   body.cinatra_llm?.capabilityRequired === "media_input" &&
   //   the provider in play declares media_input
@@ -230,10 +231,7 @@ const RequestSchema = z.object({
   media: z
     .object({
       url: z.string().url(),
-      kind: z.preprocess(
-        (v) => (v === "" || v === null ? undefined : v),
-        z.enum(["audio", "video", "youtube"]).optional(),
-      ),
+      kind: z.string().nullish(),
     })
     .strict()
     .optional(),

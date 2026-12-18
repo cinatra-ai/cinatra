@@ -47,6 +47,7 @@ import { parseLlmProvider } from "@cinatra-ai/sdk-extensions";
 import {
   recordActivatedLlmProviderDeclaration,
   clearActivatedLlmProviderDeclarationForPackage,
+  recordRefusedSkillDeliveryTransport,
 } from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
@@ -749,8 +750,23 @@ function recordLlmProviderDeclarationOnAdapterRegister(
   impl: unknown,
   logger: HostLoggerPort,
 ): void {
+  let raw: unknown;
+  // cinatra#5112: a refused block that CARRIES the `skillDeliveryTransport` key
+  // is recorded as refused for the provider the adapter serves, so skill
+  // delivery fails closed instead of falling back to core's provider map. A
+  // refused block without the key keeps its earlier behaviour (nothing recorded).
+  const refuseDeclaredTransport = () => {
+    if (typeof raw !== "object" || raw === null || !Object.prototype.hasOwnProperty.call(raw, "skillDeliveryTransport")) {
+      return;
+    }
+    const adapterProviderId =
+      typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
+    const rawProvider = (raw as { provider?: unknown }).provider;
+    const provider =
+      typeof adapterProviderId === "string" ? adapterProviderId : typeof rawProvider === "string" ? rawProvider : undefined;
+    if (provider !== undefined) recordRefusedSkillDeliveryTransport(packageName, provider);
+  };
   try {
-    let raw: unknown;
     if (identity?.llmProviderDeclaration !== undefined) {
       raw = identity.llmProviderDeclaration;
     } else if (Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS, packageName)) {
@@ -763,6 +779,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
     const parsed = parseLlmProvider(raw);
     if (!parsed.ok) {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
       logger.warn(`cinatra.llmProvider not recorded: ${parsed.diagnostic}`);
       return;
     }
@@ -770,6 +787,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
       typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
     if (parsed.declaration.provider !== adapterProviderId) {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
       logger.warn(
         `cinatra.llmProvider not recorded: it declares provider "${parsed.declaration.provider}", ` +
           `but the registered LLM provider adapter serves ${JSON.stringify(adapterProviderId ?? null)}`,
@@ -780,6 +798,7 @@ function recordLlmProviderDeclarationOnAdapterRegister(
   } catch (err) {
     try {
       clearActivatedLlmProviderDeclarationForPackage(packageName);
+      refuseDeclaredTransport();
     } catch {
       // The clear is a Map delete; never let it make activation fail.
     }
