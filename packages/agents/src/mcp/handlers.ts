@@ -178,6 +178,7 @@ import {
 // resolvePublishDestination must be called before publishAgentPackageFromGitDir.
 import { resolvePublishDestination, PublishDestinationNotConfiguredError } from "@cinatra-ai/extensions/destination-resolver";
 import { updateAgentTemplateOrigin } from "../store";
+import { installPublishedAgentThroughPipeline, refuseSkillMdInAgentPackage } from "./agent-package-install-road";
 // cinatra#2616 — the agent_templates package-name identity claim.
 import {
   claimOfAuthorizedTemplate,
@@ -3126,7 +3127,7 @@ async function handleAgentBuilderGitWriteFiles(
 
   if (!packageSlug || typeof packageSlug !== "string") return { error: "packageSlug is required." };
   if (!packageJson || typeof packageJson !== "string") return { error: "packageJson is required (JSON string)." };
-  if (!skillMd || typeof skillMd !== "string") return { error: "skillMd is required (Markdown string)." };
+  if (skillMd !== undefined && typeof skillMd !== "string") return { error: "skillMd must be a Markdown string." };
 
   // SDK-P5: resolve the declarative kind this write materializes. Defaults to
   // "agent" (the historical, unchanged chat-authoring path). A caller-supplied
@@ -3149,6 +3150,10 @@ async function handleAgentBuilderGitWriteFiles(
     }
     expectedKind = requestedKind;
   }
+  // cinatra#6316 — an agent package carries no SKILL.md; another kind needs one.
+  const writesSkillMd = expectedKind !== "agent";
+  const skillMdRefusal = refuseSkillMdInAgentPackage(skillMd, writesSkillMd);
+  if (skillMdRefusal) return skillMdRefusal;
 
   if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
     return { error: "packageSlug must not contain path separators or '..'." };
@@ -3174,7 +3179,8 @@ async function handleAgentBuilderGitWriteFiles(
   // earliest credential gate at the top of the write path.
   {
     const inMemBlockers: ReviewFinding[] = [];
-    for (const [relPath, content] of [["package.json", packageJson], [`skills/${packageSlug}/SKILL.md`, skillMd]]) {
+    const skillScan: [string, string][] = writesSkillMd && skillMd ? [[`skills/${packageSlug}/SKILL.md`, skillMd]] : [];
+    for (const [relPath, content] of [["package.json", packageJson] as [string, string], ...skillScan]) {
       const lines = content.split("\n");
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -3294,10 +3300,11 @@ async function handleAgentBuilderGitWriteFiles(
     await mkdir(agentRoot, { recursive: true });
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
-    await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
-
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    await writeFile(skillMdPath, skillMd, "utf8");
+    if (writesSkillMd && skillMd) {
+      await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
+      await writeFile(skillMdPath, skillMd, "utf8");
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
@@ -3309,7 +3316,7 @@ async function handleAgentBuilderGitWriteFiles(
     written: true,
     paths: {
       packageJson: relative(process.cwd(), packageJsonPath),
-      skillMd: relative(process.cwd(), skillMdPath),
+      ...(writesSkillMd ? { skillMd: relative(process.cwd(), skillMdPath) } : {}),
     },
     // surface the rescope so the chat assistant can correct
     // future writes and explain the change to the user. Omitted when the
@@ -4375,47 +4382,13 @@ async function handleAgentBuilderGitPublish(
     // a stale or absent agent on the runtime).
     let installSucceeded = false;
     if (result.published && result.packageName && result.packageVersion) {
-    if (destination === "private") {
-      // cinatra#6316 — a package published to the instance's own registry is
-      // installed through the shared install road, like every other package:
-      // the install pipeline stores it, writes its install record and runs the
-      // install gates, then the agent handler writes the template row from the
-      // stored bytes. A direct install left no install record, so the boot
-      // rebuild could not restore the agent on a new data volume. The template
-      // then gets the publisher and the status the direct install gave it.
       try {
-        await import("@cinatra-ai/extensions/handler-bootstrap");
-        const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
-        await installExtensionWithDependencies({
-          packageName: result.packageName,
-          version: result.packageVersion,
-          actor: {
-            actorType: "human",
-            source: "ui",
-            ...(publisherActor?.userId ? { userId: publisherActor.userId } : {}),
-            orgId: publisherOrgId ?? null,
-          },
-          ...(publisherOrgId
-            ? { rowOwnership: { ownerLevel: "organization" as const, ownerId: publisherOrgId, organizationId: publisherOrgId } }
-            : {}),
-          allowedRootKinds: ["agent"],
-        });
-        const installed = await readAgentTemplateByPackageName(result.packageName);
-        if (installed) {
-          await updateAgentTemplate(
-            installed.id,
-            { ...(publisherActor?.userId ? { creatorId: publisherActor.userId } : {}), status: "published" },
-            claimOfAuthorizedTemplate({ orgId: publisherOrgId ?? null }),
-          );
-        }
-        installSucceeded = true;
-      } catch (syncErr) {
-        if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
-        console.warn("[agent_source_publish] install through the install pipeline failed:", syncErr);
-      }
-    } else {
-      try {
-        await installAgentFromPackage(
+        // cinatra#6316 — the instance's own registry: the shared install road.
+        if (destination === "private") {
+          await installPublishedAgentThroughPipeline({
+            packageName: result.packageName, packageVersion: result.packageVersion, publisherUserId: publisherActor?.userId, publisherOrgId,
+          });
+        } else await installAgentFromPackage(
           {
             packageName: result.packageName,
             packageVersion: result.packageVersion,
@@ -4435,7 +4408,6 @@ async function handleAgentBuilderGitPublish(
         if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
         console.warn("[agent_source_publish] DB template sync failed:", syncErr);
       }
-    }
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.

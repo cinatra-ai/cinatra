@@ -356,7 +356,8 @@ async function proposeThenApprove(proposedScope: string) {
       packageVersion: "0.1.0",
       oas: smallestAgent(slug),
       packageJson: { name: packageName, version: "0.1.0", license: "MIT", description: slug },
-      skillMd: `# ${slug}\n`,
+      // cinatra#6316: an agent package carries no SKILL.md.
+      skillMd: null,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any,
   });
@@ -465,7 +466,7 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
         packageVersion: "0.1.0",
         oas: { agentspec_version: "26.1.0", component_type: "Flow", name: squattedSlug },
         packageJson: { name: `${PROPOSED_SCOPE}/${squattedSlug}`, version: "0.1.0" },
-        skillMd: `# ${squattedSlug}\n`,
+        skillMd: null,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
     });
@@ -627,8 +628,10 @@ describe.skipIf(!hasDb)("cinatra#6316 — an approved agent survives a new data 
 
     const { resolveAgentRuntimeMountDir } = await import("../agent-runtime-mount");
     const mountedOas = path.join(resolveAgentRuntimeMountDir(), INSTANCE_VENDOR, slug, "cinatra", "oas.json");
-    // Before the restart the approval placed it on the runtime mount.
+    // Before the restart the approval placed it on the runtime mount, as a
+    // package that carries no skill (the install pipeline's skill check).
     expect(existsSync(mountedOas)).toBe(true);
+    expect(existsSync(path.join(path.dirname(path.dirname(mountedOas)), "skills"))).toBe(false);
 
     // The new data volume and the new container: the extension data root (store
     // and runtime mount) and the working-directory source copy are gone.
