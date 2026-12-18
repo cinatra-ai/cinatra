@@ -115,7 +115,7 @@ export const COPY_DIR_REL = "packages/sdk-ui/src/ui";
 
 /** The files of the second directory that are not registry components. */
 export const COPY_NOT_REGISTRY = {
-  "download-link": "a link that downloads a file; the registry holds no such component",
+  "download-link": "the registry button with a download action; the registry holds no such component",
 };
 
 /**

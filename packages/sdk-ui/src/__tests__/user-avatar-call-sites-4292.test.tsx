@@ -54,6 +54,10 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  // The stock command list (cmdk) scrolls the highlighted row into view.
+  Element.prototype.scrollIntoView = () => {};
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -199,7 +203,7 @@ async function openMentionList() {
 
 /** The mention row's avatar fallback, found by its handle's display text. */
 function mentionFallback(index: number): Element | null {
-  const rows = document.body.querySelectorAll('[role="listbox"] > li');
+  const rows = document.body.querySelectorAll('[role="listbox"] [role="option"]');
   return rows[index]?.querySelector('[data-slot="avatar-fallback"]') ?? null;
 }
 
@@ -209,7 +213,7 @@ describe("PromptField mention list (cinatra#4292)", () => {
       <PromptField storageKey="prompt-4292" onSubmit={() => {}} mentionables={MENTIONABLES} />,
     );
     await openMentionList();
-    expect(document.body.querySelectorAll('[role="listbox"] > li').length).toBe(3);
+    expect(document.body.querySelectorAll('[role="listbox"] [role="option"]').length).toBe(3);
 
     expectInitialsOnAccent(mentionFallback(0), "GH");
     expectInitialsOnAccent(mentionFallback(1), "AL");

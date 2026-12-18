@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "./lib/utils";
+import { FieldError } from "./ui/field";
 
 // ---------------------------------------------------------------------------
 // ConnectorSetupColumns — the two-column setup body shared by the single- and
@@ -78,13 +79,7 @@ export function ConnectorSetupColumns({
             {loadingLabel}
           </p>
         ) : (
-          <p
-            data-slot="connector-setup-error"
-            role="alert"
-            className="text-sm text-destructive"
-          >
-            {errorLabel}
-          </p>
+          <FieldError data-slot="connector-setup-error">{errorLabel}</FieldError>
         )}
       </div>
     );

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Plus, Paperclip, ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
+import { Command, CommandItem, CommandList } from "./ui/command";
 import { Input } from "./ui/input";
 import {
   DropdownMenu,
@@ -443,7 +444,6 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
-  const mentionListRef = useRef<HTMLUListElement>(null);
   // Hidden file input ref for the prop-gated attachment picker.
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Uncontrolled: valueRef is the source of truth; no React state for content.
@@ -588,14 +588,6 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       setMentionHighlight((h) => Math.min(h, filteredMentionables.length - 1));
     }
   }, [filteredMentionables.length]);
-
-  // Scroll highlighted item into view whenever the selection moves.
-  useEffect(() => {
-    const list = mentionListRef.current;
-    if (!list) return;
-    const item = list.children[mentionHighlight] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: "nearest" });
-  }, [mentionHighlight]);
 
   // ---------------------------------------------------------------------------
   // Recompute mention state from caret position
@@ -768,42 +760,46 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           collisionPadding={overlayCollisionPadding()}
           align="start"
           sideOffset={8}
-          className="w-64 max-w-[calc(100vw-2rem)] rounded-control border border-line bg-surface-strong p-1 shadow-xl"
+          className="w-64 max-w-[calc(100vw-2rem)] p-1"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
-          <ul ref={mentionListRef} role="listbox" className="max-h-64 overflow-y-auto">
-            {filteredMentionables.map((m, idx) => (
-              <li
-                key={m.id}
-                role="option"
-                aria-selected={idx === mentionHighlight}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertMention(m);
-                }}
-                onMouseEnter={() => setMentionHighlight(idx)}
-                className={cn(
-                  "flex cursor-pointer items-center gap-2 rounded-[calc(theme(borderRadius.control)-2px)] px-3 py-2 text-sm text-foreground",
-                  idx === mentionHighlight ? "bg-surface-muted" : "hover:bg-surface-muted",
-                )}
-              >
-                <Avatar data-size="sm" className="shrink-0">
-                  {m.image && <AvatarImage src={m.image} alt={m.displayName} />}
-                  {m.type === "user" ? (
-                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: m.id, accentColor: m.accentColor }))}>
-                      {/* A row carries no e-mail; its handle ("ada_lovelace") reads
-                          like an e-mail's local part, so it stands in for one. */}
-                      {userInitials({ name: m.name || m.displayName, email: m.handle })}
-                    </AvatarFallback>
-                  ) : (
-                    <AvatarFallback>{m.displayName.charAt(0).toUpperCase()}</AvatarFallback>
-                  )}
-                </Avatar>
-                <span className="truncate">{m.displayName}</span>
-              </li>
-            ))}
-          </ul>
+          {/* The registry command list draws the rows. The editor keeps the
+              focus and the keys; this list only shows the highlight. */}
+          <Command
+            shouldFilter={false}
+            value={filteredMentionables[mentionHighlight]?.id ?? ""}
+            onValueChange={(id) => {
+              const idx = filteredMentionables.findIndex((m) => m.id === id);
+              if (idx >= 0) setMentionHighlight(idx);
+            }}
+          >
+            <CommandList>
+              {filteredMentionables.map((m) => (
+                <CommandItem
+                  key={m.id}
+                  value={m.id}
+                  // The press must not take the caret from the editor.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onSelect={() => insertMention(m)}
+                >
+                  <Avatar data-size="sm" className="shrink-0">
+                    {m.image && <AvatarImage src={m.image} alt={m.displayName} />}
+                    {m.type === "user" ? (
+                      <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: m.id, accentColor: m.accentColor }))}>
+                        {/* A row carries no e-mail; its handle ("ada_lovelace") reads
+                            like an e-mail's local part, so it stands in for one. */}
+                        {userInitials({ name: m.name || m.displayName, email: m.handle })}
+                      </AvatarFallback>
+                    ) : (
+                      <AvatarFallback>{m.displayName.charAt(0).toUpperCase()}</AvatarFallback>
+                    )}
+                  </Avatar>
+                  <span className="truncate">{m.displayName}</span>
+                </CommandItem>
+              ))}
+            </CommandList>
+          </Command>
         </PopoverContent>
       </Popover>
 
