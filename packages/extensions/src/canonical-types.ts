@@ -576,7 +576,7 @@ export function isExtensionSource(value: unknown): value is ExtensionSource {
  * an empty array if the source is fully valid. Callers surface these in
  * structured install/load errors.
  */
-// Placeholder sentinels emitted by the add-from-chat proposal builder before
+// Placeholder sentinels that a proposed (not yet resolved) source may carry before
 // real resolution. A source carrying ANY of these must NOT pass validation —
 // the install path resolves them first.
 const PROVENANCE_PLACEHOLDERS = new Set(["pending-resolution", "latest", "HEAD"]);
