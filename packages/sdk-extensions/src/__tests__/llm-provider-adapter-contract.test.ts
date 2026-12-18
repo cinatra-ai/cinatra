@@ -15,6 +15,7 @@
 // vitest transpilation (which erases types).
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { validateLlmAttachmentInput } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import { validateLlmAttachmentInput as validateFromProviderContract } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import type {
   LlmAttachmentInputSurface,
   LlmAttachmentRule,
@@ -139,6 +140,7 @@ it("supports optional tool-reduction notification for both generation paths", as
 
 // cinatra#5113 step 5 — the optional `attachmentInput` member and its check.
 // The adapter below compiles against the public subpath alone.
+// red-first-expect: validateLlmAttachmentInput
 const attachmentAdapter: LlmProviderAdapter = {
   ...fixtureAdapter,
   attachmentInput: {
@@ -194,6 +196,34 @@ describe("the adapter's attachment input member (cinatra#5113)", () => {
     ["a URL flag that is not a boolean", { rules: [{ ...validRule, providerFileIdIsUrl: "yes" }] }, "attachmentInput.rules[0].providerFileIdIsUrl must be true or false when set"],
   ])("refuses %s", (_name, value, problem) => {
     expect(validateLlmAttachmentInput(value)).toEqual({ ok: false, problems: [problem] });
+  });
+
+  it("reads a hole in a sparse list as a problem, and a throwing getter as one, never throwing", () => {
+    expect(validateLlmAttachmentInput({ rules: [{ ...validRule, modelPrefixes: new Array(1) }] })).toEqual({
+      ok: false,
+      problems: ["attachmentInput.rules[0].modelPrefixes must be a non-empty list of strings"],
+    });
+    expect(validateLlmAttachmentInput({ rules: [{ ...validRule, mimeTypes: Object.assign(new Array<string>(3), { 0: "text/plain", 2: "image/" }) }] })).toEqual({
+      ok: false,
+      problems: ["attachmentInput.rules[0].mimeTypes must be a non-empty list of strings"],
+    });
+    expect(validateLlmAttachmentInput({ rules: new Array(1) })).toEqual({
+      ok: false,
+      problems: ["attachmentInput.rules[0] must be an object"],
+    });
+    const throwing = {
+      get rules(): never {
+        throw new Error("no rules today");
+      },
+    };
+    expect(validateLlmAttachmentInput(throwing)).toEqual({
+      ok: false,
+      problems: ["attachmentInput could not be read: no rules today"],
+    });
+  });
+
+  it("is the same check from both SDK modules", () => {
+    expect(validateLlmAttachmentInput).toBe(validateFromProviderContract);
   });
 
   it("names every problem of every rule, and never throws", () => {

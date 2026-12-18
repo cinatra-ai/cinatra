@@ -1090,89 +1090,11 @@ export type LlmAttachmentInputSurface = {
   readonly rules: readonly LlmAttachmentRule[];
 };
 
-/** The answer of {@link validateLlmAttachmentInput}. */
-export type LlmAttachmentInputValidation =
-  | { readonly ok: true; readonly value: LlmAttachmentInputSurface }
-  | { readonly ok: false; readonly problems: readonly string[] };
-
-const ATTACHMENT_MIME_ENTRY = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:[a-z0-9][a-z0-9!#$&^_.+-]*)?$/;
-
-function isStringList(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((v) => typeof v === "string");
-}
-
-/**
- * Check a value against {@link LlmAttachmentInputSurface}. Pure; it never
- * throws. The host reads an adapter's `attachmentInput` only through this
- * check: a value that fails it is not used, and no attachment is handed to
- * that provider as a file. The answer on success is a frozen copy, so a later
- * change to the adapter's own object does not change what the host read.
- */
-export function validateLlmAttachmentInput(value: unknown): LlmAttachmentInputValidation {
-  const problems: string[] = [];
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { ok: false, problems: ["attachmentInput must be an object with a `rules` list"] };
-  }
-  const rules = (value as { rules?: unknown }).rules;
-  if (!Array.isArray(rules)) {
-    return { ok: false, problems: ["attachmentInput.rules must be a list"] };
-  }
-  const copies: LlmAttachmentRule[] = [];
-  rules.forEach((rule: unknown, index) => {
-    const at = `attachmentInput.rules[${index}]`;
-    if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
-      problems.push(`${at} must be an object`);
-      return;
-    }
-    const r = rule as Record<string, unknown>;
-    const before = problems.length;
-    if (!isStringList(r.modelPrefixes) || r.modelPrefixes.length === 0) {
-      problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
-    } else {
-      for (const p of r.modelPrefixes) {
-        if (p.length === 0 || p !== p.toLowerCase()) {
-          problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
-        }
-      }
-    }
-    if (!isStringList(r.mimeTypes) || r.mimeTypes.length === 0) {
-      problems.push(`${at}.mimeTypes must be a non-empty list of strings`);
-    } else {
-      for (const m of r.mimeTypes) {
-        if (!ATTACHMENT_MIME_ENTRY.test(m)) {
-          problems.push(
-            `${at}.mimeTypes: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`,
-          );
-        }
-      }
-    }
-    if (typeof r.maxBytes !== "number" || !Number.isSafeInteger(r.maxBytes) || r.maxBytes <= 0) {
-      problems.push(`${at}.maxBytes must be a positive whole number`);
-    }
-    if (typeof r.nativeKind !== "string" || r.nativeKind.length === 0) {
-      problems.push(`${at}.nativeKind must be a non-empty string`);
-    }
-    if (typeof r.cacheTtlMs !== "number" || !Number.isSafeInteger(r.cacheTtlMs) || r.cacheTtlMs < 0) {
-      problems.push(`${at}.cacheTtlMs must be a whole number, 0 or more`);
-    }
-    if (r.providerFileIdIsUrl !== undefined && typeof r.providerFileIdIsUrl !== "boolean") {
-      problems.push(`${at}.providerFileIdIsUrl must be true or false when set`);
-    }
-    if (problems.length > before) return;
-    copies.push(
-      Object.freeze({
-        modelPrefixes: Object.freeze([...(r.modelPrefixes as string[])]),
-        mimeTypes: Object.freeze([...(r.mimeTypes as string[])]),
-        maxBytes: r.maxBytes as number,
-        nativeKind: r.nativeKind as string,
-        cacheTtlMs: r.cacheTtlMs as number,
-        ...(r.providerFileIdIsUrl === true ? { providerFileIdIsUrl: true } : {}),
-      }),
-    );
-  });
-  if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, value: Object.freeze({ rules: Object.freeze(copies) }) };
-}
+// The check lives in `./llm-provider-contract`, the SDK module the host's
+// provider registry already loads, so reading a statement adds no module to the
+// host's routes; it is re-exported here beside the types it checks.
+export { validateLlmAttachmentInput } from "./llm-provider-contract";
+export type { LlmAttachmentInputValidation } from "./llm-provider-contract";
 
 // ---------------------------------------------------------------------------
 // Provider adapter interface

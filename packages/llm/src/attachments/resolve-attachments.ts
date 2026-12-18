@@ -1,7 +1,8 @@
-import {
-  validateLlmAttachmentInput,
-  type LlmAttachmentRule,
-} from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import type { LlmAttachmentRule } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+// The check is imported from the SDK module the provider registry already
+// loads (the adapter contract re-exports it), so the routes reach no further
+// module (route-graph ratchet).
+import { validateLlmAttachmentInput } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import type { LlmAttachmentRef, LlmAttachmentManifest } from "../types";
 import {
   resolveAttachmentCapability,
