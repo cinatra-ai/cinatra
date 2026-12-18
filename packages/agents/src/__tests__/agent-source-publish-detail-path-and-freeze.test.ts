@@ -199,6 +199,19 @@ vi.mock("../store", () => ({
   setAgentTemplatePackageName: vi.fn(),
   readRunCoOwners: vi.fn(async () => []),
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
+  readAgentTemplateByPackageName: vi.fn(async () => null),
+}));
+// cinatra#6316: a package published to the private destination installs
+// through the shared install road; that road is replaced here.
+const { mockInstallExtensionWithDependencies } = vi.hoisted(() => ({
+  mockInstallExtensionWithDependencies: vi.fn(async () => ({})),
+}));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
+}));
+vi.mock("@/lib/extension-install-batch", () => ({
+  installExtensionWithDependencies: mockInstallExtensionWithDependencies,
 }));
 vi.mock("@cinatra-ai/mcp-client", () => ({
   invokePrimitive: vi.fn(),
@@ -641,6 +654,14 @@ describe("agent_source_publish — reload wiring", () => {
     expect(result.published).toBe(true);
     expect(result.installedPendingReload).toBeUndefined();
     expect(result.wayflowReload?.ok).toBe(true);
+    // cinatra#6316: the private publish installs through the shared install road.
+    expect(mockInstallExtensionWithDependencies).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packageName: `@cinatra/${TEST_SLUG}`,
+        version: "0.1.0",
+        allowedRootKinds: ["agent"],
+      }),
+    );
   });
 
   it("surfaces installedPendingReload:true when reload fails (publish stays durable)", async () => {

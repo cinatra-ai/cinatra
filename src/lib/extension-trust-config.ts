@@ -10,6 +10,11 @@
 //      (that would re-open a trust hole — the instance publishes its own packages to
 //      that registry, so trusting it would in-process-trust unsigned local code).
 //      Fail-closed: a malformed/empty config yields `[]` (everything untrusted).
+//      The instance's own registry is a SEPARATE, narrower input (cinatra#6316,
+//      maintainer decision): `instanceLocalRegistry()` below admits only packages
+//      under the instance's own scope on that host whose exact bytes this
+//      instance recorded publishing, unsigned at most to `trusted-bootstrap`;
+//      it never joins this allowlist.
 //
 //   2. `allowMarketplaceBootstrapTrust()` — the single transition lever. It is
 //      FAIL-CLOSED by default: an unsigned, integrity-verified, persisted-decision
@@ -52,6 +57,93 @@ export function trustedActivationHosts(): string[] {
   }
   const host = registryHostOf(publicRegistryUrl);
   return host ? [host] : [];
+}
+
+/** What the install pipeline asks about the package it resolved (cinatra#6316). */
+export type InstanceLocalRegistryProbe = { packageName: string; version: string; integrity: string };
+
+/** The instance's own local registry, as the trust check reads it (cinatra#6316). */
+export type InstanceLocalRegistry = { host: string; scope: string; publishedByThisInstance: boolean };
+
+/**
+ * The instance's OWN local registry for the trust check (cinatra#6316): the host
+ * of the registry this instance publishes to and reads its own packages from
+ * (`loadVerdaccioConfigForServer`, the same config the install pipeline resolves
+ * and fetches with — an operator's `CINATRA_AGENT_REGISTRY_URL`, when set, is
+ * that registry, whatever host it names), the instance's own package scope (the
+ * identity's vendor segment, the scope its agents are published under), and
+ * whether THIS instance recorded publishing exactly these bytes (name, version
+ * and the resolved sha512 SRI; `recordInstanceLocalPublish` below).
+ *
+ * Install-time only, NOT boot-safe: it reads the instance identity and the
+ * publish record. Fail-closed → `null` (no local registry): the deployment
+ * registry config cannot be read (the marketplace host could not be told
+ * apart), the local host IS the marketplace host, no identity, no namespace,
+ * the first-party scope, or any failure. Never a hard-coded host.
+ */
+export async function instanceLocalRegistry(
+  probe: InstanceLocalRegistryProbe,
+): Promise<InstanceLocalRegistry | null> {
+  try {
+    const marketplaceHost = registryHostOf(loadDeploymentRegistryConfig().publicRegistryUrl);
+    if (!marketplaceHost) return null;
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
+    const { FIRST_PARTY_PACKAGE_SCOPE } = await import("@cinatra-ai/registries");
+    const host = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+    if (!host || host === marketplaceHost) return null;
+    const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
+    const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
+    if (!segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
+    const recorded = await readInstanceLocalPublishIntegrity(probe.packageName, probe.version);
+    return { host, scope: `@${segment}`, publishedByThisInstance: recorded !== null && recorded === probe.integrity };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6316 — the instance's own record of what IT published to its local
+// registry: package name + version → the sha512 SRI of the tarball it sent.
+//
+// The install pipeline admits an unsigned package from the instance's local
+// registry only when the bytes it resolved carry exactly the integrity this
+// instance recorded for that name and version. That admission therefore does
+// not rest on who else can publish to the registry: the shipped registry lets
+// any authenticated account publish under any scope (and does not record who
+// published — a publisher field in the packument is whatever the client sent),
+// and it proxies unknown names from a public registry. A version someone else
+// published, or a proxied one, carries no record here, so it stays refused.
+//
+// The record is written once per version (insert-if-absent): a published
+// version is immutable, so a second write never replaces the first.
+// ---------------------------------------------------------------------------
+
+function instanceLocalPublishKey(packageName: string, version: string): string {
+  return `instance_local_publish:${packageName}@${version}`;
+}
+
+/** Record a publish this instance made to its own local registry. */
+export async function recordInstanceLocalPublish(input: {
+  packageName: string;
+  version: string;
+  integrity: string;
+}): Promise<void> {
+  if (!/^sha512-/.test(input.integrity)) {
+    throw new Error(`[instance-local-publish] not a sha512 SRI for ${input.packageName}@${input.version}`);
+  }
+  const { writeMetadataValueIfAbsentToDatabase } = await import("@/lib/database");
+  writeMetadataValueIfAbsentToDatabase(instanceLocalPublishKey(input.packageName, input.version), {
+    integrity: input.integrity,
+    recordedAt: new Date().toISOString(),
+  });
+}
+
+/** The integrity this instance recorded for its own publish of name@version, or null. */
+export async function readInstanceLocalPublishIntegrity(packageName: string, version: string): Promise<string | null> {
+  const { readMetadataValueFromDatabase } = await import("@/lib/database");
+  const row = readMetadataValueFromDatabase<{ integrity?: unknown } | null>(instanceLocalPublishKey(packageName, version), null);
+  return typeof row?.integrity === "string" ? row.integrity : null;
 }
 
 /** The explicit, loud opt-in env that re-enables the unsigned bootstrap-trust
