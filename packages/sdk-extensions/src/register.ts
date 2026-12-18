@@ -51,8 +51,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   clarification only; the host already passed it on, cinatra#5169).
  * 2.9.0: the optional `outward` of BOTH MCP registration shapes takes the
  *   value `"none"`: the tool states that it does not act outward. An absent
- *   field stays "nothing stated" (cinatra#4515). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.9.0" as const;
+ *   field stays "nothing stated" (cinatra#4515).
+ * 2.10.0: added optional `skillDeliveryTransport` on the `cinatra.llmProvider`
+ *   block — the transport a provider connector's skills reach the model
+ *   through; core reads it before its own provider map (cinatra#5112). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.10.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

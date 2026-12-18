@@ -3,6 +3,7 @@
 // linkedin_post_publish registration declares that it acts outward.
 // cinatra#5102: it moves again to the commit whose registration declares its chat step.
 // cinatra#3828: the nango and linkedin-oauth pins move to the commits that carry the conformance caller.
+// cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -28,13 +29,13 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "312da4c32a1ed31b96dd9dc3186252c74a7c205f",
+      "7fa9f1d32604535b82bb0bd3859f324bc5a1f8dd",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "305ac044858bb9a662f2d3727aaff47399979374",
+      "7f1ff7c7849593aa5b22082d88170f6778823e9a",
     );
   });
 });

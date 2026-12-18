@@ -20,6 +20,7 @@ import {
   LLM_CAPABILITIES as HOST_CAPS,
   NATIVE_MCP_STATUSES as HOST_STATUSES,
   MCP_APPROVAL_MODES as HOST_APPROVALS,
+  LLM_SKILL_DELIVERY_TRANSPORTS as HOST_TRANSPORTS,
   LlmProviderDeclarationSchema as HostSchema,
   declarationSatisfiesCapability as hostSatisfies,
 } from "../llm-provider-policy";
@@ -30,6 +31,7 @@ import {
   LLM_CAPABILITIES as LEAF_CAPS,
   NATIVE_MCP_STATUSES as LEAF_STATUSES,
   MCP_APPROVAL_MODES as LEAF_APPROVALS,
+  LLM_SKILL_DELIVERY_TRANSPORTS as LEAF_TRANSPORTS,
   LlmProviderDeclarationSchema as LeafSchema,
   parseLlmProvider,
   declarationSatisfiesCapability as leafSatisfies,
@@ -45,6 +47,23 @@ describe("cinatra.llmProvider leaf ↔ host model — vocabulary parity", () => 
     expect([...LEAF_STATUSES]).toEqual([...HOST_STATUSES]);
     expect([...LEAF_APPROVALS]).toEqual([...HOST_APPROVALS]);
   });
+  // Before the lists exist this test fails on the missing list:
+  // red-first-expect: LLM_SKILL_DELIVERY_TRANSPORTS is not iterable
+  it("the skill delivery transport names are identical (cinatra#5112)", () => {
+    expect([...LEAF_TRANSPORTS]).toEqual([...HOST_TRANSPORTS]);
+  });
+});
+
+// A current-version block with made-up model ids and an optional skill delivery
+// transport (cinatra#5112); `transport` undefined leaves the key out.
+const withTransport = (transport: unknown): Record<string, unknown> => ({
+  abiVersion: 2,
+  provider: HOST_PROVIDERS[0],
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-model", allowed: ["made-up-model"] },
+  defaultCapable: true,
+  wizardEligible: false,
+  ...(transport === undefined ? {} : { skillDeliveryTransport: transport }),
 });
 
 // A battery spanning valid catalogs + every rejection axis (bad abiVersion,
@@ -57,6 +76,12 @@ const CONNECTOR_DECLARATIONS = (await generatedLlmProviderDeclarationEntries()).
 
 const BATTERY: unknown[] = [
   ...CONNECTOR_DECLARATIONS,
+  withTransport(undefined),
+  withTransport("hosted_shell"),
+  withTransport("system_prompt_inline"),
+  withTransport("provider_container"),
+  withTransport("made_up_transport"),
+  withTransport(7),
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native", transports: ["http"], approval: "approval_required" } }, models: { default: "a", allowed: ["a", "b"] } },
   { abiVersion: 2, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
   { abiVersion: 1, provider: "mistral", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
