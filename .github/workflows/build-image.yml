@@ -3136,7 +3136,9 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # Dev-mode (Turbopack) compiles each route segment cold on first hit (the
     # permissions page alone took ~60s). With route pre-warming below the suite
-    # fits comfortably, but keep generous headroom over the default.
+    # fits comfortably. The cap is 1.3x the longest successful run measured on
+    # main and pull request runs (20.3 min, 2026-12-18 measurement), rounded up
+    # to the next 5 minutes.
     timeout-minutes: 30
     services:
       postgres:
@@ -3477,9 +3479,13 @@ jobs:
     runs-on: ubuntu-latest
     # The flow drives two full held turns. The FIRST `POST /api/chat` compiles the
     # chat route graph cold before the pre-router dispatches at all — minutes on a
-    # contended runner, with nothing in `agent_runs` while it happens. 50 minutes
-    # leaves headroom over the suite's own 40-minute globalTimeout (which bounds
-    # the whole run, webServer boot included) and the 45-minute shell timeout below.
+    # contended runner, with nothing in `agent_runs` while it happens. The cap is
+    # 1.3x the longest successful run measured on main and pull request runs
+    # (21.6 min, 2026-12-18 measurement), rounded up to the next 5 minutes. It is
+    # below the suite's own 40-minute globalTimeout (which bounds the whole run,
+    # webServer boot included) and the 45-minute shell timeout below, so the job
+    # cap now ends a hung run first. That is intended: a lost runner should fail
+    # fast.
     timeout-minutes: 30
     services:
       # Conditional images, the required-check idiom this workflow already uses:
