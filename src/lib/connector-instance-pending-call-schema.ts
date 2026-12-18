@@ -88,6 +88,15 @@ export function connectorInstancePendingCallSchemaQueries(
     )`,
     },
     {
+      // cinatra#6324: the record also holds a plain tool call — a call of a
+      // tool whose registration declares an outward effect — beside the
+      // destructive connector call it was built for. Additive: existing rows
+      // read as connector calls, the only kind parked before this column.
+      text: `ALTER TABLE "${q}"."connector_instance_pending_call"
+      ADD COLUMN IF NOT EXISTS call_kind text NOT NULL DEFAULT 'connector_instance'
+        CHECK (call_kind IN ('connector_instance','tool'))`,
+    },
+    {
       text: `CREATE INDEX IF NOT EXISTS connector_instance_pending_call_viewer_idx
       ON "${q}"."connector_instance_pending_call" (org_id, user_id, status, created_at DESC)`,
     },
