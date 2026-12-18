@@ -68,8 +68,13 @@ type ManifestLoader = (input: {
   packageVersion: string | null;
 }) => Promise<Record<string, unknown> | null>;
 
-/** The registry read, dynamically imported so this module's static graph stays small. */
-const defaultManifestLoader: ManifestLoader = async ({ packageName, packageVersion }) => {
+/**
+ * The registry read, dynamically imported so this module's static graph stays
+ * small. Exported for the extension-data tool's dependency road (cinatra#6254),
+ * which reads an installed artifact package's manifest at its installed version
+ * the same way.
+ */
+export const loadPinnedExtensionManifest: ManifestLoader = async ({ packageName, packageVersion }) => {
   const [{ getAgentPackage }, { loadVerdaccioConfigForReads }] = await Promise.all([
     import("@cinatra-ai/registries"),
     import("@/lib/verdaccio-config"),
@@ -120,7 +125,7 @@ export async function resolveRunExtensionContext(
   // an admission is granted to is resolved here, where it is used.
   const packageVersion = named(input.packageVersion) ?? binding.packageVersion;
   if (packageVersion === null) return null;
-  const load = deps.loadManifest ?? defaultManifestLoader;
+  const load = deps.loadManifest ?? loadPinnedExtensionManifest;
   let manifest: Record<string, unknown> | null;
   try {
     manifest = await load({ packageName, packageVersion });
