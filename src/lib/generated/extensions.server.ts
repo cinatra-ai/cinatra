@@ -272,6 +272,29 @@ export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unkno
 // (only connectors that declare one), cinatra#5317. Read by
 // src/lib/connector-connection-declaration.ts.
 export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {
+  "@cinatra-ai/a2a-server-connector": {"mcpPrimitivePrefixes":["a2a_"]},
+  "@cinatra-ai/anthropic-connector": {"mcpPrimitivePrefixes":["anthropic_"]},
+  "@cinatra-ai/apify-connector": {"mcpPrimitivePrefixes":["apify_"]},
+  "@cinatra-ai/apollo-connector": {"mcpPrimitivePrefixes":["apollo_"]},
+  "@cinatra-ai/drupal-assistant-connector": {"mcpPrimitivePrefixes":[]},
+  "@cinatra-ai/drupal-mcp-connector": {"mcpPrimitivePrefixes":["drupal_"]},
+  "@cinatra-ai/gemini-connector": {"mcpPrimitivePrefixes":["gemini_"]},
+  "@cinatra-ai/github-connector": {"mcpPrimitivePrefixes":["github_"]},
+  "@cinatra-ai/gmail-connector": {"mcpPrimitivePrefixes":["gmail_"]},
+  "@cinatra-ai/google-appointment-schedules-connector": {"mcpPrimitivePrefixes":["appointment_schedule_"],"consumesConnectionFrom":"@cinatra-ai/google-calendar-connector"},
+  "@cinatra-ai/google-calendar-connector": {"mcpPrimitivePrefixes":["google_calendar_"]},
+  "@cinatra-ai/google-oauth-connector": {"mcpPrimitivePrefixes":["google_oauth_"],"connectionConfigurationOnly":true},
+  "@cinatra-ai/linkedin-connector": {"mcpPrimitivePrefixes":["linkedin_"]},
+  "@cinatra-ai/linkedin-oauth-connector": {"mcpPrimitivePrefixes":[]},
+  "@cinatra-ai/mcp-client-connector": {"mcpPrimitivePrefixes":[]},
+  "@cinatra-ai/mcp-server-connector": {"mcpPrimitivePrefixes":[]},
+  "@cinatra-ai/openai-connector": {"mcpPrimitivePrefixes":["openai_"]},
+  "@cinatra-ai/plane-connector": {"mcpPrimitivePrefixes":["plane_"]},
+  "@cinatra-ai/tailscale-connector": {"mcpPrimitivePrefixes":["tailscale_"]},
+  "@cinatra-ai/twenty-connector": {"mcpPrimitivePrefixes":["crm_","twenty_"]},
+  "@cinatra-ai/wordpress-assistant-connector": {"mcpPrimitivePrefixes":[]},
+  "@cinatra-ai/wordpress-mcp-connector": {"mcpPrimitivePrefixes":["wordpress_"]},
+  "@cinatra-ai/youtube-connector": {"mcpPrimitivePrefixes":["youtube_"]},
 };
 
 // Every loader-map entry below carries the generator-owned presence
