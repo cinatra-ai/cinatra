@@ -26,13 +26,14 @@ import { avatarAccentProps } from "@/lib/user-avatar";
 import { avatarAccentProps as sdkAvatarAccentProps } from "../../../packages/sdk-ui/src/lib/user-avatar";
 import { compositeOver, contrastAgainst, contrastRatio, parseCssColor } from "@/lib/color-contrast";
 import { ACCENT_PALETTE } from "@/lib/extension-accent";
-import { PACKS, PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
+import { PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
 
 /**
  * The clay ground as a person sees it. The element names the two clay tokens
  * (the palette holds no colour value, cinatra#5613). The retro pack gives
- * them the approved rose and white pair in both modes, and each pack keeps
- * ordinary text on the ground at 4.5 to 1 or more.
+ * them the approved rose and white pair in both modes, at 4.5 to 1 or more.
+ * The default pack gives them the stock grey pair; the palette guard
+ * (src/lib/__tests__/extension-accent-guard.test.ts) records its ratio.
  */
 function expectClayPair(element: HTMLElement) {
   expect(element.style.background).toBe(ACCENT_PALETTE.clay.bg);
@@ -40,11 +41,12 @@ function expectClayPair(element: HTMLElement) {
   for (const mode of PACK_MODES) {
     expect(seenAccent("retro", mode, "clay")).toMatchObject({ bg: "#a2666d", fg: "#ffffff" });
   }
-  for (const pack of PACKS) {
-    for (const mode of PACK_MODES) {
-      const drawn = seenAccent(pack, mode, "clay");
-      expect(contrastAgainst(drawn.fg, drawn.bg), `${pack} ${mode}`).toBeGreaterThanOrEqual(4.5);
-    }
+  for (const mode of PACK_MODES) {
+    const drawn = seenAccent("retro", mode, "clay");
+    expect(contrastAgainst(drawn.fg, drawn.bg), `retro ${mode}`).toBeGreaterThanOrEqual(4.5);
+    const grey = seenAccent("neutral", mode, "clay");
+    expect(grey.fg, `neutral ${mode}`).toBe(seenAccent("neutral", mode, "red").mark);
+    expect(grey.fg, `neutral ${mode}`).not.toBe(grey.bg);
   }
 }
 

@@ -12,8 +12,11 @@
  *   2. the retro pack resolves the seven accents to the seven categorical
  *      colours of the design source, in both modes. A palette change in that
  *      pack is a recorded deviation, not a silent edit;
- *   3. the default pack resolves every accent to the grey ground of the
- *      stock avatar fallback, in both modes, with an ink that clears 4.5 to 1.
+ *   3. the default pack resolves every accent to the pair of the stock avatar
+ *      fallback, `muted-foreground` on `muted`, in both modes (owner decision
+ *      of 2026-12-18). The test records the ratio of that pair as it is: 5.83
+ *      to 1 in dark mode and 4.34 to 1 in light mode, which is under the 4.5
+ *      floor of ordinary text.
  *
  * The values are read through `packValues`, which reads the token snapshot
  * that `node scripts/design/snapshot-tokens.mjs --check` keeps in step with
@@ -33,11 +36,12 @@ import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
 import { PACKS, PACK_MODES as MODES, seenAccent as seenTone, tokenOf } from "./accent-in-pack";
 
 /**
- * The ink on the grey ground of the default pack. It is `foreground`, not
- * `muted-foreground`: the name of a card is ordinary text, and
- * `muted-foreground` on `muted` is about 4.34 to 1 in light mode.
+ * The ink on the grey ground of the default pack: `muted-foreground`, the ink
+ * of the stock avatar fallback (owner decision of 2026-12-18).
  */
-const DEFAULT_INK = "--foreground";
+const DEFAULT_INK = "--muted-foreground";
+/** The measured ratio of the default pair, ink on ground, in each mode. */
+const DEFAULT_PAIR_RATIO = { light: 4.34, dark: 5.83 } as const;
 
 describe("extension-accent palette drift guard", () => {
   it("EXTENSION_ACCENTS lists exactly the seven spec categorical colours", () => {
@@ -158,12 +162,15 @@ describe("the default pack draws every accent with one grey set", () => {
       }
     });
 
-    it(`${mode} mode: the ink on the ground and the mark on the white tile are readable`, () => {
+    it(`${mode} mode: the ink on the ground has the ratio of the stock pair; the mark on the white tile is readable`, () => {
       const values = packValues("neutral", mode);
       const tile = resolveTokenValue(values, "--surface-strong")!;
       const { bg, fg, mark } = seenTone("neutral", mode, "red");
-      // Ordinary text: the name of a card and the initials of an avatar.
-      expect(contrastAgainst(fg, bg)).toBeGreaterThanOrEqual(4.5);
+      // The name of a card and the initials of an avatar. The ratio is a
+      // record, not a floor: light mode is under 4.5 to 1. A change of the
+      // pair changes this number and must be a decision.
+      expect(contrastAgainst(fg, bg)).toBeCloseTo(DEFAULT_PAIR_RATIO[mode], 2);
+      expect(contrastAgainst(fg, bg)).toBeGreaterThanOrEqual(3);
       // A glyph: the kind emblem on its tile.
       expect(contrastAgainst(mark, tile)).toBeGreaterThanOrEqual(3);
     });
