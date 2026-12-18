@@ -24,6 +24,7 @@
  */
 
 import {
+  BLOCKER_AUTHORIZED_SOURCES,
   normalizeReviewFindings,
   type ReviewFinding,
 } from "./validate-agent-json";
@@ -89,4 +90,51 @@ export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
   }
 
   return { blockers, warnings, suggestions, findings: normalized };
+}
+
+/**
+ * cinatra#6302 — why the stored review report of an agent creation request
+ * does not allow its approval, or null when it does.
+ *
+ * - `review_report_missing`: the review did not produce a report (the propose
+ *   or edit path stored `reviewError`, or no report at all). The request is not
+ *   approvable until a review ran.
+ * - `review_blocked`: the report holds a blocker from the fixed rule check
+ *   (a source in BLOCKER_AUTHORIZED_SOURCES). The finding source is read again
+ *   here, so a blocker of a review agent never blocks; review agents give
+ *   advice only.
+ *
+ * Pure: the caller reads the report of the snapshot it approves.
+ */
+export type ReviewApprovalRefusal =
+  | { code: "review_report_missing"; error: string }
+  | { code: "review_blocked"; error: string; blockers: ReviewFinding[] };
+
+export function reviewApprovalRefusal(report: unknown): ReviewApprovalRefusal | null {
+  const r = report && typeof report === "object" ? (report as Record<string, unknown>) : null;
+  if (!r || r.reviewError !== undefined || !Array.isArray(r.blockers)) {
+    return {
+      code: "review_report_missing",
+      error:
+        "This proposal cannot be approved: its review did not run, so there is no review report. " +
+        "Reject it with a reason; the author can then edit and resubmit it, which runs the review again.",
+    };
+  }
+  const blockers = (r.blockers as unknown[]).filter(
+    (f): f is ReviewFinding =>
+      !!f &&
+      typeof f === "object" &&
+      (f as ReviewFinding).severity === "blocker" &&
+      BLOCKER_AUTHORIZED_SOURCES.has((f as ReviewFinding).source),
+  );
+  if (blockers.length === 0) return null;
+  const named = blockers.map((b) => `${b.code}: ${b.message}`).join("; ");
+  return {
+    code: "review_blocked",
+    error:
+      `This proposal cannot be approved: the fixed rule check of its review found ` +
+      `${blockers.length} blocker${blockers.length === 1 ? "" : "s"}: ${named}. ` +
+      "Reject it with a reason; the author can then correct the agent and resubmit it.",
+    blockers,
+  };
 }

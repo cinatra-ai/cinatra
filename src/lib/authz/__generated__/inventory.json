@@ -42,7 +42,7 @@
       "primitiveName": "agent_creation_request_retry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 863
+      "line": 867
     },
     {
       "primitiveName": "agent_delete",
@@ -282,7 +282,7 @@
       "primitiveName": "agents_list",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp",
-      "line": 876
+      "line": 880
     },
     {
       "primitiveName": "appointment_schedules_list",
