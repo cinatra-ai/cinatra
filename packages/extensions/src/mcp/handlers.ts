@@ -22,6 +22,36 @@ import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 // wired in one place. The `extensions_search` visibility filter protects read
 // surfaces; this helper protects install/update/uninstall lifecycle surfaces
 // whenever package resolution supplies origin metadata.
+
+// cinatra#4920: the install batch records the packages whose rollback failed
+// as a `rollbackIncomplete` list on the error it throws (also on the two errors
+// it rethrows raw). Read structurally from the error or its `cause` chain (no
+// cross-package import); an empty list is left out of the result.
+function readRollbackIncomplete(err: unknown): string[] {
+  let node: unknown = err;
+  for (let depth = 0; depth < 5 && node !== null && typeof node === "object"; depth++) {
+    const list = (node as { rollbackIncomplete?: unknown }).rollbackIncomplete;
+    if (Array.isArray(list)) return list.filter((p): p is string => typeof p === "string");
+    node = (node as { cause?: unknown }).cause;
+  }
+  return [];
+}
+
+function withRollbackIncomplete<T extends { message: string }>(
+  result: T,
+  err: unknown,
+): T & { rollbackIncomplete?: string[] } {
+  const rollbackIncomplete = readRollbackIncomplete(err);
+  if (rollbackIncomplete.length === 0) return result;
+  return {
+    ...result,
+    rollbackIncomplete,
+    message:
+      `${result.message} ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")}: ` +
+      `these need manual recovery.`,
+  };
+}
+
 // A connector/workflow whose UI can only register at a static boot pass
 // (bundled-react / declared cube contributions) raises a TYPED requires-rebuild
 // error from its handler/saga. Surface it as a CLEAR result state (not a 500),
@@ -32,16 +62,26 @@ import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 function surfaceRequiresRebuild(
   err: unknown,
   input: { packageName: string; packageVersion: string },
-): { success: false; requiresRebuild: true; packageName: string; packageVersion: string; message: string } | null {
+): {
+  success: false;
+  requiresRebuild: true;
+  packageName: string;
+  packageVersion: string;
+  message: string;
+  rollbackIncomplete?: string[];
+} | null {
   const code = (err as { code?: unknown } | null)?.code;
   if (code !== "REQUIRES_REBUILD") return null;
-  return {
-    success: false,
-    requiresRebuild: true,
-    packageName: input.packageName,
-    packageVersion: input.packageVersion,
-    message: err instanceof Error ? err.message : String(err),
-  };
+  return withRollbackIncomplete(
+    {
+      success: false as const,
+      requiresRebuild: true as const,
+      packageName: input.packageName,
+      packageVersion: input.packageVersion,
+      message: err instanceof Error ? err.message : String(err),
+    },
+    err,
+  );
 }
 
 // A closure member whose `package.json#cinatra` block fails the fail-closed
@@ -63,22 +103,26 @@ function surfaceContractViolation(
   packageVersion: string;
   missingFields: string[];
   message: string;
+  rollbackIncomplete?: string[];
 } | null {
   let node: unknown = err;
   for (let depth = 0; depth < 5 && node != null; depth++) {
     if ((node as { code?: unknown }).code === "AGENT_PACKAGE_CONTRACT_VIOLATION") {
       const viol = node as { packageName?: unknown; missingFields?: unknown };
-      return {
-        success: false,
-        contractViolation: true,
-        packageName:
-          typeof viol.packageName === "string" ? viol.packageName : input.packageName,
-        packageVersion: input.packageVersion,
-        missingFields: Array.isArray(viol.missingFields)
-          ? viol.missingFields.filter((f): f is string => typeof f === "string")
-          : [],
-        message: node instanceof Error ? node.message : String(node),
-      };
+      return withRollbackIncomplete(
+        {
+          success: false as const,
+          contractViolation: true as const,
+          packageName:
+            typeof viol.packageName === "string" ? viol.packageName : input.packageName,
+          packageVersion: input.packageVersion,
+          missingFields: Array.isArray(viol.missingFields)
+            ? viol.missingFields.filter((f): f is string => typeof f === "string")
+            : [],
+          message: node instanceof Error ? node.message : String(node),
+        },
+        err,
+      );
     }
     node = (node as { cause?: unknown }).cause;
   }
@@ -98,6 +142,8 @@ type ExtensionsInstallResult =
       packageName: string;
       packageVersion: string;
       message: string;
+      /** cinatra#4920: packages whose rollback failed; absent when none. */
+      rollbackIncomplete?: string[];
     }
   | {
       success: false;
@@ -106,6 +152,8 @@ type ExtensionsInstallResult =
       packageVersion: string;
       missingFields: string[];
       message: string;
+      /** cinatra#4920: packages whose rollback failed; absent when none. */
+      rollbackIncomplete?: string[];
     };
 
 async function extensionsInstallBody(

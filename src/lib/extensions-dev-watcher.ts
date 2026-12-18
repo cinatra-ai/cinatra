@@ -316,9 +316,47 @@ export async function healSkillInstallRecordForLoadedPackage(
   }
 }
 
+/**
+ * The declared-tables activation for an in-tree ARTIFACT package
+ * (cinatra#6254). The development boot's agent road reaches the host's
+ * declared-tables activation through `ensureAgentPackageFromGitFile`
+ * (cinatra#3462); an artifact package never takes that road, so without this
+ * step an artifact extension that declares its own tables would have no role
+ * and no table on a development database. It is the SAME host function the
+ * agent road calls — nothing about the tables is artifact-specific.
+ */
+export type ArtifactDeclaredTablesActivationFn = (input: {
+  packageName: string;
+  /** The package's own manifest directory. */
+  packageDir: string;
+}) => Promise<void>;
+
+async function defaultActivateArtifactDeclaredTables(input: {
+  packageName: string;
+  packageDir: string;
+}): Promise<void> {
+  const { ensureExtensionDeclaredTablesFromPackageDir } = await import(
+    "@/lib/extension-migration-host"
+  );
+  const result = await ensureExtensionDeclaredTablesFromPackageDir({
+    packageDir: input.packageDir,
+    packageName: input.packageName,
+  });
+  if (!result.activated) {
+    throw new Error(
+      `the host declared-tables road found no declaration for ${input.packageName} in ${input.packageDir} ` +
+        `although its manifest declares tables — the manifest changed underneath the scan`,
+    );
+  }
+}
+
 async function loadOnePackage(
   pkgDir: string,
-  opts?: { skipAgents?: boolean },
+  opts?: {
+    skipAgents?: boolean;
+    /** Test seam — defaults to the host's declared-tables activation. */
+    activateArtifactDeclaredTables?: ArtifactDeclaredTablesActivationFn;
+  },
 ): Promise<LoadResult> {
   const pkgDirName = path.basename(pkgDir);
 
@@ -428,7 +466,11 @@ async function loadOnePackage(
   const pkgJsonPath = path.join(pkgDir, "package.json");
   if (!existsSync(pkgJsonPath))
     return { agentChanged: false, kind: "unknown", skillsRegistered: 0, pkgDirName };
-  let pkgJson: { name?: string; version?: string; cinatra?: { kind?: string } };
+  let pkgJson: {
+    name?: string;
+    version?: string;
+    cinatra?: { kind?: string; declaredTables?: unknown };
+  };
   try {
     pkgJson = JSON.parse(await readFile(pkgJsonPath, "utf8"));
   } catch {
@@ -517,6 +559,24 @@ async function loadOnePackage(
       pkgName: pkgJson.name ?? pkgDirName,
       pkgDirName,
     })).length;
+    // The tables this artifact extension owns (cinatra#6254): put its role and
+    // its declared tables in place, exactly as the agent road does for an
+    // agent. A package that declares none never resolves the host module. A
+    // failure is logged with the package's name; like every other step of
+    // this development scan it never breaks the scan of the next package.
+    const declaredTables = pkgJson.cinatra?.declaredTables;
+    if (declaredTables !== undefined && declaredTables !== null && typeof pkgJson.name === "string") {
+      const activate = opts?.activateArtifactDeclaredTables ?? defaultActivateArtifactDeclaredTables;
+      try {
+        await activate({ packageName: pkgJson.name, packageDir: pkgDir });
+      } catch (err) {
+        console.warn(
+          `[cinatra:extensions:artifact] ${pkgJson.name} declares tables but the declared-tables ` +
+            `activation failed (${err instanceof Error ? err.message : String(err)}) — its database ` +
+            `role and tables are not in place (cinatra#6254)`,
+        );
+      }
+    }
     return {
       agentChanged: false,
       kind: "artifact",

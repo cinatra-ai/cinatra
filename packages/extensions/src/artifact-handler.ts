@@ -19,6 +19,7 @@ import {
   ARTIFACT_ALLOWED_CINATRA_KEYS as ALLOWED_CINATRA_KEYS,
   parseArtifactUi,
 } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 
 // Validate the SEMANTIC artifact manifest. An artifact extension declares a
 // semantic work-product type; representation details live under
@@ -361,6 +362,22 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
             `artifact extensions may only declare cinatra.{${[...ALLOWED_CINATRA_KEYS].join(",")}}; ` +
               `unexpected key(s): ${extraneous.join(", ")}`,
           );
+        }
+      }
+      // cinatra.declaredTables (cinatra#6254): an artifact extension may own
+      // tables exactly as an agent does, and its declaration meets the SAME
+      // parser (`parseDeclaredTables`) the install preflight and the publisher
+      // apply to an agent's — so a broken declaration is refused here with the
+      // very message an agent would get, before it can reach an install.
+      if (
+        cinatra != null &&
+        typeof s.name === "string" &&
+        (cinatra as { declaredTables?: unknown }).declaredTables != null
+      ) {
+        try {
+          parseDeclaredTables((cinatra as { declaredTables?: unknown }).declaredTables, s.name);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
         }
       }
       // cinatra.artifact.ui (cinatra#1621, epic #1620): FAIL-CLOSED at the
