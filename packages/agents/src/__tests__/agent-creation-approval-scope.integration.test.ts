@@ -26,10 +26,21 @@
  * creates the real agent_templates row under THAT name — exactly as
  * `installAgentFromPackage` does inside the real publish.
  *
+ * THE INSTANCE is what setup leaves behind (cinatra#6177): an identity row with
+ * the credential and the address it was issued for, and that address in the
+ * environment. The registry at the address is an in-process stand-in. The last
+ * group of tests takes the REAL `agent_source_*` handlers instead of the
+ * substitute, so an approval and a retry go through to that registry.
+ *
  * Skips without a real DB, like every other *.integration.test.ts here.
  */
-import { describe, it, expect, beforeAll, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -59,9 +70,30 @@ const publishedTemplateIdBySlug = new Map<string, string>();
  *  omits it would silently skip the gate. */
 const proposedNameBySlug = new Map<string, string>();
 
+/** `handlers`: the real `agent_source_*` handlers, or null for the substitute.
+ *  `sources`: the directory the real ones write an agent's files to. */
+const road = vi.hoisted(() => ({
+  handlers: null as Record<string, unknown> | null,
+  sources: "",
+}));
+vi.mock("../agent-runtime-mount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
+  resolveDevExtensionSourceRoot: () => road.sources,
+}));
+// The reviewer's browser session: the real publish reads the organization from it.
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth-session")>()),
+  getAuthSession: async () => ({
+    user: { id: ADMIN_ID, role: "admin" },
+    session: { activeOrganizationId: ORG_ID },
+  }),
+}));
+// The package's alias puts a stub without an identity here; take the real one.
+vi.mock("@/lib/verdaccio-config", () => vi.importActual("../../../../src/lib/verdaccio-config"));
+
 // Substitute ONLY the Verdaccio/disk adapter. Everything else stays real.
 vi.mock("../mcp/handlers", () => ({
-  createAgentBuilderPrimitiveHandlers: () => ({
+  createAgentBuilderPrimitiveHandlers: () => road.handlers ?? ({
     agent_source_write: async () => ({ written: true }),
     agent_source_write_files: async (r: { input: { packageSlug: string } }) => {
       const slug = r.input.packageSlug;
@@ -111,8 +143,132 @@ async function pg<T = Record<string, unknown>>(sql: string, params: unknown[] = 
   }
 }
 
+// ---------------------------------------------------------------------------
+// The registry: the part of the npm protocol that a publish and the install
+// after it use. Like the shipped one, it lets everybody read and only a known
+// credential write.
+// ---------------------------------------------------------------------------
+const REGISTRY_CREDENTIAL = `registry-${randomUUID()}`;
+type Packument = {
+  versions: Record<string, { dist: { tarball: string } }>;
+  _attachments: Record<string, { data: string }>;
+};
+const registry = {
+  server: null as Server | null,
+  url: "",
+  packages: new Map<string, Packument>(),
+  writes: [] as Array<{ name: string; authorization: string | undefined }>,
+  /** Answer the next writes with this status instead of taking them. */
+  failWritesWith: null as number | null,
+};
+
+async function bodyOf(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function startRegistry(): Promise<void> {
+  const server = createServer(async (req, res) => {
+    const answer = (status: number, body: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    const [name = "", tarball] = decodeURIComponent(
+      new URL(req.url ?? "/", registry.url).pathname.slice(1),
+    ).split("/-/");
+    if (req.method === "PUT") {
+      const body = await bodyOf(req);
+      registry.writes.push({ name, authorization: req.headers.authorization });
+      if (registry.failWritesWith) return answer(registry.failWritesWith, {});
+      if (req.headers.authorization !== `Bearer ${REGISTRY_CREDENTIAL}`) {
+        return answer(401, { error: `authorization required to publish package ${name}` });
+      }
+      const packument = JSON.parse(body) as Packument;
+      for (const version of Object.values(packument.versions)) {
+        version.dist.tarball = `${registry.url}/${name}/-/package.tgz`;
+      }
+      registry.packages.set(name, packument);
+      return answer(201, { ok: true });
+    }
+    const packument = registry.packages.get(name);
+    if (!packument) return answer(404, { error: "no such package available" });
+    if (!tarball) return answer(200, packument);
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    res.end(Buffer.from(Object.values(packument._attachments)[0]!.data, "base64"));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  registry.server = server;
+  registry.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+// ---------------------------------------------------------------------------
+// The instance, as setup leaves it. The environment and the identity row are
+// put back at the end: the suites of this tier share one database.
+// ---------------------------------------------------------------------------
+const CHANGED_ENV = [
+  "CINATRA_AGENT_REGISTRY_URL",
+  "CINATRA_AGENT_REGISTRY_TOKEN",
+  "CINATRA_AGENT_REGISTRY_SCOPE",
+  "CINATRA_ENCRYPTION_KEY",
+  "CINATRA_EXTENSION_DATA_ROOT",
+  "HOME",
+] as const;
+const priorEnv = Object.fromEntries(CHANGED_ENV.map((key) => [key, process.env[key]]));
+const IDENTITY_ROW = `cinatra.metadata WHERE key = 'instance_identity'`;
+let priorIdentity: Array<{ value: unknown }> = [];
+let workDir = "";
+
+async function setUpInstance(): Promise<void> {
+  workDir = await mkdtemp(path.join(tmpdir(), "approval-scope-"));
+  road.sources = path.join(workDir, "sources");
+  await startRegistry();
+
+  process.env.CINATRA_AGENT_REGISTRY_URL = registry.url;
+  delete process.env.CINATRA_AGENT_REGISTRY_TOKEN;
+  // Not the instance's namespace: it must not become the name of an agent.
+  process.env.CINATRA_AGENT_REGISTRY_SCOPE = "@uat2597-environment";
+  process.env.CINATRA_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+  process.env.CINATRA_EXTENSION_DATA_ROOT = path.join(workDir, "data");
+  process.env.HOME = workDir; // no ~/.npmrc with a credential of its own
+
+  priorIdentity = await pg<{ value: unknown }>(`SELECT value FROM ${IDENTITY_ROW}`);
+  await pg(`DELETE FROM ${IDENTITY_ROW}`);
+  const { encryptSecret } = await import("@/lib/instance-secrets");
+  const { writeInstanceIdentity } = await import("@/lib/instance-identity-store");
+  const credential = encryptSecret(REGISTRY_CREDENTIAL, "vendor.token");
+  writeInstanceIdentity({
+    instanceNamespace: INSTANCE_VENDOR,
+    instanceDisplayName: "UAT2597 Instance",
+    tokenCiphertext: credential.ciphertext,
+    tokenIv: credential.iv,
+    tokenAlgo: "aes-256-gcm",
+    registryUrl: registry.url,
+    firstPublishedAt: null,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+afterAll(async () => {
+  if (!hasDb || !workDir) return;
+  await pg(`DELETE FROM ${IDENTITY_ROW}`);
+  for (const { value } of priorIdentity) {
+    await pg(`INSERT INTO cinatra.metadata (key, value) VALUES ('instance_identity', $1)`, [
+      typeof value === "string" ? value : JSON.stringify(value),
+    ]);
+  }
+  for (const key of CHANGED_ENV) {
+    if (priorEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = priorEnv[key];
+  }
+  registry.server?.closeAllConnections();
+  registry.server?.close();
+  await rm(workDir, { recursive: true, force: true });
+});
+
 beforeAll(async () => {
   if (!hasDb) return;
+  await setUpInstance();
   await pg(
     `INSERT INTO public."organization" (id,name,slug,"createdAt") VALUES ($1,$2,$3,now())
      ON CONFLICT (id) DO NOTHING`,
@@ -145,6 +301,41 @@ beforeAll(async () => {
   );
 });
 
+/** An agent that only starts and ends: enough for the real compiler. */
+function smallestAgent(slug: string): Record<string, unknown> {
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: slug,
+    name: slug,
+    description: slug,
+    metadata: { cinatra: { type: "flow" } },
+    inputs: [],
+    outputs: [],
+    start_node: { $component_ref: "start" },
+    nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+    control_flow_connections: [
+      {
+        component_type: "ControlFlowEdge",
+        name: "e0",
+        from_node: { $component_ref: "start" },
+        to_node: { $component_ref: "end" },
+      },
+    ],
+    data_flow_connections: [],
+    $referenced_components: {
+      start: {
+        component_type: "StartNode",
+        id: "start",
+        name: "start",
+        inputs: [],
+        metadata: { cinatra: { required: [] } },
+      },
+      end: { component_type: "EndNode", id: "end", name: "end", outputs: [] },
+    },
+  };
+}
+
 /** Propose through the REAL request store, then approve through the REAL
  *  decide primitive with a team access scope. Returns the decide envelope. */
 async function proposeThenApprove(proposedScope: string) {
@@ -162,8 +353,8 @@ async function proposeThenApprove(proposedScope: string) {
       packageSlug: slug,
       packageName,
       packageVersion: "0.1.0",
-      oas: { agentspec_version: "26.1.0", component_type: "Flow", name: slug },
-      packageJson: { name: packageName, version: "0.1.0" },
+      oas: smallestAgent(slug),
+      packageJson: { name: packageName, version: "0.1.0", license: "MIT", description: slug },
       skillMd: `# ${slug}\n`,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any,
@@ -191,9 +382,11 @@ async function proposeThenApprove(proposedScope: string) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any)) as {
     error?: string;
+    code?: string;
+    request?: { status?: string };
     structuredContent?: { agentTemplateId?: string | null };
   };
-  return { slug, packageName, out };
+  return { slug, packageName, out, requestId: row.id };
 }
 
 describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED template (real DB)", () => {
@@ -308,5 +501,97 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
       [foreignId],
     );
     expect(after.org_id).toBe(foreignOrgId);
+  });
+});
+
+describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the registry (real publish)", () => {
+  beforeAll(async () => {
+    const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
+    road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+  });
+  afterEach(() => {
+    registry.failWritesWith = null;
+    registry.writes = [];
+    process.env.CINATRA_AGENT_REGISTRY_URL = registry.url;
+  });
+  afterAll(async () => {
+    road.handlers = null;
+    // The install keeps the skill text of each agent in the local skill store.
+    const skillStore = path.join(process.cwd(), "data", "skill-store", "workspace", "~agents");
+    await rm(path.join(skillStore, INSTANCE_VENDOR), { recursive: true, force: true });
+  });
+
+  const statusOf = async (requestId: string) =>
+    (
+      await pg<{ status: string }>(
+        `SELECT status FROM cinatra.agent_creation_request WHERE id = $1`,
+        [requestId],
+      )
+    )[0]?.status;
+
+  /** Published with the stored credential, under the instance's own name, and
+   *  recorded in the database with that name as its origin. */
+  async function expectPublished(slug: string): Promise<string | undefined> {
+    const name = `@${INSTANCE_VENDOR}/${slug}`;
+    expect(Object.keys(registry.packages.get(name)?.versions ?? {})).toEqual(["0.1.0"]);
+    expect(registry.writes.at(-1)).toEqual({
+      name,
+      authorization: `Bearer ${REGISTRY_CREDENTIAL}`,
+    });
+    const { readAgentTemplateByPackageName, readAgentTemplateOrigin } = await import("../store");
+    const template = await readAgentTemplateByPackageName(name);
+    expect(template?.orgId).toBe(ORG_ID);
+    expect(await readAgentTemplateOrigin(name)).toMatchObject({
+      scope: `@${INSTANCE_VENDOR}`,
+      visibility: "private",
+      registryUrl: registry.url,
+    });
+    return template?.id;
+  }
+
+  it("approve publishes with the stored credential, under the instance's own name", async () => {
+    const { slug, out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.error).toBeUndefined();
+    expect(await statusOf(requestId)).toBe("published");
+    expect(out.structuredContent?.agentTemplateId).toBe(await expectPublished(slug));
+  }, 120_000);
+
+  it("a publish that fails leaves the approval recorded, and a retry publishes", async () => {
+    registry.failWritesWith = 503;
+    const { slug, out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.error).toMatch(/^agent_source_publish: /);
+    expect(out.request?.status).toBe("approved");
+    expect(await statusOf(requestId)).toBe("approved");
+    expect(registry.packages.has(`@${INSTANCE_VENDOR}/${slug}`)).toBe(false);
+
+    registry.failWritesWith = null;
+    const { handleAgentCreationRequestRetryPublish } = await import(
+      "../mcp/agent-creation-request-handlers"
+    );
+    const retried = (await handleAgentCreationRequestRetryPublish({
+      primitiveName: "agent_creation_request_retry_publish",
+      input: { id: requestId },
+      actor: {
+        actorType: "human",
+        source: "ui",
+        userId: ADMIN_ID,
+        organizationId: ORG_ID,
+        platformRole: "platform_admin",
+      },
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)) as { error?: string };
+    expect(retried.error).toBeUndefined();
+    expect(await statusOf(requestId)).toBe("published");
+    expect(await expectPublished(slug)).toBeTruthy();
+  }, 120_000);
+
+  it("records no approval, and sends nothing, when the stored credential is for another address", async () => {
+    process.env.CINATRA_AGENT_REGISTRY_URL = `${registry.url}/another`;
+    const { out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.code).toBe("publish_credential_missing");
+    expect(out.request).toBeUndefined();
+    expect(await statusOf(requestId)).toBe("proposed");
+    expect(registry.writes).toEqual([]);
   });
 });

@@ -499,18 +499,85 @@ export class UnknownSkillDeliveryMechanismError extends Error {
   }
 }
 
-/** Resolve a provider's mechanism, failing closed on an undeclared provider. */
+/**
+ * A skill delivery transport a provider connector declares in its
+ * `cinatra.llmProvider` block (`skillDeliveryTransport`, cinatra#5112). The
+ * names are the SDK's transport names (`LLM_SKILL_DELIVERY_TRANSPORTS`); this
+ * leaf restates them because it does not depend on the SDK.
+ */
+export type DeclaredSkillDeliveryTransport =
+  | "hosted_shell"
+  | "system_prompt_inline"
+  | "provider_container";
+
+/** Each declared transport's mechanism. Keyed by transport, never by provider. */
+const TRANSPORT_SKILL_DELIVERY_MECHANISM: Readonly<
+  Record<DeclaredSkillDeliveryTransport, SkillDeliveryMechanism>
+> = Object.freeze({
+  hosted_shell: "tool-mount",
+  system_prompt_inline: "inline",
+  provider_container: "container",
+});
+
+/**
+ * What the host knows about a provider's declared transport (cinatra#5112):
+ * a declared transport, nothing declared, or a declaration the host REFUSED.
+ * "None" and "refused" are kept apart so a refused declaration can never be
+ * read as an absent one.
+ */
+export type SkillDeliveryTransportDeclaration =
+  | { readonly kind: "declared"; readonly transport: DeclaredSkillDeliveryTransport }
+  | { readonly kind: "none" }
+  | { readonly kind: "refused"; readonly reason: string };
+
+/** Thrown when a provider's declared skill delivery transport cannot be used. */
+export class RefusedSkillDeliveryTransportError extends Error {
+  constructor(provider: string, reason: string) {
+    super(`Skill delivery for provider "${provider}" is refused: ${reason}.`);
+    this.name = "RefusedSkillDeliveryTransportError";
+  }
+}
+
+/**
+ * Resolve a provider's mechanism. A transport the provider's connector
+ * DECLARES wins (cinatra#5112); with nothing declared (or no declaration
+ * given), the provider map answers, failing closed on an undeclared provider.
+ * A refused declaration, a declared value outside the transport names and an
+ * answer of any other kind fail closed, never falling back to the map.
+ */
 export function resolveSkillDeliveryMechanism(
   provider: string,
+  declaration?: SkillDeliveryTransportDeclaration,
 ): SkillDeliveryMechanism {
+  if (declaration !== undefined && declaration.kind !== "none") {
+    if (declaration.kind === "refused") {
+      throw new RefusedSkillDeliveryTransportError(provider, declaration.reason);
+    }
+    const transport = declaration.kind === "declared" ? declaration.transport : undefined;
+    const declared =
+      transport !== undefined &&
+      Object.prototype.hasOwnProperty.call(TRANSPORT_SKILL_DELIVERY_MECHANISM, transport)
+        ? TRANSPORT_SKILL_DELIVERY_MECHANISM[transport]
+        : undefined;
+    if (!declared) {
+      throw new RefusedSkillDeliveryTransportError(
+        provider,
+        `it declares an unknown skill delivery transport ${JSON.stringify(transport ?? declaration)}`,
+      );
+    }
+    return declared;
+  }
   const mechanism = PROVIDER_SKILL_DELIVERY_MECHANISM[provider];
   if (!mechanism) throw new UnknownSkillDeliveryMechanismError(provider);
   return mechanism;
 }
 
 /** True when core must expand and inline the skill bodies itself. */
-export function isInlineSkillMechanism(provider: string): boolean {
-  return resolveSkillDeliveryMechanism(provider) === "inline";
+export function isInlineSkillMechanism(
+  provider: string,
+  declaration?: SkillDeliveryTransportDeclaration,
+): boolean {
+  return resolveSkillDeliveryMechanism(provider, declaration) === "inline";
 }
 
 // ---------------------------------------------------------------------------

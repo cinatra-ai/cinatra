@@ -284,6 +284,18 @@ describe("cinatra#4903 — the writers store the digest of the flow they store",
     expect(digestWrite.values.seededFlowDigest).toBe(row.seededFlowDigest);
   });
 
+  it("an update that fails puts the stored flow and its digest back as they were (cinatra#5567)", async () => {
+    const { createAgentVersion } = await import("../store");
+    await installAgentFromPackage({ packageName: PKG, orgId: "org-1" });
+    // An edit made here: the digest must stay the installed flow's, or the edit would read as the package's own.
+    Object.assign(findByPackage(PKG)!, { taskSpec: "Edited here." });
+    const before = { ...findByPackage(PKG)!, updatedAt: null };
+    compiled = compiledFixture({ prompt: "Write a longer piece about the topic.", hasArtifactBindings: true });
+    vi.mocked(createAgentVersion).mockRejectedValueOnce(new Error("version insert failed"));
+    await expect(installAgentFromPackage({ packageName: PKG, orgId: "org-1" })).rejects.toThrow("version insert failed");
+    expect({ ...findByPackage(PKG)!, updatedAt: null }).toEqual(before);
+  });
+
   it("the seed's digest covers the name, description and executionProvider it stores", async () => {
     await ensureBundledAgentTemplateRecord({ packageName: PKG, packageVersion: "1.0.0", seedDir });
     const row = findByPackage(PKG)!;

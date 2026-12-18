@@ -65,6 +65,11 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+// The three cases below read the same on the code before the change and with it:
+// the two edited ones only add an optional call, the third pins a refusal.
+// red-first-pin: resolves the structurally-valid registered facade and skips invalid impls
+// red-first-pin: converter lookup degrades like 'no converter registered' (the WP convert primitive's passthrough)
+// red-first-pin: a provider without buildDraftPayload is not a blog system, whatever else it has
 describe("blog-system resolution", () => {
   it("degrades to null with an empty registry; require* throws the descriptive degraded error", () => {
     expect(resolveBlogSystem()).toBeNull();
@@ -81,7 +86,7 @@ describe("blog-system resolution", () => {
       impl: BLOG_IMPL,
     });
     const system = requireBlogSystem();
-    const result = await system.materializeBlogImage({
+    const result = await system.materializeBlogImage?.({
       imageBase64: "aGk=",
       imageMimeType: "image/png",
       title: "t",
@@ -93,8 +98,33 @@ describe("blog-system resolution", () => {
   it("converter lookup degrades like 'no converter registered' (the WP convert primitive's passthrough)", () => {
     // Absent provider → optional-chained lookup yields undefined → the
     // handler's existing `if (!converter)` passthrough branch fires.
-    const converter = resolveBlogSystem()?.getWordPressContentConverter("wp-1");
+    const converter = resolveBlogSystem()?.getWordPressContentConverter?.("wp-1");
     expect(converter).toBeUndefined();
+  });
+});
+
+describe("blog-system resolution, optional members", () => {
+  it("accepts a provider that has only buildDraftPayload (core calls nothing else)", async () => {
+    const impl = { buildDraftPayload: vi.fn(async () => ({ createPayload: { title: "t" } })) };
+    registerCapabilityProvider("blog-system", { packageName: "@v/draft-only-blog", impl });
+    expect(resolveBlogSystem()).toBe(impl);
+    const system = requireBlogSystem();
+    expect(system.materializeBlogImage).toBeUndefined();
+    expect(system.getWordPressContentConverter).toBeUndefined();
+    await system.buildDraftPayload({} as never);
+    expect(impl.buildDraftPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a provider without buildDraftPayload is not a blog system, whatever else it has", () => {
+    registerCapabilityProvider("blog-system", {
+      packageName: "@v/image-only-blog",
+      impl: {
+        materializeBlogImage: vi.fn(async () => ({ artifactId: "a", representationRevisionId: "r" })),
+        getWordPressContentConverter: vi.fn(() => null),
+      },
+    });
+    expect(resolveBlogSystem()).toBeNull();
+    expect(() => requireBlogSystem()).toThrow(/Blog system unavailable/);
   });
 });
 

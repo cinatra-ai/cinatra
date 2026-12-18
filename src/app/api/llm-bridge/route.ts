@@ -127,13 +127,13 @@ import { withUsageAttribution } from "@cinatra-ai/llm/usage-metering";
 import {
   resolveCinatraLlmDispatch,
   inferMimeTypeFromUrlOrHeader,
-  GEMINI_MEDIA_MIME_ALLOWLIST,
   MEDIA_MAX_BYTES,
+  readMediaInputStatement,
   streamFetchWithSizeCap,
 } from "./_llm-dispatch";
 import {
   BridgeUrlError,
-  isYouTubeUrlStrict,
+  isUrlHostListed,
   validateExternalUrl,
 } from "./_url-validation";
 import { safeFetch } from "./_safe-fetch";
@@ -218,11 +218,12 @@ const RequestSchema = z.object({
   // @cinatra-ai/agents/llm-provider-policy (single source of truth). When
   // undefined, dispatch remains backward-compatible.
   cinatra_llm: OasCinatraLlmSchema,
-  // Optional media payload for the media-input branch. `kind` uses
-  // z.preprocess to normalize "" and null to undefined because the OAS
-  // ApiNode renders `kind: '{{ kind }}'`, which evaluates to '' when the
-  // caller omits the field; the enum would otherwise 400 reject. Activated
-  // by the media branch in POST() only when:
+  // Optional media payload for the media-input branch. `kind` is accepted and
+  // never read: the OAS ApiNode renders `kind: '{{ kind }}'`, which is '' when
+  // the caller omits the field, and an older caller may send null or any
+  // string, so none of those values is refused. The route decides by the
+  // provider's declared media_input capability and the URL's host only.
+  // Activated by the media branch in POST() only when:
   //   dispatch.kind === "dispatch" &&
   //   body.cinatra_llm?.capabilityRequired === "media_input" &&
   //   the provider in play declares media_input
@@ -230,15 +231,12 @@ const RequestSchema = z.object({
   media: z
     .object({
       url: z.string().url(),
-      kind: z.preprocess(
-        (v) => (v === "" || v === null ? undefined : v),
-        z.enum(["audio", "video", "youtube"]).optional(),
-      ),
+      kind: z.string().nullish(),
     })
     .strict()
     .optional(),
-  // Optional artifact attachments for the prompt turn. `media` (external-URL
-  // Gemini path) is left untouched. The text-only WayFlow resume path can
+  // Optional artifact attachments for the prompt turn. `media` (the
+  // external-URL media road) is left untouched. The text-only WayFlow resume path can
   // instead embed `{ text, attachments }` as a JSON string in `user`
   // (parsed downstream).
   attachments: z
@@ -1303,7 +1301,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       : undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
-  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3).
+  // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
+  // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
@@ -1341,9 +1340,23 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // before any provider is reached. The run is the one the token proved, else the
   // one the context-id header names; the step is the verified step above, or none.
   const publishRun = runFromToken ?? runFromContextId;
-  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, holdRelease))) {
+  let claimedDecisionId: string | undefined;
+  if (publishRun && !(await publishCallAllowed(publishRun, verifiedStepId, (release, claim) => {
+    holdRelease(release);
+    claimedDecisionId = claim?.decisionId;
+  }))) {
     return NextResponse.json(
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
+      { status: 403 },
+    );
+  }
+  // cinatra#6042 — a call that took a claim is a publishing step's call. It must carry the verified decision of
+  // exactly that claim, as on the passthrough road, with the same answers; POST releases the claim.
+  if (claimedDecisionId && verifiedPublishDecisionId !== claimedDecisionId) {
+    return NextResponse.json(
+      verifiedPublishDecisionId === undefined
+        ? { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" }
+        : { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
       { status: 403 },
     );
   }
@@ -1412,6 +1425,25 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       throw err;
     }
     try {
+    // The provider's adapter, resolved ONCE before any decision or fetch
+    // (cinatra#5113): its own statement says which media types it accepts by
+    // file and which hosts' URLs it reads itself. An adapter that is not
+    // available is refused here, before the media is fetched.
+    const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
+    if (!adapter) {
+      return NextResponse.json(
+        {
+          error: "preferred_provider_unavailable",
+          code: "PREFERRED-PROVIDER-UNAVAILABLE",
+          requestedProvider: dispatch.effectiveProvider,
+        },
+        { status: 503 },
+      );
+    }
+    // Fails closed: an adapter that states nothing accepts no media type and
+    // reads no URL itself.
+    const mediaInput = readMediaInputStatement(adapter);
+
     // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
@@ -1436,28 +1468,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       effectiveProvider: dispatch.effectiveProvider,
     } as const;
 
-    // Host-allowlist only: do not trust `kind === "youtube"` by itself.
-    // Uses `isYouTubeUrlStrict` from `_url-validation.ts`, whose explicit
-    // allowlist includes `youtube-nocookie.com`. The test suite covers this
-    // helper directly.
-    const isYouTube = isYouTubeUrlStrict(body.media.url);
+    // Decided by the URL's host only, never by the caller's `kind`: a host the
+    // adapter states it reads itself (`isUrlHostListed`, an exact comparison).
+    const isNativelyRead = isUrlHostListed(body.media.url, mediaInput.urlHosts);
 
-    if (isYouTube) {
-      // YouTube branch — the URL goes to the media provider's text
-      // adapter.generate path, which ingests YouTube URLs natively.
-      const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
-      if (!adapter) {
-        return NextResponse.json(
-          {
-            error: "preferred_provider_unavailable",
-            code: "PREFERRED-PROVIDER-UNAVAILABLE",
-            requestedProvider: dispatch.effectiveProvider,
-          },
-          { status: 503 },
-        );
-      }
-      const youTubeRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
-      if (youTubeRead.refused) return youTubeRead.refused;
+    if (isNativelyRead) {
+      // Native-URL branch — the URL goes unread to the provider's text
+      // adapter.generate path, which reads it itself.
+      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      if (nativeUrlRead.refused) return nativeUrlRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generate({
           system: combinedSystem,
@@ -1466,17 +1485,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           maxSteps: 1,
         }),
       );
-      const youTubeText = result.text ?? "";
-      const youTubeFailure = declaredStepFailureBody(
-        youTubeText,
+      const nativeUrlText = result.text ?? "";
+      const nativeUrlFailure = declaredStepFailureBody(
+        nativeUrlText,
         body.completed_error_codes,
         mediaCallerLabel,
       );
-      if (youTubeFailure) return NextResponse.json(youTubeFailure, { status: 422 });
-      return NextResponse.json({ text: youTubeText });
+      if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
+      return NextResponse.json({ text: nativeUrlText });
     }
 
-    // Non-YouTube file branch — fetch + stream-count + upload + transcribe.
+    // File branch — fetch + stream-count + upload + transcribe.
     // Use safeFetch (undici dispatcher with validated DNS lookup callback).
     // The lookup that validates IS the lookup the socket uses, closing the
     // validate-then-fetch TOCTOU window.
@@ -1545,27 +1564,27 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
     }
 
-    // Derive the MIME and require it appear in the Gemini allowlist.
+    // Derive the MIME and require it to be one the adapter states it accepts.
     const mimeType = inferMimeTypeFromUrlOrHeader(
       body.media.url,
       fetched.headers.get("content-type"),
+      mediaInput.mimeTypes,
     );
-    if (!mimeType || !GEMINI_MEDIA_MIME_ALLOWLIST.has(mimeType)) {
+    if (!mimeType || !mediaInput.mimeTypes.has(mimeType)) {
       return NextResponse.json(
         {
           error: "unsupported_media_type",
           code: "MEDIA-MIME-UNSUPPORTED",
           contentType: fetched.headers.get("content-type"),
           inferredMimeType: mimeType ?? null,
-          allowlist: Array.from(GEMINI_MEDIA_MIME_ALLOWLIST),
+          allowlist: Array.from(mediaInput.mimeTypes),
         },
         { status: 400 },
       );
     }
 
     // Upload → generate → emit telemetry → best-effort delete.
-    const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
-    if (!adapter || !adapter.uploadFile || !adapter.generateFromMediaFile) {
+    if (!adapter.uploadFile || !adapter.generateFromMediaFile) {
       return NextResponse.json(
         {
           error: "preferred_provider_unavailable",

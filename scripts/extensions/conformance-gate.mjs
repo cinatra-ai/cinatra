@@ -79,6 +79,7 @@ import {
   setupPageExportFindings,
   loadTypeScriptParser,
   checkAgentKindRoles,
+  extensionKindFindings,
   uiImportFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
@@ -86,6 +87,8 @@ import {
   checkMoreRoleRules,
   sharingPanelsImportFindings,
   SHARING_PANELS_SPECIFIERS,
+  checkManifestShape,
+  hostPeerValueImportFindings,
   ScannerError,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -656,6 +659,8 @@ const LLM_PROVIDER_ALLOWED_KEYS = new Set([
   "models",
   "defaultCapable",
   "wizardEligible",
+  // Optional (cinatra#5112): its value is checked against the derived names.
+  "skillDeliveryTransport",
 ]);
 const LLM_PROVIDER_NATIVE_MCP_ALLOWED_KEYS = new Set(["status", "transports", "approval"]);
 const LLM_PROVIDER_MODELS_ALLOWED_KEYS = new Set(["default", "allowed"]);
@@ -1431,6 +1436,19 @@ function checkLlmProvider(pkg, rules) {
         "cinatra.llmProvider.wizardEligible requires defaultCapable: wizard eligibility is a strict subset of default capability (the wizard's only act is committing the stored default).",
     });
   }
+  // Optional skill delivery transport (cinatra#5112): when present, one of the
+  // names derived from the leaf.
+  if (
+    decl.skillDeliveryTransport !== undefined &&
+    (typeof decl.skillDeliveryTransport !== "string" ||
+      !rules.llmSkillDeliveryTransports.has(decl.skillDeliveryTransport))
+  ) {
+    findings.push({
+      rule: "manifest.llm-provider-skill-delivery-transport",
+      file,
+      detail: `cinatra.llmProvider.skillDeliveryTransport, when present, must be one of ${[...rules.llmSkillDeliveryTransports].join(", ")} (got ${JSON.stringify(decl.skillDeliveryTransport)}).`,
+    });
+  }
   if (typeof decl.provider !== "string" || !rules.llmProviders.has(decl.provider)) {
     findings.push({
       rule: "manifest.llm-provider-provider",
@@ -1800,8 +1818,13 @@ const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
  * this check's job to report twice).
  */
 function candidateFile(pkgDir, relNoExt) {
-  const candidates = [relNoExt, ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}${ext}`)];
-  return candidates.find((c) => existsSync(join(pkgDir, c))) ?? null;
+  const candidates = [relNoExt, ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}${ext}`), ...SOURCE_EXTENSIONS.map((ext) => `${relNoExt}/index${ext}`)];
+  return candidates.find((c) => isFileAt(pkgDir, c)) ?? null;
+}
+
+/** True for a file; a folder of that name is none (reading it would end the whole check). */
+function isFileAt(pkgDir, rel) {
+  return statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 function resolveServerEntryFile(pkgDir, pkg) {
@@ -1810,7 +1833,7 @@ function resolveServerEntryFile(pkgDir, pkg) {
   const target = pkg.exports?.[entry];
   if (typeof target === "string") {
     const rel = target.replace(/^\.\//, "");
-    return existsSync(join(pkgDir, rel)) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
+    return isFileAt(pkgDir, rel) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
   }
   // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
   // rather than a bare string — resolveDeclaredServerEntry's host-side
@@ -1821,7 +1844,7 @@ function resolveServerEntryFile(pkgDir, pkg) {
     const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
     if (typeof candidate === "string") {
       const rel = candidate.replace(/^\.\//, "");
-      if (existsSync(join(pkgDir, rel))) return rel;
+      if (isFileAt(pkgDir, rel)) return rel;
     }
   }
   // Literal-fallback: `serverEntry` not found in (or package has no)
@@ -2752,6 +2775,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828, second step: the agent role rule (an agent declares no
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
+    // cinatra#3828: the manifest names a known kind (without a `cinatra` block `manifest.missing` stands).
+    ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
   ];
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
@@ -2766,9 +2791,12 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
     findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+    // cinatra#3828: what the install or the loader refuses in any package (the manifest's
+    // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
+    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
-    // cinatra#3828: the four role rules core's own check read until now (extension tool steps,
-    // UI dependencies, HITL declarations outside an agent, design primitive copies).
+    // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
+    // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, resolvePacklist(packageDir).files ?? inScope)));

@@ -217,12 +217,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      trigger is chosen on the run page, its schema-only gate is drawn by the
      generic form and answered, and the run completes with its end outputs
      stored with the run. Not proven there: the made-up tool offered to a run
-     and called (cinatra#5560) and the stored object of a bound output
-     (cinatra#5559).
+     and called (cinatra#5560). The stored object of a bound output is proven in
+     the made-up extension proof (`agent.uploaded-bound-output-stored`).
+   - `tests/e2e/extensions-upload/source-tools-agent-run.spec.ts`, same job and
+     the same flow runtime, with a package registry the test starts itself
+     (cinatra#5568). On an instance with a namespace of its own, a made-up agent
+     is written, checked, compiled and published with the `agent_source_*` tools
+     through `/api/mcp`, and then started from `/agents` and run to its end,
+     each read under the instance's namespace. The tool calls carry the
+     administrator's browser session beside the token; a client with only the
+     token is not proven there.
    - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
-     uploaded connector asks for, granted by the operator (cinatra#5546); the
-     stored object of a bound output (cinatra#5559); and the made-up tool
-     offered to a run and called (cinatra#5560).
+     uploaded connector asks for, granted by the operator (cinatra#5546);
+     and the made-up tool offered to a run and called (cinatra#5560).
 4. **Core's own tests and boot pass with only the required extensions
    present.**
    - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
@@ -322,8 +329,14 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (discovery gate shard)". It reads each pinned extension's own workflow
      files at its pinned commit and counts the pinned extensions that have no
      calling job and, for the best caller of each, those whose caller does not
-     enforce and those whose caller pins a commit more than 30 days older than
-     core's HEAD. A caller job whose job-level `if:` can keep it from running
+     enforce and those whose caller is too old: the shared rules at the commit
+     it pins lack a rule that core has had for more than 30 days. The age of the
+     pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
+     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
+     readable day fails, and so does a pinned commit whose rules cannot be read.
+     Not caught here: a correction inside a rule the pinned commit already has,
+     and a changed list in the SDK. Core's own run over the pinned extensions
+     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
      for a pull request or a push to the default branch does not enforce. The
      `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
      the expression; never runs), and a comparison of `github.event_name`
@@ -368,6 +381,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      application already runs. The files a declared
      tool module or renderer component names are left out of the program file
      rule only.
+     It also runs the sharing panels rule and, of the five more role rules below
+     (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
+     and a screen file (cinatra#5421, cinatra#3828). The `extension_tool` step
+     rule and the UI dependency rule are not yet at install (cinatra#5107).
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -398,35 +415,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      install or update of an artifact package version that still declares
      such a component is refused (the pinned one is built into the image and
      is not met there). It does not read `cinatra.artifact.ui` (the
-     views of an artifact), a flow's reference to a component, or a file. Core's
-     own rule of cinatra#5289 (`stepRendererComponents` in
-     `scripts/audit/agent-extension-code-gate.mjs`) stays as it is until the
-     recorded items are gone.
+     views of an artifact), a flow's reference to a component, or a file. Core
+     keeps no second copy of this rule (cinatra#3828).
    - The program file rule (`roles.program-file-in-agent`, cinatra#3828,
      `programFileInAgentFindings`): an agent ships no program file, declared or
      not. It reads the names of every file under `cinatra/`, `src/` or
      `skills/`, published or not (the product's publish walk and its
      materializer carry them), and of every other file npm publishes. A shipped
      file is a finding unless it is of a content kind (the closed list
-     `CONTENT`, which `scripts/audit/agent-extension-code-gate.mjs` imports; the
-     license files `COPYING` and `.spdx` count at the root and beside
+     `CONTENT`; the license files `COPYING` and `.spdx` count at the root and beside
      `cinatra/oas.json`, where the product reads them), a TypeScript
      declaration file or a test file by its base name; a link is a finding, and
      a link at the definition's folder makes the package an agent. A
      repository's own tooling outside these three folders that npm does not
      publish is no finding. Limit: the content of a file is not read, so a
      program named like content or like a test passes.
-   - Four more role rules (cinatra#3828, `checkMoreRoleRules`), which until now
-     only core's own check `scripts/audit/agent-extension-code-gate.mjs` read
-     over the pinned packs: a flow step calls no `extension_tool`
+   - Five more role rules (cinatra#3828, `checkMoreRoleRules`): a flow step calls no `extension_tool`
      (`roles.extension-tool-step`, any kind; a step it cannot read is a
      finding); an agent, a skill or a workflow declares no UI dependency
      (`roles.ui-dependency-in-agent-skill-or-workflow`); a skill, a workflow or
      a connector that holds no agent definition declares no
      `cinatra.fieldRenderers` entry (`roles.hitl-declaration-outside-agent`);
      an agent, a skill or a workflow keeps no file under `src/components/ui/`
-     (`roles.primitive-copy-in-agent-skill-or-workflow`). Core's copies of
-     these classes go in a later change.
+     (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
+     that holds no agent definition keeps no `.tsx` or `.jsx` file
+     (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -535,9 +548,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `./` string whose file the package does not hold); the exports of a path
      other than the three page paths; what a bundler does with a key Node
      never selects.
-   - Only in core's CI: `scripts/audit/agent-extension-code-gate.mjs` (a step
-     of the job "Perpetual core invariants (loops, ratchets, unit tiers)"; list
-     `scripts/audit/agent-extension-code-gate.baseline.json`).
+   - Core keeps no copy of these rules, no list of its own for them, and no line
+     count or digest of an extension's file (cinatra#3828). See "Agent
+     extensions ship no program code" below.
    - The UI imports of an agent, a skill or a workflow are read by one check
      only, the conformance gate's rule `roles.ui-import-in-agent-skill-or-workflow`:
      core runs it over the pinned packs (workflow `extension-conformance-gate.yml`,
@@ -570,7 +583,6 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
 | `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — growth of a module the core border ledger records under `pack-type-id-in-core` (class 3), an SDK setup-page element it gives setup content, also through a component of another module, and a setup page it draws without the SDK (class 4, cinatra#3968, cinatra#6004); the type ids themselves are recorded once, by the core and extension border gate | a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
-| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
 | `run-step-field-registry-gate.mjs` | a screen in core (`src/` + `packages/*/src`) that draws an input the agent asks for through the field renderer registry instead of the surface renderer; core's own lifecycle cards resolve nothing there and are not items; and (rule `mounts`) a JSX mount, in another file, of a component whose own code resolves through it, imported plainly by a relative or `@/` path that names exactly one file of the kinds the scan reads (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`), or by a package specifier through an exact string entry of `exports`, also through named re-exports, mounted by its name or a same-file const alias, every name declared once in its file (the other forms are the next stage), the components derived from the code; and (rule `floor`, cinatra#5943) a JSX mount of the surface renderer not written in the one form (`floor` an arrow written in place returning core's Continue element, `disabled` written on the mount, no spread), recorded nowhere | `file -> <scope>#<n>` resolution calls; `file -> <scope>:<component>#<n>` mounts | `run-step-field-registry-gate.baseline.json` — **shrink-only items**, 8 in 5 files on main, each naming cinatra#5851, and **shrink-only mounts**, 10 in 9 files, each naming cinatra#5649 (see `run-step-field-registry-gate.md`) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
@@ -1370,374 +1382,62 @@ cinatra#4895); a pack outside both extension locks.
 
 ## Agent extensions ship no program code (cinatra#4885)
 
-**Limits, first.** The check RECORDS ITEMS; it does not judge what a file does. A
-new file of a content kind (a `.json` or a `.md`) is not counted even if
-something executes it. Code inside a connector, code in a skill extension
-and code in core are out of its scope.
-
 Owner: "functionality that should be done by agents has been built as code,
 which totally goes against the whole purpose of Cinatra." and "Of course,
 skills could also include scripts and here code is ok." A skill, with its
 scripts, is its own extension of kind `skill` that the agent depends on: core
 refuses a skill inside a non-skill extension (`validateNonSkillExtensionPackage`
-in `scripts/audit/_lib/skill-packaging-verdict.mjs`, reason
-`skill-md-in-non-skill-package`, in `skill-packaging-gate.mjs`, at store
-install and at publish). So an agent extension ships no program code at all,
-and a file under a `skills/` folder of an agent pack counts like any other.
+in `scripts/audit/_lib/skill-packaging-verdict.mjs`).
 
-`scripts/audit/agent-extension-code-gate.mjs` runs in job `perpetual-core`
-of `.github/workflows/build-image.yml` directly after the companion
-repositories are cloned and BEFORE `pnpm install`, followed by its
-`node --test` step: an install can run lifecycle scripts of companion
-packages, and the check imports only node built-ins and its own library
-files. It needs no judgement about a
-file: no folder reading but `.git`, and no "build", "shipped" or "bin" reading. It classifies nothing
-beyond one closed content rule, one test-file name rule and one agent rule, and records items.
+The rules live only in `scripts/extensions/lib/conformance-rules.mjs`
+(cinatra#3828): core runs them over the pinned extensions, and an extension's
+own repository runs them on itself. What each rule reads is written beside it.
 
-**The universe** is the pinned extensions: every `packageName` of both
-extension locks plus every key of `cinatra.devExtensions`. **Each pack is
-read from its pinned commit**, never from the working tree or the index: the
-commit is the lock's `resolvedSha` (a `cinatra.devExtensions` key that no lock
-pins is a scanner error); the checkout is `extensions/<scope>/<name>`, a git
-repository of its own (CI materialises it with `clone-extensions`, i.e.
-`sync-dev-extensions.mjs --pinned --shallow`: depth 1, detached at the pin);
-the file list is `git ls-tree -r --full-tree <sha>`; the manifest and the
-flow files are read with `git cat-file blob <sha>:<path>`. Git runs with no
-replace refs, no lazy fetch and no `GIT_*` variable of the caller. A pack
-that is not checked out, a directory that is not its own git checkout, a
-checkout that lacks the pinned commit, a manifest at that commit naming
-another package, a lock, manifest or `cinatra/*.json` file that is not a
-regular file or does not parse, and a pack whose `cinatra.kind` cannot be
-read are scanner errors (exit 2), never a pass. Classes 2 to 4 apply to every
-pinned pack. Class 1 applies to every pack the product treats as an agent
-(the constant `AGENT_DEFINITION_PATHS`): its manifest says kind `agent`, OR
-its pinned tree holds an entry at (or below) `cinatra/oas.json`, the one
-definition file the product's discovery reads at a pack root
-`extensions/<scope>/<name>`: `collectDefinitions` in
-`src/lib/git-native-agent-ingest.ts` and the production seed
-`scripts/extensions/build-required-oas-seed.mjs` (cinatra#4920). The old
-`cinatra/agent.json` and `agent.json` (`OLD_DEFINITION_PATHS`) are reported by
-the product and not loaded: a pinned pack that holds one of them and no
-`cinatra/oas.json` fails the gate (exit 1, also for `--write-baseline` and
-`--seed`) with the file to move to `cinatra/oas.json`; `--report` lists it.
-Stated limit: a pack that is not of kind `agent` and holds its flow under any
-other name is not judged as an agent. The
-ingest's two fallback layouts lie one level higher, outside any pack root. A
-test reads both source files and fails when their condition changes. So a
-connector, artifact or skill pack that adds a flow is judged as an agent; its
-program files are recorded like an agent's (the list records them; the
-connector's code is not judged here).
+| What is refused | Rule |
+| --- | --- |
+| a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
+| host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
+| a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
+| a UI package an agent, a skill or a workflow declares or imports | `roles.ui-dependency-in-agent-skill-or-workflow`, `roles.ui-import-in-agent-skill-or-workflow` |
+| a step screen component (any kind but agent, whose rule stands above) | `roles.step-screen-component-in-artifact`, `roles.step-screen-component-declared` |
+| a HITL step a skill, a workflow or a connector declares | `roles.hitl-declaration-outside-agent` |
+| a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
+| a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
-**The ten classes**, each a set of items that may only shrink (class 9 by number, not as a set):
+**What stands today** is recorded per finding, with the issue that removes it,
+in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
+does not hold fails, and a recorded finding that is gone fails until its entry
+is removed. Against the base branch the list only shrinks. Two additions are
+admitted, both only while the two lock files are unchanged: the entries of a
+rule the base does not know, once, and the split of one recorded entry into the
+same crossings (`checkBaselineAgainstBase`).
 
-1. `nonContentFiles` (per pack) — every entry of the pinned commit's tree,
-   EXCEPT content by this closed rule (the constant `CONTENT`): a file whose
-   extension is one of `.json .md .txt .yaml .yml .svg .png .jpg .jpeg .gif
-   .webp .ico .csv`, whose exact name is `LICENSE`, `NOTICE`, `.gitignore`,
-   `.gitattributes`, `.npmignore` or `.editorconfig`, or that lies under the
-   pack's top-level `.github/` (the CI of the pack's own repository).
+**Stated limits.**
 
-   A symbolic link (mode 120000) or a gitlink (160000) counts even with a content
-   extension, unless its base name is a test name (below).
-   Everything else counts: source of any language, extension-less files,
-   files under a `skills/` folder, `.npmrc`, config scripts, vendored check
-   scripts, helpers and fixtures, and any file under a `test/`, `build`, `dist`
-   or `out` folder: the product loads files from any folder of the pack (a
-   tool module under `cinatra/tools/test/`, source the host bundles from a
-   `build/` folder), so no folder name decides.
+- The list records a program file by its path, not by its content: a recorded
+  file can change or grow when the pin of its extension moves, until the file
+  is gone. No line count and no digest of an extension's file is kept.
+- Whether a flow asks the user through a recorded screen component is not read.
+- An old `cinatra/agent.json` or `agent.json` is a finding in a package of kind
+  `agent` only. The product does not load it in any kind.
+- An entry of `cinatra.fieldRenderers` that is no object is no finding of these
+  rules. Core's manifest generator
+  (`scripts/extensions/generate-extension-manifest.mjs`) refuses it.
+- The kind rule runs in CI only. An install takes an older published package
+  that names no kind as an agent on purpose, and the agent rules of the install
+  judge it as one.
+- A `cinatra/*.json` file other than `cinatra/oas.json` that does not parse is no
+  finding of these rules.
+- A `cinatra.tools` declaration of a package that is no agent is no finding: the
+  host runs a declared tool only for a flow step of the same package, and that
+  step is a finding.
+- A repository's own tooling that the package does not publish is no finding (the
+  program file rule says where it looks).
 
-   Two things leave a file out. A file under a folder named `.git`
-   (`isSkippedDir`) is never consumed source (a git tree holds none). A
-   committed `node_modules` is counted: the product requires every runtime
-   dependency to be bundled in the package and accepts it
-   (`src/lib/extension-package-store-core.ts`), so a bundled dependency is
-   code the agent ships. The listing is the pinned commit's tree (`git
-   ls-tree`), so an installed but untracked `node_modules` on a disk is never
-   seen. A file whose BASE NAME is
-   `*.test.<ext>` or `*.spec.<ext>` (`isTestFile`) is a test file; a link named
-   so is left out too. Stated limit: runtime code that is named `*.test.*` or
-   `*.spec.*` on purpose is not counted; the check records items and does not
-   judge what a file does.
-2. `toolDeclarations` (per pack) — every value of `cinatra.tools`, whether
-   the product (`parseDeclaredTools` in
-   `packages/sdk-extensions/src/manifest.ts`) accepts it or not; only an
-   absent or `null` value declares nothing. Items: a name in the product's
-   vocabulary seen first; `cinatra.tools[<i>]` for any other entry;
-   `cinatra.tools.<key>` per key of an object map; `cinatra.tools` for any
-   other value.
-3. `extensionToolSteps` (per pack and `cinatra/*.json` file) — one walk over
-   the parsed file visits every object once; an object counts when its own
-   `data` (an object, or a string that parses to one) has `tool` equal to
-   `extension_tool`. No URL, node kind or id is read for the count.
-4. `unreadableSteps` (per pack and file) — an object of ApiNode shape (`url`,
-   `http_method` or `component_type: "ApiNode"`) whose `data` is a string that
-   does not parse as JSON (fully or partly templated, such as
-   `"{{ payload }}"`), or whose `tool` is not a plain string or holds `{{`.
-   Recorded, not failed outright; the count only goes down.
-5. `uiDependencies` (per pack, cinatra#4532) — an agent, a skill or a
-   workflow has no screen of its own: core draws an agent's HITL step with its
-   generic gate from the `cinatra.fieldRenderers` declaration. So such a pack
-   declares no dependency on `react`, `react-dom`, `@cinatra-ai/sdk-ui` or
-   `@cinatra-ai/design-primitives` (the constant `UI_PACKAGES`, kept once in
-   `scripts/extensions/lib/conformance-rules.mjs` with the role-pack decision
-   and the import reading, cinatra#5331). The class
-   applies to a pack the agent rule above judges an agent, and to a pack whose
-   manifest kind (`cinatra.kind`, as the product reads it) is `skill` or
-   `workflow` (the legacy kind the product's record still carries). The rule
-   is about the DECLARATION, not about where a package ends up: a bundler can
-   inline any declared package into what is published
-   (`scripts/extensions/build-server-entry.mjs` inlines react reached from a
-   TypeScript `cinatra.serverEntry`, and the run time imports that packed
-   entry), so a development-only declaration counts too; such a pack has no
-   good reason to declare a UI package even for its tests. Read, in the
-   manifest at the pinned commit (the packed `package.json`): a key of
-   `dependencies`, `peerDependencies`, `optionalDependencies` (the fields
-   `sdkOnlyManifestDeps` and `hostServedManifestDeps` in
-   `scripts/extensions/inventory.mjs` read; a test fails when they change) and
-   `devDependencies`; the target of an `npm:<name>` or `workspace:<name>@`
-   alias value in any of those four; a name in `bundledDependencies` or
-   `bundleDependencies` (`true` bundles the declared dependencies, already
-   read). Not read: `overrides` and `resolutions`, which pin versions of what
-   something else declares and declare no dependency of the package. An
-   absent or `null` field declares nothing; a dependency field that is not an
-   object, or a bundle field that is neither a boolean nor a list of names, is
-   a scanner error. Items: `<field>: <name>`, or `<field>: <key> -> <name>`
-   for an alias. Stated limit: a UI package reached under another name than
-   its own or an alias above (a `file:` or `link:` path, a git URL, a
-   tarball, a fork with another name) is not counted; the manifest does not
-   say which package such a value holds.
-   On the day it landed (pins of main at c2662f78b): 10 items in 4 agent
-   packs, 7 `peerDependencies` and 3 `devDependencies`; no skill pack
-   declares one, and no workflow pack is pinned.
-6. `rendererComponents` (per pack, cinatra#4532) — an agent, a skill or a
-   workflow declares no `cinatra.fieldRenderers` entry that carries a
-   `component`. It is judged for the same packs as class 5. Read, in the
-   manifest at the pinned commit, as the product reads it
-   (`validateFieldRendererDeclarations` in
-   `scripts/extensions/agent-binding-kinds.mjs`): `cinatra.fieldRenderers` is
-   an array of plain objects; an entry counts when it carries the key
-   `component` (the product's own test is `component !== undefined`; a value
-   it rejects is counted too). Absent or `null` declares nothing; a value that
-   is not an array, or an entry that is not an object, is a scanner error that
-   names the package. Items: `fieldRenderers: <id>` (`[<position>]` for an
-   entry without a string id). On the day it landed (pins of main at
-   ab9a95143): 4 items in 3 agent packs. A list may omit the class as it may
-   omit class 5 (`LATER_CLASSES`).
-7. `hitlDeclarations` (per pack, cinatra#4532) — a HITL step declaration
-   (`cinatra.fieldRenderers`) belongs to an agent, and to an artifact pack
-   that hosts the HITL renderers of agents (ruling 133-1: the artifact kind
-   admits the key in `packages/sdk-extensions/src/artifact-contract.ts`, and
-   the generator reads it from every record, whatever its kind). A pinned
-   pack of kind `skill`, `workflow` or `connector` declares no entry at all,
-   with or without a `component`. The kind is decided as for the classes
-   above: the manifest kind, and the agent rule, so a pack the agent rule
-   judges an agent (a connector whose pinned tree holds `cinatra/oas.json`
-   too) and an artifact pack are not read by this class. Read as class 6
-   reads it: an array of plain objects; absent, `null` and an empty array
-   declare nothing. **Both classes apply to a skill or workflow pack:** an
-   entry there that carries a `component` is one item of class 6 and one item
-   of class 7, and each class is recorded and shrunk on its own. A connector's
-   entry is an item of class 7 only, as class 6 does not read connectors. The
-   shape is read for EVERY pinned pack, whatever its kind: a value that is not
-   an array, or an entry that is not a plain object, is a scanner error that
-   names the package. Items as in class 6. Stated limit: a screen shipped
-   without a `fieldRenderers` declaration is not seen, and a pack of any other
-   kind is not judged for its entries. On the day it landed (pins of main at 9d2bd5f29): 0 items; the
-   class is recorded empty, so any entry that appears fails. A list may omit
-   the class as it may omit class 5 (`LATER_CLASSES`).
-8. `jsxFiles` (per pack, cinatra#4532) — an agent, a skill or a workflow
-   tracks no `.tsx` or `.jsx` file at its pinned commit: it has no screen of
-   its own. It is judged for the same packs as class 5. Read, in the file list
-   of the pinned commit (`git ls-tree`, a link too): a path that ends in `.tsx`
-   or `.jsx` (any case) and is not a test file by the base-name rule of class 1
-   (`isTestFile`: a `*.test.<ext>` or `*.spec.<ext>` name; no folder name
-   decides, so a helper under `tests/` counts). Items: the path inside the
-   pack. A pack whose file list cannot be read is a scanner error, as for every
-   class. **The class reads what a pack tracks, not what it publishes.** The
-   manifest `files` list, `.npmignore` and npm's built-in exclusions are not
-   read; the rule never places a file against npm's packlist. Reading that
-   packlist from git objects is a general problem that the conformance gate
-   solves for a materialised tree (`npm pack --dry-run`), and this check does
-   not take it on. On the day it landed (pins of main at bea855b35): 6 items
-   in 2 agent packs, 3 in `blog-linkedin-publish-agent` (two of them primitive
-   copies under `src/components/ui/`) and 3 in `list-curator-agent` (two
-   renderers and `tests/doubles/design-primitives.tsx`, a double that
-   `isTestFile` does not leave out because it decides by base name only); no
-   skill pack tracks one and no workflow pack is pinned. **Overlap:** class 1
-   reads every non-test file of an agent, a `.tsx` included, so a screen of an
-   agent is an item of class 1 and of this class, and each class is recorded
-   and shrunk on its own; this class adds the skill and workflow packs, which
-   class 1 does not read. Stated limits: a tracked file that is not published
-   (kept out by `files` or `.npmignore`) is counted too; it is recorded like
-   any other and leaves the list when the pack removes or moves it. A screen
-   written in a `.ts` or `.js` file (a renderer built with `createElement`) and
-   a screen that no file name shows are not seen. A list may omit the class as it may
-   omit class 5 (`LATER_CLASSES`).
-9. `nonContentFileLines` (per pack, cinatra#4885) — a program file of an agent
-   that class 1 records, under `cinatra/` or `src/`, may not grow: the list
-   records each file of class 1 whose path inside the pack starts with
-   `cinatra/` or `src/` (the first path segment, `SIZE_BOUND_DIRS`; no other
-   position) with its LINE COUNT at the pinned commit, as the item
-   `<file>: <lines>`.
-   **What is counted:** the blob of the file, read from the git objects at the
-   pinned commit (`git cat-file blob <sha>:<path>`, never the working tree or
-   the index); one line for each `\n` byte, plus one for a last line that has
-   no `\n`; an empty file has 0 lines and a `\r` is no line end. The class
-   judges only files class 1 judges: the packs the agent rule decides, with
-   its content rule, its `.git` rule and its test-file name rule; it decides
-   none of them again and names no package or file. Every other file of class
-   1 (at the pack root, under `scripts/`, `test/` or `tests/`, a config file,
-   the vendored `extension-kind-gate.mjs`, `.npmrc`) is neither recorded nor
-   judged by this class, so a larger copy of the vendored check script, which
-   every pack takes when its template grows, fails nothing here; class 1
-   still records that such a file exists. **On every run**, for each file
-   under `cinatra/` or `src/` that class 1 finds: more lines than recorded
-   fails and names the
-   file with both counts; a file with no recorded count fails (it is new, and
-   class 1 fails for it as well); fewer lines than recorded, and a recorded
-   file that is gone, are stale, as in every class (shrink with
-   `--write-baseline`, which rewrites the smaller count and refuses a larger
-   one). Against the base list a count may not rise and a file may not be
-   added (a smaller count passes); a base list without the class seeds it once
-   (`LATER_CLASSES`), and a removed class fails. A file under `cinatra/` or
-   `src/` that holds a NUL byte (a binary file), or that is not a regular blob
-   (a link or gitlink, which class 1 counts), has no lines to count: a scanner
-   error that names the file; a binary file or a link at another position is
-   not read by this class. **Overlap:** every file of class 1 under `cinatra/`
-   or `src/` is an item of this class too; a new such file fails in both, and
-   each class is recorded and shrunk on its own. Stated limits: program code
-   outside `cinatra/` and `src/` is not bound by size (class 1 still records
-   that it exists); a count is the only thing read, so a file that changes at
-   the same length is not seen, and a file can be rewritten within its
-   recorded size; the test-file predicate of class 1 decides by base name only,
-   so a file under `src/__tests__/fixtures/` (a `.d.ts` helper, not named
-   `*.test.*` or `*.spec.*`) is under `src/`, is class 1 and is sized; the same
-   rule in the extensions' own manifest check (`extension-kind-gate.mjs`) is
-   not made here. On the day it landed (pins of main at d7b461040): 23 files
-   and 4,307 lines in 10 agent packs: 11 tool modules under `cinatra/tools/`
-   (2,205 lines) and 12 files under `src/` (2,102 lines, 3 of them under
-   `src/__tests__/fixtures/`). A list may omit the class as it may omit class
-   5 (`LATER_CLASSES`).
-10. `primitiveCopies` (per pack, cinatra#4532) — an agent, a skill or a
-   workflow tracks no file under `src/components/ui/`, the folder where a pack
-   keeps its own copies of the product's design primitives. It is judged for the
-   same packs as class 5. **What is read:** the file list of the pinned commit
-   of each such pack, as the other classes list it (`git ls-tree -r` at the
-   lock's commit); never the working tree. **Position:** a path whose first
-   three segments inside the pack are exactly `src`, `components`, `ui`, with
-   something below them (`isPrimitiveCopyPath`). The spelling is exact, case
-   included. Any file kind and any depth. **Left out:** a test file by
-   `isTestFile` (a base name `*.test.<ext>` or `*.spec.<ext>`); no folder name
-   decides. Item: the path inside the pack, one item per path. A pinned pack
-   whose file list cannot be read is a scanner error. **Overlap:** a `.tsx` or
-   `.jsx` file there is also an item of class 8, and for an agent also of class
-   1 and, under `src/`, of class 9; a file of a content kind (`.json`, `.svg`)
-   is an item of this class only. Each class is recorded and shrunk on its own.
-   Not read: the manifest `files` list, `.npmignore`, the contents of any file,
-   and packs of another kind (connector, artifact). Stated limits: a tracked
-   file that is not published is counted too; only the pack root's
-   `src/components/ui/` is read; an entry that is itself named
-   `src/components/ui` (a link or a gitlink) has nothing below it in the tree
-   and is not counted. Next stage (not read here): primitive copies kept under
-   another folder name; React and UI imports read with the parser; the
-   connector and artifact reach rules; an artifact display declared outside an
-   artifact package; a setup surface declared outside a connector. On the day
-   it landed: 2 items in 1 agent package. A list may omit the class as it may
-   omit class 5 (`LATER_CLASSES`).
-12. **Class 12 (`stepRendererComponents`, cinatra#5289, first stage)** — an
-   agent step is drawn by core from the data the step emits (A2UI); an
-   artifact pack carries only views of artifacts. **What is read:** for every
-   pinned pack of any kind, `package.json#cinatra.fieldRenderers` at the
-   pinned commit (the one place a renderer binding lives; its id is always an
-   agent step `@<scope>/<agent>:<step>`). An entry that carries a `component`
-   is one item per declaring pack: `<binding id> -> <component.entry> (asks:
-   <true|false>)`. `asks` is true when an `InputMessageNode` of a pinned
-   `cinatra/*.json` flow names the id in `metadata.cinatra.renderer` or
-   `metadata.cinatra.inputRenderers`, or a `StartNode` names it in
-   `metadata.cinatra.inputRenderers` (the user is asked there). **Not read:**
-   `cinatra.artifact.ui` (views of an artifact, allowed). A binding moved to
-   another pack is a new item there and fails. **Stated limits:** a flow
-   outside `cinatra/*.json` or assembled at run time is not read for `asks`; a
-   changed entry or `asks` is a new item. **Third stage (cinatra#5335):**
-   `asks` is also true when `cinatra/oas.json` names the id by `x-renderer`
-   in the `json_schema` of a start-node input that `metadata.cinatra.required`
-   names and whose `json_schema` is not `x-hidden`. Setup asks for every
-   required input that is not `x-hidden` and mounts it by its `x-renderer`
-   through the field registry (`execution.ts`, `pendingFields` and the
-   per-field branch). A `metadata.cinatra.inputRenderers` value or the
-   `metadata.cinatra.hidden` list does not stop the mark: a template stored
-   with an empty input schema is built from the mounted flow, and that road
-   applies neither (`input-schema-resolver.ts`). The check does not read the
-   properties of a gate's schema (the gate's own renderer draws them; the
-   schema fallback draws them through the floor that skips the registry) or
-   an old `cinatra/agent.json` (the product never reads it). **Stated
-   limit:** an optional input is not read, though the grouped setup form
-   shows optional inputs when it opens. **Next stage:** a gate whose own
-   renderer looks up each property in the registry (the grouped setup form);
-   the first stage's metadata reading, which reads every `cinatra/*.json`
-   (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
-   every object in it; the same rule in `extension-kind-gate.mjs` and on
-   the install road. **Fourth stage (cinatra#5848):** `asks` is also true
-   when core hands a field to the binding's component by a condition of its
-   own. Core registers each binding with strict id equality unless the kind's
-   entry in `RENDERER_KIND_TABLE`
-   (`packages/agents/src/register-default-renderers.ts`) carries
-   `makeCondition`. The check reads that file in the working tree: the object
-   literal of the table, and per kind a `makeCondition` member (inline, or an
-   identifier declared in that file or imported by name from a relative or
-   `@/` module). A kind counts when its condition can hold without the
-   binding being named: every result of the condition that can be true must
-   be `<ids>.includes(...)` on the factory's first parameter (narrowed by
-   `&&` only), or `true` under an `if` with that test; a test of the field's
-   name, its schema's type or format, or the context alone counts. A binding
-   whose manifest `kind` is such a kind reads `asks: true`. A missing file or
-   table, a spread, computed or non-object member and a file that no longer
-   reads `.makeCondition` are scanner errors; a factory the check cannot read
-   counts. No kind or extension name is in the check. **Stated limits:** the
-   argument of `includes` is not read; a condition written in a disguised
-   form (a copied list, a value held in a variable) is read by the same
-   rule. **Next stage:** a flow that names a kind's bare alias instead of
-   the id; the default branch of `conditionFor`; a condition given to a
-   binding anywhere but the kind table.
-   On the day it landed: 12 items in 3 packages (9 in the email artifacts
-   package, 3 in 2 agent packages), 9 of them `asks: true`.
-
-**The recorded list** (`agent-extension-code-gate.baseline.json`) holds per
-class `key -> { count, items }`. The ITEMS are compared, as a multiset:
-class 1 the sorted non-content paths of the pack, class 2 the declaration keys
-above, classes 3 and 4 per pack and flow file the `id -> module` lines and the
-`id: reason` lines (duplicates kept). The head's items must be contained in
-the recorded ones: an item the list does not hold fails whatever the count,
-so a same-count substitution (one test file removed, one runtime file added;
-one step replaced by another) fails, and so does a second copy of a recorded
-step. A recorded item that is gone fails as stale until
-`node scripts/audit/agent-extension-code-gate.mjs --write-baseline` removes
-it. `count` is the number of items, kept as information (a list whose
-`count` differs from its items is malformed). That writer refuses a missing
-or malformed list and any item the list does not hold; `--seed` writes the
-first list only when none exists. A class added after the list was seeded
-(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `stepRendererComponents`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
-holds none of its items; a base list that does not carry such a class seeds
-it once, in the change that adds the class, and a head list that drops it
-after it reached the base fails as a removed class. The list is compared with its copy on the
-base branch through the shared floor base guard by the same items: an item
-the base does not hold, or a removed class, fails. The change that introduces
-the gate has a base holding neither the list nor the script; that one case
-seeds. `--report` prints every count and item.
-
-On the day it landed (pins of main at 12cf13c9f): 254 `nonContentFiles` in
-30 agent packs, 12 `toolDeclarations` in 9 manifests, 17
-`extensionToolSteps` in 9 flows, 0 `unreadableSteps`. Of the 254: 12 tool
-modules under `cinatra/tools/` and 10 runtime files under `src/` (the 22 of
-the issue), 167 files under test folders (`test/`, `tests/`,
-`src/__tests__/`), 30 vendored `extension-kind-gate.mjs`, 30
-`.npmrc`, 3 `vitest.config.ts` and 2 other check scripts. No agent pack's
-pinned tree has a `skills/` folder, so counting such files changed none of
-these numbers. The agent rule (kind `agent`, or a pinned tree with
-`cinatra/oas.json`; then also `cinatra/agent.json`) adds no pack on these pins: every
-pinned pack with such a file is of kind `agent` (117 pinned packs: 30 agent,
-30 connector, 30 artifact, 27 skill), so the 254 files stay. The test-file name rule then leaves out the `*.test.*`
-and `*.spec.*` files: the list holds 95.
+The checks over the flows of the pinned packs read them with `pinnedPacks`,
+`packCheckout`, `packFiles` and `readPinnedJson` of
+`scripts/audit/lib/assert-extensions-cloned.mjs`.
 
 ## An extension package does not import the sharing panels (cinatra#3968)
 
@@ -1912,7 +1612,6 @@ for its floor:
 | `system-writer-manifest-gate.mjs` | `system-writer-manifest.json` (a register: see the record road below) | a new manifest row (file and reference) or a raised count without its record | `SYSTEM_WRITER_MANIFEST_BASE` |
 | `skill-packaging-gate.mjs` | `embeddedSkills` in `config/skill-packaging-legacy-exceptions.json` | a new name in the list of embedded skills | `SKILL_PACKAGING_BASE` |
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
-| `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
 

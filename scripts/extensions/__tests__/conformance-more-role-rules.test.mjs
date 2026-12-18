@@ -1,8 +1,9 @@
-// Four role rules core's own check read until now, in the shared rules (cinatra#3828):
-// extension tool steps, UI dependencies, HITL declarations outside an agent, design
-// primitive copies. Every package is made up.
+// Five role rules of the shared check (cinatra#3828): extension tool steps, UI
+// dependencies, HITL declarations outside an agent, design primitive copies, screen
+// files of a skill or a workflow; and the rule that a manifest names a known kind.
+// Every package is made up.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,10 +126,83 @@ describe("an agent, a skill or a workflow keeps no copy of a design primitive", 
   }, TIMEOUT);
 });
 
-describe("one copy of the constants", () => {
-  it("core's own check takes EXTENSION_TOOL and HITL_FREE_KINDS from the shared rules", async () => {
-    const core = await import("../../audit/agent-extension-code-gate.mjs");
-    expect(core.EXTENSION_TOOL).toBe(rules.EXTENSION_TOOL);
-    expect(core.HITL_FREE_KINDS).toBe(rules.HITL_FREE_KINDS);
+describe("a skill or a workflow keeps no screen file", () => {
+  it("a .tsx or .jsx file is a finding in any folder, published or not, whatever it imports; a test file and a script are not", () => {
+    const tree = { "src/view.tsx": "export {};\n", "tools/preview.JSX": "export {};\n", "src/view.test.tsx": "export {};\n", "scripts/run.ts": "export {};\n", "scripts/run.py": "print(1)\n" };
+    for (const kind of ["skill", "workflow"]) expect(hits(RULES.screenFile, { kind, tree }).sort(), kind).toEqual(["src/view.tsx", "tools/preview.JSX"]);
+  }, TIMEOUT);
+
+  it("a setup page is one finding, of the setup page rule", () => {
+    const options = { kind: "skill", tree: { "src/setup-page.tsx": "export {};\n" } };
+    expect(hits(RULES.screenFile, options)).toEqual([]);
+    expect(hits("roles.setup-page-file-outside-connector", options)).toEqual(["src/setup-page.tsx"]);
+  }, TIMEOUT);
+
+  it("a connector and an artifact draw screens; an agent's file has its own rule", () => {
+    const tree = { "src/view.tsx": "export {};\n" };
+    for (const kind of ["connector", "artifact", "agent"]) expect(hits(RULES.screenFile, { kind, tree }), kind).toEqual([]);
+    expect(hits(RULES.screenFile, { kind: "skill", tree: { ...tree, "cinatra/oas.json": "{}" } })).toEqual([]);
+    expect(hits("roles.program-file-in-agent", { kind: "agent", tree })).toEqual(["src/view.tsx"]);
+  }, TIMEOUT);
+});
+
+describe("a manifest names an extension kind the product knows", () => {
+  const RULE = "manifest.kind-missing-or-unknown";
+
+  it("no kind, an unknown one, another spelling and a value that is no string are findings", () => {
+    for (const kind of [undefined, null, "", "plugin", "Agent", 5, ["agent"]]) expect(hits(RULE, { kind }), JSON.stringify(kind)).toEqual(["package.json"]);
+  }, TIMEOUT);
+
+  it("each known kind is no finding; a package without a cinatra block stays the one finding manifest.missing", () => {
+    for (const kind of ["agent", "connector", "artifact", "skill", "workflow"]) expect(hits(RULE, { kind }), kind).toEqual([]);
+    const root = packageOf({ kind: "agent" });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@example-org/sample", version: "0.0.1", license: "Apache-2.0" }));
+    const found = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} }).blocking.map((f) => f.rule);
+    expect(found).toContain("manifest.missing");
+    expect(found).not.toContain(RULE);
+  }, TIMEOUT);
+
+  it("the known kinds are the product's", () => {
+    const list = /export const EXTENSION_KINDS = (\[[^\]]*\]) as const;/.exec(readFileSync(join(REPO_ROOT, "packages/extensions/src/canonical-types.ts"), "utf8"));
+    expect([...rules.KNOWN_KINDS]).toEqual(JSON.parse(list[1]));
+  });
+});
+
+describe("the rules follow what the product reads", () => {
+  const source = (rel) => readFileSync(join(REPO_ROOT, rel), "utf8");
+  const at = (...rels) => rels.map((rel) => ({ rel }));
+
+  it("the agent definition is the one file the product's discovery and its production seed load", () => {
+    expect([...rules.AGENT_DEFINITION_PATHS]).toEqual(["cinatra/oas.json"]);
+    const ingest = source("src/lib/git-native-agent-ingest.ts");
+    expect(ingest, "the discovery reads its places elsewhere: update AGENT_DEFINITION_PATHS").toContain('const { DEFINITION_PLACES, classifyAgentSourceDirs } = await import("@cinatra-ai/agents/agent-source-dirs");');
+    expect(ingest, "the discovery's condition changed: update AGENT_DEFINITION_PATHS").toContain("const presentIn = (dir: string) => DEFINITION_PLACES.filter((place) => existsSync(join(dir, place)));");
+    expect(source("packages/agents/src/agent-source-dirs.ts"), "the places changed: update AGENT_DEFINITION_PATHS").toContain('export const DEFINITION_PLACES = ["cinatra/oas.json", "cinatra/agent.json", "agent.json"] as const;');
+    expect(source("scripts/extensions/build-required-oas-seed.mjs"), "the seed's condition changed: update AGENT_DEFINITION_PATHS").toContain('const oasPath = path.join(cinatraDir, "oas.json");\n      if (!existsSync(oasPath)) continue;');
+  });
+
+  it("a package of any kind that holds the definition is an agent; an old definition file or another path makes none", () => {
+    expect(rules.isAgentPack("agent", [])).toBe(true);
+    for (const kind of ["connector", "skill", "artifact"]) expect(rules.isAgentPack(kind, at("cinatra/oas.json")), kind).toBe(true);
+    expect(rules.isAgentPack("skill", at("cinatra/oas.json/x"))).toBe(true);
+    expect(rules.isAgentPack("connector", at("cinatra/agent.json", "agent.json", "oas.json", "x/cinatra/oas.json", "cinatra/tools.json"))).toBe(false);
+  });
+
+  it("the content kinds are a closed list", () => {
+    expect([...rules.CONTENT.extensions].sort()).toEqual([".csv", ".gif", ".ico", ".jpeg", ".jpg", ".json", ".md", ".png", ".svg", ".txt", ".webp", ".yaml", ".yml"]);
+    expect([...rules.CONTENT.names].sort()).toEqual([".editorconfig", ".gitattributes", ".gitignore", ".npmignore", "LICENSE", "NOTICE"]);
+    expect([...rules.CONTENT.topDirs]).toEqual([".github"]);
+    expect(rules.isContent("nested/.github/x.mjs")).toBe(false);
+  });
+
+  it("a test file is one by its base name; no folder name decides", () => {
+    for (const rel of ["src/a.test.ts", "a.spec.mjs", "cinatra/tools/test/z.spec.sh"]) expect(rules.isTestFile(rel), rel).toBe(true);
+    for (const rel of ["test/helper.mjs", "src/__tests__/a.ts", "cinatra/tools/test/send.mjs", "src/contest.ts", "a.test", "test.mjs"]) expect(rules.isTestFile(rel), rel).toBe(false);
+  });
+
+  it("the UI packages are the ones the host serves, and the dependency fields are the ones the inventory reads", () => {
+    expect([...rules.UI_PACKAGES]).toEqual(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
+    expect(source("packages/sdk-extensions/src/artifact-client-bundle.ts"), "the host's primitives module changed its name: update UI_PACKAGES").toContain('export const HOST_DESIGN_PRIMITIVES_MODULE = "@cinatra-ai/design-primitives";');
+    expect(source("scripts/extensions/inventory.mjs"), "the inventory reads other fields: update DEPENDENCY_FIELDS").toContain("...(pkg?.dependencies ?? {}),\n    ...(pkg?.peerDependencies ?? {}),\n    ...(pkg?.optionalDependencies ?? {}),");
   });
 });

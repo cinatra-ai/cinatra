@@ -11,7 +11,9 @@
  *   6. UNSUPPORTED-MIME-400          — application/pdf → MEDIA-MIME-UNSUPPORTED.
  *   7. OVERSIZED-VIA-STREAM          — no Content-Length, 11 MB streamed → MEDIA-SIZE-EXCEEDED.
  *   8. OVERSIZED-VIA-CONTENT-LENGTH  — fast-path Content-Length > 10 MB → 413.
- *   9. EMPTY-KIND-NORMALIZES         — kind:"" → undefined → file branch runs.
+ *   9. EMPTY-KIND-NORMALIZES         — kind:"" is accepted → file branch runs.
+ *      KIND-IS-NOT-READ               — any or no `kind` is accepted and the
+ *      road is chosen by the adapter's stated hosts only.
  *  10. CAPABILITY-MISMATCH-IGNORES-MEDIA — non-media_input capability silently
  *      drops body.media; text dispatch runs.
  *
@@ -32,12 +34,13 @@
  *     `SPEAKER_LABEL_FIXTURE` that we assert flows into adapter.generate /
  *     adapter.generateFromMediaFile's `system` argument.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as path from "node:path";
 // The REAL metering seam (cinatra#2578) — resolved through its own leaf subpath,
 // so the wholesale `@cinatra-ai/llm` mock below does not shadow it.
 import { meterLlmProviderAdapter } from "@cinatra-ai/llm/usage-metering";
 import type { LlmProviderAdapter } from "@cinatra-ai/sdk-extensions/llm-provider-adapter-contract";
+import { readMediaInputStatement } from "../_llm-dispatch";
 
 // "acme-media" / "acme-text" are made-up provider ids (cinatra#5113): the media
 // branch must key on what a provider declares, never on which provider it is.
@@ -56,12 +59,19 @@ const {
   consoleWarnSpy,
   adapterMock,
   mediaInputProviders,
+  STATED_TYPES,
+  STATED_HOSTS,
 } = vi.hoisted(() => {
+  // cinatra#5113: the media types and hosts the adapter itself states. Made up:
+  // core holds no list, it reads these.
+  const statedTypes = ["audio/mpeg", "video/webm", "audio/x-made-up"] as const;
+  const statedHosts = ["media.example.com", "music.media.example.com", "md.example"] as const;
   const adapter = {
     provider: "gemini" as const,
     // cinatra#2578: the metering proxy falls back to this when neither the
     // response nor the request names a model.
     defaultModel: "gemini-3.5-flash" as const,
+    mediaInput: { mimeTypes: statedTypes, urlHosts: statedHosts },
     uploadFile: vi.fn(async (_input: unknown) => ({
       id: "files/abc123",
       provider: "gemini" as const,
@@ -116,6 +126,8 @@ const {
     // Providers whose declaration carries media_input. Mutated per test; reset
     // to the build-known answer (gemini only) in beforeEach.
     mediaInputProviders: new Set<string>(["gemini"]),
+    STATED_TYPES: statedTypes,
+    STATED_HOSTS: statedHosts,
   };
 });
 
@@ -319,6 +331,17 @@ function streamingResponse(
 }
 
 /**
+ * A fetch spy for the native-URL road: such a URL must reach the provider
+ * unread, so the spy answers a page that no stated type accepts and the test
+ * asserts it was never called.
+ */
+function spyFetchPage() {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    streamingResponse([16], { "content-type": "text/html" }),
+  );
+}
+
+/**
  * Wait one microtask + setImmediate so the route's best-effort
  * `adapter.deleteFile(...).catch(...)` settles before the test asserts.
  */
@@ -392,9 +415,10 @@ beforeEach(async () => {
 
 describe("/api/llm-bridge media-input branch", () => {
   // -------------------------------------------------------------------------
-  // 1. YOUTUBE-PATH
+  // 1. NATIVE-URL-PATH
   // -------------------------------------------------------------------------
-  it("YOUTUBE-PATH: youtube.com URL routes to adapter.generate with SKILL+system; emits LlmUsageEvent", async () => {
+  it("NATIVE-URL-PATH: a URL on a host the adapter states routes unread to adapter.generate with SKILL+system; emits LlmUsageEvent", async () => {
+    const fetchSpy = spyFetchPage();
     const res = await POST(
       makeReq({
         user: "transcribe",
@@ -402,11 +426,14 @@ describe("/api/llm-bridge media-input branch", () => {
           preferredProvider: "gemini",
           capabilityRequired: "media_input",
         },
-        media: { url: "https://www.youtube.com/watch?v=abc" },
+        media: { url: "https://media.example.com/watch?v=abc" },
         agent_id: "media-transcript-agent",
         skill_source_path: SKILL_FIXTURE_PATH,
       }),
     );
+    const fetchCalls = fetchSpy.mock.calls.length;
+    fetchSpy.mockRestore();
+    expect(fetchCalls).toBe(0);
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
@@ -420,7 +447,7 @@ describe("/api/llm-bridge media-input branch", () => {
       prompt: string;
       system: string;
     };
-    expect(generateArg.prompt).toBe("https://www.youtube.com/watch?v=abc");
+    expect(generateArg.prompt).toBe("https://media.example.com/watch?v=abc");
     // SKILL fixture content must flow into `system`.
     expect(generateArg.system).toContain("SPEAKER_LABEL_FIXTURE");
 
@@ -452,9 +479,10 @@ describe("/api/llm-bridge media-input branch", () => {
   });
 
   // -------------------------------------------------------------------------
-  // 2. YOUTUBE-PATH-MUSIC-HOST
+  // 2. NATIVE-URL-PATH-SUB-HOST
   // -------------------------------------------------------------------------
-  it("YOUTUBE-PATH-MUSIC-HOST: music.youtube.com is detected", async () => {
+  it("NATIVE-URL-PATH-SUB-HOST: a listed sub-domain host is read natively", async () => {
+    const fetchSpy = spyFetchPage();
     const res = await POST(
       makeReq({
         user: "transcribe",
@@ -462,9 +490,12 @@ describe("/api/llm-bridge media-input branch", () => {
           preferredProvider: "gemini",
           capabilityRequired: "media_input",
         },
-        media: { url: "https://music.youtube.com/watch?v=abc" },
+        media: { url: `https://${STATED_HOSTS[1]}/watch?v=abc` },
       }),
     );
+    const fetchCalls = fetchSpy.mock.calls.length;
+    fetchSpy.mockRestore();
+    expect(fetchCalls).toBe(0);
 
     expect(res.status).toBe(200);
     expect(adapterMock.generate).toHaveBeenCalledTimes(1);
@@ -472,9 +503,10 @@ describe("/api/llm-bridge media-input branch", () => {
   });
 
   // -------------------------------------------------------------------------
-  // 3. YOUTUBE-PATH-SHORT-DOMAIN
+  // 3. NATIVE-URL-PATH-SHORT-HOST
   // -------------------------------------------------------------------------
-  it("YOUTUBE-PATH-SHORT-DOMAIN: youtu.be is detected", async () => {
+  it("NATIVE-URL-PATH-SHORT-HOST: a listed short host is read natively", async () => {
+    const fetchSpy = spyFetchPage();
     const res = await POST(
       makeReq({
         user: "transcribe",
@@ -482,9 +514,12 @@ describe("/api/llm-bridge media-input branch", () => {
           preferredProvider: "gemini",
           capabilityRequired: "media_input",
         },
-        media: { url: "https://youtu.be/abc" },
+        media: { url: "https://md.example/abc" },
       }),
     );
+    const fetchCalls = fetchSpy.mock.calls.length;
+    fetchSpy.mockRestore();
+    expect(fetchCalls).toBe(0);
 
     expect(res.status).toBe(200);
     expect(adapterMock.generate).toHaveBeenCalledTimes(1);
@@ -625,8 +660,9 @@ describe("/api/llm-bridge media-input branch", () => {
       expect(res.status).toBe(400);
       const body = (await res.json()) as Record<string, unknown>;
       expect(body.code).toBe("MEDIA-MIME-UNSUPPORTED");
-      expect(Array.isArray(body.allowlist)).toBe(true);
-      expect((body.allowlist as string[]).length).toBe(16);
+      // The list in the refusal is the one the adapter states, in its order.
+      expect(body.allowlist).toEqual([...STATED_TYPES]);
+      expect(body.inferredMimeType).toBeNull();
 
       expect(adapterMock.uploadFile).not.toHaveBeenCalled();
       expect(adapterMock.generateFromMediaFile).not.toHaveBeenCalled();
@@ -715,7 +751,7 @@ describe("/api/llm-bridge media-input branch", () => {
   // -------------------------------------------------------------------------
   // 9. EMPTY-KIND-NORMALIZES
   // -------------------------------------------------------------------------
-  it("EMPTY-KIND-NORMALIZES: kind:\"\" normalized to undefined → file branch runs", async () => {
+  it("EMPTY-KIND-NORMALIZES: kind:\"\" is accepted → file branch runs", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       streamingResponse([512], { "content-type": "audio/mpeg" }),
     );
@@ -733,15 +769,57 @@ describe("/api/llm-bridge media-input branch", () => {
       );
 
       // If the empty kind blew up the Zod schema → 400; the test would fail
-      // here. A successful 200 + uploadFile invocation proves preprocess
-      // normalized "" → undefined and the file branch ran (kind !== 'youtube',
-      // host is not YouTube, → file path).
+      // here. A successful 200 + uploadFile invocation proves "" is accepted
+      // and the file branch ran (host is not a stated host → file path).
       expect(res.status).toBe(200);
       expect(adapterMock.uploadFile).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
     }
   });
+
+  // -------------------------------------------------------------------------
+  // 9b. KIND-IS-NOT-READ
+  // -------------------------------------------------------------------------
+  it.each([
+    ["omitted", undefined],
+    ["empty", ""],
+    ["null", null],
+    ["a former value", "video"],
+    ["a made-up value", "anything-at-all"],
+  ])(
+    "KIND-IS-NOT-READ: a request with kind %s is accepted; a stated host is read natively, any other URL is fetched and uploaded",
+    async (_label, kind) => {
+      const media = (url: string) => (kind === undefined ? { url } : { url, kind });
+      const cinatra_llm = { preferredProvider: "gemini", capabilityRequired: "media_input" };
+
+      // A stated host: handed to the provider, nothing fetched, whatever `kind` says.
+      const pageSpy = spyFetchPage();
+      const nativeRes = await POST(
+        makeReq({ user: "transcribe", cinatra_llm, media: media(`https://${STATED_HOSTS[0]}/watch?v=abc`) }),
+      );
+      const nativeFetches = pageSpy.mock.calls.length;
+      pageSpy.mockRestore();
+      expect(nativeRes.status).toBe(200);
+      expect(nativeFetches).toBe(0);
+      expect(adapterMock.generate).toHaveBeenCalledTimes(1);
+      expect(adapterMock.uploadFile).not.toHaveBeenCalled();
+
+      // Any other host: fetched and uploaded, even when `kind` is a former value.
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        streamingResponse([512], { "content-type": "audio/mpeg" }),
+      );
+      try {
+        const fileRes = await POST(
+          makeReq({ user: "transcribe", cinatra_llm, media: media("https://example.com/clip.mp3") }),
+        );
+        expect(fileRes.status).toBe(200);
+        expect(adapterMock.uploadFile).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // 10. CAPABILITY-MISMATCH-IGNORES-MEDIA
@@ -821,27 +899,37 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     });
   }
 
-  it("YOUTUBE-PATH: answers 422 STEP_DECLARED_FAILURE on an unlisted error.code", async () => {
+  // The native-URL road never fetches: a page answer would end the step on the
+  // file road instead.
+  let nativeFetchSpy: ReturnType<typeof spyFetchPage> | undefined;
+  beforeEach(() => {
+    nativeFetchSpy = spyFetchPage();
+  });
+  afterEach(() => {
+    nativeFetchSpy?.mockRestore();
+  });
+
+  it("NATIVE-URL-PATH: answers 422 STEP_DECLARED_FAILURE on an unlisted error.code", async () => {
     adapterMock.generate.mockResolvedValueOnce(modelResult(FAILURE_ANSWER));
-    const res = await POST(mediaReq("https://www.youtube.com/watch?v=abc"));
+    const res = await POST(mediaReq("https://media.example.com/watch?v=abc"));
     expect(res.status).toBe(422);
     expect(await res.json()).toEqual(FAILURE_RESPONSE);
     expect(adapterMock.generate).toHaveBeenCalledTimes(1);
   });
 
-  it("YOUTUBE-PATH: passes the answer on as text when the step lists the code", async () => {
+  it("NATIVE-URL-PATH: passes the answer on as text when the step lists the code", async () => {
     adapterMock.generate.mockResolvedValueOnce(modelResult(FAILURE_ANSWER));
     const res = await POST(
-      mediaReq("https://www.youtube.com/watch?v=abc", { completed_error_codes: ["read_failed"] }),
+      mediaReq("https://media.example.com/watch?v=abc", { completed_error_codes: ["read_failed"] }),
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ text: FAILURE_ANSWER });
   });
 
-  it("YOUTUBE-PATH: passes an empty code on as text", async () => {
+  it("NATIVE-URL-PATH: passes an empty code on as text", async () => {
     const success = JSON.stringify({ transcript: "hello", error: { code: "", message: "" } });
     adapterMock.generate.mockResolvedValueOnce(modelResult(success));
-    const res = await POST(mediaReq("https://www.youtube.com/watch?v=abc"));
+    const res = await POST(mediaReq("https://media.example.com/watch?v=abc"));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ text: success });
   });
@@ -884,10 +972,14 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
 // declared media_input capability) and uses THAT provider's adapter; it never
 // asks WHO the provider is.
 describe("/api/llm-bridge media-input branch: keyed on the declared capability", () => {
-  function makeOtherAdapter(provider: string) {
+  // The other made-up provider states its own lists, distinct from the first one's.
+  const OTHER_STATEMENT = { mimeTypes: ["audio/mpeg", "video/x-other"], urlHosts: ["acme.example"] };
+
+  function makeOtherAdapter(provider: string, mediaInput: unknown = OTHER_STATEMENT) {
     return {
       provider,
       defaultModel: `${provider}-model`,
+      mediaInput,
       uploadFile: vi.fn(async (_input: unknown) => ({ id: `${provider}-file-1`, provider })),
       generateFromMediaFile: vi.fn(async (_input: unknown) => ({
         text: `${provider}-transcript-from-file`,
@@ -897,7 +989,7 @@ describe("/api/llm-bridge media-input branch: keyed on the declared capability",
       })),
       deleteFile: vi.fn(async (_ref: unknown) => undefined),
       generate: vi.fn(async (_input: unknown) => ({
-        text: `${provider}-transcript-from-youtube`,
+        text: `${provider}-transcript-from-url`,
         status: "completed",
         incompleteReason: null,
         rawBody: "{}",
@@ -946,21 +1038,52 @@ describe("/api/llm-bridge media-input branch: keyed on the declared capability",
     }
   });
 
-  it("a made-up provider that declares media_input takes the YouTube path with its own adapter", async () => {
+  it("a made-up provider that declares media_input takes the native-URL path for a host its own adapter states", async () => {
     mediaInputProviders.add("acme-media");
     const acme = makeOtherAdapter("acme-media");
     useAdapterFor("acme-media", acme);
-    const res = await POST(mediaReq("acme-media", "https://www.youtube.com/watch?v=abc"));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ text: "acme-media-transcript-from-youtube" });
-    expect(acme.generate).toHaveBeenCalledTimes(1);
-    expect(adapterMock.generate).not.toHaveBeenCalled();
-    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    const fetchSpy = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ text: "acme-media-transcript-from-url" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(acme.generate).toHaveBeenCalledTimes(1);
+      expect(adapterMock.generate).not.toHaveBeenCalled();
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("a host another provider's adapter states is not read natively for this provider: its URL is fetched", async () => {
+    mediaInputProviders.add("acme-media");
+    const acme = makeOtherAdapter("acme-media");
+    useAdapterFor("acme-media", acme);
+    const fetchSpy = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", `https://${STATED_HOSTS[0]}/watch?v=abc`));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        code: "MEDIA-MIME-UNSUPPORTED",
+        allowlist: OTHER_STATEMENT.mimeTypes,
+      });
+      expect(acme.generate).not.toHaveBeenCalled();
+      expect(acme.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("a declared media provider whose adapter lacks the media methods answers 503 naming that provider", async () => {
     mediaInputProviders.add("acme-media");
-    useAdapterFor("acme-media", { provider: "acme-media", defaultModel: "m", generate: vi.fn() });
+    useAdapterFor("acme-media", {
+      provider: "acme-media",
+      defaultModel: "m",
+      generate: vi.fn(),
+      mediaInput: OTHER_STATEMENT,
+    });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       streamingResponse([256], { "content-type": "audio/mpeg" }),
     );
@@ -995,5 +1118,366 @@ describe("/api/llm-bridge media-input branch: keyed on the declared capability",
     expect(acme.uploadFile).not.toHaveBeenCalled();
     expect(acme.generateFromMediaFile).not.toHaveBeenCalled();
     expect(acme.generate).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#5113 — core reads the media input the provider's adapter states and
+// holds no list of its own. Made-up providers, types and hosts only.
+describe("/api/llm-bridge media-input branch: reads the adapter's own statement", () => {
+  function makeStatingAdapter(provider: string, mediaInput: unknown) {
+    return {
+      provider,
+      defaultModel: `${provider}-model`,
+      ...(mediaInput === undefined ? {} : { mediaInput }),
+      uploadFile: vi.fn(async () => ({ id: `${provider}-file-1`, provider })),
+      generateFromMediaFile: vi.fn(async () => ({
+        text: `${provider}-transcript-from-file`,
+        status: "completed",
+        incompleteReason: null,
+        rawBody: "{}",
+      })),
+      deleteFile: vi.fn(async () => undefined),
+      generate: vi.fn(async () => ({
+        text: `${provider}-transcript-from-url`,
+        status: "completed",
+        incompleteReason: null,
+        rawBody: "{}",
+      })),
+    };
+  }
+
+  function useOnly(provider: string, adapter: unknown): void {
+    mediaInputProviders.add(provider);
+    resolveProviderAdapterMock.mockImplementation(
+      async (p: LlmProviderId): Promise<unknown> => (p === provider ? adapter : { provider: p }),
+    );
+  }
+
+  function mediaReq(provider: string, url: string): Request {
+    return makeReq({
+      user: "transcribe",
+      cinatra_llm: { preferredProvider: provider, capabilityRequired: "media_input" },
+      media: { url },
+      agent_id: "media-transcript-agent",
+    });
+  }
+
+  it("a provider that declares media_input but states nothing accepts no type: a file is refused before upload", async () => {
+    const silent = makeStatingAdapter("acme-media", undefined);
+    useOnly("acme-media", silent);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "unsupported_media_type",
+        code: "MEDIA-MIME-UNSUPPORTED",
+        contentType: "audio/mpeg",
+        inferredMimeType: null,
+        allowlist: [],
+      });
+      expect(silent.uploadFile).not.toHaveBeenCalled();
+      expect(silent.generateFromMediaFile).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("a provider that states nothing reads no URL itself: a URL on a host another adapter states is fetched", async () => {
+    const silent = makeStatingAdapter("acme-media", undefined);
+    useOnly("acme-media", silent);
+    const fetchSpy = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", `https://${STATED_HOSTS[0]}/watch?v=abc`));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(silent.generate).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["a statement that is not an object", "audio/mpeg"],
+    ["lists that are not arrays", { mimeTypes: "audio/mpeg", urlHosts: "acme.example" }],
+    ["entries that are not strings", { mimeTypes: [1, null, { type: "audio/mpeg" }], urlHosts: [2] }],
+  ])("a malformed statement (%s) is read as stating nothing: the file is refused", async (_label, mediaInput) => {
+    const malformed = makeStatingAdapter("acme-media", mediaInput);
+    useOnly("acme-media", malformed);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/clip.mp3"));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(malformed.uploadFile).not.toHaveBeenCalled();
+      expect(malformed.generate).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("the statement reader takes a statement whole or refuses it whole", () => {
+    const NOTHING = { mimeTypes: new Set(), urlHosts: new Set() };
+    expect(readMediaInputStatement(null)).toEqual(NOTHING);
+    expect(readMediaInputStatement({ provider: "acme-media" })).toEqual(NOTHING);
+    // One entry that is not a string refuses the whole statement.
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg", 7, "video/x-other"] } })).toEqual(NOTHING);
+    // An empty string or a string with whitespace is no valid entry either.
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg", ""] } })).toEqual(NOTHING);
+    expect(
+      readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "a b.example"] } }),
+    ).toEqual(NOTHING);
+    // A string that is not of the contract's form refuses the whole statement.
+    expect(
+      readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["Acme.Example"] } }),
+    ).toEqual(NOTHING);
+    // Duplicates are harmless.
+    expect(
+      readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg", "audio/mpeg"], urlHosts: ["acme.example", "acme.example"] } }),
+    ).toEqual({ mimeTypes: new Set(["audio/mpeg"]), urlHosts: new Set(["acme.example"]) });
+    // `urlHosts` is optional; an empty list reads no URL.
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"] } })).toEqual({
+      mimeTypes: new Set(["audio/mpeg"]),
+      urlHosts: new Set(),
+    });
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: [] } })).toEqual({
+      mimeTypes: new Set(["audio/mpeg"]),
+      urlHosts: new Set(),
+    });
+    const throwing = {
+      get mediaInput(): unknown {
+        throw new Error("no statement");
+      },
+    };
+    expect(readMediaInputStatement(throwing)).toEqual({ mimeTypes: new Set(), urlHosts: new Set() });
+  });
+
+  // A statement is valid as a whole or refused as a whole: a partly malformed
+  // statement closes BOTH roads, the file road and the native-URL road.
+  it.each([
+    ["valid hosts with the required types missing", { urlHosts: ["acme.example"] }],
+    ["valid hosts with types that are not a list", { mimeTypes: "audio/mpeg", urlHosts: ["acme.example"] }],
+    ["valid hosts with one type that is not a string", { mimeTypes: ["audio/mpeg", 7], urlHosts: ["acme.example"] }],
+    ["valid types with hosts that are not a list", { mimeTypes: ["audio/mpeg"], urlHosts: "acme.example" }],
+    ["valid types with one host that is not a string", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", 7] }],
+  ])("a partly malformed statement (%s) is refused whole: no file is accepted and no URL is read natively", async (_label, mediaInput) => {
+    const partial = makeStatingAdapter("acme-media", mediaInput);
+    useOnly("acme-media", partial);
+
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(partial.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fileFetch.mockRestore();
+    }
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(urlFetch).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(partial.generate).not.toHaveBeenCalled();
+    } finally {
+      urlFetch.mockRestore();
+    }
+  });
+
+  // One entry that is a string but not of the contract's form refuses the whole
+  // statement. Each type row's header is the one that would match the bad entry
+  // or a good entry beside it; each host row lists a good host beside the bad one.
+  it.each([
+    // [label, statement, Content-Type of the fetched file]
+    ["a type without a slash, with a header that equals it", { mimeTypes: ["audio"], urlHosts: ["acme.example"] }, "audio"],
+    ["an uppercase type", { mimeTypes: ["audio/mpeg", "Audio/X-Other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with a parameter", { mimeTypes: ["audio/mpeg", "audio/x-other;rate=8000"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with two slashes", { mimeTypes: ["audio/mpeg", "audio/x/other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with an empty side", { mimeTypes: ["audio/mpeg", "audio/"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type with an empty first side", { mimeTypes: ["audio/mpeg", "/x-other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a host with a scheme", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "https://other.example"] }, "audio/mpeg"],
+    ["a host with a path", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example/watch"] }, "audio/mpeg"],
+    ["a host with a port", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example:8443"] }, "audio/mpeg"],
+    ["a host with a trailing dot", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example."] }, "audio/mpeg"],
+    ["an uppercase host", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "Other.Example"] }, "audio/mpeg"],
+    ["a non-ASCII host", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "média.example"] }, "audio/mpeg"],
+    ["a type ending in a line feed", { mimeTypes: ["audio/mpeg", "audio/x-other\n"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type ending in a carriage return and line feed", { mimeTypes: ["audio/mpeg", "audio/x-other\r\n"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type ending in a line separator", { mimeTypes: ["audio/mpeg", "audio/x-other "], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a type starting with a line feed", { mimeTypes: ["audio/mpeg", "\naudio/x-other"], urlHosts: ["acme.example"] }, "audio/mpeg"],
+    ["a host ending in a line feed", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example\n"] }, "audio/mpeg"],
+    ["a host ending in a carriage return and line feed", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example\r\n"] }, "audio/mpeg"],
+    ["a host ending in a line separator", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "other.example "] }, "audio/mpeg"],
+    ["a host starting with a line feed", { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example", "\nother.example"] }, "audio/mpeg"],
+  ])("an entry not of the contract's form (%s) refuses the whole statement: both roads are closed", async (_label, mediaInput, header) => {
+    const wrongForm = makeStatingAdapter("acme-media", mediaInput);
+    useOnly("acme-media", wrongForm);
+
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": header }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip"));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(wrongForm.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fileFetch.mockRestore();
+    }
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(urlFetch).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: [] });
+      expect(wrongForm.generate).not.toHaveBeenCalled();
+    } finally {
+      urlFetch.mockRestore();
+    }
+  });
+
+  it("the adapter's statement is read once per request, and both decisions take that one answer", async () => {
+    let reads = 0;
+    const statements = [
+      { mimeTypes: ["audio/mpeg"], urlHosts: ["acme.example"] },
+      // A second read would answer differently; it never happens.
+      { mimeTypes: [], urlHosts: [] },
+    ];
+    const counted = makeStatingAdapter("acme-media", undefined);
+    Object.defineProperty(counted, "mediaInput", {
+      get: () => statements[Math.min(reads++, 1)],
+      enumerable: true,
+    });
+    useOnly("acme-media", counted);
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(res.status).toBe(200);
+      expect(urlFetch).not.toHaveBeenCalled();
+      expect(counted.generate).toHaveBeenCalledTimes(1);
+    } finally {
+      urlFetch.mockRestore();
+    }
+    expect(reads).toBe(1);
+
+    reads = 0;
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(200);
+      expect(counted.uploadFile).toHaveBeenCalledTimes(1);
+    } finally {
+      fileFetch.mockRestore();
+    }
+    expect(reads).toBe(1);
+  });
+
+  it("every media type core held before the adapters stated their own is of the contract's form", () => {
+    // The types core held, verbatim and in order; the hosts it held are of the
+    // shapes below (bare, www, short, sub-domain, hyphenated), made up here.
+    const heldTypes = [
+      "audio/wav", "audio/mp3", "audio/mpeg", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac",
+      "video/mp4", "video/mpeg", "video/mov", "video/avi", "video/x-flv", "video/mpg", "video/webm",
+      "video/wmv", "video/3gpp",
+    ];
+    const hostShapes = [
+      "media.example", "www.media.example", "md.example", "m.media.example", "music.media.example",
+      "media-nocookie.example", "www.media-nocookie.example", "xn--mdia-bpa.example",
+    ];
+    expect(readMediaInputStatement({ mediaInput: { mimeTypes: heldTypes, urlHosts: hostShapes } })).toEqual({
+      mimeTypes: new Set(heldTypes),
+      urlHosts: new Set(hostShapes),
+    });
+  });
+
+  it("valid types without hosts: the types are accepted, and a URL is fetched, not read natively", async () => {
+    const typesOnly = makeStatingAdapter("acme-media", { mimeTypes: ["audio/mpeg"] });
+    useOnly("acme-media", typesOnly);
+
+    const fileFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(200);
+      expect(typesOnly.uploadFile).toHaveBeenCalledTimes(1);
+    } finally {
+      fileFetch.mockRestore();
+    }
+
+    const urlFetch = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", "https://acme.example/watch?v=abc"));
+      expect(urlFetch).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "MEDIA-MIME-UNSUPPORTED", allowlist: ["audio/mpeg"] });
+      expect(typesOnly.generate).not.toHaveBeenCalled();
+    } finally {
+      urlFetch.mockRestore();
+    }
+  });
+
+  it.each([
+    ["http://media.example.com/watch?v=abc", "BRIDGE-URL-SCHEME-NOT-ALLOWED"],
+    ["https://localhost/watch?v=abc", "BRIDGE-URL-HOST-BLOCKED"],
+    ["https://127.0.0.1/watch?v=abc", "BRIDGE-URL-HOST-BLOCKED"],
+  ])("the URL hardening still refuses %s even when the adapter lists its host", async (url, code) => {
+    const listing = makeStatingAdapter("acme-media", {
+      mimeTypes: ["audio/mpeg"],
+      urlHosts: ["media.example.com", "localhost", "127.0.0.1"],
+    });
+    useOnly("acme-media", listing);
+    const fetchSpy = spyFetchPage();
+    try {
+      const res = await POST(mediaReq("acme-media", url));
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>).code).toBe(code);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(listing.generate).not.toHaveBeenCalled();
+      expect(listing.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("an adapter that is not available when the media road resolves it is refused with 503 before the fetch", async () => {
+    const acme = makeStatingAdapter("acme-media", { mimeTypes: ["audio/mpeg"] });
+    mediaInputProviders.add("acme-media");
+    // The dispatch's availability probe sees the adapter; the media road's own
+    // resolution finds none.
+    let resolutions = 0;
+    resolveProviderAdapterMock.mockImplementation(
+      async (p: LlmProviderId): Promise<unknown> =>
+        p === "acme-media" ? (resolutions++ === 0 ? acme : null) : { provider: p },
+    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      streamingResponse([256], { "content-type": "audio/mpeg" }),
+    );
+    try {
+      const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({
+        error: "preferred_provider_unavailable",
+        code: "PREFERRED-PROVIDER-UNAVAILABLE",
+        requestedProvider: "acme-media",
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(acme.uploadFile).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

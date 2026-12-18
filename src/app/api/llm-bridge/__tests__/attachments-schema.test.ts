@@ -33,6 +33,7 @@ describe("/api/llm-bridge schema widening", () => {
 
   it("leaves the legacy `media` external-URL branch untouched", () => {
     expect(ROUTE).toMatch(/media:\s*z[\s\S]*url:\s*z\.string\(\)\.url\(\)/);
-    expect(ROUTE).toMatch(/kind:\s*z\.preprocess/);
+    // `kind` is accepted and never read; it is not an enum of site names.
+    expect(ROUTE).toMatch(/kind:\s*z\.string\(\)\.nullish\(\)/);
   });
 });

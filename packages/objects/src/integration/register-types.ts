@@ -383,9 +383,9 @@ function registerEmailObjectTypes(): void {
   // `sentEmailObjectIds` / `receivedReplyObjectIds` id-array soft-relations are
   // DROPPED: they were never written or read, and materializing a thread as an
   // id-array container is exactly the artifact-path coupling this issue retires.
-  // Sends + replies are now correlated by the derived `threadId` key and read
-  // through the indexed query seam (src/lib/email-correlation-queries.ts →
-  // getEmailThreadView), never by resolving id arrays. The type stays
+  // Sends + replies are now correlated by the derived `threadId` key, never by
+  // resolving id arrays (the query seam that read it was removed in
+  // cinatra#4523; the partial indexes on the key stay). The type stays
   // REGISTERED (read-compatible) because it is a declared usable artifact type
   // in agent manifests (Inbox Zero Agent, Sequences — pinned by the
   // type-definitions-inventory test); full type removal is a follow-up gated on

@@ -116,6 +116,7 @@ const handle = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../execution", async (orig) => ({
   ...(await orig<typeof import("../execution")>()),
   handleWayflowTaskState: handle,
+  handleResumedLegTaskState: handle,
 }));
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
 vi.mock("../verdaccio/client", () => ({

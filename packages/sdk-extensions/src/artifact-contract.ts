@@ -255,6 +255,18 @@ export type SemanticArtifactRef = { extension: string; objectTypeId?: string };
 // the VALUE's safety (in-package containment, symlink escape, `.svg`-only,
 // SVG-sanitizer verdict) is owned fail-closed by `resolveDeclaredLogo` at
 // generation. Narrowly additive — unknown keys stay rejected.
+//
+// `declaredTables` (cinatra#6254, the owner's ruling "3410 B": the artifact
+// extension owns the table of its items): the tables this extension OWNS, in the
+// one shape every kind declares them (`CinatraManifest.declaredTables`, parsed
+// by `parseDeclaredTables` in `./manifest`). The host road that creates them is
+// already kind-agnostic — the install pipeline's migration step and the boot
+// pass read the declaration from the materialized manifest, whatever its kind —
+// so this allowlist was what kept an artifact extension from declaring one.
+// Unlike the presentation keys above, the VALUE is checked where the key is
+// admitted: the artifact handler and the artifact authoring tools run the SAME
+// `parseDeclaredTables` an agent's declaration meets, so a broken declaration
+// is refused with the same message for either kind.
 export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "kind",
   "apiVersion",
@@ -267,6 +279,7 @@ export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "views",
   "fieldRenderers",
   "dashboardContribution",
+  "declaredTables",
 ]);
 
 // ===========================================================================
