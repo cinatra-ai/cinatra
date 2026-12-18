@@ -99,7 +99,7 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
 
 describe("the install-record change signal", () => {
   async function changes() {
-    const mod = (await import("../installed-extension-changes").catch(() => ({}))) as Record<string, unknown>;
+    const mod = (await import("../lifecycle-primitive").catch(() => ({}))) as Record<string, unknown>;
     expect(typeof mod.onInstalledExtensionChanged, "the change signal exists").toBe("function");
     const seen: { packageName: string | null }[] = [];
     const stop = (mod.onInstalledExtensionChanged as (l: (c: { packageName: string | null }) => void) => () => void)(
@@ -122,8 +122,21 @@ describe("the install-record change signal", () => {
     expect(seen).toContainEqual({ packageName: PKG });
   });
 
+  it("the listener set is shared by every copy of the module (it hangs on globalThis)", async () => {
+    const seen: unknown[] = [];
+    const set = (globalThis as Record<symbol, Set<(c: unknown) => void> | undefined>)[
+      Symbol.for("cinatra.installed-extension-change-listeners")
+    ];
+    expect(set).toBeInstanceOf(Set);
+    const foreign = (c: unknown) => seen.push(c);
+    set!.add(foreign);
+    await recorder()("ext-1", DECLARED, opts);
+    set!.delete(foreign);
+    expect(seen).toEqual([{ packageName: PKG }]);
+  });
+
   it("a listener that throws never fails the write", async () => {
-    const mod = await import("../installed-extension-changes");
+    const mod = await import("../lifecycle-primitive");
     const stop = mod.onInstalledExtensionChanged(() => {
       throw new Error("listener broke");
     });

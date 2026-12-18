@@ -140,6 +140,17 @@ describe("the boot road of the declared connection fields (cinatra#5317)", () =>
     expect(stamped()).toEqual({ [`row-${UI_ONLY}`]: { mcpPrimitivePrefixes: [], connectionConfigurationOnly: true } });
   });
 
+  it("a record whose stored declaration differs only in the order of its keys is not written again", async () => {
+    const { staticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+    readInstalledExtensionsByPackageName.mockImplementation(async (name: string) =>
+      name === UI_ONLY
+        ? [row(name, { source: staticBundleAnchorSource(name, "0.1.0"), connectorConnectionDeclaration: { connectionConfigurationOnly: true, mcpPrimitivePrefixes: [] } } as Partial<InstalledExtension>)]
+        : [],
+    );
+    await runSeeder();
+    expect(Object.keys(stamped())).not.toContain(`row-${UI_ONLY}`);
+  });
+
   it("a stamp that fails is reported and the record stays anchored", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     recordExtensionConnectorConnectionDeclaration.mockRejectedValue(new Error("db down"));

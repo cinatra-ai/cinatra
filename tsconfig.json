@@ -27,7 +27,6 @@
       "@cinatra-ai/extensions/runtime-discovery-host": ["./packages/extensions/src/runtime-discovery-host.ts"],
       "@cinatra-ai/extensions/canonical-types": ["./packages/extensions/src/canonical-types.ts"],
       "@cinatra-ai/extensions/canonical-store": ["./packages/extensions/src/canonical-store.ts"],
-      "@cinatra-ai/extensions/installed-extension-changes": ["./packages/extensions/src/installed-extension-changes.ts"],
       "@cinatra-ai/extensions/canonical-gate": ["./packages/extensions/src/canonical-gate.ts"],
       "@cinatra-ai/extensions/lifecycle-primitive": ["./packages/extensions/src/lifecycle-primitive.ts"],
       "@cinatra-ai/extensions/swap-reconcile": ["./packages/extensions/src/swap-reconcile.ts"],

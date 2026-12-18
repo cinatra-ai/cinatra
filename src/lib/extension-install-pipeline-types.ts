@@ -17,7 +17,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
 import type { ConnectorAccessDeclarationInstallDeps } from "@/lib/connector-access-config-host";
 import type { WidgetAuthTokenKeysInstallDeps } from "@/lib/extension-install-canonical-row-deps";
-import type { ConnectorConnectionDeclarationInstallDeps } from "@/lib/connector-connection-declaration-install";
+import type { ConnectorConnectionDeclarationInstallDeps } from "@/lib/extension-install-canonical-row-deps";
 import type { AssistantDeclarationInstallDeps } from "@/lib/assistant-declaration-host";
 import type { SkillPackagingInstallDeps } from "@/lib/skill-packaging-install-gate";
 import type { MaterializationPlan } from "@/lib/extension-materialization-plan-core";

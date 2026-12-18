@@ -71,7 +71,7 @@ type Capture = {
 describe("reading the declaration of a materialized package (install finalize and dev setup)", () => {
   it("reads a connector's declared fields, null for a connector that declares none, nothing for another kind", async () => {
     const { readConnectorConnectionDeclarationFromStore: read } = await optional<Capture>(
-      "@/lib/connector-connection-declaration-install",
+      "@/lib/extension-install-canonical-row-deps",
     );
     expect(typeof read).toBe("function");
     expect(await read!(madeUpPackage("connector", DECLARED))).toEqual(DECLARED);
@@ -97,7 +97,7 @@ describe("the install finalize seam", () => {
 
   it("stamps the NEW declaration of a connector at the finalize seam", async () => {
     const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
-      "@/lib/connector-connection-declaration-install",
+      "@/lib/extension-install-canonical-row-deps",
     );
     expect(typeof capture).toBe("function");
     const d = deps();
@@ -109,7 +109,7 @@ describe("the install finalize seam", () => {
 
   it("a failed UPDATE puts the prior value back; a fresh install has nothing to put back", async () => {
     const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
-      "@/lib/connector-connection-declaration-install",
+      "@/lib/extension-install-canonical-row-deps",
     );
     const prior = { mcpPrimitivePrefixes: ["old_"] };
     const update = deps(prior);
@@ -127,7 +127,7 @@ describe("the install finalize seam", () => {
 
   it("a package of another kind is not stamped", async () => {
     const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
-      "@/lib/connector-connection-declaration-install",
+      "@/lib/extension-install-canonical-row-deps",
     );
     const d = deps();
     const at = await capture!(d.deps, { packageName: NAME, orgId: null, storeDir: madeUpPackage("skill", DECLARED), isUpdate: true });
@@ -139,7 +139,7 @@ describe("the install finalize seam", () => {
 
   it("a failed put-back is reported, never thrown", async () => {
     const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
-      "@/lib/connector-connection-declaration-install",
+      "@/lib/extension-install-canonical-row-deps",
     );
     let calls = 0;
     const at = await capture!(

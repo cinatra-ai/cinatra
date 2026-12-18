@@ -23,10 +23,10 @@ import {
   restorePriorAccessDeclaration,
 } from "@/lib/connector-access-config-host";
 import {
+  captureConnectorConnectionDeclaration,
   persistWidgetAuthTokenKeysAtFinalize,
   restorePriorWidgetAuthTokenKeys,
 } from "@/lib/extension-install-canonical-row-deps";
-import { captureConnectorConnectionDeclaration } from "@/lib/connector-connection-declaration-install";
 import {
   enforceAssistantInstallGateInertly,
 } from "@/lib/assistant-declaration-host";

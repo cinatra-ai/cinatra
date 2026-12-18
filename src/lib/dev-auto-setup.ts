@@ -681,7 +681,7 @@ async function autoSeedConnectorPolicyFixture(): Promise<Status> {
     // dev boot stamps again.
     try {
       const { readConnectorConnectionDeclarationFromStore } = await import(
-        "@/lib/connector-connection-declaration-install"
+        "@/lib/extension-install-canonical-row-deps"
       );
       const connection = await readConnectorConnectionDeclarationFromStore(storeDir);
       if (connection !== undefined) {

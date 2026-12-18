@@ -24,7 +24,6 @@ import {
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
 } from "./canonical-store";
-import { signalAfter } from "./installed-extension-changes";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
 import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
@@ -51,9 +50,61 @@ import {
 import { validateExtensionDependencyShape } from "./manifest-dependencies";
 import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
 
-// Every store write is followed by the install-record change signal (cinatra#5317,
-// step 1), so an in-memory view of the install records reloads on an install,
-// uninstall, archive, restore, provenance switch or metadata stamp.
+// THE INSTALL-RECORD CHANGE SIGNAL (cinatra#5317, step 1). Every store write of
+// this primitive — install, uninstall, archive, restore, provenance switch,
+// metadata stamp — is followed by a signal, so an in-memory view of the install
+// records (the installed-connector view in src/lib/static-bundle-lifecycle.ts)
+// reloads. The signal is local to this process; another process learns of a
+// change by its own read-through. The listener set hangs on `globalThis` under a
+// registry symbol, so separate copies of this module (one per bundle) share it.
+// A listener that throws is ignored: a signal never fails the write it follows.
+export type InstalledExtensionChange = {
+  /** The package written, or `null` when the writer does not know it (a delete by row id). */
+  packageName: string | null;
+};
+type InstalledExtensionChangeListener = (change: InstalledExtensionChange) => void;
+const CHANGE_LISTENERS_KEY = Symbol.for("cinatra.installed-extension-change-listeners");
+function changeListeners(): Set<InstalledExtensionChangeListener> {
+  const g = globalThis as typeof globalThis & { [CHANGE_LISTENERS_KEY]?: Set<InstalledExtensionChangeListener> };
+  g[CHANGE_LISTENERS_KEY] ??= new Set();
+  return g[CHANGE_LISTENERS_KEY];
+}
+
+/** Listen to every install-record write of this process; returns the unsubscribe. */
+export function onInstalledExtensionChanged(listener: InstalledExtensionChangeListener): () => void {
+  changeListeners().add(listener);
+  return () => {
+    changeListeners().delete(listener);
+  };
+}
+
+/** Signal one install-record write to every listener (never throws). */
+export function notifyInstalledExtensionChanged(change: InstalledExtensionChange): void {
+  for (const listener of [...changeListeners()]) {
+    try {
+      listener(change);
+    } catch (err) {
+      console.warn(
+        "[lifecycle-primitive] an install-record change listener failed; the write stands:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+}
+
+/** Await one store write and follow it, whether it succeeds or fails, with the change signal. */
+async function signalAfter<R>(write: Promise<R>, packageNameOf: (result: R) => string | null = () => null): Promise<R> {
+  let result: R;
+  try {
+    result = await write;
+  } catch (err) {
+    notifyInstalledExtensionChanged({ packageName: null });
+    throw err;
+  }
+  notifyInstalledExtensionChanged({ packageName: packageNameOf(result) });
+  return result;
+}
+
 // The store bindings are read at call time, never at load (a test may mock the store partially).
 const rowPackage = (row: { packageName: string }) => row.packageName;
 const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);

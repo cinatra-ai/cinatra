@@ -113,7 +113,7 @@ export async function loadStaticBundleExtensions(): Promise<ActivationResult[]> 
   // once the anchors (every built-in connector's record) are ensured. No reader
   // uses it yet; a failed load is logged and readers read through.
   try {
-    const { loadInstalledConnectorView } = await import("@/lib/installed-connector-view");
+    const { loadInstalledConnectorView } = await import("@/lib/static-bundle-lifecycle");
     await loadInstalledConnectorView();
   } catch (err) {
     console.warn(
