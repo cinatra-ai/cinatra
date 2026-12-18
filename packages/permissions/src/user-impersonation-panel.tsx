@@ -155,7 +155,7 @@ export function UserImpersonationPanel(props: {
                       type="button"
                       onClick={() => handleImpersonate(user.id)}
                       disabled={isCurrentUser || isRowPending || !!user.isAssistant}
-                      className="inline-flex min-w-[11rem] items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:bg-primary/80 disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-muted-foreground"
+                      className="inline-flex min-w-[11rem] items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:bg-primary/[0.8] disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-muted-foreground"
                     >
                       {isCurrentUser ? "Current admin" : isRowPending ? "Starting..." : user.isAssistant ? "Not impersonable" : "Impersonate user"}
                     </Button>

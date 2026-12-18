@@ -19,7 +19,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 
 afterEach(cleanup);
 

@@ -24,7 +24,8 @@ import { Button } from "@/components/ui/button";
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 
 import { ImportAgentForm } from "./import-form";
 import {

@@ -25,6 +25,12 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Toggle } from "@/components/ui/toggle";
 
+import { TOGGLE_KEY, retroAdditiveOn, retroRemapOn } from "./retro-stylesheet-rules";
+
+// The component is the stock shadcn file (cinatra#5902). The drawn shapes are
+// the rules of the retro stylesheet on the stock classes of the toggle.
+const PRESSED = '[aria-pressed="true"]';
+
 afterEach(cleanup);
 
 function renderToggle(pressed = false) {
@@ -42,18 +48,24 @@ describe('clause: "on = indigo tint + ink" / "the indigo soft-tint with ink/indi
     // would make the toggle read as a primary button.
     const el = renderToggle(true);
     expect(el.getAttribute("data-state")).toBe("on");
-    expect(el.className).toContain("data-[state=on]:bg-primary/10");
-    expect(el.className).not.toMatch(/data-\[state=on\]:bg-primary(\s|$)/);
+    expect(el.className).toContain("aria-pressed:bg-muted");
+    const pressed = retroRemapOn(TOGGLE_KEY, "aria-pressed:bg-muted", PRESSED);
+    expect(pressed).toContain("background-color: color-mix(in oklab, var(--primary) 10%, transparent);");
+    expect(pressed).not.toMatch(/background-color: var\(--primary\)/);
   });
 
   it("sets the pressed content in the indigo", () => {
-    expect(renderToggle(true).className).toContain("data-[state=on]:text-primary");
+    expect(renderToggle(true).className).toContain("aria-pressed:bg-muted");
+    expect(retroRemapOn(TOGGLE_KEY, "aria-pressed:bg-muted", PRESSED)).toContain("color: var(--primary);");
   });
 
   it("carries the same pair on aria-pressed, so a plain button call site matches", () => {
-    const cls = renderToggle(true).className;
-    expect(cls).toContain("aria-pressed:bg-primary/10");
-    expect(cls).toContain("aria-pressed:text-primary");
+    // The rule matches `aria-pressed`, the attribute of each pressed button.
+    // An item of a single choice group has the state and not the attribute:
+    // its rule matches `data-state`, with the same declarations.
+    const pressed = retroRemapOn(TOGGLE_KEY, "aria-pressed:bg-muted", PRESSED);
+    const chosen = retroRemapOn('[data-slot="toggle-group-item"]', "data-[state=on]:bg-muted", '[data-state="on"]');
+    expect(chosen).toBe(pressed);
   });
 });
 
@@ -82,8 +94,9 @@ describe('clause: "off = transparent + slate" / "rest is transparent with slate 
     // still win in their own states. Read live in both palettes by
     // tests/e2e/design/conformance/primitive-wave-leg2.spec.ts.
     const el = renderToggle(false);
-    expect(el.className.split(/\s+/)).toContain("text-muted-foreground");
-    expect(el.className).toContain("data-[state=on]:text-primary");
+    expect(retroAdditiveOn(TOGGLE_KEY)).toBe("color: var(--muted-foreground);");
+    expect(el.className).toContain("hover:text-foreground");
+    expect(retroRemapOn(TOGGLE_KEY, "aria-pressed:bg-muted", PRESSED)).toContain("color: var(--primary);");
   });
 });
 
@@ -135,6 +148,7 @@ describe('FIXED IN LEG 2: clause "7px radius"', () => {
     // picks `rounded-lg` vs `rounded-[min(var(--radius-md),10px)]` by size, so
     // fixing only the base would leave a group whose ends disagree with its
     // middle. Graded together in toggle-group-drawing-conformance.test.tsx.
-    expect(renderToggle().className).toContain("rounded-[7px]");
+    expect(renderToggle().className).toContain("rounded-2xl");
+    expect(retroRemapOn(TOGGLE_KEY, "rounded-2xl")).toBe("border-radius: 7px;");
   });
 });

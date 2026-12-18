@@ -27,6 +27,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Field, FieldLabel } from "@/components/ui/field";
 
 import {
@@ -138,9 +139,9 @@ export default async function SetupNamePage({ searchParams }: SetupNamePageProps
 
         <Field>
           <FieldLabel>Instance namespace</FieldLabel>
-          <Alert variant="info">
+          <StatusAlert tone="info">
             <AlertDescription>{getNamespaceMutabilityCopy(isMarketplaceManaged)}</AlertDescription>
-          </Alert>
+          </StatusAlert>
           <InstanceNamespaceInput
             defaultValue={identity?.instanceNamespace ?? devDefaults?.instanceNamespace ?? ""}
           />

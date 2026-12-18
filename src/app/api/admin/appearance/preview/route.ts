@@ -77,6 +77,7 @@ export async function POST(request: Request) {
     set: result.value,
     measurements: result.measurements,
     refusals: result.refusals,
+    warnings: result.warnings,
   };
   return NextResponse.json(response);
 }

@@ -1,6 +1,6 @@
 import * as React from "react"
-
 import { cn } from "@/lib/utils"
+
 import { Button } from "@/components/ui/button"
 import { ChevronLeftIcon, ChevronRightIcon, MoreHorizontalIcon } from "lucide-react"
 
@@ -23,7 +23,7 @@ function PaginationContent({
   return (
     <ul
       data-slot="pagination-content"
-      className={cn("flex items-center gap-0.5", className)}
+      className={cn("flex items-center gap-1", className)}
       {...props}
     />
   )
@@ -38,9 +38,6 @@ type PaginationLinkProps = {
 } & Pick<React.ComponentProps<typeof Button>, "size"> &
   React.ComponentProps<"a">
 
-// Pagination uses mono 13px text, an ink-filled active page, and prev/next chevrons.
-// Active page is ink-filled (foreground bg + background text); surrounding
-// pages are line-bordered on the touchable surface.
 function PaginationLink({
   className,
   isActive,
@@ -50,13 +47,9 @@ function PaginationLink({
   return (
     <Button
       asChild
-      variant={isActive ? "default" : "outline"}
+      variant={isActive ? "outline" : "ghost"}
       size={size}
-      className={cn(
-        "font-mono text-[13px]",
-        isActive && "bg-foreground text-background hover:bg-foreground/90",
-        className,
-      )}
+      className={cn(className)}
     >
       <a
         aria-current={isActive ? "page" : undefined}
@@ -80,7 +73,7 @@ function PaginationPrevious({
       className={cn("pl-1.5!", className)}
       {...props}
     >
-      <ChevronLeftIcon data-icon="inline-start" />
+      <ChevronLeftIcon data-icon="inline-start" className="cn-rtl-flip" />
       <span className="hidden sm:block">{text}</span>
     </PaginationLink>
   )
@@ -99,7 +92,7 @@ function PaginationNext({
       {...props}
     >
       <span className="hidden sm:block">{text}</span>
-      <ChevronRightIcon data-icon="inline-end" />
+      <ChevronRightIcon data-icon="inline-end" className="cn-rtl-flip" />
     </PaginationLink>
   )
 }
@@ -118,34 +111,14 @@ function PaginationEllipsis({
       )}
       {...props}
     >
-      <MoreHorizontalIcon
-      />
+      <MoreHorizontalIcon />
       <span className="sr-only">More pages</span>
     </span>
   )
 }
 
-// Pair pagination with an "X of N" caption in mono.
-// Use alongside <Pagination> for the offset summary line.
-function PaginationCaption({
-  className,
-  ...props
-}: React.ComponentProps<"p">) {
-  return (
-    <p
-      data-slot="pagination-caption"
-      className={cn(
-        "font-mono text-[11px] leading-normal text-muted-foreground",
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
 export {
   Pagination,
-  PaginationCaption,
   PaginationContent,
   PaginationEllipsis,
   PaginationItem,

@@ -28,6 +28,7 @@ import {
   describeAdjustment,
   fieldNotes,
   formatFloor,
+  formatLevel,
   formatReading,
   pairRows,
   previewVariables,
@@ -154,7 +155,7 @@ export function BrandBuilder({ onApply, pack }: Props) {
             <FieldLabel htmlFor="brand-radius">Corners</FieldLabel>
             <NativeSelect
               id="brand-radius"
-              className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+              className="w-full"
               value={radiusStep}
               onChange={(event) => setRadiusStep(event.target.value)}
             >
@@ -171,9 +172,7 @@ export function BrandBuilder({ onApply, pack }: Props) {
         </FieldGroup>
 
         {failure ? (
-          <p className="text-sm text-destructive" role="alert">
-            {failure}
-          </p>
+          <FieldError>{failure}</FieldError>
         ) : null}
 
         {preview?.set ? (
@@ -339,16 +338,22 @@ function PreviewPanel({ set, mode }: { set: OperatorThemeSet; mode: Mode }) {
 }
 
 function PairRowView({ row }: { row: PairRow }) {
-  const state = row.ok ? "Passes" : "Under the floor";
+  const readingClass = (reading: PairRow["light"]) =>
+    reading?.level === "error" ? "text-destructive" : reading?.level === "warning" ? "text-mustard-ink" : "";
+  const stateClass = row.level === "error" ? "text-destructive" : row.level === "warning" ? "text-mustard-ink" : "text-success";
   return (
-    <TableRow data-state={row.ok ? "ok" : "fail"} data-affected={row.affected || undefined} className={row.affected ? "font-medium" : undefined}>
+    <TableRow
+      data-state={row.level === "error" ? "fail" : row.level === "warning" ? "warning" : "ok"}
+      data-affected={row.affected || undefined}
+      className={row.affected ? "font-medium" : undefined}
+    >
       <TableCell className="text-xs">{row.label}</TableCell>
       <TableCell className="font-mono text-xs">{row.token}</TableCell>
       <TableCell className="font-mono text-xs">{row.against}</TableCell>
-      <TableCell className={`text-xs ${row.light && !row.light.ok ? "text-destructive" : ""}`}>{formatReading(row.light, row.rule)}</TableCell>
-      <TableCell className={`text-xs ${row.dark && !row.dark.ok ? "text-destructive" : ""}`}>{formatReading(row.dark, row.rule)}</TableCell>
+      <TableCell className={`text-xs ${readingClass(row.light)}`}>{formatReading(row.light, row.rule)}</TableCell>
+      <TableCell className={`text-xs ${readingClass(row.dark)}`}>{formatReading(row.dark, row.rule)}</TableCell>
       <TableCell className="text-xs">{formatFloor(row)}</TableCell>
-      <TableCell className={`text-xs ${row.ok ? "text-success" : "text-destructive"}`}>{state}</TableCell>
+      <TableCell className={`text-xs ${stateClass}`}>{formatLevel(row.level)}</TableCell>
     </TableRow>
   );
 }

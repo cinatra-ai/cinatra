@@ -51,7 +51,20 @@ describe("appearanceRows", () => {
     const light = measurements.filter((m) => m.mode === "light" && (m.token === "--primary" || m.against === "--primary"));
     const tightest = Math.min(...light.map((m) => m.measured / m.floor));
     expect(primary.measured.light!.measured / primary.measured.light!.floor).toBeCloseTo(tightest, 6);
-    expect(formatMeasured(primary.measured.light)).toMatch(/^\d+\.\d\d:1 on --[a-z-]+ \(floor \d+(\.\d)?:1\)$/);
+    expect(formatMeasured(primary.measured.light)).toMatch(/^\d+\.\d\d:1 on --[a-z-]+ \(floor \d+(\.\d+)?:1\)$/);
+  });
+
+  it("shows a stored value under the shadcn default as a warning row, with the value the default reaches", () => {
+    const set = { ...stored, overrides: { ...stored.overrides, light: { ...stored.overrides.light, "--ring": "#e3e8ee" } } };
+    const result = validateOperatorTheme(set);
+    expect(result.ok).toBe(true);
+    const rows = appearanceRows(set, result.measurements, result.refusals);
+    const ring = rows.find((r) => r.token === "--ring")!;
+    expect(ring.state).toBe("warning");
+    expect(ring.refusals).toEqual([]);
+    expect(ring.measured.light?.level).toBe("warning");
+    expect(ring.measured.light?.ok).toBe(true);
+    expect(formatMeasured(ring.measured.light)).toMatch(/^1\.\d\d:1 on --[a-z-]+ \(the shadcn default reaches 2\.48:1\)$/);
   });
 
   it("adds a refused row for a token the last write refused, even when it is not stored", () => {

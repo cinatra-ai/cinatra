@@ -1,27 +1,23 @@
 // @vitest-environment jsdom
 //
-// ToggleGroup — orientation forwarded to the Radix root (cinatra#2436).
+// SegmentedToggleGroup: the arrow keys follow the layout (cinatra#2436).
 //
-// `ToggleGroup` already applied `orientation` to its own `data-orientation`
-// attribute and to the item-sizing context, but never forwarded it as the
-// `orientation` PROP the underlying `ToggleGroupPrimitive.Root` passes down
-// to Radix's roving-focus group. That context (not the data attribute) is
-// what Radix's `getFocusIntent` reads to decide which arrow keys move focus:
-// with no orientation, Radix leaves BOTH axes live — every arrow key moves
-// focus regardless of how the group is laid out. So a vertical group would
-// look vertical while every arrow key (not just up/down) drove roving focus,
-// and nothing pinned the mismatch. These tests render the REAL component
-// (real radix-ui under jsdom, mirroring
-// entity-search-combobox-interaction.test.tsx's pattern for behavioural
-// Radix coverage) and pin, per orientation, that only the axis-matching pair
-// of arrow keys moves focus and the cross-axis pair is a no-op.
+// Radix reads the orientation of its roving-focus group from a prop. With no
+// orientation, the arrow keys of BOTH axes move the focus, whatever the layout
+// of the group. The stock shadcn `ToggleGroup` writes the orientation as an
+// attribute and does not hand it to Radix (cinatra#5902 made the file stock),
+// so the segmented control of the application stops the keys of the cross axis
+// itself. These tests render the REAL component (real radix-ui under jsdom) and
+// hold, per orientation, that only the pair of arrow keys of that axis moves
+// the focus and the pair of the cross axis does nothing.
 //
-//   pnpm exec vitest run src/components/ui/toggle-group.test.tsx
+//   pnpm exec vitest run src/components/segmented-toggle-group.test.tsx
 
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 
 afterEach(() => cleanup());
 
@@ -32,7 +28,7 @@ const flushRovingFocus = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function renderThreeItemGroup(orientation?: "horizontal" | "vertical") {
   render(
-    <ToggleGroup
+    <SegmentedToggleGroup
       type="single"
       defaultValue="a"
       {...(orientation ? { orientation } : {})}
@@ -40,17 +36,17 @@ function renderThreeItemGroup(orientation?: "horizontal" | "vertical") {
       <ToggleGroupItem value="a">A</ToggleGroupItem>
       <ToggleGroupItem value="b">B</ToggleGroupItem>
       <ToggleGroupItem value="c">C</ToggleGroupItem>
-    </ToggleGroup>,
+    </SegmentedToggleGroup>,
   );
   return screen.getAllByRole("radio");
 }
 
-describe("ToggleGroup — vertical orientation forwarded to the Radix root", () => {
+describe("SegmentedToggleGroup: a vertical group", () => {
   it("ArrowDown/ArrowUp move roving focus; ArrowLeft/ArrowRight are a no-op", async () => {
     const items = renderThreeItemGroup("vertical");
-    expect(items.map((item) => item.getAttribute("data-orientation"))).toEqual(
-      ["vertical", "vertical", "vertical"],
-    );
+    // The stock file writes the orientation on the root. The items take no
+    // orientation from Radix, which never learns it.
+    expect(items[0].closest('[data-slot="toggle-group"]')?.getAttribute("data-orientation")).toBe("vertical");
 
     items[0].focus();
     expect(document.activeElement).toBe(items[0]);
@@ -79,12 +75,12 @@ describe("ToggleGroup — vertical orientation forwarded to the Radix root", () 
   });
 });
 
-describe("ToggleGroup — horizontal default (the shape both current consumers use)", () => {
+describe("SegmentedToggleGroup: the horizontal default (the form each call site uses)", () => {
   it("defaults to horizontal without an explicit orientation prop (unchanged default)", () => {
     const items = renderThreeItemGroup();
-    expect(items.map((item) => item.getAttribute("data-orientation"))).toEqual(
-      ["horizontal", "horizontal", "horizontal"],
-    );
+    // The stock file writes the orientation on the root. The items take no
+    // orientation from Radix, which never learns it.
+    expect(items[0].closest('[data-slot="toggle-group"]')?.getAttribute("data-orientation")).toBe("horizontal");
   });
 
   it("ArrowLeft/ArrowRight move roving focus; ArrowUp/ArrowDown are a no-op", async () => {

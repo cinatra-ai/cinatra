@@ -209,7 +209,7 @@ function ExtensionCardChip({
   indicator?: ExtensionIndicator;
   badges?: React.ReactNode;
 }) {
-  const { bg, fg } = ACCENT_PALETTE[accentColor];
+  const { bg, fg, mark } = ACCENT_PALETTE[accentColor];
   return (
     <div
       className="flex min-h-[150px] flex-col justify-between gap-3 p-[18px]"
@@ -219,7 +219,7 @@ function ExtensionCardChip({
         {/* Emblem badge — white pill, fixed 42px circle */}
         <span
           className="inline-grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-surface-strong shadow-sm"
-          style={{ color: bg }}
+          style={{ color: mark }}
         >
           {emblem}
         </span>
@@ -348,7 +348,7 @@ export function ExtensionCardListingBanner({
    */
   inert?: boolean;
 }) {
-  const { bg, fg } = ACCENT_PALETTE[accentColor];
+  const { bg, fg, mark } = ACCENT_PALETTE[accentColor];
   const interactive = detailHref != null;
   const commonClassName = cn(
     // min-h 88px (design spec 0.5.0 §I: 96→88 now the byline shares the banner).
@@ -392,7 +392,7 @@ export function ExtensionCardListingBanner({
           interactive && "relative",
           muted && "text-muted-foreground",
         )}
-        style={muted ? undefined : { color: bg }}
+        style={muted ? undefined : { color: mark }}
       >
         {iconRender != null ? (
           // Caller-owned full icon chain (cinatra#1325: the marketplace card's
