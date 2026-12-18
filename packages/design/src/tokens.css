@@ -524,31 +524,30 @@
   --logo-tile: oklch(1 0 0);
   /* The seven extension accents (cinatra#5613). The default pack holds one
      action colour and no categorical colour, so all seven read one grey set:
-     the ground is `muted`, the ground of the stock avatar fallback. The ink
-     on it is `foreground`, because the name of a card is ordinary text and
-     `muted-foreground` on `muted` is below 4.5 to 1 in light mode. The mark
-     on the white tile is `muted-foreground`. A theme that wants seven
+     the ground is `muted` and the ink on it is `muted-foreground`, the pair
+     of the stock avatar fallback (owner decision of 2026-12-18). The mark
+     on the white tile is `muted-foreground` too. A theme that wants seven
      colours declares them, as the retro pack does. */
   --extension-accent-red: var(--muted);
-  --extension-accent-red-foreground: var(--foreground);
+  --extension-accent-red-foreground: var(--muted-foreground);
   --extension-accent-red-mark: var(--muted-foreground);
   --extension-accent-burgundy: var(--muted);
-  --extension-accent-burgundy-foreground: var(--foreground);
+  --extension-accent-burgundy-foreground: var(--muted-foreground);
   --extension-accent-burgundy-mark: var(--muted-foreground);
   --extension-accent-green: var(--muted);
-  --extension-accent-green-foreground: var(--foreground);
+  --extension-accent-green-foreground: var(--muted-foreground);
   --extension-accent-green-mark: var(--muted-foreground);
   --extension-accent-rust: var(--muted);
-  --extension-accent-rust-foreground: var(--foreground);
+  --extension-accent-rust-foreground: var(--muted-foreground);
   --extension-accent-rust-mark: var(--muted-foreground);
   --extension-accent-olive: var(--muted);
-  --extension-accent-olive-foreground: var(--foreground);
+  --extension-accent-olive-foreground: var(--muted-foreground);
   --extension-accent-olive-mark: var(--muted-foreground);
   --extension-accent-plum: var(--muted);
-  --extension-accent-plum-foreground: var(--foreground);
+  --extension-accent-plum-foreground: var(--muted-foreground);
   --extension-accent-plum-mark: var(--muted-foreground);
   --extension-accent-clay: var(--muted);
-  --extension-accent-clay-foreground: var(--foreground);
+  --extension-accent-clay-foreground: var(--muted-foreground);
   --extension-accent-clay-mark: var(--muted-foreground);
 }
 
@@ -644,24 +643,24 @@
   --logo-tile: oklch(1 0 0);
   /* The seven extension accents: the grey set, as in light mode. */
   --extension-accent-red: var(--muted);
-  --extension-accent-red-foreground: var(--foreground);
+  --extension-accent-red-foreground: var(--muted-foreground);
   --extension-accent-red-mark: var(--muted-foreground);
   --extension-accent-burgundy: var(--muted);
-  --extension-accent-burgundy-foreground: var(--foreground);
+  --extension-accent-burgundy-foreground: var(--muted-foreground);
   --extension-accent-burgundy-mark: var(--muted-foreground);
   --extension-accent-green: var(--muted);
-  --extension-accent-green-foreground: var(--foreground);
+  --extension-accent-green-foreground: var(--muted-foreground);
   --extension-accent-green-mark: var(--muted-foreground);
   --extension-accent-rust: var(--muted);
-  --extension-accent-rust-foreground: var(--foreground);
+  --extension-accent-rust-foreground: var(--muted-foreground);
   --extension-accent-rust-mark: var(--muted-foreground);
   --extension-accent-olive: var(--muted);
-  --extension-accent-olive-foreground: var(--foreground);
+  --extension-accent-olive-foreground: var(--muted-foreground);
   --extension-accent-olive-mark: var(--muted-foreground);
   --extension-accent-plum: var(--muted);
-  --extension-accent-plum-foreground: var(--foreground);
+  --extension-accent-plum-foreground: var(--muted-foreground);
   --extension-accent-plum-mark: var(--muted-foreground);
   --extension-accent-clay: var(--muted);
-  --extension-accent-clay-foreground: var(--foreground);
+  --extension-accent-clay-foreground: var(--muted-foreground);
   --extension-accent-clay-mark: var(--muted-foreground);
 }

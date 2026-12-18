@@ -10,7 +10,9 @@
  * pair and its ratio (src/components/__tests__/extension-card.test.tsx and
  * src/lib/__tests__/extension-accent-guard.test.ts). This file pins the same
  * pair and the same floor on this disc. The initials are 14px extra-bold
- * text, ordinary text by the contrast rule, so the floor is 4.5.
+ * text, ordinary text by the contrast rule, so the floor is 4.5 in the retro
+ * pack. The default pack draws the stock grey pair; the palette guard records
+ * its ratio.
  *
  * This package's vitest environment is `node` and its component tests read
  * server markup (marketplace-installed-anchor-recognition.test.tsx). The
@@ -26,7 +28,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { ACCENT_PALETTE, deriveExtensionAccent } from "@/lib/extension-accent";
-import { PACKS, PACK_MODES, seenAccent } from "../../../../../src/lib/__tests__/accent-in-pack";
+import { PACK_MODES, seenAccent } from "../../../../../src/lib/__tests__/accent-in-pack";
 import type { MarketplaceDetailView } from "@/lib/marketplace-detail-view";
 import { contrastAgainst } from "../../../../../src/lib/color-contrast";
 import type { MarketplaceCardData } from "../marketplace-card-model";
@@ -144,15 +146,13 @@ describe("extension-detail modal review-author disc on the rose ground (cinatra#
     }
   });
 
-  it("carries the initials at the 4.5 contrast floor for ordinary text", () => {
+  it("carries the initials at the 4.5 contrast floor for ordinary text in the retro pack", () => {
     const disc = authorDisc();
     expect(disc.style.background).toBe(ACCENT_PALETTE.clay.bg);
     expect(disc.style.color).toBe(ACCENT_PALETTE.clay.fg);
-    for (const pack of PACKS) {
-      for (const mode of PACK_MODES) {
-        const drawn = seenAccent(pack, mode, "clay");
-        expect(contrastAgainst(drawn.fg, drawn.bg), `${pack} ${mode}`).toBeGreaterThanOrEqual(4.5);
-      }
+    for (const mode of PACK_MODES) {
+      const drawn = seenAccent("retro", mode, "clay");
+      expect(contrastAgainst(drawn.fg, drawn.bg), `retro ${mode}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

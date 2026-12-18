@@ -518,8 +518,8 @@
     },
     "--extension-accent-red-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-red-mark": {
       "kind": "derived",
@@ -533,8 +533,8 @@
     },
     "--extension-accent-burgundy-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-burgundy-mark": {
       "kind": "derived",
@@ -548,8 +548,8 @@
     },
     "--extension-accent-green-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-green-mark": {
       "kind": "derived",
@@ -563,8 +563,8 @@
     },
     "--extension-accent-rust-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-rust-mark": {
       "kind": "derived",
@@ -578,8 +578,8 @@
     },
     "--extension-accent-olive-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-olive-mark": {
       "kind": "derived",
@@ -593,8 +593,8 @@
     },
     "--extension-accent-plum-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-plum-mark": {
       "kind": "derived",
@@ -608,8 +608,8 @@
     },
     "--extension-accent-clay-foreground": {
       "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "the ink on the accent ground is ordinary text (the name of a card, the initials of an avatar); `foreground` on `muted` is a text pair of the contrast floors"
+      "value": "var(--muted-foreground)",
+      "rule": "the ink on the accent ground is the muted ink, the pair of the stock avatar fallback (owner decision of 2026-12-18)"
     },
     "--extension-accent-clay-mark": {
       "kind": "derived",
