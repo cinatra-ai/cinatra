@@ -45,6 +45,18 @@ import type { GateBoxAnswer } from "./hitl-gate-submit";
 export const GateContinueHoldContext = createContext<boolean>(false);
 
 /**
+ * WHERE THE HOLD IS REPORTED WHEN THE HOST DRAWS THE CONTINUE (cinatra#6168,
+ * design V.1). On a conversation host the card owns the gate's send: the field
+ * is told `hideSubmit` and the card draws the one Continue beneath it. A host
+ * that does so, inside `GateContinueHoldContext`, provides a setter here; the
+ * gate's own form then draws the same single frame it draws where it owns the
+ * Continue, and reports its hold (`true` while a declared value is unwritten)
+ * so the host's Continue is held exactly as the form's own would be. Nothing
+ * else reads it, and the default `null` keeps every field as it was.
+ */
+export const GateHeldReportContext = createContext<((held: boolean) => void) | null>(null);
+
+/**
  * WHERE A MOUNTED RENDERER REPORTS THAT IT SETTLED ON THE FLOOR (cinatra#3035).
  * A host that mounts a gate's renderer and draws that gate's Continue provides
  * the setter of useGateRendererFloor below (stable per gate). The extension
@@ -1480,7 +1492,13 @@ function StructuredObjectField(props: ObjectFieldProps) {
   // `setSub`. A box (a clear box is an answer, `false`) and a nested object
   // (it reports nothing as typed) are not held here and keep the check on the
   // press. The hold adds no message.
-  const holdOn = useContext(GateContinueHoldContext) && !hideSubmit;
+  const holdAsked = useContext(GateContinueHoldContext);
+  // cinatra#6168: the host draws this gate's Continue (`GateHeldReportContext`);
+  // the gate's own form is held the same and tells the host.
+  const reportHeld = useContext(GateHeldReportContext);
+  const hostDrawsContinue =
+    holdAsked && hideSubmit === true && reportHeld !== null && isInternalPlaceholderFieldName(fieldName);
+  const holdOn = holdAsked && (!hideSubmit || hostDrawsContinue);
   const [typed, setTyped] = useState<Record<string, unknown>>({});
   const reportTyped = useCallback(
     (key: string) => (next: unknown) =>
@@ -1533,6 +1551,12 @@ function StructuredObjectField(props: ObjectFieldProps) {
         if (Object.prototype.hasOwnProperty.call(sub, "default")) return false;
         return isBlankSubValue(currentSub(key));
       }));
+
+  useEffect(() => {
+    if (!hostDrawsContinue || reportHeld === null) return;
+    reportHeld(held);
+    return () => reportHeld(false);
+  }, [hostDrawsContinue, reportHeld, held]);
 
   const [missing, setMissing] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<string[]>([]);
@@ -1785,6 +1809,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
 
   return (
     <GateBoxContext.Provider value={null}>
+    <GateHeldReportContext.Provider value={null}>
     <FormTouchedContext.Provider value={markTouched}>
     <div className="flex flex-col gap-3" data-testid={`object-field-${fieldName}`} onChange={markTouched}>
       {drawsHeading ? (
@@ -1852,6 +1877,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
       )}
     </div>
     </FormTouchedContext.Provider>
+    </GateHeldReportContext.Provider>
     </GateBoxContext.Provider>
   );
 }

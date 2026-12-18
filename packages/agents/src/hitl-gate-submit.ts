@@ -18,7 +18,7 @@
 
 import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
+import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
@@ -1120,6 +1120,28 @@ export function readSchemaFieldGate(schema: unknown): SchemaFieldGateReading {
     fields,
     renderSchema: { ...rest, type: "object", properties: kept, required: requiredNames },
   };
+}
+
+/**
+ * THE FORM A PAUSED GATE'S DECLARED FIELDS ARE DRAWN FROM (cinatra#4244,
+ * cinatra#6168). A gate that is not a setup gate, reaches a surface on the
+ * schema-field fallback and declares fields of its own is drawn by the fallback
+ * from its reading's `renderSchema` (no bookkeeping keys, the declared required
+ * values folded into `required`), inside `GateContinueHoldContext`: one frame
+ * around the declared fields and a Continue held until every declared value is
+ * written (design V.1). Every surface that mounts the fallback (the stepper,
+ * the run card, the conversation card) reads it here, so the hold reads the
+ * same on each. Any other gate answers `null` and is drawn as before.
+ */
+export function fallbackGateFieldsSchema(gate: {
+  xRenderer: string | null | undefined;
+  reviewTaskId: string;
+  schema: unknown;
+}): Record<string, unknown> | null {
+  if (gate.xRenderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID) return null;
+  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
+  const reading = readSchemaFieldGate(gate.schema);
+  return reading.kind === "fields" ? reading.renderSchema : null;
 }
 
 // ---------------------------------------------------------------------------

@@ -138,6 +138,7 @@ import {
   isAlreadyResolvedError,
   hitlGateIdentityKey,
   isGroupedSetupRenderer,
+  fallbackGateFieldsSchema,
   isSetupGateTaskId,
   liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
@@ -1235,10 +1236,14 @@ function HitlApprovalCard({
     (interruptContext.schema as { type?: string })?.type === "object" &&
     !isSetupGateTaskId(interruptContext.reviewTaskId) &&
     gateReading.kind === "bare";
-  const fallbackGateAsksForFields = onNonSetupFallbackGate && gateReading.kind === "fields";
+  // The run card and the conversation card read the same helper (cinatra#6168).
+  const fallbackGateRenderSchema = fallbackGateFieldsSchema({
+    xRenderer: interruptContext.xRenderer,
+    reviewTaskId: interruptContext.reviewTaskId,
+    schema: interruptContext.schema,
+  });
+  const fallbackGateAsksForFields = fallbackGateRenderSchema !== null;
   const fallbackGateIsMalformed = onNonSetupFallbackGate && gateReading.kind === "malformed";
-  const fallbackGateRenderSchema =
-    fallbackGateAsksForFields && gateReading.kind === "fields" ? gateReading.renderSchema : null;
   // Keep the outer Continue button for last-step gates whose renderer doesn't
   // own a button, including the text-envelope branch in ReviewerAgentOutputRenderer
   // and schema-field-fallback when no renderer matches. The outer Continue is

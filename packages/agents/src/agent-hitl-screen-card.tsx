@@ -136,7 +136,7 @@ import {
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
-import { GateBoxContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
@@ -163,6 +163,7 @@ import {
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
+  fallbackGateFieldsSchema,
   isSetupGateTaskId,
   midRunBooleanFieldHidesSubmit,
   setupFieldRendererValue,
@@ -805,6 +806,15 @@ export function AgentHitlScreenFields({
   const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
   void _xr;
   const Renderer = entry?.renderer ?? null;
+  // cinatra#6168 - a paused gate whose declared fields the fallback draws is
+  // drawn as the stepper draws it (`fallbackGateFieldsSchema`): from its
+  // reading's schema, inside the hold, so one frame holds the declared fields
+  // and the Continue waits until every declared value is written (design V.1).
+  const fallbackFieldsSchema = fallbackGateFieldsSchema({
+    xRenderer: gate.xRenderer,
+    reviewTaskId: gate.reviewTaskId,
+    schema: gate.inputSchema,
+  });
 
   const presentation = hitlFieldPresentationFor(host);
   const flushKey = gateKey ?? hitlGateKey(gate);
@@ -855,12 +865,13 @@ export function AgentHitlScreenFields({
           Waiting for input — no renderer configured for this step.
         </p>
       ) : (
+        <GateContinueHoldContext.Provider value={fallbackFieldsSchema !== null}>
         <Renderer
           // The full gate identity (review task, renderer, field), as the buffer
           // is keyed (cinatra#3380, cinatra#3035): a later gate remounts with no pick.
           key={hitlGateKey(gate)}
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
-          schema={renderSchema}
+          schema={fallbackFieldsSchema ?? renderSchema}
           value={
             hideRendererSubmit === true &&
             setupDraft !== null &&
@@ -918,6 +929,7 @@ export function AgentHitlScreenFields({
           }
           registerFlush={registerRendererFlush}
         />
+        </GateContinueHoldContext.Provider>
       )}
     </div>
   );
@@ -1230,6 +1242,9 @@ export function AgentHitlScreenCard({
   const [rendererFloored, setRendererFloored] = useGateRendererFloor(gateKey);
   // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
+  // cinatra#6168: where the card draws a gate's Continue, the gate's own form
+  // reports its hold here (`GateHeldReportContext`), for this gate only.
+  const [fieldsHeld, reportFieldsHeld] = useGateRendererFloor(gateKey);
   // THE GATE ON SCREEN, AS OF THE LAST COMMIT (cinatra#3380). A write or a press
   // made for one gate can arrive after the next gate has been committed: a
   // flush that took its time, or a replaced renderer that still calls its
@@ -1511,6 +1526,7 @@ export function AgentHitlScreenCard({
     return (
       <>
         <GateBoxContext.Provider value={isSetupGateTaskId(gate.reviewTaskId) ? null : putGateBox}>
+        <GateHeldReportContext.Provider value={cardOwnsSetupSend ? reportFieldsHeld : null}>
         <RendererFloorReportContext.Provider value={setRendererFloored}>
         <AgentHitlScreenFields
           runId={runId}
@@ -1527,6 +1543,7 @@ export function AgentHitlScreenCard({
           gateKey={gateKey ?? ""}
         />
         </RendererFloorReportContext.Provider>
+        </GateHeldReportContext.Provider>
         </GateBoxContext.Provider>
         {isMidRun && !isGroupedSetup ? (
           <AgentHitlScreenContinue
@@ -1541,6 +1558,7 @@ export function AgentHitlScreenCard({
           <AgentHitlScreenSetupContinue
             submitting={submitting}
             blocked={!cookieSession && auth === null}
+            held={fieldsHeld}
             onContinue={onContinueSetup}
           />
         ) : null}
@@ -1567,6 +1585,8 @@ export function AgentHitlScreenCard({
     rendererFloored,
     setRendererFloored,
     putGateBox,
+    fieldsHeld,
+    reportFieldsHeld,
   ]);
 
   // Nothing before an authorized read, and NO DOM AT ALL for `none` — the
