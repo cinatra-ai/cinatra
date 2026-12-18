@@ -4,7 +4,8 @@
  * THE RULE. When an agent needs input from a person, it asks through a declared
  * step that core draws as a surface of catalogue components (A2UI). Today the
  * run publishes such a surface for a declared choice (`metadata.cinatra.choice`
- * on a gate of the root flow) and for a step whose renderer's
+ * on a gate of the root flow), for a plain root gate whose declared fields the
+ * run's form reader takes (PLAIN STEPS), and for a step whose renderer's
  * translator publishes a readable surface (a root gate, or a gate of a child
  * flow when the run's renderer choice is fixed, see P2); any other human-input step and every
  * required start input are drawn by core's generic schema form or a renderer of
@@ -42,13 +43,25 @@
  * readable rows, with an empty list of rows and with as many made-up rows as
  * its minimum asks (at least one); all three must read `ok`.
  *
- * PLAIN STEPS. A plain root step (no declared choice, drawn by the generic
- * schema form) is an item. The run can give it a form surface through the
- * host's form reader (`readSchemaFieldGateForm`, hitl-gate-submit.ts), but
- * whether it does depends on the values the run gives its fields, and the
- * check does not guess them: the adapter is called without the form reader, as
- * for a start input and a gate of a child flow. Next stage: read a plain step
- * with every value the run can give it (a long output text included).
+ * PLAIN STEPS (cinatra#5291). The run's mid-run adapter is built with the
+ * host's form reader (`readSchemaFieldGateForm`, hitl-gate-submit.ts; the
+ * adapter in execution.ts that publishes a WayFlow pause), and the adapter asks
+ * it for a step drawn by the schema-field fallback renderer: when the step's
+ * generic schema form asks exactly fields the catalogue draws (text and long
+ * text; a yes/no field only with a given value), the run publishes that form
+ * as a surface of catalogue components. The check builds the adapter for a step
+ * of a flow (P1 and P2) the same way, with the same reader imported from the
+ * same file, so a plain root step of text fields is no item. Before it asks, it
+ * applies the run's schema enrichment (`enrichSchemaWithResolvedData`) for a
+ * run owner who has a sender address, so a field the run would turn into a list
+ * of sender addresses (which the reader refuses) stays an item. A step that
+ * names no renderer is read with the fallback renderer and the compiled schema
+ * the run takes (`schema`, else `inputMessageSchema`). A gate of a child flow
+ * is drawn by a root step with a renderer of its own (P2), never by the form
+ * reader, so it is read as before. A START INPUT is read without the form
+ * reader: setup's two adapters are built without it (execution.ts), and the
+ * reader refuses a setup question (`isSetupGateTaskId`), so a required start
+ * input is still drawn by the generic schema form and counts.
  *
  * WHAT IS AN INPUT, AND WHAT IS NOT (lifecycle pauses). An item is only an
  * input the AGENT asks a person for. Core's own lifecycle cards are not
@@ -159,11 +172,17 @@
  * not a Flow (`component_type` "Flow") is not a flow and is not compiled.
  *
  * STATED LIMITS. The adapter is called with empty run values; a surface that
- * appears only for a value the run supplies is not seen. The sibling
+ * appears only for a value the run supplies is not seen. For a plain step's
+ * text field the run's value is a text or none, and the form takes both; a
+ * value the run gives under a field's own name that is not a text (a run
+ * input of the same name holding a number), or a text so long that the form's
+ * frame is above the A2UI frame bound (1 MiB, `A2UI_FRAME_MAX_BYTES`), makes
+ * the run fall back to the generic schema form, and the check does not see
+ * that. A yes/no field is read with no value given, so a step with one counts. The sibling
  * `package.json` the compiler reads is the pack's checkout on disk (in CI a
  * depth-1 checkout at the pinned commit). The schema enrichment setup applies
- * before it asks (`enrichSchemaWithResolvedData`) is not applied; it adds
- * values to a field, not a surface. Next stage: a flow file that is a tool's
+ * before it asks (`enrichSchemaWithResolvedData`) is not applied to a start
+ * input; no start input reaches the form reader. Next stage: a flow file that is a tool's
  * flow is read like any other flow file (the check does not tell tool flows
  * apart at the file level).
  *
@@ -212,7 +231,7 @@ const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** The product's own functions the check calls. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
-  const [compiler, binding, ids, adapter, messages, reader, predicate] = await Promise.all([
+  const [compiler, binding, ids, adapter, messages, reader, predicate, gateForm, enricher] = await Promise.all([
     import("../../packages/agents/src/oas-compiler.ts"),
     import("../../packages/agents/src/artifact-binding.ts"),
     import("../../packages/agents/src/agent-builder-ids.ts"),
@@ -220,6 +239,9 @@ export async function loadProduct() {
     import("../../packages/agent-ui-protocol/src/a2ui-messages.ts"),
     import("../../packages/agent-ui-protocol/src/a2ui-surface-reader.ts"),
     import("../../packages/agents/src/orchestrator-gate-predicate.ts"),
+    // The run's own reader of a step's form and its own schema enrichment (execution.ts imports both from these files).
+    import("../../packages/agents/src/hitl-gate-submit.ts"),
+    import("../../packages/agent-ui-protocol/src/schema-enricher.ts"),
   ]);
   return {
     compile: compiler.compileOasAgentJson,
@@ -233,6 +255,8 @@ export async function loadProduct() {
     a2uiGateSurfaceId: messages.a2uiGateSurfaceId,
     readA2UiSurface: reader.readA2UiSurface,
     stepFiresRendererGate: predicate.stepFiresRendererGate,
+    readSchemaFieldGateForm: gateForm.readSchemaFieldGateForm,
+    enrichSchemaWithResolvedData: enricher.enrichSchemaWithResolvedData,
   };
 }
 
@@ -240,19 +264,33 @@ const RUN_ID = "input-step-surface-check";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
- * True when the adapter, called as the run calls it with empty run values and
- * no form reader (PLAIN STEPS), publishes a surface the surface reader accepts.
- * `choice` is the compiled declaration or undefined.
+ * A run owner with one sender address, so that the run's schema enrichment
+ * (`enrichSchemaWithResolvedData`) changes every field it can change (PLAIN STEPS).
  */
-export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice }) {
+const ENRICHMENT = Object.freeze({
+  userId: RUN_ID,
+  resolveEmailSendProviders: () => [{ listFromAddresses: async () => [{ email: "sender@example.invalid", displayName: "Sender" }] }],
+});
+
+/**
+ * True when the adapter, called as the run calls it with empty run values,
+ * publishes a surface the surface reader accepts. `choice` is the compiled
+ * declaration or undefined. `step` is true for a step of a flow: the adapter is
+ * built with the run's form reader and the schema is enriched first, as the
+ * run's mid-run gate does (execution.ts); false for a start input, whose setup
+ * adapters are built without the form reader (PLAIN STEPS).
+ */
+export async function yieldsCatalogueSurface(product, resolver, { schema, xRenderer, field, choice, step = false }) {
   const rowsVariants = choice
     ? [null, [], Array.from({ length: Math.max(1, choice.minSelected) }, (_, i) => ({ id: `row-${i + 1}`, title: `Row ${i + 1}` }))]
     : [undefined];
+  const drawnSchema = step && isPlainObject(schema) ? await product.enrichSchemaWithResolvedData(schema, ENRICHMENT) : schema;
   for (const [n, rows] of rowsVariants.entries()) {
-    const reviewTaskId = `gate-${n}`;
+    // A step of the run pauses as `wayflow-<task>`; only a setup question has the setup prefix.
+    const reviewTaskId = step ? `wayflow-gate-${n}` : `gate-${n}`;
     const published = [];
-    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver);
-    adapter.onInterrupt(schema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
+    const adapter = new product.A2UiAdapter(RUN_ID, RUN_ID, async (m) => void published.push(m), resolver, step ? product.readSchemaFieldGateForm : undefined);
+    adapter.onInterrupt(drawnSchema ?? { type: "object" }, xRenderer, {}, reviewTaskId, field, choice ? { declaration: choice, rows } : undefined);
     await flush();
     await flush();
     const surfaceId = product.a2uiGateSurfaceId(RUN_ID, reviewTaskId);
@@ -396,7 +434,10 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
       out.steps.push(id);
       continue;
     }
-    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.inputMessageSchema, xRenderer: s.xRenderer, field: s.inputMessageField, choice: s.choice });
+    // The renderer and the schema as the run takes them from the step (execution.ts, `wayflowXRenderer` and
+    // `wayflowSchema`): a step that names no renderer is drawn by the generic schema form's.
+    const xRenderer = typeof s.xRenderer === "string" ? s.xRenderer : product.fallbackRendererId;
+    const ok = await yieldsCatalogueSurface(product, resolver, { schema: s.schema ?? s.inputMessageSchema, xRenderer, field: s.inputMessageField, choice: s.choice, step: true });
     if (!ok) out.steps.push(id);
   }
 
@@ -410,7 +451,7 @@ export async function flowItems(product, resolver, parsed, compiled, label) {
   for (const { itemId, gate, ledByMessage: led } of embeddedGates(parsed)) {
     out.read.add(gate);
     const ok = drawnBy !== null && !led &&
-      (await yieldsCatalogueSurface(product, resolver, { schema: drawnBy.schema ?? drawnBy.inputMessageSchema, xRenderer: drawnBy.xRenderer, field: drawnBy.inputMessageField, choice: drawnBy.choice }));
+      (await yieldsCatalogueSurface(product, resolver, { schema: drawnBy.schema ?? drawnBy.inputMessageSchema, xRenderer: drawnBy.xRenderer, field: drawnBy.inputMessageField, choice: drawnBy.choice, step: true }));
     if (!ok) out.steps.push(itemId);
   }
 
