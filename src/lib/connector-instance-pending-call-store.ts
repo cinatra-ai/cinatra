@@ -720,6 +720,10 @@ async function parkPreparedRow(
   input: PreparedParkRow,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
+  // The column carries no database CHECK; the value is checked here, the one writer.
+  if (input.callKind !== "connector_instance" && input.callKind !== "tool") {
+    throw new Error(`parkPendingCall: unknown call kind ${JSON.stringify(input.callKind)}`);
+  }
   const { transaction, query, pendingCallTable, audit } = resolveDeps(deps);
   const { argsHash, argsBytes, argsPreview, toolFingerprint, targetFingerprint } = input;
 

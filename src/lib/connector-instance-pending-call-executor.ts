@@ -639,6 +639,13 @@ async function executeConfirmedToolCall(
 
   const args = row.args;
   if (!args) return failTerminal("args_missing", true);
+  // Only the two surfaces a person decides in resume: `chat` as a delegated
+  // chat request, `session` as the person's own session. Any other surface
+  // (agent_run, public_site_widget, an unknown value) is refused, never run
+  // under a wider frame than the one it was parked under.
+  if (row.surface !== "chat" && row.surface !== "session") {
+    return failTerminal("surface_not_resumable", true);
+  }
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
 
   try {
@@ -702,8 +709,9 @@ async function executeConfirmedToolCall(
 // Both run under a request frame REBUILT from the persisted row and the
 // decider's verified session — never from client input — with the restrictions
 // of the surface the call was parked on: a `chat` park resumes as a delegated
-// chat request (the same admission perimeter the model's call had), any other
-// surface as the person's own session. The run is the in-process
+// chat request (the same admission perimeter the model's call had), a
+// `session` park as the person's own session, and any other surface is
+// refused (`surface_not_resumable`). The run is the in-process
 // `callHostPrimitive`, so the MCP boundary and the delegated-chat admission
 // decide the confirmed call exactly as they decide every other one.
 // ---------------------------------------------------------------------------
@@ -718,7 +726,9 @@ function buildFrame(input: HeldToolCallFrameInput): McpRequestContext {
   const platformRole: "platform_admin" | "member" =
     input.actor.platformRole === "platform_admin" ? "platform_admin" : "member";
   const base = { userId: input.session.userId, orgId: input.session.orgId, platformRole };
-  if (input.surface !== "chat") return base;
+  if (input.surface === "session") return base;
+  // Fail closed: a surface that is neither `session` nor `chat` gets no frame.
+  if (input.surface !== "chat") throw new Error("surface_not_resumable");
   return {
     ...base,
     delegatedActor: {

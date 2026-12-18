@@ -90,11 +90,14 @@ export function connectorInstancePendingCallSchemaQueries(
     {
       // cinatra#6324: the record also holds a plain tool call — a call of a
       // tool whose registration declares an outward effect — beside the
-      // destructive connector call it was built for. Additive: existing rows
-      // read as connector calls, the only kind parked before this column.
+      // destructive connector call it was built for. A NULLABLE column with no
+      // database CHECK (the additive class of migrations/README.md: no
+      // migration artifact). The store writes 'tool' or 'connector_instance'
+      // and checks the value in code; the reader treats every value other
+      // than the exact 'tool' (NULL on the rows parked before this column
+      // included) as a connector call.
       text: `ALTER TABLE "${q}"."connector_instance_pending_call"
-      ADD COLUMN IF NOT EXISTS call_kind text NOT NULL DEFAULT 'connector_instance'
-        CHECK (call_kind IN ('connector_instance','tool'))`,
+      ADD COLUMN IF NOT EXISTS call_kind text`,
     },
     {
       text: `CREATE INDEX IF NOT EXISTS connector_instance_pending_call_viewer_idx

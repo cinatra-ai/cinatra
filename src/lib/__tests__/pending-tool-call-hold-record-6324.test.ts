@@ -1,5 +1,38 @@
 import { describe, expect, it, vi } from "vitest";
 
+// The default read and run of a confirmed tool call, observed at their two
+// seams: the request frame they run under and the host primitive they call.
+const seams = vi.hoisted(() => ({
+  frames: [] as unknown[],
+  plan: null as null | { dispatchTarget: Record<string, string>; declaredOutward: unknown },
+  calls: [] as Array<{ name: string; input: unknown; frame: unknown }>,
+  current: undefined as unknown,
+}));
+vi.mock("@cinatra-ai/mcp-server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  mcpRequestContextStorage: {
+    run: async (frame: unknown, fn: () => unknown) => {
+      seams.frames.push(frame);
+      const prior = seams.current;
+      seams.current = frame;
+      try {
+        return await fn();
+      } finally {
+        seams.current = prior;
+      }
+    },
+    getStore: () => seams.current,
+  },
+}));
+vi.mock("@/lib/extension-self-mcp", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readCallerBoundToolPlan: async () => seams.plan,
+  callHostPrimitive: async (name: string, input: unknown) => {
+    seams.calls.push({ name, input, frame: seams.current });
+    return { sent: true };
+  },
+}));
+
 import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema";
 import {
   ARGS_MAX_BYTES,
@@ -27,13 +60,14 @@ const OUTWARD = { subject: null };
 const ARGS = { to: "a@example.com", body: "hi" };
 
 describe("the hold record schema", () => {
-  it("adds the call kind as an additive column with the connector call as its default", () => {
+  it("adds the call kind as a nullable column with no database check (additive, no migration)", () => {
     const ddl = connectorInstancePendingCallSchemaQueries("cinatra").map((q) => q.text);
     const alter = ddl.find((q) => q.includes("ADD COLUMN IF NOT EXISTS call_kind"));
     expect(alter).toBeDefined();
-    expect(alter).toContain(`ALTER TABLE "cinatra"."connector_instance_pending_call"`);
-    expect(alter).toContain("NOT NULL DEFAULT 'connector_instance'");
-    expect(alter).toContain("CHECK (call_kind IN ('connector_instance','tool'))");
+    expect(alter!.replace(/\s+/g, " ").trim()).toBe(
+      `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS call_kind text`,
+    );
+    expect(ddl.join("\n")).not.toMatch(/call_kind[^,)]*(NOT NULL|CHECK|DEFAULT)/);
   });
 });
 
@@ -212,6 +246,80 @@ describe("decidePendingCall on a parked tool call", () => {
       expect(await decide(action, deps)).toMatchObject({ outcome: "decided", status: action === "deny" ? "denied" : "cancelled" });
       expect(invokeTool).not.toHaveBeenCalled();
     }
+  });
+
+  it("refuses a call parked on any surface other than chat or session, without running it", async () => {
+    for (const surface of ["agent_run", "public_site_widget", "unknown"]) {
+      const { deps, invokeTool } = makeDeps({
+        consumePendingCall: vi.fn(async () => toolRow({ status: "executing", surface })),
+      });
+      expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "surface_not_resumable" });
+      expect(invokeTool).not.toHaveBeenCalled();
+      expect(deps.readToolIdentity).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses an executing row without its arguments", async () => {
+    const { deps, invokeTool } = makeDeps({
+      consumePendingCall: vi.fn(async () => toolRow({ status: "executing", args: null })),
+    });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "args_missing" });
+    expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("records an indeterminate outcome at the deadline and the real one when the run ends", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const { deps } = makeDeps({
+      executeTimeoutMs: 5,
+      invokeTool: vi.fn(() => new Promise((resolve) => { finish = resolve; })),
+    });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+    finish({ sent: true });
+    await vi.waitFor(() =>
+      expect(deps.recordOutcome).toHaveBeenCalledWith("cipc_t1", expect.objectContaining({ status: "executed" }), undefined),
+    );
+  });
+
+  it("by default reads and runs a chat park under a delegated chat frame", async () => {
+    seams.frames.length = 0;
+    seams.calls.length = 0;
+    seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };
+    const { deps } = makeDeps();
+    delete deps.readToolIdentity;
+    delete deps.invokeTool;
+    expect(await decide("confirm", deps)).toMatchObject({ status: "executed" });
+    const chatFrame = {
+      userId: "u1", orgId: "org1", platformRole: "member",
+      delegatedActor: { delegation: "chat", userId: "u1", orgId: "org1", platformRole: "member" },
+      delegatedRestricted: true,
+    };
+    expect(seams.frames).toEqual([chatFrame, chatFrame]);
+    expect(seams.calls).toEqual([{ name: "mail_send", input: ARGS, frame: chatFrame }]);
+  });
+
+  it("by default runs a session park under the person's own frame", async () => {
+    seams.frames.length = 0;
+    seams.calls.length = 0;
+    seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };
+    const { deps } = makeDeps({
+      consumePendingCall: vi.fn(async () => toolRow({ status: "executing", surface: "session" })),
+    });
+    delete deps.readToolIdentity;
+    delete deps.invokeTool;
+    expect(await decide("confirm", deps)).toMatchObject({ status: "executed" });
+    const ownFrame = { userId: "u1", orgId: "org1", platformRole: "member" };
+    expect(seams.frames).toEqual([ownFrame, ownFrame]);
+    expect(seams.calls).toEqual([{ name: "mail_send", input: ARGS, frame: ownFrame }]);
+  });
+
+  it("by default finds no tool when the host plans none under that name", async () => {
+    seams.plan = null;
+    seams.calls.length = 0;
+    const { deps } = makeDeps();
+    delete deps.readToolIdentity;
+    delete deps.invokeTool;
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "tool_not_found" });
+    expect(seams.calls).toHaveLength(0);
   });
 
   it("does not run a call that was already decided", async () => {
