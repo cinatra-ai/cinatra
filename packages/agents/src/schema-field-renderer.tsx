@@ -23,6 +23,7 @@ import {
   type RendererMode,
 } from "./field-renderer-registry";
 import { isInternalPlaceholderFieldName, resolveFieldLabel } from "./humanize-field-name";
+import type { GateBoxAnswer } from "./hitl-gate-submit";
 
 /**
  * THE DECLARED-VALUE HOLD OF A GATE'S CONTINUE (cinatra#4244, design
@@ -42,6 +43,18 @@ import { isInternalPlaceholderFieldName, resolveFieldLabel } from "./humanize-fi
  * route of the route-graph ratchet.
  */
 export const GateContinueHoldContext = createContext<boolean>(false);
+
+/**
+ * WHERE THE HOLD IS REPORTED WHEN THE HOST DRAWS THE CONTINUE (cinatra#6168,
+ * design V.1). On a conversation host the card owns the gate's send: the field
+ * is told `hideSubmit` and the card draws the one Continue beneath it. A host
+ * that does so, inside `GateContinueHoldContext`, provides a setter here; the
+ * gate's own form then draws the same single frame it draws where it owns the
+ * Continue, and reports its hold (`true` while a declared value is unwritten)
+ * so the host's Continue is held exactly as the form's own would be. Nothing
+ * else reads it, and the default `null` keeps every field as it was.
+ */
+export const GateHeldReportContext = createContext<((held: boolean) => void) | null>(null);
 
 /**
  * WHERE A MOUNTED RENDERER REPORTS THAT IT SETTLED ON THE FLOOR (cinatra#3035).
@@ -79,6 +92,55 @@ export function useGateRendererFloor(
     [gateKey],
   );
   return [gateKey !== null && flooredGate === gateKey, report] as const;
+}
+
+/**
+ * WHAT THE DRAWN FORM HOLDS, FOR THE PAGE'S OWN CONTINUE (cinatra#6168). A
+ * surface that mounts a paused gate (never a setup gate) provides a slot. The
+ * form this module draws, in place of a component the build does not hold too,
+ * puts its reading there while it is mounted, and the surface's Continue asks
+ * it before it sends. So a text that was typed is never left behind by a press
+ * on that Continue. A component of its own puts nothing there and is sent as
+ * before. Here for the route-graph reason given above.
+ */
+type GateBox = () => GateBoxAnswer | Promise<GateBoxAnswer>;
+type GateBoxRef = { readonly current: GateBox | null };
+/** Puts a form's reading in the slot; what it returns takes it out again. */
+type PutGateBox = (box: GateBox) => () => void;
+export const GateBoxContext = createContext<PutGateBox | null>(null);
+
+/** The surface's side: the slot its Continue reads, and what it gives to `GateBoxContext`. */
+export function useGateBoxSlot(): readonly [GateBoxRef, PutGateBox] {
+  const ref = useRef<GateBox | null>(null);
+  const put = useCallback((box: GateBox) => {
+    ref.current = box;
+    return () => {
+      if (ref.current === box) ref.current = null;
+    };
+  }, []);
+  return [ref, put] as const;
+}
+
+/** The person's change inside a nested object is a change of the whole form. */
+const FormTouchedContext = createContext<(() => void) | null>(null);
+
+/** Asks the drawn form, if there is one. A form that left the screen meanwhile answers nothing. */
+export async function readGateBox(slot: GateBoxRef): Promise<GateBoxAnswer> {
+  const box = slot.current;
+  if (box === null) return { kind: "untouched" };
+  const answer = await box();
+  return slot.current === box ? answer : { kind: "unsendable" };
+}
+
+/** The form's side. Returns whether a paused gate's surface asks for the answer. */
+function useGateBox(active: boolean, read: GateBox): boolean {
+  const put = useContext(GateBoxContext);
+  const readRef = useRef(read);
+  useEffect(() => { readRef.current = read; });
+  useEffect(() => {
+    if (active && put !== null) return put(() => readRef.current());
+  }, [active, put]);
+  return put !== null;
 }
 
 type Props = {
@@ -640,6 +702,45 @@ export function SchemaFieldRenderer(props: Props) {
     }
   };
 
+  // cinatra#6168 — this one field's answer, for the page's own Continue. A
+  // choice is handed over at once, so the last one is kept. A lone box gives no
+  // answer here: on such a gate it does not show what was clicked (cinatra#4506).
+  const chosenRef = useRef<{ value: unknown } | null>(null);
+  const choose = (next: unknown) => {
+    chosenRef.current = { value: next };
+    return onChange(next);
+  };
+  // 1) Registry-first — SKIPPED for a bypass floor. A floor that re-entered the
+  // registry could re-resolve the very binding whose degrade rendered it (a
+  // heuristic condition matches on fieldName and survives x-renderer stripping),
+  // recursing until crash — the opposite of the AC4 never-blank/never-crash
+  // floor. `bypassRegistry` renders the schema-driven fallback directly. Read
+  // once here: the gate's box below and the mount further down use the same
+  // match.
+  const matched = bypassRegistry
+    ? null
+    : fieldRendererRegistry.resolve(fieldName, schema, context);
+  const drawsItself = !matched;
+  useGateBox(drawsItself && (schema as { type?: string }).type !== "object", () => {
+    if (chosenRef.current !== null) {
+      const { value: chosen } = chosenRef.current;
+      return { kind: "words", words: typeof chosen === "string" ? chosen : JSON.stringify(chosen) };
+    }
+    if (draftKind === null || localValue.trim() === "") return { kind: "untouched" };
+    if (draftKind === "number") {
+      const read = numberFlushValue(localValue, (schema as { type?: string }).type as "number" | "integer", true);
+      return read.emit && read.value !== undefined
+        ? { kind: "words", words: JSON.stringify(read.value) }
+        : { kind: "unsendable" };
+    }
+    if (draftKind === "list") {
+      return { kind: "words", words: JSON.stringify(localValue.split("\n").map((s) => s.trim()).filter(Boolean)) };
+    }
+    const min = (schema as { minLength?: unknown }).minLength;
+    const tooShort = typeof min === "number" && Number.isInteger(min) && localValue.trim().length < min;
+    return tooShort ? { kind: "unsendable" } : { kind: "words", words: localValue };
+  });
+
   // Build the normalized FieldRendererProps that both registry renderers
   // and the in-file fallback paths receive.
   const normalized: FieldRendererProps = {
@@ -661,14 +762,7 @@ export function SchemaFieldRenderer(props: Props) {
     hideSubmit,
   };
 
-  // 1) Registry-first — SKIPPED for a bypass floor. A floor that re-entered the
-  // registry could re-resolve the very binding whose degrade rendered it (a
-  // heuristic condition matches on fieldName and survives x-renderer stripping),
-  // recursing until crash — the opposite of the AC4 never-blank/never-crash
-  // floor. `bypassRegistry` renders the schema-driven fallback directly.
-  const matched = bypassRegistry
-    ? null
-    : fieldRendererRegistry.resolve(fieldName, schema, context);
+  // 1) Registry-first: `matched` is read above, before the gate's box.
   if (matched) {
     const Renderer = matched.renderer;
     return <Renderer {...normalized} />;
@@ -731,7 +825,7 @@ export function SchemaFieldRenderer(props: Props) {
     return (
       <div className="flex flex-col gap-2">
         <Label htmlFor={`field-${fieldName}`} className="text-foreground">{label}{declaredRequired ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}</Label>
-        <Select value={stringValue} onValueChange={(next) => onChange(next)} disabled={disabled}>
+        <Select value={stringValue} onValueChange={(next) => choose(next)} disabled={disabled}>
           <SelectTrigger id={`field-${fieldName}`} className="border-line">
             <SelectValue placeholder={placeholder ?? label} />
           </SelectTrigger>
@@ -1196,6 +1290,15 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [registerFlush]); // stable — refs always read the latest text AND requiredness
 
+  useGateBox(true, () => {
+    if (text === syncedSeedRef.current) return { kind: "untouched" };
+    if (text.trim() === "" && !isDeclaredOptional(required)) {
+      setShowRequired(true);
+      return { kind: "unsendable" };
+    }
+    return { kind: "fields", names: [textProperty], values: buildValue(text) };
+  });
+
   const handleContinue = async () => {
     const raw = textRef.current;
     if (raw.trim() === "") {
@@ -1343,10 +1446,22 @@ function StructuredObjectField(props: ObjectFieldProps) {
 
   const [draft, setDraft] = useState<Record<string, unknown>>(() => deriveDraft(value));
   const draftRef = useRef(draft);
+  // cinatra#6168 — did the person change anything here? Typing is seen where it
+  // happens (`onChange` below, which React passes up); a choice or a box writes
+  // through `setSub` outside a flush, and a flush only hands over what is
+  // already there.
+  const touchedRef = useRef(false);
+  const flushingRef = useRef(false);
+  const touchParent = useContext(FormTouchedContext);
+  const markTouched = useCallback(() => {
+    touchedRef.current = true;
+    touchParent?.();
+  }, [touchParent]);
   const setSub = useCallback((key: string, next: unknown) => {
+    if (!flushingRef.current) markTouched();
     draftRef.current = { ...draftRef.current, [key]: next };
     setDraft(draftRef.current);
-  }, []);
+  }, [markTouched]);
 
   // Tracks the last `value` this field synced FROM. See the sync effect below,
   // which is placed after `clearErrors` so it can drop now-stale markers.
@@ -1377,7 +1492,13 @@ function StructuredObjectField(props: ObjectFieldProps) {
   // `setSub`. A box (a clear box is an answer, `false`) and a nested object
   // (it reports nothing as typed) are not held here and keep the check on the
   // press. The hold adds no message.
-  const holdOn = useContext(GateContinueHoldContext) && !hideSubmit;
+  const holdAsked = useContext(GateContinueHoldContext);
+  // cinatra#6168: the host draws this gate's Continue (`GateHeldReportContext`);
+  // the gate's own form is held the same and tells the host.
+  const reportHeld = useContext(GateHeldReportContext);
+  const hostDrawsContinue =
+    holdAsked && hideSubmit === true && reportHeld !== null && isInternalPlaceholderFieldName(fieldName);
+  const holdOn = holdAsked && (!hideSubmit || hostDrawsContinue);
   const [typed, setTyped] = useState<Record<string, unknown>>({});
   const reportTyped = useCallback(
     (key: string) => (next: unknown) =>
@@ -1431,6 +1552,12 @@ function StructuredObjectField(props: ObjectFieldProps) {
         return isBlankSubValue(currentSub(key));
       }));
 
+  useEffect(() => {
+    if (!hostDrawsContinue || reportHeld === null) return;
+    reportHeld(held);
+    return () => reportHeld(false);
+  }, [hostDrawsContinue, reportHeld, held]);
+
   const [missing, setMissing] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<string[]>([]);
   // Sub-objects that ARE objects but whose own required keys are blank — a
@@ -1475,7 +1602,12 @@ function StructuredObjectField(props: ObjectFieldProps) {
   }, [properties, subRequired]);
 
   const flushSubFields = useCallback(async () => {
-    await Promise.all([...subFlushes.current.values()].map((fn) => fn()));
+    flushingRef.current = true;
+    try {
+      await Promise.all([...subFlushes.current.values()].map((fn) => fn()));
+    } finally {
+      flushingRef.current = false;
+    }
     return assemble(draftRef.current);
   }, [assemble]);
 
@@ -1633,6 +1765,18 @@ function StructuredObjectField(props: ObjectFieldProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [registerFlush]); // stable — refs always read the latest draft AND schema
 
+  useGateBox(true, async () => {
+    if (!touchedRef.current) return { kind: "untouched" };
+    const assembled = await flushRef.current();
+    const { miss, bad, incomplete: inc } = validateRef.current(assembled);
+    setMissing(miss);
+    setInvalid(bad);
+    setIncomplete(inc);
+    const blocked = miss.length > 0 || bad.length > 0 || inc.length > 0;
+    setShowErrors(blocked);
+    return blocked ? { kind: "unsendable" } : { kind: "fields", names: visible, values: assembled };
+  });
+
   const handleContinue = async () => {
     // The held Continue is drawn unavailable; a press that reaches here anyway
     // sends nothing (cinatra#4244, design V.1).
@@ -1664,7 +1808,10 @@ function StructuredObjectField(props: ObjectFieldProps) {
   };
 
   return (
-    <div className="flex flex-col gap-3" data-testid={`object-field-${fieldName}`}>
+    <GateBoxContext.Provider value={null}>
+    <GateHeldReportContext.Provider value={null}>
+    <FormTouchedContext.Provider value={markTouched}>
+    <div className="flex flex-col gap-3" data-testid={`object-field-${fieldName}`} onChange={markTouched}>
       {drawsHeading ? (
         <div className="flex flex-col gap-1">
           <Label className="text-foreground">
@@ -1729,6 +1876,9 @@ function StructuredObjectField(props: ObjectFieldProps) {
         </GateControlFloor>
       )}
     </div>
+    </FormTouchedContext.Provider>
+    </GateHeldReportContext.Provider>
+    </GateBoxContext.Provider>
   );
 }
 
@@ -1746,6 +1896,12 @@ function StructuredObjectField(props: ObjectFieldProps) {
  * so the Zod layer rejects it independently; the server-side setup-resume path
  * rejects it a third time (review-task-actions), so no surface can smuggle a
  * string into an object-typed input.
+ *
+ * ON A PAUSED GATE (a surface provides `GateBoxContext`, cinatra#6168) the box
+ * may open with the gate's own values in it. Only this box knows whether the
+ * person changed them, so it is decided here for every surface: changed content
+ * is handed over as its JSON text, which is the person's answer; content that
+ * says the same as before is handed over as the object, a plain approval.
  */
 function JsonObjectField(props: ObjectFieldProps) {
   const {
@@ -1783,6 +1939,20 @@ function JsonObjectField(props: ObjectFieldProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // What the gate put in the box; a text is never the gate's, it was typed here before.
+  const [opened] = useState(() => (isPlainObject(value) ? JSON.stringify(value) : ""));
+  const readBox = (raw: string): GateBoxAnswer => {
+    const read = parseJsonObjectInput(raw);
+    if (read.ok) return JSON.stringify(read.value) === opened ? { kind: "untouched" } : { kind: "words", words: raw };
+    if (raw.trim() !== "") return { kind: "unsendable" };
+    if (opened === "") return { kind: "untouched" };
+    setShowRequired(true);
+    return { kind: "unsendable" };
+  };
+  const readBoxRef = useRef(readBox);
+  useEffect(() => { readBoxRef.current = readBox; });
+  const onPausedGate = useGateBox(true, () => readBox(text));
+
   const parsed = useMemo(() => parseJsonObjectInput(text), [text]);
   const isEmpty = text.trim() === "";
   // The shape error is shown as soon as the user types something unparseable;
@@ -1795,6 +1965,15 @@ function JsonObjectField(props: ObjectFieldProps) {
     if (!registerFlush) return;
     registerFlush(async () => {
       const raw = textRef.current;
+      if (onPausedGate) {
+        const answer = readBoxRef.current(raw);
+        // Nothing is handed over, so nothing is sent: the box says why.
+        if (answer.kind === "unsendable") return;
+        if (answer.kind === "words") {
+          onChangeRef.current(answer.words);
+          return;
+        }
+      }
       if (raw.trim() === "") {
         // Declared-optional + empty pushes undefined so the key is simply absent;
         // anything else pushes "" (rejected by the object schema). Routed through
@@ -1807,7 +1986,7 @@ function JsonObjectField(props: ObjectFieldProps) {
       onChangeRef.current(result.ok ? result.value : raw);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registerFlush]); // stable — refs always read the latest text AND requiredness
+  }, [registerFlush, onPausedGate]); // stable — refs always read the latest text AND requiredness
 
   const handleContinue = async () => {
     const raw = textRef.current;
@@ -1844,7 +2023,7 @@ function JsonObjectField(props: ObjectFieldProps) {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await onChange(result.value);
+      await onChange(onPausedGate && readBox(raw).kind === "words" ? raw : result.value);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Could not submit. Please try again.");
     } finally {
