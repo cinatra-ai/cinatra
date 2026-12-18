@@ -9,7 +9,7 @@
 // pin what it builds and what it accepts.
 // ---------------------------------------------------------------------------
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   CONFIRMATION_INTERRUPT_REASON,
@@ -21,8 +21,14 @@ import {
 } from "../events";
 import { isAgUiEvent } from "../conformance";
 
-const HELD: AgUiInterrupt = buildConfirmationInterrupt({ id: "cipc_a", toolCallId: "call_1" });
-const HELD_B: AgUiInterrupt = buildConfirmationInterrupt({ id: "cipc_b", toolCallId: "call_2" });
+// Built per test, not at load: before the change the file still loads, and
+// each test fails on its own.
+let HELD: AgUiInterrupt;
+let HELD_B: AgUiInterrupt;
+beforeEach(() => {
+  HELD = buildConfirmationInterrupt({ id: "cipc_a", toolCallId: "call_1" });
+  HELD_B = buildConfirmationInterrupt({ id: "cipc_b", toolCallId: "call_2" });
+});
 
 describe("buildConfirmationInterrupt", () => {
   it("builds a confirmation interrupt that names the held tool call", () => {
