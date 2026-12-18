@@ -26,7 +26,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { ACCENT_PALETTE, deriveExtensionAccent } from "@/lib/extension-accent";
-import { PACKS, PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
+import { PACKS, PACK_MODES, seenAccent } from "../../../../../src/lib/__tests__/accent-in-pack";
 import type { MarketplaceDetailView } from "@/lib/marketplace-detail-view";
 import { contrastAgainst } from "../../../../../src/lib/color-contrast";
 import type { MarketplaceCardData } from "../marketplace-card-model";

@@ -10,8 +10,8 @@
  * `node scripts/design/snapshot-tokens.mjs --check` keeps in step with
  * `packages/design/src/tokens.css`.
  */
-import { ACCENT_PALETTE, type AccentTone, type ExtensionAccent } from "@/lib/extension-accent";
-import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
+import { ACCENT_PALETTE, type AccentTone, type ExtensionAccent } from "../extension-accent";
+import { packValues, resolveTokenValue } from "../theme/theme-pack-values";
 
 export const PACKS = ["retro", "neutral"] as const;
 export const PACK_MODES = ["light", "dark"] as const;
