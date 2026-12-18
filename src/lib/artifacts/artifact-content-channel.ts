@@ -28,6 +28,10 @@ import {
   type ArtifactContentClass,
   type ArtifactContentProjection,
 } from "@cinatra-ai/sdk-extensions/artifact-content-channel";
+import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import { baseMime, isJsonDocumentMime } from "@/lib/artifacts/json-document-mime";
+
+export { isJsonDocumentMime } from "@/lib/artifacts/json-document-mime";
 
 export {
   ARTIFACT_CONTENT_CHANNEL_CAPS,
@@ -68,6 +72,41 @@ const TEXT_PROJECTION_MIMES: ReadonlySet<string> = new Set([
   "application/vnd.cinatra.cms-fields+json",
 ]);
 
+/**
+ * The JSON DOCUMENT FORMS that the INSTALLED artifact types declare
+ * (follow-up of cinatra#6285 / cinatra#6254).
+ *
+ * An artifact extension declares the content types it stores in
+ * `cinatra.artifact.accepts.file.mimeTypes`. When such a type is a JSON
+ * document form, its stored items are projected as text like the built-in
+ * forms above, so the extension's own view reads them. The set is read from
+ * the in-process object-type registry, by data: core names no extension. A
+ * declared mime that is not a JSON document form (a wildcard, a binary form,
+ * markup such as `+xml`) is never added, so this cannot widen the channel past
+ * the closed set's own rule. The read paths that build a projection warm the
+ * registry first (`readArtifactForDetail` and the review reads).
+ */
+export function readDeclaredJsonTextMimes(): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const def of objectTypeRegistry.listArtifacts()) {
+    const declared = def.isArtifact?.accepts?.file?.mimeTypes;
+    if (!Array.isArray(declared)) continue;
+    for (const mime of declared) {
+      if (typeof mime !== "string") continue;
+      const normalized = baseMime(mime);
+      if (isJsonDocumentMime(normalized)) out.add(normalized);
+    }
+  }
+  return out;
+}
+
+/** Whether a `file` revision of this mime is projected as text. */
+function isTextProjectionMime(mime: string): boolean {
+  const normalized = baseMime(mime);
+  if (TEXT_PROJECTION_MIMES.has(normalized)) return true;
+  return isJsonDocumentMime(normalized) && readDeclaredJsonTextMimes().has(normalized);
+}
+
 /** The representation forms the substrate admits (`representation_form_chk`). */
 export type ArtifactRepresentationForm = "file" | "connectorRef" | "dashboard";
 
@@ -75,7 +114,9 @@ export type ArtifactRepresentationForm = "file" | "connectorRef" | "dashboard";
  * Resolve the CONTENT CLASS for a pinned revision from its form and mime — the
  * plan's three classes and nothing else.
  *
- *   file + a text mime  → `text`          (text forms)
+ *   file + a text mime  → `text`          (text forms, and the JSON
+ *                                          document forms an installed
+ *                                          artifact type declares)
  *   dashboard           → `configuration` (platform-state types)
  *   connectorRef        → `page`          (remote-content types)
  *
@@ -94,9 +135,7 @@ export function resolveArtifactContentClass(input: {
     case "connectorRef":
       return "page";
     case "file":
-      return TEXT_PROJECTION_MIMES.has(input.mime.toLowerCase().split(";")[0].trim())
-        ? "text"
-        : null;
+      return isTextProjectionMime(input.mime) ? "text" : null;
   }
 }
 
