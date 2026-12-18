@@ -384,7 +384,7 @@ jobs:
     # build-image docs-only green-STUB so a docs-only PR reports green.
     if: ${{ needs.detect.outputs.skip_notifications != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18
@@ -619,7 +619,7 @@ jobs:
     # 5 minutes for the flow runtime image and its start, the 32-minute shell
     # timeout around the suite (its own globalTimeout is 30 minutes,
     # tests/e2e/config/extensions-upload.config.ts) and a 3-minute margin.
-    timeout-minutes: 85
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:18

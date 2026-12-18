@@ -3137,7 +3137,7 @@ jobs:
     # Dev-mode (Turbopack) compiles each route segment cold on first hit (the
     # permissions page alone took ~60s). With route pre-warming below the suite
     # fits comfortably, but keep generous headroom over the default.
-    timeout-minutes: 45
+    timeout-minutes: 30
     services:
       postgres:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
@@ -3480,7 +3480,7 @@ jobs:
     # contended runner, with nothing in `agent_runs` while it happens. 50 minutes
     # leaves headroom over the suite's own 40-minute globalTimeout (which bounds
     # the whole run, webServer boot included) and the 45-minute shell timeout below.
-    timeout-minutes: 50
+    timeout-minutes: 30
     services:
       # Conditional images, the required-check idiom this workflow already uses:
       # a docs-only run must reach its green stub without provisioning sidecars.
