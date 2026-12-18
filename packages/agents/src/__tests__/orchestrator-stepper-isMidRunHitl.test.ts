@@ -56,7 +56,6 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end
     // (cinatra#5445): a made-up agent that declares it is, a look-alike is not.
-    // red-first-expect: noteFieldRendererBindingKinds) is not a function
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@cinatra/whatever:setup-form")).toBe(false);
     expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
