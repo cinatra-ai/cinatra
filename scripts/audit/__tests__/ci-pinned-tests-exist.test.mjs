@@ -718,6 +718,8 @@ describe("audit-suite → runner coverage", () => {
   });
 
   it("credits the root suite run in shards only as a COMPLETE set in one file (cinatra#3477)", () => {
+    expect(typeof rootSuiteShardOf, "the gate exports rootSuiteShardOf").toBe("function");
+    expect(typeof rootSuiteShardSetComplete, "the gate exports rootSuiteShardSetComplete").toBe("function");
     expect(rootSuiteShardOf("pnpm test:root --shard=1/2")).toEqual({ index: 1, count: 2 });
     expect(rootSuiteShardOf("CI=1 pnpm run test:root --shard=2/2")).toEqual({ index: 2, count: 2 });
     // not a shard of the wholesale run
