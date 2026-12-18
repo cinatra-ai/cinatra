@@ -62,6 +62,8 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
     throw new Error(`The "${providerId}" LLM provider connector is not installed/active`);
   }),
   listLlmProviderSurfaces: vi.fn(() => []),
+  // No connector declares a skill delivery transport: core's map decides (cinatra#5112).
+  declaredSkillDeliveryTransport: vi.fn(() => undefined),
 }));
 
 vi.mock("@/lib/database", () => ({
