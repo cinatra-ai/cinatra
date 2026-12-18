@@ -3,8 +3,6 @@
   "steps": [
     "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json idea_selection_gate",
     "@cinatra-ai/context-selection-agent: cinatra/oas.json context_select_gate",
-    "@cinatra-ai/email-delivery-agent: cinatra/oas.json approval_gate",
-    "@cinatra-ai/email-drafting-agent: cinatra/oas.json approval_gate",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json context_offeringContext/ctx-offeringContext-context_select_gate",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json drafts_flow/drafts-approval_gate",
     "@cinatra-ai/email-outreach-agent: cinatra/oas.json recipients_flow/recipients-review_gate",

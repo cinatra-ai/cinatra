@@ -28,12 +28,11 @@
  * text kind and a gate claim true to its flow, so this file follows that
  * declaration below instead of pinning the gap.
  *
- * email-delivery-agent's pin is no longer held: its advanced head declares the
- * send screen under `@cinatra-ai/email-delivery-agent:send-confirmation` and
- * carries the consumer edge on the body kind, and the host's generated
- * field-renderer map resolves that id to the send-confirmation renderer, so
- * the surface the host serves is proven rather than assumed and this file
- * follows that declaration below instead of pinning the gap.
+ * The drafting and delivery agents' pins moved to their mains (cinatra#5291):
+ * the drafting agent files its bodies mid-run on the review card and the
+ * delivery send waits on the publish card, so neither names a step screen of
+ * its own any more. The delivery agent keeps its consumer edge on the body
+ * kind. This file follows those declarations below.
  *
  * company-discovery-agent's pin is no longer held: its corrected head names
  * the two fields a person supplies in `required`, which is how the host makes
@@ -52,11 +51,6 @@ import { describe, it, expect } from "vitest";
 
 const extensionsRoot = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
 
-/** The host's OWN generated field-renderer map, regenerated with the pins. */
-const FIELD_RENDERER_MAP = path.resolve(
-  __dirname,
-  "../../../../src/lib/generated/field-renderer-components.ts",
-);
 
 /** The fifteen agents of the wave, by their directory slug. */
 const IN_SCOPE = [
@@ -251,21 +245,22 @@ const JSON_ARTIFACT = "@cinatra-ai/json-artifact";
 // ---------------------------------------------------------------------------
 
 describe("acceptance 2 — the drafting and follow-up agents' typed ids and pauses", () => {
-  it("the drafting agent carries the typed body id on entry, mirror and binding", () => {
+  // The drafting agent files each body mid-run and has it reviewed on the
+  // application's review card (email-drafting-agent#61), so its end node binds
+  // no artifact and its one pause names no screen of its own.
+  it("the drafting agent carries the typed body id on entry and mirror; it binds none at its end", () => {
     const a = agent("email-drafting-agent");
     expect(a.produces).toEqual([
       { extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE },
     ]);
     expect(a.producesMirror).toEqual(a.produces);
-    const bound = a.bindings.filter((b) => b.extension === EMAIL_ARTIFACTS);
-    expect(bound).toHaveLength(1);
-    expect(bound[0].objectTypeId).toBe(EMAIL_BODY_TYPE);
+    expect(a.bindings).toEqual([]);
     expect(a.artifactEdges.map((e) => e.packageName)).toContain(EMAIL_ARTIFACTS);
   });
 
-  it("the drafting agent declares the one pause its flow has", () => {
+  it("the drafting agent's one pause names no screen of its own", () => {
     const a = agent("email-drafting-agent");
-    expect(a.declaredPauses).toEqual(["@cinatra-ai/email-drafting-agent:email-drafts-review"]);
+    expect(a.declaredPauses).toEqual([]);
     expect(a.approvalNodes).toBe(1);
   });
 
@@ -290,10 +285,7 @@ describe("acceptance 2 — the drafting and follow-up agents' typed ids and paus
 
 describe("acceptance 2 — the delivery agent's consumer edge on the body kind", () => {
   // The consumer edge is written and merged in cinatra-ai/email-delivery-agent,
-  // and this host now carries that head: the edge is PRESENT below. The same
-  // head names one screen in `hitlScreens` instead of two, and the host's own
-  // generated field-renderer map still resolves the send screen under that id,
-  // so the file follows the declaration rather than holding the pin.
+  // and this host now carries that head: the edge is PRESENT below.
   it("the delivery agent's consumer edge on the body kind is present at this pin", () => {
     const a = agent("email-delivery-agent");
     expect(a.artifactEdges).toEqual([
@@ -308,26 +300,12 @@ describe("acceptance 2 — the delivery agent's consumer edge on the body kind",
     expect(a.producesMirror).toEqual([]);
   });
 
-  it("the delivery agent declares the send confirmation screen", () => {
+  // The send waits on the publish card, not on a screen of its own
+  // (email-delivery-agent#52, #60): the flow has no pause and names none.
+  it("the delivery agent declares no send screen, and its flow has no pause", () => {
     const a = agent("email-delivery-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/email-delivery-agent:send-confirmation",
-    ]);
-    expect(a.approvalNodes).toBe(1);
-  });
-
-  // The surface the host serves, read from the host's OWN regenerated map:
-  // the declared id resolves to a renderer, so nothing is advertised that the
-  // host cannot draw.
-  it("the regenerated field-renderer map resolves the send screen under the declared id", () => {
-    const generated = fs.readFileSync(FIELD_RENDERER_MAP, "utf8");
-    const declared = agent("email-delivery-agent").declaredPauses[0];
-    expect(declared).toBe("@cinatra-ai/email-delivery-agent:send-confirmation");
-    const row = generated
-      .split("\n")
-      .find((line) => line.includes(`"${declared}":`));
-    expect(row).toBeDefined();
-    expect(row).toContain("@cinatra-ai/email-artifacts/src/renderers/send-confirmation");
+    expect(a.declaredPauses).toEqual([]);
+    expect(a.approvalNodes).toBe(0);
   });
 });
 

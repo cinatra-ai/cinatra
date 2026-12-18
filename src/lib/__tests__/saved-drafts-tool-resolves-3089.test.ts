@@ -77,7 +77,10 @@ describe("the lock pins the packs that serve the drafts review (cinatra#4504)", 
   });
 });
 
-describe.each([DRAFTING, OUTREACH])("%s saved_drafts through the real loader road", (name) => {
+// The drafting agent reads its saved drafts with generic flow steps since
+// email-drafting-agent#67; its `saved_drafts` tool is gone, so only the
+// outreach agent, still pinned at its earlier commit, is read here.
+describe.each([OUTREACH])("%s saved_drafts through the real loader road", (name) => {
   it("declares saved_drafts and returns the saved drafts under draftBundle.draftedEmails", async () => {
     const pkg = packJson(name);
     const declared = parseDeclaredTools(pkg.cinatra.tools, name);

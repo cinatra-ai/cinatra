@@ -33,7 +33,6 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
   { id: "@cinatra-ai/email-delivery-agent:send-confirmation", kind: "send-confirmation", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-drafting-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-drafting-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-drafting-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "drafts-output", declaredBy: "@cinatra-ai/email-drafting-agent" },
   { id: "@cinatra-ai/email-follow-up-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-follow-up-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-outreach-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },

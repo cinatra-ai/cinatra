@@ -35,7 +35,6 @@ import {
 import { ListPickerRenderer } from "../list-picker-renderer";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
-import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
 import { CtaRenderer } from "../cta-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
@@ -112,7 +111,8 @@ const PARITY_TABLE: ReadonlyArray<
   // agent's own `:output` id carries NO component and KEEPS the host renderer.
   // The follow-up agent's `:output` binding, which no step used, left its
   // package (cinatra#5444); its absence is asserted in its own case below.
-  ["@cinatra-ai/email-drafting-agent:output", EmailDraftsReviewRenderer as never, 80],
+  // The drafting agent's `:output` binding left its package
+  // (email-drafting-agent#61), so it is not in this table.
   // NOTE (cinatra#1796 retirement teardown): the four retiring reviewer bindings
   // (:contacts-output / :drafts-output / :followups-output / :output) and the
   // `@cinatra/email-reviewer-agent:output` legacy-scope alias were DELETED with
@@ -491,10 +491,11 @@ describe("kind vocabulary cannot drift", () => {
     expect(Object.keys(bindingKinds).filter((name) => /TRANSLATOR/.test(name))).toEqual([]);
   });
 
-  it("the a2ui translator parity: the three email :output gates carry their kinds", () => {
+  it("the a2ui translator parity: the email :output gates carry their kinds", () => {
     const byId = new Map(GENERATED_FIELD_RENDERER_BINDINGS.map((b) => [b.id, b]));
     expect(byId.get("@cinatra-ai/email-recipient-selection-agent:output")?.a2uiTranslator).toBe("recipients-output");
-    expect(byId.get("@cinatra-ai/email-drafting-agent:output")?.a2uiTranslator).toBe("drafts-output");
+    // The drafting agent's `:output` binding left its package (email-drafting-agent#61).
+    expect(byId.has("@cinatra-ai/email-drafting-agent:output")).toBe(false);
     expect(byId.get("@cinatra-ai/email-delivery-agent:output")?.a2uiTranslator).toBe("send-output");
   });
 });

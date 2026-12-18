@@ -205,17 +205,17 @@
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "bf578fce2091224e3fd4ba7adde0dd91f036cdbb"
+      "resolvedSha": "6081a6f25a206060fc03948157a921f879dd21c7"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "4f94101aebfc13fd29886890a8fe66135d8b3637"
+      "resolvedSha": "199d2677e1b3627181864e0c53f811f0847c739b"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "723a50971b258c6e74fc10e07eab9a921a25810e"
+      "resolvedSha": "5c560622711fb568804c19c7c1218d9c0a5d6c06"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
