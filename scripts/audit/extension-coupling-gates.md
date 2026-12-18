@@ -1523,12 +1523,21 @@ start input name>`).
   the adapter publishes no surface for it, or one the reader refuses. A
   declared choice is read with no readable rows, with no rows and with made-up
   rows; all three must read.
-- **Plain steps.** A gate the root flow lists, that declares no choice and that
-  the generic schema form draws, is an item. Whether the run gives it a form
-  surface depends on the values it gives the step's fields, and the check does
-  not guess them: the adapter is called with empty values and without the
-  host's form reader. Next stage: read a plain step with every value the run
-  can give it (a long output text included).
+- **Plain steps (cinatra#5291).** The run builds the adapter that publishes a
+  pause with the host's form reader (`readSchemaFieldGateForm`), and a step
+  drawn by the schema-field fallback renderer whose generic form asks only
+  fields the catalogue draws (text, long text; yes/no only with a given value)
+  is published as a form of catalogue fields. The check builds the adapter for
+  a step of a flow the same way, after the run's schema enrichment
+  (`enrichSchemaWithResolvedData`, for a run owner with a sender address), so a
+  plain root step of text fields is no item; a number, a list of values, a
+  default, an email format, a field the enrichment turns into sender
+  addresses, a renderer of its own and a step that declares no schema still
+  count. A start input is read without the form reader, as setup's adapters
+  are built, so a required start input still counts. Stated limit: the check
+  gives no run values; a value under a field's own name that is not a text, or
+  a text that puts the form's frame above the 1 MiB A2UI frame bound, makes the
+  run fall back to the generic form, and the check does not see that.
 - **Lifecycle pauses are not inputs.** An InputMessageNode that declares an
   artifact review (`metadata.cinatra.artifactReview.targetsInput`) is core's
   review card and is not counted. A publishing step
