@@ -41,6 +41,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+import { retroRadiusPx } from "./compiled-radius";
+import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+import { readFileSync } from "node:fs";
+
 afterEach(cleanup);
 
 function renderDialog() {
@@ -74,8 +78,10 @@ describe('clause: "Modal dialogs use --paper — the same background as pages"',
     // `bg-popover` — the value this replaced — resolves to `--surface-strong`.
     // The computed rgb, in both palettes, is read on the boot
     // ("dialog paper ground", primitive-wave-leg1.spec.ts).
-    expect(content.className).toContain("bg-background");
-    expect(content.className).not.toContain("bg-popover");
+    // The dialog is the stock file: it holds the stock class `bg-popover`,
+    // and the retro stylesheet gives that class the page ground.
+    expect(content.className).toContain("bg-popover");
+    expect(retroRemap("dialog-content", "bg-popover")).toBe("background-color: var(--background);");
   });
 
   it("still lets a surface override the ground it inherits", () => {
@@ -96,16 +102,22 @@ describe('clause: "Modal dialogs use --paper — the same background as pages"',
 describe('clause: "Overlay top: 4rem so it doesn\'t cover the navbar."', () => {
   it("starts the overlay one navbar down and runs it to the viewport floor", () => {
     const { overlay } = renderDialog();
-    expect(overlay.className).toContain("top-16");
-    expect(overlay.className).toContain("bottom-0");
-    expect(overlay.className).toContain("inset-x-0");
+    // The stock overlay covers the viewport (`inset-0`). The host rule moves
+    // its top edge one navbar down, in each pack.
+    expect(overlay.className).toContain("inset-0");
+    const host = readFileSync(resolve(process.cwd(), "src/app/globals.css"), "utf8");
+    expect(host).toMatch(/\n\[data-slot="dialog-overlay"\]:where\(\[data-state\]\) \{\s*top: 4rem;\s*\}/);
   });
 });
 
 describe('clause: "dim overlay"', () => {
   it("dims the surface behind the dialog rather than blanking it", () => {
     const { overlay } = renderDialog();
-    expect(overlay.className).toContain("bg-black/50");
+    // The stock scrim is 30% black. The retro stylesheet draws it at 50%.
+    expect(overlay.className).toContain("bg-black/30");
+    expect(retroRemap("dialog-overlay", "bg-black/30")).toBe(
+      "background-color: color-mix(in oklab, var(--color-black) 50%, transparent);",
+    );
   });
 
   it("renders the backdrop by default, without the caller asking", () => {
@@ -117,7 +129,10 @@ describe('clause: "dim overlay"', () => {
 describe('clause: "Dialog header uses an etched paired-line rule for separation."', () => {
   it("closes the header with the shared etched rule, not a plain border", () => {
     const { header } = renderDialog();
-    expect(header.className).toContain("divider-etched-after");
+    // The stock header holds no divider. The retro stylesheet draws the
+    // etched paired line after it.
+    expect(retroAdditive("dialog-header", "::after")).toContain("height: 7px;");
+    expect(retroAdditive("dialog-header", "::after")).toContain("var(--line-strong) 6px");
     expect(header.className).not.toContain("border-b");
   });
 });
@@ -162,7 +177,9 @@ beforeAll(async () => {
     },
   });
   const css = compiled.build(["rounded-lg", "rounded-[8px]", "rounded-none", "rounded-md"]);
-  radiusRules = [...css.matchAll(/(\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
+  // The whole selector is kept: a rule of the retro stylesheet names the slot
+  // that it draws, and two slots can hold the same stock corner class.
+  radiusRules = [...css.matchAll(/([^{}]*\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
     const value = rule[2].match(/border-radius:\s*([^;]+);/)?.[1];
     if (!value) throw new Error(`Missing compiled radius for ${rule[1]}`);
     return { selector: rule[1].trim(), value };
@@ -177,14 +194,15 @@ beforeAll(async () => {
 });
 
 function radiusPx(element: HTMLElement, palette: "cinatra" | "dark") {
-  const matching = radiusRules.filter((rule) => element.matches(rule.selector));
+  const matching = radiusRules.filter((rule) => {
+    const slot = /\[data-slot="([a-z-]+)"\]/.exec(rule.selector)?.[1];
+    if (slot && element.getAttribute("data-slot") !== slot) return false;
+    return element.matches(rule.selector.slice(rule.selector.lastIndexOf(".rounded")));
+  });
   expect(matching).toHaveLength(1);
-  const value = matching[0].value.replace("var(--radius)", `${paletteRadius[palette]}px`);
-  if (value === "0") return 0;
-  if (/^[\d.]+px$/.test(value)) return Number.parseFloat(value);
-  const calc = value.match(/^calc\(([\d.]+)px - ([\d.]+)px\)$/);
-  if (!calc) throw new Error(`Unsupported compiled radius: ${value}`);
-  return Number(calc[1]) - Number(calc[2]);
+  // The theme holds a stock term and a retro term for each step
+  // (cinatra#5927); the palettes of this file are the retro palettes.
+  return retroRadiusPx(matching[0].value, paletteRadius[palette]);
 }
 
 function renderCornerDialog(className?: string) {
@@ -237,17 +255,18 @@ describe("specs/app-components.html#Dialog: the inner dialog has 8px corners", (
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await waitFor(() => expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull());
   });
-  it("keeps Escape dismissal and caller overlay/close-button options", async () => {
+  it("keeps Escape dismissal and the close-button option of the caller", async () => {
     const onOpenChange = vi.fn();
     render(
       <Dialog defaultOpen onOpenChange={onOpenChange}>
-        <DialogContent showOverlay={false} showCloseButton={false}>
+        <DialogContent showCloseButton={false}>
           <DialogTitle>Approve drafts.</DialogTitle>
           <DialogDescription>Twelve drafts pending your read.</DialogDescription>
         </DialogContent>
       </Dialog>,
     );
-    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
+    // The stock file draws the overlay in each dialog.
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).not.toBeNull();
     expect(document.querySelector('[data-slot="dialog-close"]')).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape", code: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);

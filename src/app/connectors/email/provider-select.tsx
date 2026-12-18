@@ -1,8 +1,8 @@
 "use client";
 
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
@@ -33,7 +33,7 @@ export function ProviderSelect({
       <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent>
+      <BoundedSelectContent>
         <SelectGroup>
           <SelectItem value="">{placeholder}</SelectItem>
           {options.map((option) => (
@@ -42,7 +42,7 @@ export function ProviderSelect({
             </SelectItem>
           ))}
         </SelectGroup>
-      </SelectContent>
+      </BoundedSelectContent>
     </Select>
   );
 }

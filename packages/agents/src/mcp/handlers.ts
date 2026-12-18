@@ -226,10 +226,9 @@ async function resolveVerdaccioConfigForHandler(): Promise<
 // ---------------------------------------------------------------------------
 // Declarative package `cinatra.kind` normalization (SDK-P5).
 //
-// The four canonical declarative kinds. Source-authoring is declarative-first:
-// /chat authors ARTIFACT/SKILL packages in v1; code-bearing CONNECTOR
-// authoring is hard-gated on SDK-P0 (#162) and NOT done here. `agent` remains
-// the current chat-authored kind and the historical default for this pipeline.
+// The four canonical kinds. This pipeline writes `agent`, `artifact` and
+// `skill` packages; it refuses `connector` (see the refusal in
+// handleAgentBuilderGitWriteFiles). `agent` remains the historical default.
 // ---------------------------------------------------------------------------
 const CANONICAL_EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"] as const;
 type CanonicalExtensionKind = (typeof CANONICAL_EXTENSION_KINDS)[number];
@@ -2853,7 +2852,7 @@ async function handleAgentBuilderGitRead(
   const resolved = resolveAgentOasPathForRead(packageSlug);
   if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
-    return { error: `Agent file not found: agents/${packageSlug}/cinatra/oas.json` };
+    return { error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json` };
   }
   let raw: string;
   try {
@@ -3130,21 +3129,20 @@ async function handleAgentBuilderGitWriteFiles(
 
   // SDK-P5: resolve the declarative kind this write materializes. Defaults to
   // "agent" (the historical, unchanged chat-authoring path). A caller-supplied
-  // kind must be one of the canonical declarative kinds AND must NOT be
-  // "connector" — code-bearing connector authoring is hard-gated on SDK-P0
-  // (#162) and is not authored through this pipeline.
+  // kind must be one of the canonical kinds AND must NOT be
+  // "connector": this pipeline does not write connector packages.
   const requestedKind = request.input.kind;
   let expectedKind: CanonicalExtensionKind = "agent";
   if (requestedKind !== undefined) {
     if (!isCanonicalExtensionKind(requestedKind)) {
       return {
-        error: `Unsupported kind "${String(requestedKind).slice(0, 40)}". Declarative authoring supports: agent, artifact, skill.`,
+        error: `Unsupported kind "${String(requestedKind).slice(0, 40)}". This pipeline writes: agent, artifact, skill.`,
       };
     }
     if (requestedKind === "connector") {
       return {
         error:
-          "Connector authoring is not available — code-bearing connector packages are gated on SDK-P0 (#162). Declarative kinds only: agent, artifact, skill.",
+          "Connector authoring is not available through this pipeline; it writes agent, artifact and skill packages only. A connector package whose code uses a host port cannot be installed from an upload yet (cinatra#5546), and the host ports a new connector needs for instances, owner binding and widget authentication are tracked in cinatra#5574.",
       };
     }
     expectedKind = requestedKind;
@@ -3666,7 +3664,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
     return {
-      error: `Agent file not found: agents/${packageSlug}/cinatra/oas.json. Use agent_source_write to create it first.`,
+      error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json. Use agent_source_write to create it first.`,
     };
   }
   const oasSourcePath = resolved.path;
@@ -4938,7 +4936,7 @@ async function handleArtifactSourceCompile(
   }
   const resolved = resolveArtifactPackagePathForRead(packageSlug);
   if (!resolved) {
-    return { error: `Artifact package not found: cinatra-ai/${packageSlug}/package.json. Use artifact_source_write to create it first.` };
+    return { error: `Artifact package not found: extensions/<instance namespace>/${packageSlug}/package.json. Use artifact_source_write to create it first.` };
   }
 
   // sibling-file credential scan over the on-disk package (parity with the artifact compile).
@@ -5274,7 +5272,7 @@ async function handleSkillSourceCompile(
   }
   const resolved = resolveSkillPackagePathForRead(packageSlug);
   if (!resolved) {
-    return { error: `Skill package not found: cinatra-ai/${packageSlug}/package.json. Use skill_source_write to create it first.` };
+    return { error: `Skill package not found: extensions/<instance namespace>/${packageSlug}/package.json. Use skill_source_write to create it first.` };
   }
 
   const siblingFindings = await scanPackageSiblingFilesForLiteralSecrets(resolved.rootDir);
@@ -5327,7 +5325,7 @@ async function publishDeclarativePackage(
   }
   const resolved = resolvePath(packageSlug);
   if (!resolved) {
-    return { error: `${kind} package not found: cinatra-ai/${packageSlug}. Use ${kind}_source_write to create it first.` };
+    return { error: `${kind} package not found: extensions/<instance namespace>/${packageSlug}. Use ${kind}_source_write to create it first.` };
   }
 
   // Re-run the FULL on-disk validation gate so a structurally-invalid package

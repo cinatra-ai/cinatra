@@ -156,6 +156,20 @@ import {
  * the state the FIRST half of S8f left, not the state under test. Each numbered
  * check that depends on one of the six says which answer it depends on.
  */
+// jsdom has no ResizeObserver and no scrollIntoView. The mention flyout is the
+// stock command list (cmdk), which observes its list size and scrolls the
+// highlighted row into view, as a browser lets it.
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 let widgetServer: ReturnType<typeof installWidgetServiceStub>;
 beforeEach(() => {
   widgetServer = installWidgetServiceStub({

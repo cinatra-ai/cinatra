@@ -123,8 +123,8 @@ export const WORDMARK_COLOR = ${q(hex("--brand-mustard"))} as const;
 export const CINATRA_THEME = {
   background: ${q(hex("--background"))},
   foreground: ${q(hex("--foreground"))},
-  /** Canonical desaturated indigo. Matches \`--accent\` / \`--primary\`. */
-  accent: ${q(hex("--accent"))},
+  /** Canonical desaturated indigo. Matches \`--primary\`. */
+  accent: ${q(hex("--primary"))},
   /** Ratified literal: hand-tuned darker indigo for hover (no CSS token). */
   accentHover: ${q(RATIFIED.accentHover)},
   accentForeground: ${q(hex("--primary-foreground"))},
@@ -134,7 +134,7 @@ export const CINATRA_THEME = {
   surface: ${q(hex("--surface"))},
   surfaceStrong: ${q(hex("--surface-strong"))},
   surfaceMuted: ${q(hex("--surface-muted"))},
-  muted: ${q(hex("--muted"))},
+  muted: ${q(hex("--muted-foreground"))},
   /** Ratified literal: navy hairline at ~8% alpha (\`--line\` is navy at 14%). */
   line: ${q(RATIFIED.line)},
   lineStrong: ${q(hex("--line-strong"))},

@@ -34,6 +34,13 @@
 // one token source), each through its own `:root`. It reads the utility layer
 // and the token declarations, not browser paint.
 //
+// THE RETRO STYLESHEET (cinatra#5902). `table.tsx` is the stock shadcn file:
+// the body holds no band class and the table holds no dark ground class. The
+// retro pack draws both from rules of packages/design/src/retro.css. So the
+// reading also takes each background declaration of a retro rule that matches
+// the element, and each table renders inside a `[data-theme="retro"]` root.
+// The default pack draws the stock table, which has no band.
+//
 //   pnpm exec vitest run \
 //     src/components/ui/__tests__/table-flat-band-4286.test.tsx --maxWorkers=2
 
@@ -52,6 +59,8 @@ import {
   relativeLuminance,
   type Rgba,
 } from "@/lib/color-contrast";
+
+import { RETRO_DARK, RETRO_RULES, retroRemap } from "./retro-stylesheet-rules";
 
 afterEach(cleanup);
 
@@ -260,7 +269,59 @@ async function paintsOn(
     }
   }
   for (const cls of carrier.classList) visit(await compileClass(cls), "", cls);
+  out.push(...retroPaintsOn(target));
   return out;
+}
+
+/** Every background declaration a rule of the retro stylesheet puts on
+ *  `target`. A retro rule names its slot itself, so no carrier stands in. The
+ *  dark part of a selector is the dark variant of the app (RETRO_DARK is the
+ *  same text as DARK_QUALIFIER, and a case below holds that). A STATE rule
+ *  holds it inside `:where()`. */
+function retroPaintsOn(target: HTMLElement): Paint[] {
+  const out: Paint[] = [];
+  const inDark = target.closest(".dark") !== null;
+  for (const rule of RETRO_RULES) {
+    const dark = rule.selector.includes(RETRO_DARK);
+    const selector = rule.selector.split(`:where(${RETRO_DARK})`).join("").split(RETRO_DARK).join("");
+    // A pseudo-element (`::selection`) is no element: it lays no ground.
+    if (selector.includes("::")) continue;
+    for (const part of rule.declarations.split(";")) {
+      const m = /^\s*(background[a-z-]*)\s*:\s*([\s\S]+)$/.exec(part);
+      if (!m) continue;
+      if (dark && !inDark) continue;
+      if (!matchesRetro(target, selector)) continue;
+      out.push({ property: m[1]!, value: m[2]!.trim(), selector, dark });
+    }
+  }
+  return out;
+}
+
+const CLASS_PROBE = "data-retro-class-probe";
+
+/** Whether `target` matches the selector of a retro rule. jsdom does not match
+ *  an escaped arbitrary class (`.\[\&_tr\:last-child\]\:border-0`). So each
+ *  class of the selector is read from the class lists, and a probe attribute
+ *  on the elements that hold it stands in for it in the selector. */
+function matchesRetro(target: HTMLElement, selector: string): boolean {
+  const marked: [HTMLElement, string][] = [];
+  let count = 0;
+  const probed = selector.replace(/\.((?:\\.|[A-Za-z0-9_-])+)/g, (_, escaped: string) => {
+    const cls = escaped.replace(/\\(.)/g, "$1");
+    const probe = `${CLASS_PROBE}-${count}`;
+    count += 1;
+    for (const el of target.ownerDocument.querySelectorAll<HTMLElement>("[class]")) {
+      if (!el.classList.contains(cls)) continue;
+      el.setAttribute(probe, "");
+      marked.push([el, probe]);
+    }
+    return `[${probe}]`;
+  });
+  try {
+    return target.matches(probed);
+  } finally {
+    for (const [el, probe] of marked) el.removeAttribute(probe);
+  }
 }
 
 /** Every background declaration the body's own utilities put on `row`. */
@@ -316,8 +377,12 @@ async function groundOf(el: HTMLElement): Promise<{ token: string; from: string 
 }
 
 /** The table the product paints, mounted from the primitive itself, inside a
- *  `.dark` element for the dark palette. */
-function renderBody(palette: Palette): { body: HTMLElement; rows: HTMLElement[] } {
+ *  `.dark` element for the dark palette. `pack` is the theme pack of the
+ *  root: the retro pack draws the band. */
+function renderBody(
+  palette: Palette,
+  pack: "retro" | "default" = "retro",
+): { body: HTMLElement; rows: HTMLElement[] } {
   const table = (
     <Table>
       <TableBody>
@@ -330,7 +395,9 @@ function renderBody(palette: Palette): { body: HTMLElement; rows: HTMLElement[] 
     </Table>
   );
   const { container } = render(
-    palette === "dark" ? <div className="dark">{table}</div> : <div className="cinatra">{table}</div>,
+    <div data-theme={pack === "retro" ? "retro" : undefined} className={palette === "dark" ? "dark" : "cinatra"}>
+      {table}
+    </div>,
   );
   const body = container.querySelector<HTMLElement>(BODY_SELECTOR);
   expect(body, "the table body renders").not.toBeNull();
@@ -402,6 +469,28 @@ describe("the even body rows carry one flat band", () => {
     // Same row selector, plus the dark qualifier: one more class-level part,
     // so the dark band wins the cascade.
     expect(dark[0]!.selector).toBe(light[0]!.selector);
+    // The two bands are retro rules on the stock class of the body. The dark
+    // rule holds the qualifier after the class, outside `:where()`, so the
+    // qualifier counts. The dark rule also comes after the light one.
+    const stock = "[&_tr:last-child]:border-0";
+    expect([...renderBody("dark").body.classList]).toContain(stock);
+    const lightRule = retroRemap("table-body", stock, " tr:nth-child(even)");
+    const darkRule = retroRemap("table-body", stock, `${RETRO_DARK} tr:nth-child(even)`);
+    expect(lightRule).toBe(`background-color: ${light[0]!.value};`);
+    expect(darkRule).toBe(`background-color: ${dark[0]!.value};`);
+    const order = RETRO_RULES.map((rule) => rule.declarations);
+    expect(order.indexOf(darkRule)).toBeGreaterThan(order.indexOf(lightRule));
+  });
+
+  it("the band is the drawing of the retro pack: the stock body holds no band class", async () => {
+    // The band comes from the retro rules alone. Under the default pack the
+    // same body paints no row, in either palette.
+    for (const palette of ["light", "dark"] as const) {
+      const { body, rows } = renderBody(palette, "default");
+      expect([...body.classList].filter((cls) => cls.includes("nth-child"))).toEqual([]);
+      for (const row of rows) expect(await rowPaints(body, row)).toEqual([]);
+      cleanup();
+    }
   });
 
   it("draws no pattern: no row carries a background image in either palette", async () => {
@@ -519,7 +608,9 @@ function renderMount(palette: Palette, mount: Mount): { body: HTMLElement; rows:
       <Table>{body}</Table>
     );
   const { container } = render(
-    palette === "dark" ? <div className="dark">{table}</div> : <div className="cinatra">{table}</div>,
+    <div data-theme="retro" className={palette === "dark" ? "dark" : "cinatra"}>
+      {table}
+    </div>,
   );
   const tbody = container.querySelector<HTMLElement>(BODY_SELECTOR);
   expect(tbody, "the table body renders").not.toBeNull();
@@ -559,6 +650,8 @@ describe("the reading", () => {
     // The variant reads the mode axis, `[data-mode="dark"]`, and the legacy
     // `.dark` class during the transition (cinatra#4727; #4728 drops the class).
     expect(DARK_QUALIFIER).toBe(':is(.dark *, [data-mode="dark"] *)');
+    // The retro stylesheet writes the same qualifier on its dark rules.
+    expect(RETRO_DARK).toBe(DARK_QUALIFIER);
   });
 
   it("would see a pattern: a background image utility on the even rows is read as one", async () => {

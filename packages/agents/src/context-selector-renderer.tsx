@@ -258,7 +258,7 @@ export function ContextSelectorRenderer({
     return (
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
-          <CardTitle className="text-base">
+          <CardTitle className="text-base/6">
             {humanizedTitle}
           </CardTitle>
         </CardHeader>
@@ -292,7 +292,7 @@ export function ContextSelectorRenderer({
   return (
     <Card className="border-line bg-surface backdrop-blur-none">
       <CardHeader className="flex flex-col gap-2">
-        <CardTitle className="text-base">
+        <CardTitle className="text-base/6">
           {humanizedTitle}
         </CardTitle>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

@@ -60,10 +60,12 @@ describe("the shared primitives module id", () => {
     );
   });
 
-  it("adds AlertDialog in minor 1.1 while retaining compatibility with 1.0 bundles", () => {
-    expect(HOST_DESIGN_PRIMITIVES_CONTRACT_VERSION).toBe("1.1.0");
+  it("adds AlertAction and AlertDialogMedia in minor 1.2 while retaining compatibility with 1.0 and 1.1 bundles", () => {
+    expect(HOST_DESIGN_PRIMITIVES_CONTRACT_VERSION).toBe("1.2.0");
     expect(HOST_DESIGN_PRIMITIVES_CONTRACT_MAJOR).toBe(1);
     expect(checkDesignPrimitivesContract({ builtAgainst: "1.0.0" })).toBeNull();
+    expect(checkDesignPrimitivesContract({ builtAgainst: "1.1.0" })).toBeNull();
+    expect(HOST_DESIGN_PRIMITIVES_EXPORTS).toEqual(expect.arrayContaining(["AlertAction", "AlertDialogMedia"]));
   });
 });
 
@@ -94,6 +96,7 @@ describe("the FROZEN export list", () => {
       "AlertDialogDescription",
       "AlertDialogFooter",
       "AlertDialogHeader",
+      "AlertDialogMedia",
       "AlertDialogOverlay",
       "AlertDialogPortal",
       "AlertDialogTitle",

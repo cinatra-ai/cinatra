@@ -23,7 +23,7 @@ export const WORDMARK_COLOR = "#c79545" as const;
 export const CINATRA_THEME = {
   background: "#f1f1ed",
   foreground: "#15213a",
-  /** Canonical desaturated indigo. Matches `--accent` / `--primary`. */
+  /** Canonical desaturated indigo. Matches `--primary`. */
   accent: "#364e81",
   /** Ratified literal: hand-tuned darker indigo for hover (no CSS token). */
   accentHover: "#2d416c",

@@ -463,41 +463,33 @@ export function rankAndCapInjectedMembers(
 }
 
 // ===========================================================================
-// 3. Provider -> mechanism
+// 3. Declared transport -> mechanism
 // ===========================================================================
 
 export type SkillDeliveryMechanism =
-  /** Skills are MOUNTED as a tool the model reads on demand (OpenAI shell). */
+  /** Skills are MOUNTED as a hosted shell tool the model reads on demand. */
   | "tool-mount"
-  /** Skill bodies are merged into the system context by CORE (Gemini). */
+  /** Skill bodies are merged into the system context by CORE. */
   | "inline"
-  /** Skills are referenced as pre-synced container skills (Anthropic). */
+  /** Skills are referenced as pre-synced provider container skills. */
   | "container";
 
 /**
- * The map. Keyed by the `LlmProvider` string values without importing the
- * provider union — this leaf stays free of the LLM package so
+ * The provider-keyed entries left in core. Only the container transport keeps
+ * one, until its skill sync moves into the connector (cinatra#5117); every
+ * other provider's mechanism comes from the transport its connector declares
+ * (cinatra#5112). Keyed by the `LlmProvider` string values without importing
+ * the provider union — this leaf stays free of the LLM package so
  * `@cinatra-ai/skills/injection` is importable from it.
  */
 export const PROVIDER_SKILL_DELIVERY_MECHANISM: Readonly<
   Record<string, SkillDeliveryMechanism>
 > = Object.freeze({
-  openai: "tool-mount",
-  gemini: "inline",
   anthropic: "container",
 });
 
-/** Thrown when a provider has no declared skill-delivery mechanism. */
-export class UnknownSkillDeliveryMechanismError extends Error {
-  constructor(provider: string) {
-    super(
-      `No skill-delivery mechanism is declared for provider "${provider}". ` +
-        `A new provider must declare one in PROVIDER_SKILL_DELIVERY_MECHANISM ` +
-        `before it can receive skills.`,
-    );
-    this.name = "UnknownSkillDeliveryMechanismError";
-  }
-}
+/** The mechanism of a provider that declares no transport and has no entry. */
+export const DEFAULT_SKILL_DELIVERY_MECHANISM: SkillDeliveryMechanism = "inline";
 
 /**
  * A skill delivery transport a provider connector declares in its
@@ -541,9 +533,10 @@ export class RefusedSkillDeliveryTransportError extends Error {
 /**
  * Resolve a provider's mechanism. A transport the provider's connector
  * DECLARES wins (cinatra#5112); with nothing declared (or no declaration
- * given), the provider map answers, failing closed on an undeclared provider.
- * A refused declaration, a declared value outside the transport names and an
- * answer of any other kind fail closed, never falling back to the map.
+ * given), the provider's container entry answers when it has one, else the
+ * transport is inline. A refused declaration, a declared value outside the
+ * transport names and an answer of any other kind fail closed, never falling
+ * back.
  */
 export function resolveSkillDeliveryMechanism(
   provider: string,
@@ -567,9 +560,9 @@ export function resolveSkillDeliveryMechanism(
     }
     return declared;
   }
-  const mechanism = PROVIDER_SKILL_DELIVERY_MECHANISM[provider];
-  if (!mechanism) throw new UnknownSkillDeliveryMechanismError(provider);
-  return mechanism;
+  return Object.prototype.hasOwnProperty.call(PROVIDER_SKILL_DELIVERY_MECHANISM, provider)
+    ? PROVIDER_SKILL_DELIVERY_MECHANISM[provider]!
+    : DEFAULT_SKILL_DELIVERY_MECHANISM;
 }
 
 /** True when core must expand and inline the skill bodies itself. */

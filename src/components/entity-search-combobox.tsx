@@ -55,11 +55,8 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -433,7 +430,7 @@ export function EntitySearchCombobox<T extends EntitySearchItem>({
         same way. `onOpenAutoFocus` prevention keeps focus in the anchoring Input
         (§3.4, the Input-anchored-typeahead exception to focus-into-list).
       */}
-      <PopoverContent
+      <BoundedPopoverContent
         align="start"
         sideOffset={4}
         onOpenAutoFocus={(e) => e.preventDefault()}
@@ -506,7 +503,7 @@ export function EntitySearchCombobox<T extends EntitySearchItem>({
             )}
           </CommandList>
         </Command>
-      </PopoverContent>
+      </BoundedPopoverContent>
     </Popover>
   );
 }

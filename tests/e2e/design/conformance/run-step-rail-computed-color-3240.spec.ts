@@ -84,9 +84,9 @@ for (const palette of PALETTES) {
         }
       };
       return {
-        rawMuted: scopeStyle.getPropertyValue("--muted").trim(),
+        rawMuted: scopeStyle.getPropertyValue("--muted-foreground").trim(),
         rawForeground: scopeStyle.getPropertyValue("--foreground").trim(),
-        muted: resolveColor("--muted"),
+        muted: resolveColor("--muted-foreground"),
         foreground: resolveColor("--foreground"),
         titles: Array.from(element.querySelectorAll(selectors.row), (row) => {
           const title = row.querySelector(selectors.title);

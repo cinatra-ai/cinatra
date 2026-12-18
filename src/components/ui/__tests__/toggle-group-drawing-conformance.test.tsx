@@ -24,7 +24,12 @@ import { cleanup, render } from "@testing-library/react";
 
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
+import { TOGGLE_KEY, retroAdditive, retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
+
+/** The selector part for an item of a horizontal group, as the retro stylesheet writes it. */
+const HORIZONTAL = ':is(:where(.group\\/toggle-group[data-orientation="horizontal"]) *)';
 
 function renderGroup(
   opts: {
@@ -88,11 +93,18 @@ describe('clause: "the buttons share one outer border with hairlines between seg
   it("re-rounds only the OUTER edges, so one border wraps the whole group", () => {
     const { items } = renderGroup({ spacing: 0 });
     const cls = items[0].className;
-    expect(cls).toContain(
-      "group-data-[orientation=horizontal]/toggle-group:data-[spacing=0]:first:rounded-l-[7px]",
+    // The toggle group is the stock shadcn file (cinatra#5902): the stock
+    // corner classes, and the retro stylesheet gives them the 7px of the
+    // section, on the outer edge only.
+    const first = "group-data-horizontal/toggle-group:data-[spacing=0]:first:rounded-l-2xl";
+    const last = "group-data-horizontal/toggle-group:data-[spacing=0]:last:rounded-r-2xl";
+    expect(cls).toContain(first);
+    expect(cls).toContain(last);
+    expect(retroRemap("toggle-group-item", first, `${HORIZONTAL}[data-spacing="0"]:first-child`)).toBe(
+      "border-top-left-radius: 7px; border-bottom-left-radius: 7px;",
     );
-    expect(cls).toContain(
-      "group-data-[orientation=horizontal]/toggle-group:data-[spacing=0]:last:rounded-r-[7px]",
+    expect(retroRemap("toggle-group-item", last, `${HORIZONTAL}[data-spacing="0"]:last-child`)).toBe(
+      "border-top-right-radius: 7px; border-bottom-right-radius: 7px;",
     );
   });
 
@@ -102,10 +114,10 @@ describe('clause: "the buttons share one outer border with hairlines between seg
     const { items } = renderGroup({ spacing: 0, variant: "outline" });
     const cls = items[1].className;
     expect(cls).toContain(
-      "group-data-[orientation=horizontal]/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l-0",
+      "group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l-0",
     );
     expect(cls).toContain(
-      "group-data-[orientation=horizontal]/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l",
+      "group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l",
     );
   });
 
@@ -123,8 +135,19 @@ describe('clause: "hairline divides" — the segment corners the 7px fix must mo
     // moved to 7px. This assertion is the pin that makes that visible.
     const { items } = renderGroup({ spacing: 0 });
     const outer = items[0].className;
-    expect(outer).toMatch(/first:rounded-l-(lg|\[7px\])/);
-    expect(outer).toMatch(/last:rounded-r-(lg|\[7px\])/);
+    // The stock file states the corner of the ends in its own classes. The
+    // retro stylesheet has a 7px rule for each of them and for the group, so
+    // the ends and the middle hold one value.
+    expect(outer).toMatch(/first:rounded-l-2xl/);
+    expect(outer).toMatch(/last:rounded-r-2xl/);
+    expect(retroAdditive("toggle-group")).toBe("border-radius: 7px;");
+    expect(
+      retroRemap(
+        "toggle-group",
+        "data-[spacing=0]:data-[variant=outline]:rounded-2xl",
+        '[data-spacing="0"][data-variant="outline"]',
+      ),
+    ).toBe("border-radius: 7px;");
   });
 });
 
@@ -132,5 +155,38 @@ describe("the group is announced as one control", () => {
   it("exposes a group role with its orientation", () => {
     const { root } = renderGroup();
     expect(root.getAttribute("data-orientation")).toBe("horizontal");
+  });
+
+  it("gives a small segment the 32px of the segmented control, in the retro stylesheet", () => {
+    // Both drawings of the control state a 34px group: a 32px segment inside a
+    // 1px hairline (cinatra#2432). The stock small toggle is 28px (`h-7`), so
+    // the retro stylesheet gives the small item of a group the 32px. A height
+    // class of a call site takes the place of `h-7`, so the rule leaves it.
+    render(
+      <ToggleGroup type="single" size="sm" spacing={0} defaultValue="a">
+        <ToggleGroupItem value="a">A</ToggleGroupItem>
+        <ToggleGroupItem value="b" className="h-10">B</ToggleGroupItem>
+      </ToggleGroup>,
+    );
+    const [plain, own] = Array.from(document.querySelectorAll('[data-slot="toggle-group-item"]'));
+    expect(plain.className.split(/\s+/)).toContain("h-7");
+    expect(own.className.split(/\s+/)).not.toContain("h-7");
+    expect(retroRemapOn(`${TOGGLE_KEY}:is([data-slot="toggle-group-item"])`, "h-7")).toBe(
+      "height: calc(var(--spacing) * 8);",
+    );
+  });
+
+  it("lets the text colour that a call site gives the pressed segment hold on hover", () => {
+    // A pressed toggle keeps the primary text on hover in the retro pack. A
+    // call site that states its own colour for the pressed state (the filter
+    // segments: `data-[state=on]:text-background`) keeps that colour: the
+    // retro rule leaves such an element.
+    expect(
+      retroRemapOn(
+        `${TOGGLE_KEY}:is([aria-pressed="true"], [data-state="on"]):not([class*="data-[state=on]:text-"])`,
+        "hover:text-foreground",
+        ":hover",
+      ),
+    ).toBe("color: var(--primary);");
   });
 });

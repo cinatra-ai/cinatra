@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 // @vitest-environment jsdom
 //
 // Tabs — the graded checklist for the components drawing's "Tabs" section
@@ -20,23 +22,33 @@
 // ONE DEPARTURE FOUND AND FIXED (cinatra#3189, G4): the face. In the drawing's
 // own vocabulary "sans" is its `--font-sans`, Archivo, commented "UI chrome",
 // and every drawn tab sets `font-family: var(--font-sans)`. The application's
-// Archivo token is `--font-display`, so the label carries `font-display`, in
-// the application's copy and in the SDK's copy (packages/sdk-ui).
+// Archivo token is `--font-display`. The retro stylesheet gives the label that
+// face, in the application's file and in the SDK's file (packages/sdk-ui):
+// both are the stock shadcn file.
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsListRow,
-  TabsTrigger,
-} from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Tabs as SdkTabs,
   TabsList as SdkTabsList,
   TabsTrigger as SdkTabsTrigger,
 } from "../../../../packages/sdk-ui/src/ui/tabs";
+
+const RETRO_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/retro.css"), "utf8");
+const TRIGGER = ':where([data-theme="retro"] [data-slot="tabs-trigger"])';
+const LIST = ':where([data-theme="retro"] [data-slot="tabs-list"])';
+const ACTIVE = ':where([data-state="active"])';
+const body = (head: string) => {
+  const at = RETRO_CSS.indexOf(`\n  ${head} {`);
+  if (at < 0) return undefined;
+  return RETRO_CSS.slice(RETRO_CSS.indexOf("{", at) + 1, RETRO_CSS.indexOf("}", at)).replace(/\s+/g, " ").trim();
+};
+/** The declarations of one REMAP rule of the retro stylesheet. */
+const retro = (selector: string) => body(selector);
+/** The declarations of the ADDITIVE rule of one slot. */
+const retroBase = (slot: string) => body(`[data-theme="retro"] ${slot}`);
 
 afterEach(cleanup);
 
@@ -59,17 +71,22 @@ function renderTabs(withRule = false) {
 
 describe('clause: "Tab labels are 13px sans"', () => {
   it("sets the label at the stated 13px", () => {
-    expect(renderTabs().triggers[0].className).toContain("text-[13px]");
+    // The tabs are the stock shadcn file (cinatra#5902). The retro stylesheet
+    // gives the stock classes the values of the drawing.
+    expect(renderTabs().triggers[0].className).toContain("text-sm");
+    expect(retro(TRIGGER + ".text-sm")).toContain("font-size: 13px;");
   });
 
   it("sets the label in the drawing's sans face, Archivo (the app's font-display), never mono", () => {
     const cls = renderTabs().triggers[0].className.split(/\s+/);
-    expect(cls).toContain("font-display");
+    expect(retroBase('[data-slot="tabs-trigger"]')).toBe("font-family: var(--font-display);");
     expect(cls).not.toContain("font-mono");
     expect(cls).not.toContain("font-sans");
   });
 
   it("sets the SDK copy's label in the same face", () => {
+    // The SDK tabs are the stock file too, so the label has the slot and the
+    // classes of the host label, and the retro rule above gives it the face.
     const { container } = render(
       <SdkTabs defaultValue="all">
         <SdkTabsList>
@@ -77,10 +94,9 @@ describe('clause: "Tab labels are 13px sans"', () => {
         </SdkTabsList>
       </SdkTabs>,
     );
-    const cls = (container.querySelector('[data-slot="tabs-trigger"]') as HTMLElement).className.split(/\s+/);
-    expect(cls).toContain("font-display");
-    expect(cls).toContain("text-[13px]");
-    expect(cls).not.toContain("font-mono");
+    const sdk = container.querySelector('[data-slot="tabs-trigger"]') as HTMLElement;
+    expect(sdk.className).toBe(renderTabs().triggers[0].className);
+    expect(sdk.className.split(/\s+/)).not.toContain("font-mono");
   });
 });
 
@@ -88,20 +104,20 @@ describe('clause: "active = indigo 2px" / "indigo when selected with a 2px indig
   it("draws the selected tab's underline 2px thick in the indigo", () => {
     const { triggers } = renderTabs();
     expect(triggers[0].getAttribute("data-state")).toBe("active");
-    expect(triggers[0].className).toContain("after:h-[2px]");
-    expect(triggers[0].className).toContain("data-[state=active]:after:bg-primary");
+    expect(triggers[0].className).toContain("group-data-horizontal/tabs:after:h-0.5");
+    expect(retro(TRIGGER + ".after\\:bg-foreground" + ACTIVE + "::after")).toBe("background-color: var(--primary);");
+    expect(retro(TRIGGER + ".after\\:opacity-0::after")).toBe("opacity: 1;");
   });
 
   it("turns the selected label indigo as well as its underline", () => {
-    expect(renderTabs().triggers[0].className).toContain(
-      "data-[state=active]:text-primary",
-    );
+    expect(retro(TRIGGER + ".data-active\\:text-foreground" + ACTIVE)).toBe("color: var(--primary);");
   });
 
   it("leaves the underline transparent — not absent — while the tab is inactive", () => {
     // A rule that appears and disappears would shift the row by 2px on every
     // selection; the track is always drawn and only its colour changes.
-    expect(renderTabs().triggers[1].className).toContain("after:bg-transparent");
+    expect(renderTabs().triggers[1].className).toContain("after:bg-foreground");
+    expect(retro(TRIGGER + ".after\\:bg-foreground::after")).toBe("background-color: transparent;");
   });
 });
 
@@ -117,8 +133,8 @@ describe('clause: "underline tabs" / "No pill tabs; underline only"', () => {
   it("underlines the tablist rather than boxing it", () => {
     const { container } = renderTabs();
     const list = container.querySelector('[data-slot="tabs-list"]') as HTMLElement;
-    expect(list.className).toContain("border-b");
-    expect(list.className).toContain("border-line");
+    expect(retroBase('[data-slot="tabs-list"]')).toContain("border-bottom: 1px solid var(--line);");
+    expect(retro(LIST + ".bg-muted")).toBe("background-color: transparent;");
   });
 
   it("gives the selected tab no pill — no filled ground and no rounded chip", () => {
@@ -127,7 +143,8 @@ describe('clause: "underline tabs" / "No pill tabs; underline only"', () => {
     // corner.
     const cls = renderTabs().triggers[0].className;
     expect(cls).not.toMatch(/data-\[state=active\]:bg-/);
-    expect(cls).not.toMatch(/(^|\s)rounded-/);
+    expect(retro(TRIGGER + ".rounded-2xl")).toBe("border-radius: 0;");
+    expect(retro(TRIGGER + ".data-active\\:bg-background" + ACTIVE)).toBe("background-color: transparent;");
   });
 });
 

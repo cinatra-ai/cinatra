@@ -114,20 +114,26 @@ describe("--input, the resting outline of every form control", () => {
     ).toBeGreaterThan(12);
   });
 
-  it("is stated as a line token in both themes, never as a literal at a call site", () => {
+  it("holds the control value in both themes, and --line-control reads it", () => {
     for (const [name, theme] of THEMES) {
-      expect(theme.get("--input"), `${name}: --input must alias a line token`).toBe(
-        "var(--line-control)",
+      expect(theme.get("--line-control"), `${name}: --line-control must read --input`).toBe(
+        "var(--input)",
       );
     }
+    expect(CINATRA.get("--input")).toBe("var(--line-strong)");
+    expect(DARK.get("--input")).toBe("oklch(1 0 0 / 40%)");
   });
 });
 
 describe("the tokens that must NOT move with it", () => {
   it("leaves the section-divider hairline untouched in both themes", () => {
     expect(ROOT.has("--line"), ":root carries no colour (cinatra#5613)").toBe(false);
-    expect(CINATRA.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
-    expect(DARK.get("--line")).toBe("oklch(1 0 0 / 10%)");
+    // `--border` holds the hairline; `--line` reads it.
+    expect(CINATRA.get("--border")).toBe("rgba(21, 33, 58, 0.14)");
+    expect(DARK.get("--border")).toBe("oklch(1 0 0 / 10%)");
+    for (const [name, theme] of THEMES) {
+      expect(theme.get("--line"), `${name}: --line must read --border`).toBe("var(--border)");
+    }
   });
 
   it("keeps the light section rule and uses the approved dark palette ink", () => {

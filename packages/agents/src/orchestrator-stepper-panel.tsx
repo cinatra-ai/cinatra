@@ -1958,7 +1958,7 @@ function StepperColumn({
   const { onSpine, trailing } = splitRailExtrasAtSpine(railExtras);
 
   return (
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
       <div
         data-run-step-rail=""
         data-conformance-id="run-step-rail"

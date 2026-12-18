@@ -48,6 +48,100 @@ export type OverrideScope = (typeof OVERRIDE_SCOPES)[number];
 
 export const MODES_FOR_VALIDATION: readonly Mode[] = ["light", "dark"];
 
+/**
+ * THE TOKEN NAMES A STORED RECORD IS WRITTEN IN (cinatra#5902).
+ *
+ * Version 2: `--muted` is the muted ground, as in shadcn, and the muted ink is
+ * `--muted-foreground`. A record with no version is older: there `--muted` was
+ * the muted ink, and `--muted-foreground` read it.
+ *
+ * Version 3: `--accent` is the hover ground, as in shadcn, and the brand colour
+ * is `--primary`. In an older record `--accent` was the brand colour, and
+ * `--primary` read it where the pack stated no value of its own.
+ *
+ * Version 4: the standard shadcn names hold the values, and the Cinatra names
+ * read them: `--surface` reads `--card`, `--surface-strong` reads `--popover`,
+ * `--surface-muted` reads `--muted`, `--accent-soft` reads `--accent` and
+ * `--line` reads `--border`. In an older record each standard name read its
+ * Cinatra name.
+ *
+ * Version 5: `--input` holds the control boundary, and `--line-control` reads
+ * it. In an older record `--input` read `--line-control`.
+ */
+export const TOKEN_NAMES_VERSION = 5;
+
+/**
+ * One renamed role: the name an older record used, and the name that holds the
+ * role now. With `fromReadsTo` the old name still exists and reads the new one.
+ */
+type RenamedToken = { since: number; from: string; to: string; fromReadsTo?: true };
+
+const RENAMED_TOKENS: readonly RenamedToken[] = [
+  { since: 2, from: "--muted", to: "--muted-foreground" },
+  { since: 3, from: "--accent", to: "--primary" },
+  { since: 4, from: "--surface", to: "--card", fromReadsTo: true },
+  { since: 4, from: "--surface-strong", to: "--popover", fromReadsTo: true },
+  { since: 4, from: "--surface-muted", to: "--muted", fromReadsTo: true },
+  { since: 4, from: "--accent-soft", to: "--accent", fromReadsTo: true },
+  { since: 4, from: "--line", to: "--border", fromReadsTo: true },
+  { since: 5, from: "--line-control", to: "--input", fromReadsTo: true },
+];
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The pack that an instance runs: the pack of the stored operator theme, or
+ * the default pack when no theme is stored. Code outside `src/lib/theme/`
+ * calls this and never names a pack itself (`scan-theme-names` holds that).
+ */
+export function packOfOperatorTheme(set: OperatorThemeSet | null | undefined): ThemePack {
+  return set?.pack ?? DEFAULT_THEME_PACK;
+}
+
+/**
+ * A stored record in the current token names. A record that carries the
+ * current `tokenNames` is returned as it is. In an older record the value
+ * under an old name moves to the name that holds the role now.
+ * The old cascade holds: a value the record already names for the new name, in
+ * that scope or in `shared`, wins over the moved value, as it did when the
+ * new name read the old one only where nothing set it.
+ * Where the old name still exists and reads the new one, a record that names
+ * both keeps both: each name keeps the value it had. One case cannot be kept: a
+ * record that names only the standard name of a version 4 or 5 pair. There the
+ * Cinatra name kept the pack value; it now follows the standard name.
+ */
+export function withCurrentTokenNames(raw: unknown): unknown {
+  if (!isPlainRecord(raw)) return raw;
+  const version = typeof raw.tokenNames === "number" ? raw.tokenNames : 1;
+  if (version >= TOKEN_NAMES_VERSION) return raw;
+  if (!isPlainRecord(raw.overrides)) return raw;
+  let scopes: Record<string, unknown> = raw.overrides;
+  for (const { since, from, to, fromReadsTo } of RENAMED_TOKENS) {
+    if (version >= since) continue;
+    const current: Record<string, unknown> = scopes;
+    const shared = isPlainRecord(current.shared) ? current.shared[to] : undefined;
+    const setInAMode = OVERRIDE_SCOPES.some((scope) => {
+      const values = current[scope];
+      return scope !== "shared" && isPlainRecord(values) && to in values;
+    });
+    const next: Record<string, unknown> = { ...current };
+    for (const scope of OVERRIDE_SCOPES) {
+      const values = current[scope];
+      if (!isPlainRecord(values) || !(from in values)) continue;
+      const { [from]: moved, ...rest } = values;
+      const alreadySet = to in rest || (scope !== "shared" && shared !== undefined);
+      if (!fromReadsTo) next[scope] = alreadySet ? rest : { ...rest, [to]: moved };
+      else if (alreadySet) continue;
+      // A mode that sets the new name must not move the old name of `shared` with it.
+      else next[scope] = scope === "shared" && setInAMode ? { ...values, [to]: moved } : { ...rest, [to]: moved };
+    }
+    scopes = next;
+  }
+  return { ...raw, overrides: scopes };
+}
+
 export function emptyOperatorTheme(pack: ThemePack = DEFAULT_THEME_PACK): OperatorThemeSet {
   return { pack, overrides: { shared: {}, light: {}, dark: {} }, branding: {} };
 }

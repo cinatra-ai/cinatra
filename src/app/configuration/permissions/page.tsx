@@ -45,7 +45,7 @@ import {
 import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { userAvatarAccent } from "@/lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent } from "@/lib/user-avatar";
 import {
   Card,
   CardContent,
@@ -63,7 +63,8 @@ import type { MatrixDisplayRight } from "./permission-matrix";
 import { UserActions } from "./user-actions";
 import { InviteMemberDialog } from "@/components/invite-member-dialog";
 import { ServiceAccountsTable } from "../a2a/service-accounts-table";
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { Toolbar, ToolbarGroup } from "@/components/ui/toolbar";
 import {
   Tooltip,
@@ -487,7 +488,7 @@ function UsersTab(props: {
                       >
                         <Avatar className="size-8">
                           {member.image && <AvatarImage src={member.image} alt={member.name ?? ""} />}
-                          <AvatarFallback className="text-xs" accent={userAvatarAccent({ id: member.userId })}>
+                          <AvatarFallback className="text-xs" {...avatarAccentProps(userAvatarAccent({ id: member.userId }))}>
                             {getInitials(member.name, member.email)}
                           </AvatarFallback>
                         </Avatar>

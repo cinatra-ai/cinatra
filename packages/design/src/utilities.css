@@ -41,7 +41,7 @@
   font-weight: 600;
   letter-spacing: var(--kicker-tracking, 0.18em);
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 
 /* Ink button — canonical desaturated indigo (--primary). */

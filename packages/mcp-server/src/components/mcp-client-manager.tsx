@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
 export type OAuthClientRecord = {
@@ -514,11 +515,11 @@ export function McpClientsDashboard(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="web">Web</SelectItem>
                 <SelectItem value="native">Native</SelectItem>
                 <SelectItem value="user-agent-based">User-agent based</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 
@@ -533,11 +534,11 @@ export function McpClientsDashboard(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="client_secret_basic">Confidential: client_secret_basic</SelectItem>
                 <SelectItem value="client_secret_post">Confidential: client_secret_post</SelectItem>
                 <SelectItem value="none">Public client</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 
@@ -732,11 +733,11 @@ export function McpClientDetailManager(props: {
               <SelectTrigger className="rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="web">Web</SelectItem>
                 <SelectItem value="native">Native</SelectItem>
                 <SelectItem value="user-agent-based">User-agent based</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Label>
 

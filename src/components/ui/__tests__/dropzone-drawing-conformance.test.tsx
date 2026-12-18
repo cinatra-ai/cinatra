@@ -51,9 +51,11 @@ describe("it borrows the drawn control chrome rather than inventing its own", ()
     // available evidence that it has not invented a private chrome: it reuses
     // the surface, the control hairline and the 7px corner the drawing states
     // for the control it most resembles.
-    expect(SRC).toContain("rounded-[7px]");
+    // The file is the community file (cinatra#5902): it draws with the
+    // stock radius and the stock tokens.
+    expect(SRC).toContain("rounded-md");
     expect(SRC).toContain("border-input");
-    expect(SRC).toContain("bg-surface-strong");
+    expect(SRC).toContain("bg-background");
   });
 
   it("raises the shared ring token on focus, as every drawn control does", () => {
