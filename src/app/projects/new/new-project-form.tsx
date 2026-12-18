@@ -120,7 +120,7 @@ export function NewProjectForm({ teams, organizations, action, initialError }: N
               <FormLabel>Project name</FormLabel>
               <FormControl>
                 <Input
-                  placeholder="e.g. Q3 outbound campaign"
+                  placeholder="e.g. Q3 product launch"
                   {...field}
                 />
               </FormControl>
