@@ -317,6 +317,8 @@ export type InstallPipelineDeps = {
    */
   trustedActivationHosts?: () => string[];
   allowMarketplaceBootstrapTrust?: () => boolean;
+  /** The instance's own local registry (cinatra#6316); omitted → the real reader. */
+  instanceLocalRegistry?: () => Promise<{ host: string; scope: string } | null>;
   verifyActivatableBeforeFinalize: (input: {
     packageName: string;
     orgId: string | null;

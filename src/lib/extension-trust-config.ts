@@ -10,6 +10,10 @@
 //      (that would re-open a trust hole — the instance publishes its own packages to
 //      that registry, so trusting it would in-process-trust unsigned local code).
 //      Fail-closed: a malformed/empty config yields `[]` (everything untrusted).
+//      The instance's own registry is a SEPARATE, narrower input (cinatra#6316,
+//      maintainer decision): `instanceLocalRegistry()` below admits only packages
+//      under the instance's own scope on that host, unsigned at most to
+//      `trusted-bootstrap`; it never joins this allowlist.
 //
 //   2. `allowMarketplaceBootstrapTrust()` — the single transition lever. It is
 //      FAIL-CLOSED by default: an unsigned, integrity-verified, persisted-decision
@@ -52,6 +56,32 @@ export function trustedActivationHosts(): string[] {
   }
   const host = registryHostOf(publicRegistryUrl);
   return host ? [host] : [];
+}
+
+/**
+ * The instance's OWN local registry for the trust check (cinatra#6316): the host
+ * of the registry this instance publishes to and reads its own packages from
+ * (`loadVerdaccioConfigForServer`, the same config the install pipeline resolves
+ * and fetches with), and the instance's own package scope (the identity's
+ * vendor segment, the scope its agents are published under).
+ *
+ * Install-time only, NOT boot-safe: it reads the instance identity. Fail-closed:
+ * no identity, no namespace, the first-party scope, or any failure → `null`
+ * (no local registry). Never a hard-coded host.
+ */
+export async function instanceLocalRegistry(): Promise<{ host: string; scope: string } | null> {
+  try {
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
+    const { FIRST_PARTY_PACKAGE_SCOPE } = await import("@cinatra-ai/registries");
+    const host = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+    const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
+    const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
+    if (!host || !segment || !/^[a-z0-9][a-z0-9._-]*$/i.test(segment) || `@${segment}` === FIRST_PARTY_PACKAGE_SCOPE) return null;
+    return { host, scope: `@${segment}` };
+  } catch {
+    return null;
+  }
 }
 
 /** The explicit, loud opt-in env that re-enables the unsigned bootstrap-trust

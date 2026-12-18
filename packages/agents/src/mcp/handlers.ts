@@ -4375,6 +4375,45 @@ async function handleAgentBuilderGitPublish(
     // a stale or absent agent on the runtime).
     let installSucceeded = false;
     if (result.published && result.packageName && result.packageVersion) {
+    if (destination === "private") {
+      // cinatra#6316 — a package published to the instance's own registry is
+      // installed through the shared install road, like every other package:
+      // the install pipeline stores it, writes its install record and runs the
+      // install gates, then the agent handler writes the template row from the
+      // stored bytes. A direct install left no install record, so the boot
+      // rebuild could not restore the agent on a new data volume. The template
+      // then gets the publisher and the status the direct install gave it.
+      try {
+        await import("@cinatra-ai/extensions/handler-bootstrap");
+        const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+        await installExtensionWithDependencies({
+          packageName: result.packageName,
+          version: result.packageVersion,
+          actor: {
+            actorType: "human",
+            source: "ui",
+            ...(publisherActor?.userId ? { userId: publisherActor.userId } : {}),
+            orgId: publisherOrgId ?? null,
+          },
+          ...(publisherOrgId
+            ? { rowOwnership: { ownerLevel: "organization" as const, ownerId: publisherOrgId, organizationId: publisherOrgId } }
+            : {}),
+          allowedRootKinds: ["agent"],
+        });
+        const installed = await readAgentTemplateByPackageName(result.packageName);
+        if (installed) {
+          await updateAgentTemplate(
+            installed.id,
+            { ...(publisherActor?.userId ? { creatorId: publisherActor.userId } : {}), status: "published" },
+            claimOfAuthorizedTemplate({ orgId: publisherOrgId ?? null }),
+          );
+        }
+        installSucceeded = true;
+      } catch (syncErr) {
+        if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
+        console.warn("[agent_source_publish] install through the install pipeline failed:", syncErr);
+      }
+    } else {
       try {
         await installAgentFromPackage(
           {
@@ -4396,6 +4435,7 @@ async function handleAgentBuilderGitPublish(
         if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
         console.warn("[agent_source_publish] DB template sync failed:", syncErr);
       }
+    }
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.
