@@ -142,6 +142,7 @@ export {
   // Async loader + typed errors.
   loadVerdaccioConfigAsync,
   InstanceNamespaceNotConfiguredError,
+  RegistrySettingsUnusableError,
   VerdaccioUnexpectedResponseError,
 } from "./verdaccio/config";
 
