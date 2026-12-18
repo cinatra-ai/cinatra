@@ -92,6 +92,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The pack that an instance runs: the pack of the stored operator theme, or
+ * the default pack when no theme is stored. Code outside `src/lib/theme/`
+ * calls this and never names a pack itself (`scan-theme-names` holds that).
+ */
+export function packOfOperatorTheme(set: OperatorThemeSet | null | undefined): ThemePack {
+  return set?.pack ?? DEFAULT_THEME_PACK;
+}
+
+/**
  * A stored record in the current token names. A record that carries the
  * current `tokenNames` is returned as it is. In an older record the value
  * under an old name moves to the name that holds the role now.

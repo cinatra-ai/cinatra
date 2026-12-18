@@ -23,9 +23,8 @@
 // takes dark is a separate decision; when it is made, the format version rises.
 
 import { compositeOver, parseCssColor, type Rgba } from "@/lib/color-contrast";
-import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { toHex } from "@/lib/theme/oklch";
-import type { OperatorThemeSet } from "@/lib/theme/operator-theme";
+import { packOfOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
 import { packValues, resolveTokenValue } from "@/lib/theme/theme-pack-values";
 
 /**
@@ -75,7 +74,7 @@ function opaque(colour: Rgba, ground: Rgba): Rgba {
  * default pack with no override.
  */
 export function widgetThemeValues(set: OperatorThemeSet | null | undefined): Array<[property: string, hex: string]> {
-  const pack = set?.pack ?? DEFAULT_THEME_PACK;
+  const pack = packOfOperatorTheme(set);
   const packOnly = packValues(pack, "light");
   const values = set ? { ...packOnly, ...set.overrides.shared, ...set.overrides.light } : packOnly;
 
@@ -97,7 +96,7 @@ export function widgetThemeValues(set: OperatorThemeSet | null | undefined): Arr
 
 /** The CSS text of the widget theme: one comment line and one rule. */
 export function renderWidgetThemeCss(set: OperatorThemeSet | null | undefined): string {
-  const pack = set?.pack ?? DEFAULT_THEME_PACK;
+  const pack = packOfOperatorTheme(set);
   const declarations = widgetThemeValues(set).map(([property, hex]) => `${property}:${hex}`);
   return `/* cinatra-widget-theme format=${WIDGET_THEME_FORMAT} pack=${pack} mode=light */\n:root{${declarations.join(";")}}\n`;
 }
