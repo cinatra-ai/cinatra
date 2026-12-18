@@ -807,10 +807,6 @@
     "packages/agents/src/__tests__/trigger-infer-side-effects.test.ts": {
       "@cinatra-ai/email-outreach-agent": 2
     },
-    "packages/agents/src/__tests__/upload-dependency-runnable-gate-3204.integration.test.ts": {
-      "@cinatra-ai/email-delivery-agent": 2,
-      "@cinatra-ai/email-test-delivery-agent": 1
-    },
     "packages/agents/src/__tests__/upload-install-scope-panel-drawn-surface.test.tsx": {
       "@cinatra-ai/web-research-skill": 2
     },

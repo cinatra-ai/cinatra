@@ -26,14 +26,6 @@
     "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review\"]": "cinatra#5290",
     "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-test-delivery-agent:input\"]": "cinatra#5290"
   },
-  "@cinatra-ai/email-outreach-agent": {
-    "roles.extension-tool-step::cinatra/oas.json::steps[\"drafts-read_drafts\"]": "cinatra#5107",
-    "roles.extension-tool-step::cinatra/oas.json::steps[\"sender-file_recipients\"]": "cinatra#5107",
-    "roles.host-run-code-declared-in-agent::package.json::cinatra.tools[\"recipient_records\"]": "cinatra#5107",
-    "roles.host-run-code-declared-in-agent::package.json::cinatra.tools[\"saved_drafts\"]": "cinatra#5107",
-    "roles.program-file-in-agent::cinatra/tools/recipient-records.mjs": "cinatra#5107",
-    "roles.program-file-in-agent::cinatra/tools/saved-drafts.mjs": "cinatra#5107"
-  },
   "@cinatra-ai/list-curator-agent": {
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:final-list-review\"]": "cinatra#5107",
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:scrape-schema-review\"]": "cinatra#5107",
