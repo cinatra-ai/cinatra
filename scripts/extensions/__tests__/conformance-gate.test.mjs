@@ -1131,7 +1131,8 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     // The generator computes `exportsKey = "./" + entry-without-extension` and
     // refuses to generate without it; the gate must demand the same string, or
     // a package could pass publish and break the build.
-    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "utf8");
+    // The manifest rules live in the shared rules since cinatra#5421 (the install road runs them too).
+    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
     const genSrc = readFileSync(
       resolve(REPO_ROOT, "scripts/extensions/generate-extension-manifest.mjs"),
       "utf8",
