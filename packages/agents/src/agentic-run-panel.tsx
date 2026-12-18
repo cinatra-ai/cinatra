@@ -53,7 +53,7 @@ import {
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
 import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
-import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
@@ -95,9 +95,12 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
+  carryGateAnswer,
+  GATE_ANSWER_MISSING_TEXT,
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
+  gateSubmitFailureText,
   hasUsableListPick,
   hitlRendererFieldName,
   isAlreadyResolvedError,
@@ -107,9 +110,11 @@ import {
   isSetupGateTaskId,
   liftRendererApprovalNote,
   midRunBooleanFieldHidesSubmit,
+  readApproveOutcome,
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
+  withGateBoxAnswer,
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
 } from "./hitl-gate-submit";
@@ -1344,11 +1349,20 @@ export function AgenticRunPanel({
           }),
         );
       }
+      // The person's answer is put into the text the run resumes with
+      // (cinatra#5649), for every road into this submit; an answer put into
+      // words here takes the pending attachments with it.
+      const asking = latestHitlContextRef.current;
+      const sent = carryGateAnswer({
+        reviewTaskId: args.reviewTaskId,
+        xRenderer: args.xRenderer,
+        schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
+        payload: args.payload,
+        attachments: pendingAttachmentsRef.current,
+      });
       try {
-        const outcome = await approveReviewTask(
-          args.reviewTaskId,
-          args.payload,
-          args.payloadFieldName,
+        const outcome = readApproveOutcome(
+          await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a
@@ -1362,13 +1376,13 @@ export function AgenticRunPanel({
           setGateBlocked(outcome.blocked);
           return;
         }
-        if (args.clearAttachmentsOnSuccess) pendingAttachmentsRef.current = [];
+        if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
       } catch (err) {
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
           releaseOwnSuppression();
           if (args.errorMode === "rethrow") throw err;
-          toast.error("Could not continue this run.");
+          toast.error(gateSubmitFailureText(err));
         }
       } finally {
         if (args.trackApproving) setIsApproving(false);
@@ -1798,6 +1812,8 @@ export function AgenticRunPanel({
   // cinatra#3035: the mounted gate renderer reports here when it settles on the
   // floor, for this gate only: a later gate reads its own hold from its first frame.
   const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferedHitlValueKey);
+  // cinatra#6168: the form drawn for the gate answers the Continue below here.
+  const [gateBoxRef, putGateBox] = useGateBoxSlot();
   const [prevBufferedHitlValueKey, setPrevBufferedHitlValueKey] = useState<string | null>(null);
   if (
     bufferedHitlValueKey !== null &&
@@ -2345,6 +2361,16 @@ export function AgenticRunPanel({
           // nothing yet, so the Continue stays drawn, and a press is refused
           // here, as the setup road refused it before (nothing staged).
           if (drawsMidRunListStep && !hasUsableListPick(bufferedHitlValue)) return;
+          // What stands in the drawn form goes with this press (cinatra#6168).
+          let answered = bufferedHitlValue;
+          if (gateBoxRef.current !== null) {
+            const box = await readGateBox(gateBoxRef);
+            if (box.kind === "unsendable") {
+              toast.error(GATE_ANSWER_MISSING_TEXT);
+              return;
+            }
+            answered = withGateBoxAnswer(bufferedHitlValue, box);
+          }
           // The visible Continue may need to wrap the WayFlow `userResponse`
           // with the envelope when paperclip attachments are pending, but must
           // preserve any renderer-authored `userResponse` already on
@@ -2360,7 +2386,7 @@ export function AgenticRunPanel({
           //      (applyAttachmentEnvelopeUserResponseOnly).
           // Compute payload synchronously from current state to avoid a setState read race.
           let nextBuffered: Record<string, unknown> = {
-            ...bufferedHitlValue,
+            ...answered,
             approved: true,
             approvedAt: new Date().toISOString(),
           };
@@ -2379,8 +2405,16 @@ export function AgenticRunPanel({
           // and the attachment envelope of a list step wraps the note
           // (`applyAttachmentEnvelope`) and not the default text.
           const approvalNoteLift = drawsMidRunListStep
-            ? liftRendererApprovalNote(effectiveHitlContext.xRenderer, bufferedHitlValue)
+            ? liftRendererApprovalNote(effectiveHitlContext.xRenderer, answered)
             : null;
+          // cinatra#5649: the fields' answer goes in before the attachments are
+          // wrapped around the text, or they would be wrapped around the marker.
+          nextBuffered = carryGateAnswer({
+            reviewTaskId: effectiveHitlContext.reviewTaskId,
+            xRenderer: effectiveHitlContext.xRenderer,
+            schema: effectiveHitlContext.inputSchema,
+            payload: nextBuffered,
+          }) as Record<string, unknown>;
           nextBuffered = applyRendererApprovalNote(
             effectiveHitlContext.xRenderer,
             nextBuffered,
@@ -2408,7 +2442,7 @@ export function AgenticRunPanel({
           if (opts?.declaredSchema) {
             nextBuffered = withDeclaredRendererValues(
               opts.declaredSchema,
-              bufferedHitlValue,
+              answered,
               nextBuffered,
             );
           }
@@ -3342,6 +3376,9 @@ export function AgenticRunPanel({
                 // affordances are one resume path with two entrances, not two.
                 return (
                   <>
+                    <GateBoxContext.Provider
+                      value={isSetupGateTaskId(effectiveHitlContext.reviewTaskId) ? null : putGateBox}
+                    >
                     <RendererFloorReportContext.Provider value={setRendererFloored}>
                     {/* The renderer reports this gate's validity as its own. */}
                     <GateValidityOwner
@@ -3505,6 +3542,7 @@ export function AgenticRunPanel({
                       }
                     />
                     </RendererFloorReportContext.Provider>
+                    </GateBoxContext.Provider>
                     {/* Show the external Continue button only for non-grouped-setup midrun renderers.
                         cinatra#3380 — it stays unavailable while the gate declares a
                         value its renderer must produce and the renderer has written
