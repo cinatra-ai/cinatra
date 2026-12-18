@@ -62,6 +62,8 @@ type CanonicalRowInstallDeps = Pick<
   | "persistAccessDeclaration"
   | "persistWidgetAuthTokenKeys"
   | "readCurrentWidgetAuthTokenKeys"
+  | "persistConnectorConnectionDeclaration"
+  | "readCurrentConnectorConnectionDeclaration"
 >;
 
 /**
@@ -279,6 +281,29 @@ export function makeCanonicalRowInstallDeps(opts: {
     readCurrentWidgetAuthTokenKeys: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
       return target?.widgetAuthTokenKeys ?? null;
+    },
+    // THE DECLARED CONNECTION FIELDS at the finalize seam (cinatra#5317, step 1):
+    // the connector's own declaration lands on the SAME single (package, org) row
+    // the provenance write resolved; captured first and restored by both unwind
+    // paths (src/lib/connector-connection-declaration-install.ts).
+    persistConnectorConnectionDeclaration: async (p) => {
+      const target = await resolveTarget(p.packageName, p.orgId);
+      if (!target) {
+        throw new Error(
+          `persistConnectorConnectionDeclaration: expected exactly 1 active installed_extension row for ${p.packageName} in org ${p.orgId ?? "(global)"} (0 or ambiguous owner scope) — fail closed`,
+        );
+      }
+      const { recordExtensionConnectorConnectionDeclaration } = await import(
+        "@cinatra-ai/extensions/lifecycle-primitive"
+      );
+      await recordExtensionConnectorConnectionDeclaration(target.id, p.declaration, {
+        actor: { source: "runtime-installer" },
+        reason: "declared connection fields @ install (cinatra#5317)",
+      });
+    },
+    readCurrentConnectorConnectionDeclaration: async (packageName, orgId) => {
+      const target = await resolveTarget(packageName, orgId);
+      return target?.connectorConnectionDeclaration ?? null;
     },
   };
 }

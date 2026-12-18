@@ -15,6 +15,7 @@
     { "alias": "@cinatra-ai/extensions/runtime-discovery-host", "target": "./packages/extensions/src/runtime-discovery-host.ts" },
     { "alias": "@cinatra-ai/extensions/canonical-types", "target": "./packages/extensions/src/canonical-types.ts" },
     { "alias": "@cinatra-ai/extensions/canonical-store", "target": "./packages/extensions/src/canonical-store.ts" },
+    { "alias": "@cinatra-ai/extensions/installed-extension-changes", "target": "./packages/extensions/src/installed-extension-changes.ts" },
     { "alias": "@cinatra-ai/extensions/canonical-gate", "target": "./packages/extensions/src/canonical-gate.ts" },
     { "alias": "@cinatra-ai/extensions/lifecycle-primitive", "target": "./packages/extensions/src/lifecycle-primitive.ts" },
     { "alias": "@cinatra-ai/extensions/swap-reconcile", "target": "./packages/extensions/src/swap-reconcile.ts" },

@@ -54,8 +54,9 @@ import "server-only";
 // `@/lib/bundled-fleet` (fail-soft: anything but a marker that says `dev` reads
 // as `required`, so a deployment can never be widened by an unreadable file):
 //   - `required` — the road EVERY real deployment takes — seeds exactly the set
-//     above and nothing else: bundled serverEntry + bundled required-in-prod,
-//     plus their transitive required closure. Unchanged, byte for byte.
+//     above and nothing else: bundled serverEntry + bundled required-in-prod +
+//     every bundled connector (cinatra#5317: core learns of a connector only
+//     from its install record), plus their transitive required closure.
 //   - `dev` — a preview / proof instance, built with the development fleet —
 //     ALSO anchors every other record of the image's own manifest, of every
 //     kind, so the instance's catalogue knows the packs the instance ships; and
@@ -162,6 +163,12 @@ export type StaticBundleLifecycleResult = {
    */
   accessDeclarationFailed: string[];
   /**
+   * Connector packages whose declared connection fields (cinatra#5317) could not
+   * be stamped on the install record — logged loudly; the anchor is unaffected
+   * and the record keeps its previous value.
+   */
+  connectionDeclarationFailed: string[];
+  /**
    * Bundled AGENT packages for which the chat-resolvable `agent_templates` row
    * was created at boot (dev-fleet images only; empty on every required-fleet
    * image, which is every real deployment).
@@ -194,6 +201,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     failed: [],
     refreshFailed: [],
     accessDeclarationFailed: [],
+    connectionDeclarationFailed: [],
     seededAgentTemplates: [],
     agentTemplateFailed: [],
   };
@@ -285,12 +293,50 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
+  // THE DECLARED CONNECTION FIELDS at boot registration (cinatra#5317, step 1):
+  // what a built-in connector's own manifest declares about its tools and its
+  // connection (the generated map, the SAME bytes the image ships) is stamped on
+  // its install record, as the access declaration is above. Written only when it
+  // drifted from the row (no per-boot write churn); a failure is loud and never
+  // an anchor or boot blocker (the row keeps its previous value).
+  const ensureConnectionDeclarationStamped = async (
+    rec: (typeof STATIC_EXTENSION_RECORDS)[number],
+    rowId: string,
+    current: Record<string, unknown> | null | undefined,
+  ): Promise<void> => {
+    if (rec.kind !== "connector") return;
+    try {
+      const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generated } = await import(
+        "@/lib/generated/extensions.server"
+      );
+      const declared = Object.hasOwn(generated, rec.packageName) ? generated[rec.packageName] : null;
+      if (JSON.stringify(current ?? null) === JSON.stringify(declared)) return;
+      const { recordExtensionConnectorConnectionDeclaration } = await import(
+        "@cinatra-ai/extensions/lifecycle-primitive"
+      );
+      await recordExtensionConnectorConnectionDeclaration(rowId, declared, {
+        actor: { source: "static-bundle-lifecycle" },
+        reason: "declared connection fields @ boot registration (cinatra#5317)",
+      });
+    } catch (err) {
+      result.connectionDeclarationFailed.push(rec.packageName);
+      console.error(
+        `[static-bundle-lifecycle] could not stamp the declared connection fields of ` +
+          `${rec.packageName} — the install record keeps its previous value:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  };
+
   // Base seed set: bundled serverEntry packages + bundled required-in-prod
-  // packages (unchanged from PR #204).
+  // packages (unchanged from PR #204) + EVERY bundled connector (cinatra#5317,
+  // step 1: core learns of a connector only from its install record, so each
+  // built-in connector gets its record at boot, on the production set too).
   const baseSeed = STATIC_EXTENSION_RECORDS.filter(
     (r) =>
       (typeof r.serverEntry === "string" && r.serverEntry.length > 0) ||
-      isPackageRequiredInProd(r.packageName),
+      isPackageRequiredInProd(r.packageName) ||
+      r.kind === "connector",
   );
   // Transitive REQUIRED-closure seeding: a record is ALSO anchored when it is a
   // required (non-peer, non-optional) dependency — transitively — of any
@@ -308,8 +354,8 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
 
   // A DEV-FLEET image anchors its WHOLE manifest — every record of every kind
   // the image actually carries — so a preview instance's catalogue knows the
-  // packs it ships. A required-fleet image keeps today's set exactly: the base
-  // seed plus its transitive required closure, computed by the unchanged walk.
+  // packs it ships. A required-fleet image anchors the base seed (every bundled
+  // connector included, cinatra#5317) plus its transitive required closure.
   const anchorNames =
     fleet === BUNDLED_FLEET_DEV
       ? new Set(STATIC_EXTENSION_RECORDS.map((r) => r.packageName))
@@ -362,6 +408,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // Keep the cached access declaration current on every live anchor
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
+        await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;
@@ -410,6 +457,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
           reason: "static-bundle anchor adoption (existing platform row)",
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
+        await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
         const live = platformRow.status === "active" || platformRow.status === "locked";
         if (live) liveAnchored.add(rec.packageName);
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);
@@ -454,6 +502,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         actorOpts,
       );
       await ensureDeclarationCached(rec, seededId, null);
+      await ensureConnectionDeclarationStamped(rec, seededId, null);
       if (!legacyRetired) liveAnchored.add(rec.packageName);
       (legacyRetired ? result.seededArchived : result.seededLive).push(rec.packageName);
     } catch (err) {

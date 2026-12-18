@@ -109,6 +109,19 @@ export async function loadStaticBundleExtensions(): Promise<ActivationResult[]> 
     );
   }
 
+  // The in-memory view of the installed connectors (cinatra#5317, step 1), loaded
+  // once the anchors (every built-in connector's record) are ensured. No reader
+  // uses it yet; a failed load is logged and readers read through.
+  try {
+    const { loadInstalledConnectorView } = await import("@/lib/installed-connector-view");
+    await loadInstalledConnectorView();
+  } catch (err) {
+    console.warn(
+      "[static-bundle-loader] the installed-connector view could not be loaded (readers read through):",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
   // Apply the strict allow-list gate. FAIL-OPEN: a canonical status read that
   // throws (DB unavailable at boot) activates all records — never silently
   // dropping live extensions on infrastructure failure.

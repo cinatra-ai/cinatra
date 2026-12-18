@@ -15,15 +15,16 @@
 import "server-only";
 
 import {
-  _internalDeleteInstalledExtension,
-  _internalInsertInstalledExtension,
-  _internalReanchorInstallRowAtomic,
-  _internalUpdateInstalledExtensionMetadata,
-  _internalUpdateInstalledExtensionSource,
-  _internalUpdateInstalledExtensionStatus,
+  _internalDeleteInstalledExtension as deleteRow,
+  _internalInsertInstalledExtension as insertRow,
+  _internalReanchorInstallRowAtomic as reanchorRow,
+  _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
+  _internalUpdateInstalledExtensionSource as updateRowSource,
+  _internalUpdateInstalledExtensionStatus as updateRowStatus,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
 } from "./canonical-store";
+import { signalAfter } from "./installed-extension-changes";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
 import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
@@ -48,6 +49,19 @@ import {
   type ResolvedConnectorAccessDeclaration,
 } from "./canonical-types";
 import { validateExtensionDependencyShape } from "./manifest-dependencies";
+import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
+
+// Every store write is followed by the install-record change signal (cinatra#5317,
+// step 1), so an in-memory view of the install records reloads on an install,
+// uninstall, archive, restore, provenance switch or metadata stamp.
+// The store bindings are read at call time, never at load (a test may mock the store partially).
+const rowPackage = (row: { packageName: string }) => row.packageName;
+const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);
+const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), rowPackage);
+const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
+const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
+const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
+const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
 /**
  * Structured error returned when a lifecycle transition is refused.
@@ -712,7 +726,7 @@ export async function deleteSideBySideVersionRow(rowId: string): Promise<void> {
   // (conflicting with concurrent edge inserts' FK KEY SHARE locks), so a
   // dependent bound between check and delete is impossible (codex round-1).
   const { _internalDeleteSideBySideRowIfUnbound } = await import("./canonical-store");
-  const result = await _internalDeleteSideBySideRowIfUnbound(rowId);
+  const result = await signalAfter(_internalDeleteSideBySideRowIfUnbound(rowId));
   if (!result.deleted && result.boundDependents.length > 0) {
     throw new LifecycleTransitionError(
       "ILLEGAL_TRANSITION",
@@ -753,7 +767,7 @@ export async function deleteScopedCanonicalRow(rowId: string): Promise<void> {
     );
   }
   const { _internalDeleteSideBySideRowIfUnbound } = await import("./canonical-store");
-  const result = await _internalDeleteSideBySideRowIfUnbound(rowId);
+  const result = await signalAfter(_internalDeleteSideBySideRowIfUnbound(rowId));
   if (!result.deleted && result.boundDependents.length > 0) {
     throw new LifecycleTransitionError(
       "ILLEGAL_TRANSITION",
@@ -1021,6 +1035,51 @@ export async function recordExtensionAccessDeclaration(
     );
   }
   return _internalUpdateInstalledExtensionMetadata(id, { accessDeclaration: declaration });
+}
+
+/**
+ * Record the connection fields a connector's own manifest DECLARES on its
+ * canonical row (cinatra#5317, step 1): `cinatra.mcpPrimitivePrefixes`,
+ * `cinatra.consumesConnectionFrom`, `cinatra.connectionConfigurationOnly` (and
+ * whatever further field the one shared rule names), values as written. Called
+ * where the access declaration is recorded: the install finalize seam, the boot
+ * registration of the built-in connectors and the dev setup. Status / provenance
+ * are untouched (a metadata write). The value is judged again by the shared rule
+ * (scripts/extensions/lib/connector-connection-fields.mjs), so a wrong
+ * declaration never reaches the row, whoever calls. `null` records "declares
+ * none"; a row of another kind is refused a non-null value.
+ */
+export async function recordExtensionConnectorConnectionDeclaration(
+  id: string,
+  declaration: Record<string, unknown> | null,
+  opts: TransitionOpts,
+): Promise<InstalledExtension> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) {
+    throw new LifecycleTransitionError(
+      "EXT_NOT_FOUND",
+      `installed_extension '${id}' not found`,
+    );
+  }
+  const problems =
+    declaration === null
+      ? []
+      : typeof declaration !== "object" || Array.isArray(declaration)
+        ? ["the declaration is not an object"]
+        : ext.kind !== "connector"
+          ? [`a package of kind ${ext.kind} declares no connection fields`]
+          : connectorConnectionProblems(declaration, ext.packageName);
+  if (problems.length > 0) {
+    throw new LifecycleTransitionError(
+      "INVALID_INPUT",
+      `recordExtensionConnectorConnectionDeclaration refused for ${ext.packageName} — ` +
+        `${problems.join(" ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
+      { declaration },
+    );
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, {
+    connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
+  });
 }
 
 /**

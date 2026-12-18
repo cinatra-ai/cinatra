@@ -38,11 +38,15 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   sourceSwitchExtension: (...args: unknown[]) => sourceSwitchExtension(...args),
   // cinatra#951: the access-declaration cache writer (not asserted here).
   recordExtensionAccessDeclaration: async () => ({}),
+  recordExtensionConnectorConnectionDeclaration: async () => ({}),
 }));
 vi.mock("@cinatra-ai/extensions/required-in-prod", () => ({
   isPackageRequiredInProd: (pkg: string) => isPackageRequiredInProd(pkg),
 }));
 
+// Since cinatra#5317 every bundled CONNECTOR is anchored at boot, so the
+// serverEntry-less targets below are of another kind (the closure walk is the
+// same for every kind).
 // Registry mirroring the real linkedin shape: a seeded serverEntry connector
 // requiring a serverEntry-less, not-required connector; plus a peer/optional
 // target and an unrelated serverEntry-less, not-required record to prove
@@ -77,7 +81,7 @@ vi.mock("@/lib/generated/extensions.server", () => {
       },
       {
         packageName: "@cinatra-ai/oauth-target", // linkedin-oauth-connector stand-in
-        kind: "connector",
+        kind: "skill",
         version: "0.1.0",
         serverEntry: null, // serverEntry-less, not required-in-prod → MISSED by base filter
         requestedHostPorts: [],
@@ -86,7 +90,7 @@ vi.mock("@/lib/generated/extensions.server", () => {
       },
       {
         packageName: "@cinatra-ai/peer-target",
-        kind: "connector",
+        kind: "skill",
         version: "0.1.0",
         serverEntry: null,
         requestedHostPorts: [],
@@ -95,7 +99,7 @@ vi.mock("@/lib/generated/extensions.server", () => {
       },
       {
         packageName: "@cinatra-ai/optional-target",
-        kind: "connector",
+        kind: "skill",
         version: "0.1.0",
         serverEntry: null,
         requestedHostPorts: [],
@@ -104,7 +108,7 @@ vi.mock("@/lib/generated/extensions.server", () => {
       },
       {
         packageName: "@cinatra-ai/unrelated-ui-ext",
-        kind: "connector",
+        kind: "skill",
         version: "0.1.0",
         serverEntry: null, // serverEntry-less, not required, NOT depended-on → never anchored
         requestedHostPorts: [],
@@ -113,6 +117,7 @@ vi.mock("@/lib/generated/extensions.server", () => {
       },
     ],
     GENERATED_EXTENSION_SERVER_ENTRIES: {},
+    GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
   };
 });
 

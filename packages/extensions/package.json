@@ -11,6 +11,7 @@
     "./runtime-discovery-host": "./src/runtime-discovery-host.ts",
     "./canonical-types": "./src/canonical-types.ts",
     "./canonical-store": "./src/canonical-store.ts",
+    "./installed-extension-changes": "./src/installed-extension-changes.ts",
     "./canonical-gate": "./src/canonical-gate.ts",
     "./lifecycle-primitive": "./src/lifecycle-primitive.ts",
     "./swap-reconcile": "./src/swap-reconcile.ts",
