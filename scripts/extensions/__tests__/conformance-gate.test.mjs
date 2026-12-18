@@ -10,6 +10,10 @@ import * as conformanceRules from "../lib/conformance-rules.mjs";
 import * as gateModule from "../conformance-gate.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 
+// A README that meets the README contract (rule readme.section-contract, cinatra#3828).
+const FIXTURE_README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
@@ -46,7 +50,7 @@ const CLEAN_CONNECTOR_PKG = {
 function cleanConnectorFiles(overrides = {}) {
   return {
     "package.json": JSON.stringify({ ...CLEAN_CONNECTOR_PKG, ...overrides.pkg }, null, 2),
-    "README.md": "# Fixture Connector\n",
+    "README.md": FIXTURE_README,
     "src/index.ts": overrides.index ?? 'export {};\n',
     "src/register.ts":
       overrides.register ??
@@ -185,7 +189,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Artifact\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -213,7 +217,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Artifact\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -343,7 +347,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
     });
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
@@ -390,7 +394,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         null,
         2,
       ),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       "src/index.ts": "export {};\n",
       "cinatra/oas.json": JSON.stringify({ ok: true }),
       "agent.json": JSON.stringify({ formatVersion: 1 }),
@@ -416,7 +420,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         files: pkgFiles,
         cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
-      "README.md": "# Fixture Agent\n",
+      "README.md": FIXTURE_README,
       ...files,
     });
   const VALID_ASSISTANT_CONFIG = {
@@ -625,7 +629,7 @@ function artifactUiFixture({
   };
   const out = {
     "package.json": JSON.stringify(pkg, null, 2),
-    "README.md": "# Fixture Artifact\n",
+    "README.md": FIXTURE_README,
     "src/index.ts": "export {};\n",
   };
   if (withEntryFile) out[entryFile] = "export default function R() { return null; }\n";
@@ -1868,7 +1872,7 @@ function kindLogoFixture(kind, { logo, extraCinatra = {} } = {}) {
       null,
       2,
     ),
-    "README.md": `# Fixture ${kind}\n`,
+    "README.md": FIXTURE_README,
     "src/index.ts": "export {};\n",
     "logo.svg": FIXTURE_LOGO_SVG,
   };
@@ -2114,7 +2118,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
         files: ["cinatra"],
         cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
-      "README.md": "# Fixture Assistant\n",
+      "README.md": FIXTURE_README,
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
     });
     const run = spawnSync(
@@ -2139,7 +2143,7 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const fixture = (kind) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
-      "README.md": "# Made up\n",
+      "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
     });
   const sparseRun = (kind, withParser) => {

@@ -87,6 +87,7 @@ import {
   SHARING_PANELS_SPECIFIERS,
   checkManifestShape,
   hostPeerValueImportFindings,
+  readmeFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
   candidateFile,
@@ -1248,6 +1249,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...checkAgentKindRoles(pkg),
     // cinatra#3828: the manifest names a known kind (without a `cinatra` block `manifest.missing` stands).
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
+    // cinatra#3828: the root README.md by the README contract.
+    ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
   ];
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
