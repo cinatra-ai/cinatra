@@ -5,7 +5,7 @@ Cinatra-design-strict React composition primitives — the page-chrome layer tha
 ## Capabilities
 
 - ✓ Page-chrome shell: `<Main>` + `<PageHeader>` + `<PageContent>` — the canonical three-component page wrapper
-- ✓ `<StatusPill>` — ten-state status indicator with built-in icons (running, approved, hold, needs-review, scheduled, queued, idle, archived, failed, declined)
+- ✓ `<StatusPill>` — twelve-state status indicator with built-in icons (running, approved, hold, needs-review, scheduled, queued, idle, archived, withdrawn, reset, failed, declined)
 - ✓ `<ExtensionCard>` — the §V card pattern with drew-palette ground + emblem badge + indicator chip
 - ✓ Extension accent palette helpers — `ACCENT_PALETTE`, `deriveExtensionAccent(seed)`, type-narrowing
 - ✓ `cn(...)` class-merge helper (clsx + tailwind-merge)
