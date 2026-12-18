@@ -216,8 +216,11 @@ count.
   git-ignored in-tree `extensions/` (CI runs `--pinned`).
 - `upgrade-proof.sh` — previous-release → current-checkout operator upgrade proof.
 - `prod-boot-e2e.sh` — production image cold-boot smoke.
-- `prune-extensions-to-required.mjs`, `extension-pin-divergence-report.mjs`,
-  `assert-generated-maps-omit.mjs` — extension-universe maintenance helpers.
+- `prune-extensions-to-required.mjs`, `assert-generated-maps-omit.mjs` —
+  extension-universe maintenance helpers.
+- `extension-pin-divergence-report.mjs` — reports which extension pins differ
+  from their repository's head. With `--pins-on-main` it is a gate: it fails
+  when a pinned commit is not on its repository's `main` (cinatra#4905).
 - `uat-diagnostics.sh` — WP/Drupal UAT runtime diagnostics (cinatra#2131): the
   periodic memory/swap/top-RSS sampler, the per-service
   `docker compose logs --tail=500` capture on the failure path, and the

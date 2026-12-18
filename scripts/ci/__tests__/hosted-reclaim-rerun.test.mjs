@@ -7,21 +7,27 @@
 // re-runs exactly one job, and every negative case the issue names returns a
 // specific reason code and NO re-run.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import {
   ALLOWLIST,
   LEDGER_NAME_PREFIX,
+  MAIN_HANG,
+  MAIN_HANG_REASON,
   RECLAIM_MARKER,
   RERUN_REASON,
   SKIP_REASONS,
   decide,
+  decideMainHang,
   ledgerArtifactName,
   ledgerRecord,
   parseLedgerArtifactName,
+  run as runWatcher,
 } from "../hosted-reclaim-rerun.mjs";
 
 const FIXTURES = path.resolve(
@@ -372,5 +378,121 @@ describe("hosted-reclaim-rerun: the record a re-run leaves behind", () => {
       parseLedgerArtifactName("reclaim-record.design-visual-verify.abc.1.ubuntu-latest"),
     ).toBeNull();
     expect(parseLedgerArtifactName(undefined)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A hung build on the default branch (cinatra#6011). The fixture is the
+// platform's own answer for a hung run of 2026-12-15: every name, state and time
+// as reported, the ids replaced. No name here is taken from the script.
+// ---------------------------------------------------------------------------
+
+describe("hosted-reclaim-rerun: a hung required-only build on main", () => {
+  const HEAD = "1".repeat(40);
+  const ANSWER = readJson("hung-main-build.json");
+  const hung = () => ({
+    run: {
+      ...clone(ANSWER.run),
+      id: 9920000001,
+      head_sha: HEAD,
+      repository: { full_name: "cinatra-ai/cinatra" },
+      html_url: "https://example.org/run",
+    },
+    jobs: clone(ANSWER.jobs),
+    mainHead: HEAD,
+  });
+  const hungJob = (i) =>
+    i.jobs.find((j) => j.name === "Presence-degraded build (required-only universe)");
+  const buildStep = (i) => stepOf(hungJob(i), "Build against the shrunk maps (the");
+  const otherJob = (i) => i.jobs.find((j) => j.name === "image");
+  const HUNG_ID = hungJob(hung()).id;
+
+  it("re-runs the one hung job", () => {
+    expect(decideMainHang(hung())).toEqual({ rerun: HUNG_ID, reason: MAIN_HANG_REASON });
+  });
+
+  it.each([
+    ["another repository", (i) => (i.run.repository.full_name = "someone-else/cinatra")],
+    ["a pull request run", (i) => (i.run.event = "pull_request")],
+    ["a push to another branch", (i) => (i.run.head_branch = "v1")],
+    ["another workflow", (i) => (i.run.name = "dashboard-live-verify")],
+    ["a run that failed", (i) => (i.run.conclusion = "failure")],
+    ["a second attempt", (i) => (i.run.run_attempt = 2)],
+    ["a newer commit on main", (i) => (i.mainHead = "2".repeat(40))],
+    ["a head of main that cannot be read", (i) => (i.mainHead = null)],
+    ["no jobs", (i) => (i.jobs = [])],
+    ["another job that failed too", (i) => (otherJob(i).conclusion = "failure")],
+    ["another job that was cancelled too", (i) => (otherJob(i).conclusion = "cancelled")],
+    ["another job that did not conclude", (i) => (otherJob(i).conclusion = null)],
+    ["another job cancelled alone", (i) => (hungJob(i).name = "another job")],
+    ["a hung job that concluded failure", (i) => (hungJob(i).conclusion = "failure")],
+    ["a build step that a cancel ended", (i) => Object.assign(buildStep(i), { status: "completed", conclusion: "cancelled" })],
+    ["a build step that never started", (i) => (buildStep(i).status = "pending")],
+    ["a job without a step list", (i) => (hungJob(i).steps = [])],
+    ["no build step", (i) => (buildStep(i).name = "another step")],
+    ["an earlier step that failed", (i) => (hungJob(i).steps[0].conclusion = "failure")],
+    ["a cancel before the job's limit", (i) => (hungJob(i).completed_at = "2026-12-15T23:00:00Z")],
+    ["a job without times", (i) => (hungJob(i).completed_at = null)],
+  ])("does not re-run for %s", (_why, change) => {
+    const input = hung();
+    change(input);
+    const out = decideMainHang(input);
+    expect(out.rerun).toBeUndefined();
+    expect(out.skip).toBe(true);
+  });
+
+  it("names the workflow, the job, the step and the limit as YAML reads build-image.yml", () => {
+    const workflow = parseYaml(
+      fs.readFileSync(
+        path.resolve(FIXTURES, "../../../../../.github/workflows/build-image.yml"),
+        "utf8",
+      ),
+    );
+    const job = workflow.jobs["presence-degraded-build"];
+    expect(workflow.name).toBe(MAIN_HANG.workflow);
+    expect(job.name).toBe(MAIN_HANG.job);
+    expect(job["timeout-minutes"]).toBe(MAIN_HANG.limitMinutes);
+    expect(job.steps.filter((s) => s.name === MAIN_HANG.buildStep)).toHaveLength(1);
+  });
+
+  describe("the watcher itself", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "main-hang-"));
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    const watch = async (total) => {
+      const { run, jobs, mainHead } = hung();
+      const posts = [];
+      fs.writeFileSync(path.join(dir, "event.json"), JSON.stringify({ workflow_run: run }));
+      fs.writeFileSync(path.join(dir, "output"), "");
+      vi.stubEnv("GITHUB_TOKEN", "fixture");
+      vi.stubEnv("GITHUB_EVENT_PATH", path.join(dir, "event.json"));
+      vi.stubEnv("GITHUB_OUTPUT", path.join(dir, "output"));
+      vi.stubEnv("GITHUB_STEP_SUMMARY", "");
+      vi.stubGlobal("fetch", async (url, options = {}) => {
+        if (options.method === "POST") {
+          posts.push(new URL(url).pathname);
+          return new Response("{}", { status: 201 });
+        }
+        if (url.includes("/jobs?")) return Response.json({ total_count: total, jobs });
+        if (url.endsWith("/branches/main")) return Response.json({ commit: { sha: mainHead } });
+        return Response.json(run);
+      });
+      await runWatcher();
+      return posts;
+    };
+
+    it("asks for one re-run of that job and leaves no reclaim record", async () => {
+      expect(await watch(ANSWER.total_count)).toEqual([
+        `/repos/cinatra-ai/cinatra/actions/jobs/${HUNG_ID}/rerun`,
+      ]);
+      expect(fs.readFileSync(path.join(dir, "output"), "utf8")).toBe("");
+    });
+
+    it("asks for nothing when the job listing is not whole", async () => {
+      expect(await watch(101)).toEqual([]);
+    });
   });
 });

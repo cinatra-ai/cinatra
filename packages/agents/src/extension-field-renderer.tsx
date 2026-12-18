@@ -157,9 +157,8 @@ export function makeExtensionFieldRenderer(
     // The floor is `SchemaOnlyFloorRenderer` — a TRUE registry-bypass floor that
     // does NOT re-enter fieldRendererRegistry, so it cannot re-resolve THIS same
     // wrapper and recurse (cinatra#1625, codex 2026-07-20). Stripping `x-renderer`
-    // alone was insufficient: it defeats only STRICT-ID conditions, while a
-    // sender-name HEURISTIC (gmail-sender) matches on the field name and survives
-    // the strip. We STILL strip `x-renderer` and preserve the active one on
+    // alone is insufficient: it defeats only STRICT-ID conditions, while a
+    // condition on the field's name would survive the strip. We STILL strip `x-renderer` and preserve the active one on
     // context.xRenderer (the established convention — see FieldRendererContext),
     // matching every other floor-render site (agentic-run-panel,
     // orchestrator-stepper-panel, reviewer-agent-output-renderer); the bypass is

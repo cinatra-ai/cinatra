@@ -579,6 +579,24 @@ export async function readLatestDecisionForRun(runId: string, opts?: { orEarlier
   return { ...deserialize(stored), current: current === true };
 }
 
+/**
+ * cinatra#6042 — the decision a resume of the run names: the newest decision of the run's current attempt (the rows and
+ * the order readDecisionForRunNode reads for the call check), when it is `released` and no publishing call was ever
+ * started under it; else null. claimPublishCall writes both columns when it takes the decision and neither is cleared,
+ * so a resume after a started call names nothing, and its publishing call is not taken for the one a person allowed.
+ * `calls_in_flight` is read too, since it is the older column: a row claimed before `first_call_at` existed has it.
+ */
+export async function readUnusedReleasedDecisionId(runId: string): Promise<string | null> {
+  const d = agentRunPublishDecisions;
+  const [row] = await db
+    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt })
+    .from(d)
+    .where(and(eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
+    .orderBy(desc(d.createdAt), desc(d.id))
+    .limit(1);
+  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
+}
+
 /** Stops left unmade: the NEWEST decision of each run, when it is declined or expired, of the run's current attempt, and
  *  its run is still held (pending_approval, or running when a hold wrote its row but not its move). One page in id order
  *  after `afterId`. A settled decision of an earlier attempt never stops the attempt a retry started. */

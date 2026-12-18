@@ -111,9 +111,8 @@ type Props = {
    * set, this renderer does NOT re-enter `fieldRendererRegistry` — it renders the
    * schema-driven fallback directly. This is the ONLY safe way to use
    * SchemaFieldRenderer AS A FLOOR: the registry-first path (below) re-resolves
-   * `fieldName`+`schema`, and a HEURISTIC condition (e.g. the gmail-sender
-   * sender-name whitelist) matches on the FIELD NAME, so it survives x-renderer
-   * stripping and would re-resolve THIS renderer (or the extension wrapper that
+   * `fieldName`+`schema`, and a condition that matches on the FIELD NAME
+   * survives x-renderer stripping and would re-resolve THIS renderer (or the extension wrapper that
    * degrades to it) forever. Stripping `x-renderer` only defeats STRICT-ID
    * conditions; the bypass defeats both. Use `SchemaOnlyFloorRenderer` (below) or
    * pass this flag wherever the floor is rendered (the ExtensionFieldRenderer
@@ -145,6 +144,19 @@ type Props = {
  */
 function GateControlFloor({ children }: { children: ReactNode }) {
   return <div className="flex justify-end pt-2 border-t border-line">{children}</div>;
+}
+
+/**
+ * AN ANSWERED QUESTION, READ AGAIN (`mode="view"`, cinatra#5988). The design
+ * (Agent run & review section I, "A resolved gate opens read-only") shows what
+ * was decided: the fields the agent declared, with the answer given. The host's
+ * wrapper of those fields has only the internal placeholder for a name, so it
+ * draws no label, mark, box or typing hint of its own, as on the live gate
+ * (design V.1). An empty answer stays empty: no example text stands in a field
+ * that takes no input. The host that replays the gate passes `hideSubmit`.
+ */
+function isAnsweredGateWrapper(mode: RendererMode | undefined, fieldName: string): boolean {
+  return mode === "view" && isInternalPlaceholderFieldName(fieldName);
 }
 
 function isLikelyMultiline(schema: Record<string, unknown>): boolean {
@@ -666,7 +678,8 @@ export function SchemaFieldRenderer(props: Props) {
   const type = (schema as { type?: string }).type;
   const format = (schema as { format?: string }).format;
   const enumValues = (schema as { enum?: unknown[] }).enum;
-  const placeholder = (schema as { ["x-placeholder"]?: string })["x-placeholder"];
+  const reading = mode === "view";
+  const placeholder = reading ? "" : (schema as { ["x-placeholder"]?: string })["x-placeholder"];
 
   // cinatra#3582 — THE DECLARATION, resolved ONCE for every kind below.
   //
@@ -807,12 +820,14 @@ export function SchemaFieldRenderer(props: Props) {
       context,
       hideSubmit,
       registerFlush,
+      mode,
     };
     // An extension may declare that this object is written as ONE thought. The
     // hint is checked FIRST because it is a narrower statement than "has
     // properties" — and it is honored only when it names a declared string
     // sub-property, so an unusable hint degrades to the structured leg below.
-    const textProperty = resolveObjectTextProperty(schema);
+    // An answered gate's wrapper shows each declared field under its own label.
+    const textProperty = isAnsweredGateWrapper(mode, fieldName) ? null : resolveObjectTextProperty(schema);
     if (textProperty) {
       return <SingleTextObjectField {...shared} textProperty={textProperty} />;
     }
@@ -877,7 +892,11 @@ export function SchemaFieldRenderer(props: Props) {
           rows={4}
           className="border-line"
         />
-        <p className="text-xs text-muted-foreground">One value per line. {description ?? ""}</p>
+        {reading ? (
+          description ? <p className="text-xs text-muted-foreground">{description}</p> : null
+        ) : (
+          <p className="text-xs text-muted-foreground">One value per line. {description ?? ""}</p>
+        )}
         {callerError ? <p className="text-xs text-destructive">{callerError}</p> : null}
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
@@ -1044,6 +1063,7 @@ type ObjectFieldProps = {
   context: FieldRendererContext;
   hideSubmit?: boolean;
   registerFlush?: (fn: () => Promise<void>) => void;
+  mode?: RendererMode;
 };
 
 /**
@@ -1076,7 +1096,7 @@ type ObjectFieldProps = {
 function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string }) {
   const {
     fieldName, schema, value, onChange, disabled, required, error,
-    label, description, hideSubmit, registerFlush, textProperty,
+    label, description, hideSubmit, registerFlush, textProperty, mode,
   } = props;
 
   const properties = useMemo(
@@ -1207,7 +1227,7 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
     }
   };
 
-  const placeholder = (schema as { ["x-placeholder"]?: string })["x-placeholder"];
+  const placeholder = mode === "view" ? "" : (schema as { ["x-placeholder"]?: string })["x-placeholder"];
   const multiline = isLikelyMultiline(schema);
   const controlProps = {
     id: `field-${fieldName}`,
@@ -1266,7 +1286,7 @@ function SingleTextObjectField(props: ObjectFieldProps & { textProperty: string 
 function StructuredObjectField(props: ObjectFieldProps) {
   const {
     fieldName, schema, value, onChange, disabled, required, error,
-    label, description, context, hideSubmit, registerFlush,
+    label, description, context, hideSubmit, registerFlush, mode,
   } = props;
 
   const properties = useMemo(
@@ -1395,8 +1415,10 @@ function StructuredObjectField(props: ObjectFieldProps) {
   // (each declared field marks its own), and no second bordered box: the
   // declared fields sit in the card's own detail region. A title or a
   // description the gate declares stays the heading. A nested object (told
-  // `hideSubmit`) and every other surface keep their label and box.
-  const gateForm = holdOn && isInternalPlaceholderFieldName(fieldName);
+  // `hideSubmit`) and every other surface keep their label and box. The same
+  // gate read again once it is answered is the same form (cinatra#5988).
+  const gateForm =
+    (holdOn && isInternalPlaceholderFieldName(fieldName)) || isAnsweredGateWrapper(mode, fieldName);
   const drawsHeading = !gateForm || label !== resolveFieldLabel(fieldName);
   const held =
     holdOn &&
@@ -1672,7 +1694,7 @@ function StructuredObjectField(props: ObjectFieldProps) {
                     : null
             }
             context={context}
-            mode="edit"
+            mode={mode === "view" ? "view" : "edit"}
             hideSubmit
             registerFlush={registerSubFlush(key)}
             onDraftChange={holdOn ? reportTyped(key) : undefined}
@@ -1728,8 +1750,10 @@ function StructuredObjectField(props: ObjectFieldProps) {
 function JsonObjectField(props: ObjectFieldProps) {
   const {
     fieldName, value, onChange, disabled, required, error,
-    label, description, hideSubmit, registerFlush,
+    label, description, hideSubmit, registerFlush, mode,
   } = props;
+  const reading = mode === "view";
+  const drawsLabel = !isAnsweredGateWrapper(mode, fieldName) || label !== resolveFieldLabel(fieldName);
 
   // `value` IS this field's own value on every surface — the per-field panels
   // unwrap their envelope at the call site (`setupFieldRendererValue`,
@@ -1830,10 +1854,12 @@ function JsonObjectField(props: ObjectFieldProps) {
 
   return (
     <div className="flex flex-col gap-2">
-      <Label htmlFor={`field-${fieldName}`} className="text-foreground">
-        {label}
-        {required ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}
-      </Label>
+      {drawsLabel ? (
+        <Label htmlFor={`field-${fieldName}`} className="text-foreground">
+          {label}
+          {required ? " *" : <span className="ml-1 font-normal text-muted-foreground">(optional)</span>}
+        </Label>
+      ) : null}
       <Textarea
         id={`field-${fieldName}`}
         value={text}
@@ -1841,10 +1867,14 @@ function JsonObjectField(props: ObjectFieldProps) {
         disabled={disabled || submitting}
         rows={5}
         className="border-line font-mono text-xs"
-        placeholder={'{\n  "title": "…"\n}'}
+        placeholder={reading ? "" : '{\n  "title": "…"\n}'}
         aria-invalid={displayError ? true : undefined}
       />
-      <p className="text-xs text-muted-foreground">{OBJECT_INPUT_JSON_HINT}{description ? ` ${description}` : ""}</p>
+      {reading ? (
+        description ? <p className="text-xs text-muted-foreground">{description}</p> : null
+      ) : (
+        <p className="text-xs text-muted-foreground">{OBJECT_INPUT_JSON_HINT}{description ? ` ${description}` : ""}</p>
+      )}
       {displayError ? <p className="text-xs text-destructive">{displayError}</p> : null}
       {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
       {!hideSubmit && (
@@ -1867,7 +1897,7 @@ function JsonObjectField(props: ObjectFieldProps) {
  * The canonical TRUE registry-bypass floor (cinatra#1625, codex convergence
  * 2026-07-20). `SchemaFieldRenderer` with `bypassRegistry` forced on: it renders
  * the schema-driven fallback WITHOUT re-entering `fieldRendererRegistry`, so no
- * condition — strict-id OR the sender-name HEURISTIC — can re-resolve the binding
+ * condition — strict-id OR one on the field's name — can re-resolve the binding
  * whose degrade produced this floor. Register THIS (never the raw
  * `SchemaFieldRenderer`) as a migrated host KIND-table floor, and render it as
  * the ExtensionFieldRenderer wrapper's degrade fallback. Behaviour-preserving vs

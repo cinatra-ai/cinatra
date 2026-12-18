@@ -15,7 +15,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 
 import { RunTransitionError } from "../run-status";
-import { CINATRA_ANSWER_MESSAGE_KEY, CINATRA_RUN_TOKEN_MESSAGE_KEY } from "@/lib/agent-run-token";
+import { CINATRA_ANSWER_MESSAGE_KEY, CINATRA_PUBLISH_DECISION_MESSAGE_KEY, CINATRA_RUN_TOKEN_MESSAGE_KEY } from "@/lib/agent-run-token";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
 const storeMock = vi.hoisted(() => ({
@@ -45,7 +45,10 @@ vi.mock("../step-snapshots", async (orig) => ({
 vi.mock("../publish-decision-store", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readLatestDecisionForRun: async () => null,
+  readUnusedReleasedDecisionId: async (runId: string) => released.read(runId),
 }));
+// cinatra#6042: the released decision the real carrier reads for the run.
+const released = vi.hoisted(() => ({ read: vi.fn(async (_runId: string): Promise<string | null> => null) }));
 vi.mock("../agent-run-hitl-prompts", () => ({
   captureHitlPromptForContinue: async () => "captured-prompt",
   readDurableHitlGateForContinue: async () => null,
@@ -87,7 +90,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => null),
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock("../execution", () => ({ handleWayflowTaskState }));
+vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
@@ -141,7 +144,6 @@ beforeEach(() => {
 });
 
 describe("cinatra#5989 — an answer is marked as an answer on the wire", () => {
-  // red-first-expect: expected undefined to be true
   it("the resume tool (agent_run_resume) marks its message, beside the run token the real carrier minted", async () => {
     const answer = await resumeWayflowUnderPauseClaim({
       run: { ...RUN, status: "pending_approval" } as never,
@@ -188,11 +190,46 @@ describe("cinatra#5989 — an answer is marked as an answer on the wire", () => 
     expect(handleWayflowTaskState).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining(refusedTask()) }));
   });
 
-  // red-first-expect: expected undefined to be true
   it("Continue on a waiting run (and so the publish card's Allow, which sends through the same resume) marks its message", async () => {
     await approveReviewTaskInternal("wayflow-gate-answer-5989", RUN.runBy);
     const metadata = sentMetadata();
     expect(metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
     expect(typeof metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
+  });
+});
+
+// The stopped run's resume and the review delivery are read the same way in answer-marker-orchestrator-resume-5989.test.ts
+// and artifact-review-resume-delivery.test.ts; which decision qualifies, in publish-decision-store.test.ts.
+describe("cinatra#6042 — a resume names the run's released decision on the wire", () => {
+  const ROADS: Array<[string, () => Promise<unknown>]> = [
+    ["the resume tool", () => resumeWayflowUnderPauseClaim({
+      run: { ...RUN, status: "pending_approval" } as never,
+      client: { sendTask } as never,
+      resumeText: "go on",
+      prompt: { agentId: "@example-org/made-up-agent", message: "go on", submittedValues: null },
+      authority: { orgId: RUN.orgId } as never,
+      readRun: async () => liveRun(),
+    })],
+    ["Continue", () => approveReviewTaskInternal("wayflow-gate-answer-5989", RUN.runBy)],
+  ];
+
+  // red-first-expect: expected undefined to be 'decision-2'
+  it.each(ROADS)("%s carries it, read for this run", async (_road, resume) => {
+    released.read.mockResolvedValueOnce("decision-2");
+    await resume();
+    expect(sentMetadata()[CINATRA_PUBLISH_DECISION_MESSAGE_KEY]).toBe("decision-2");
+    expect(released.read).toHaveBeenCalledWith(RUN.id);
+  });
+
+  it.each(ROADS)("%s carries what it carried before when there is none, or it cannot be read", async (_road, resume) => {
+    released.read.mockResolvedValueOnce(null);
+    await resume();
+    expect(sentMetadata()).not.toHaveProperty(CINATRA_PUBLISH_DECISION_MESSAGE_KEY);
+    sendTask.mockClear();
+    row.status = "pending_approval";
+    released.read.mockRejectedValueOnce(new Error("db down"));
+    await resume();
+    expect(sentMetadata()).not.toHaveProperty(CINATRA_PUBLISH_DECISION_MESSAGE_KEY);
+    expect(sentMetadata()[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
   });
 });

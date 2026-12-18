@@ -72,7 +72,7 @@ import tempfile
 import time
 import urllib.parse as _urlparse
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import uvicorn
 from starlette.applications import Starlette
@@ -886,6 +886,12 @@ _WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
     contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
 )
 
+#: The ApiCallSteps built while a waiting conversation is loaded again (set by
+#: `_load_waiting_conversation` around that load only).
+_REBUILT_API_CALL_STEPS: contextvars.ContextVar[Optional[List[Any]]] = (
+    contextvars.ContextVar("_REBUILT_API_CALL_STEPS", default=None)
+)
+
 #: The keys through which a flow component holds other components, a copy of
 #: the product's nesting keys (NESTING_KEYS in
 #: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
@@ -1073,11 +1079,36 @@ def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
     `raw_text` (the patched ApiCallStep constructor reads the map set here).
     """
     substituted = _substitute_placeholders(raw_text)
-    mark = _WRITTEN_API_NODE_URLS.set(_written_api_node_urls(raw_text))
+    written = MappingProxyType(_written_api_node_urls(raw_text))
+    mark = _WRITTEN_API_NODE_URLS.set(written)
     try:
-        return loader.load_json(substituted), substituted
+        flow = loader.load_json(substituted)
     finally:
         _WRITTEN_API_NODE_URLS.reset(mark)
+    # `_load_waiting_conversation` reads it for the steps built again.
+    setattr(flow, "_cinatra_written_api_node_urls", written)
+    return flow, substituted
+
+
+async def _load_waiting_conversation(load: Awaitable[Any], assistant: Any) -> Any:
+    """Await `load`, a stored conversation's load, and return the conversation.
+
+    The store builds the whole flow again from the conversation's text, so its
+    ApiCallSteps are new objects without a recorded url. Each one records the
+    url the MOUNTED flow wrote for its id, never one from the stored text, and
+    only when its own `url` is still that text with the base URL fill
+    (`_record_written_url`); any other step records that it has none.
+    """
+    built: List[Any] = []
+    mark = _REBUILT_API_CALL_STEPS.set(built)
+    try:
+        conversation = await load
+    finally:
+        _REBUILT_API_CALL_STEPS.reset(mark)
+    written = getattr(assistant, "_cinatra_written_api_node_urls", None) or {}
+    for step in built:
+        _record_written_url(step, written.get(getattr(step, "id", None)))
+    return conversation
 
 
 def _resolved_path(url: str) -> Optional[str]:
@@ -1407,6 +1438,11 @@ def _patch_api_call_step_bridge_token() -> None:
             written = _WRITTEN_API_NODE_URLS.get()
             if written is not None:
                 _record_written_url(self, written.get(getattr(self, "id", None)))
+            # A step of a waiting conversation gets its id only after this
+            # constructor; `_load_waiting_conversation` records its url then.
+            rebuilt = _REBUILT_API_CALL_STEPS.get()
+            if rebuilt is not None:
+                rebuilt.append(self)
 
         _init_recording_written_url.__cinatra_patched__ = True  # type: ignore[attr-defined]
         _init_recording_written_url.__wrapped__ = _init  # type: ignore[attr-defined]
@@ -2058,14 +2094,20 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 # stored task history get the message without them.
                 params["message"] = _regenerate_segment.redact_segment_request(params.get("message"))
             elif prioritize_task:
-                conversation = await self.storage.load_task_conversation(
-                    task_id=task["id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_task_conversation(
+                        task_id=task["id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
             else:
-                conversation = await self.storage.load_context_conversation(
-                    context_id=task["context_id"],
-                    tools_dict=tools_dict,
+                conversation = await _load_waiting_conversation(
+                    self.storage.load_context_conversation(
+                        context_id=task["context_id"],
+                        tools_dict=tools_dict,
+                    ),
+                    self.assistant,
                 )
 
             # cinatra#5989: an ANSWER (the host marks every resume) for a context
@@ -5268,9 +5310,19 @@ def _insert_publish_gates(doc: Any, label: str) -> List[Dict[str, Any]]:
 
 
 def _mount_one_sync(
-    loader: Any, vendor: str, slug: str, oas_path: Path, fingerprint: str, base_url: str
+    loader: Any,
+    vendor: str,
+    slug: str,
+    oas_path: Path,
+    fingerprint: str,
+    base_url: str,
+    kept_storage: Any = None,
 ) -> MountedAgent:
     """Build A2AServer + sub_app + Mount synchronously. No lifespan entered.
+
+    `kept_storage` is the store of an earlier mount of the SAME flow
+    (cinatra#5989, `MountedAgentRegistry._kept_storage_for`): the new server
+    then knows the runs that wait in it. None: a new, empty store.
 
     Raises on any error — the caller decides whether to log + skip or
     propagate (used by both startup and reload paths).
@@ -5473,6 +5525,9 @@ def _mount_one_sync(
         print(f"[agent_loader] WARNING: {label}: segment source not attached; Regenerate segments unavailable")
 
     server = A2AServer()
+    if kept_storage is not None:
+        # Before serve_agent and get_app, which hand it to the worker and the app.
+        server._storage = kept_storage
     mount_url = f"{base_url}/agents/{vendor}/{slug}/"
     server.serve_agent(agent, url=mount_url)
 
@@ -5669,6 +5724,11 @@ class MountedAgentRegistry:
 
     DEFERRED_CLOSE_SECONDS: float = 5.0
 
+    #: cinatra#5989: how long the store of a removed agent is kept in memory for
+    #: the same flow to come back (an agent that is installed again is absent
+    #: from disk for a moment, and a reload can run in that moment).
+    REMOVED_STORAGE_KEPT_SECONDS: float = 900.0
+
     def __init__(
         self,
         parent_app: Starlette,
@@ -5689,6 +5749,8 @@ class MountedAgentRegistry:
         self._active: Dict[str, MountedAgent] = {}
         # Startup-time mount failures (carried into /.health).
         self._startup_failed: List[str] = []
+        # cinatra#5989: label -> (fingerprint, store) of removed agents.
+        self._kept_storage: Dict[str, Tuple[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._last_reload_at: Optional[str] = None
         self._base_routes: List[Any] = []
@@ -5737,7 +5799,32 @@ class MountedAgentRegistry:
         """Shut down the lifecycle lane (closes all active lifespans). Called from parent_lifespan shutdown."""
         async with self._lock:
             self._active.clear()
+            self._kept_storage.clear()
         await self._lane.shutdown()
+
+    # ------------------------------------------------------------------
+    # The store of a removed agent (cinatra#5989)
+    # ------------------------------------------------------------------
+
+    def _keep_storage(self, agent: MountedAgent) -> None:
+        """Keep a removed agent's store, with the runs that wait in it, for a
+        limited time."""
+        kept = (agent.fingerprint, agent.server._storage)
+        self._kept_storage[agent.label] = kept
+
+        def _drop() -> None:
+            # A later removal of the same label has a time limit of its own.
+            if self._kept_storage.get(agent.label) is kept:
+                del self._kept_storage[agent.label]
+
+        asyncio.get_running_loop().call_later(self.REMOVED_STORAGE_KEPT_SECONDS, _drop)
+
+    def _kept_storage_for(self, label: str, fingerprint: str) -> Any:
+        """The kept store when the flow that comes back is byte for byte the
+        removed one, else None: a waiting conversation holds its own copy of the
+        flow, so under a changed flow it would run the old one."""
+        kept = self._kept_storage.get(label)
+        return kept[1] if kept is not None and kept[0] == fingerprint else None
 
     # ------------------------------------------------------------------
     # Reload
@@ -5800,10 +5887,17 @@ class MountedAgentRegistry:
                     continue
                 try:
                     new_agent = _mount_one_sync(
-                        self._loader, vendor, slug, oas_path, fingerprint, self._base_url
+                        self._loader,
+                        vendor,
+                        slug,
+                        oas_path,
+                        fingerprint,
+                        self._base_url,
+                        kept_storage=self._kept_storage_for(label, fingerprint),
                     )
                     await _enter_lifespan(self._lane, new_agent)
                     self._active[label] = new_agent
+                    self._kept_storage.pop(label, None)
                     added.append(label)
                 except Exception as exc:  # noqa: BLE001
                     failed.append(
@@ -5861,6 +5955,7 @@ class MountedAgentRegistry:
                 if label in present_labels:
                     continue
                 prior = self._active.pop(label)
+                self._keep_storage(prior)
                 agents_to_close.append(prior)
                 removed.append(label)
 
