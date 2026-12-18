@@ -30,6 +30,10 @@ vi.mock("next/navigation", () => ({
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
 }));
+vi.mock("@/lib/auth-session", () => ({
+  requireActorContext: vi.fn().mockResolvedValue({ platformRole: "platform_admin" }),
+}));
+vi.mock("@/lib/connector-policy", () => ({ isOrgAdmin: () => true }));
 vi.mock("@/app/campaigns/actions", () => ({
   saveNangoConnectionAction: vi.fn(),
 }));

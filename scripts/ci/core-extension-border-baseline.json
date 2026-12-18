@@ -124,11 +124,6 @@
     },
     {
       "rule": "core-page-imports-vendor-named-module",
-      "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
-      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
-    },
-    {
-      "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
     },
@@ -1117,11 +1112,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::apollo, linkedin, openai, wordpress, youtube (object keys)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "src/app/api/llm-bridge/route.ts::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1349,81 +1339,6 @@
       "rule": "pack-skill-name-set-in-core",
       "key": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts::blog-content, chat-assistant-core, chat-extension-authoring, company-research (array literal)",
       "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::apify-connector (@cinatra-ai/apify-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::email-connector (@cinatra-ai/email-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::gemini-connector (@cinatra-ai/gemini-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::github-connector (@cinatra-ai/github-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::gmail-connector (@cinatra-ai/gmail-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::google-calendar-connector (@cinatra-ai/google-calendar-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::linkedin-connector (@cinatra-ai/linkedin-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::mcp-client-connector (@cinatra-ai/mcp-client-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::media-feeds-connector (@cinatra-ai/media-feeds-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::youtube-connector (@cinatra-ai/youtube-connector)",
-      "reason": "The reserved workspace slug list names connector packages by their unscoped names to prevent slug collisions. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -1659,16 +1574,6 @@
       "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::extension-authoring-skill (@cinatra-ai/extension-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed. cinatra#4524 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/app/setup-status/route.ts::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The setup-status route loads connector modules by their unscoped package names. It stood in core when this rule landed. cinatra#4519 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -3976,71 +3881,6 @@
       "reason": "The schema enricher recognizes a legacy data-contract id that carries the gmail connector's former reversed package name. cinatra#4523 removes it."
     },
     {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apify (@cinatra-ai/apify-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apollo (@cinatra-ai/apollo-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gemini (@cinatra-ai/gemini-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-github (@cinatra-ai/github-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gmail (@cinatra-ai/gmail-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-appointment-schedules (@cinatra-ai/google-appointment-schedules-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-calendar (@cinatra-ai/google-calendar-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-linkedin (@cinatra-ai/linkedin-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-mcp-client (@cinatra-ai/mcp-client-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-media-feeds (@cinatra-ai/media-feeds-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-nango (@cinatra-ai/nango-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-openai (@cinatra-ai/openai-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-youtube (@cinatra-ai/youtube-connector)",
-      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
-    },
-    {
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
@@ -4119,66 +3959,6 @@
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/wordpress:post",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",

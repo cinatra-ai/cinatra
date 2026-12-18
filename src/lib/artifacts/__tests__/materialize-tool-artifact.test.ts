@@ -132,6 +132,7 @@ import {
   materializeToolArtifact,
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
+import { materializeToolArtifactList } from "../materialize-tool-artifact-list";
 
 const EXT = "@cinatra-ai/blog-post-artifact";
 
@@ -141,6 +142,9 @@ function artifactDef(mimes: string[] = ["text/markdown", "application/json"]) {
     isArtifact: { accepts: { file: { mimeTypes: mimes } } },
   };
 }
+
+/** The run and the extension an image write names (cinatra#5559). */
+const IMAGE_WRITE = { runId: "run-1", orgId: "org-a", extension: EXT };
 
 const BASE_INPUT = {
   runId: "run-1",
@@ -876,6 +880,7 @@ describe("cinatra#3035 — the image road's write facts come from one reading", 
       .mockResolvedValueOnce(withPayload(flow(["persist_draft"], { persist_draft: writeNode("persist_draft") }, [])))
       .mockResolvedValueOnce(withPayload(reviewedFlow()));
     const before = await loadRunImageWriteFacts({
+      ...IMAGE_WRITE,
       templateId: "tpl-1",
       packageVersion: null,
       nodeId: "persist_draft",
@@ -884,6 +889,7 @@ describe("cinatra#3035 — the image road's write facts come from one reading", 
     expect(before).toEqual({ producesRefs: [{ extension: EXT }], reviewed: false });
 
     const after = await loadRunImageWriteFacts({
+      ...IMAGE_WRITE,
       templateId: "tpl-1",
       packageVersion: null,
       nodeId: "persist_draft",
@@ -895,6 +901,7 @@ describe("cinatra#3035 — the image road's write facts come from one reading", 
   it("reads nothing reviewed for a template with no package", async () => {
     poolQueryMock.mockResolvedValue({ rows: [{ package_name: null }] });
     const facts = await loadRunImageWriteFacts({
+      ...IMAGE_WRITE,
       templateId: "tpl-1",
       packageVersion: "1.2.3",
       nodeId: "persist_draft",
@@ -969,6 +976,7 @@ describe("cinatra#3035 — the shipped blog pipeline's wiring (writes -> collect
   it("reads the picture's write as reviewed on the image road", async () => {
     getAgentPackageMock.mockResolvedValue(withPayload(pipelineFlow()));
     const facts = await loadRunImageWriteFacts({
+      ...IMAGE_WRITE,
       templateId: "tpl-1",
       packageVersion: "1.2.3",
       nodeId: "file_image",
@@ -1108,11 +1116,9 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     expect(await refusal()).toContain("not the one this run was started with");
   });
 
-  it("refuses an install that is ambiguous, not finalized, of another organization or of another version", async () => {
+  it("refuses an install that is ambiguous, not finalized or of another version", async () => {
     const own = { organizationId: "org-a", ownerLevel: "team" };
     installedRowsMock.mockResolvedValue([{ ...row, ...own, ownerId: "t1" }, { ...row, ...own, ownerId: "t2" }]);
-    expect(await refusal()).toContain("no single finalized install");
-    installedRowsMock.mockResolvedValue([{ ...row, organizationId: "org-b", ownerLevel: "organization", ownerId: "org-b" }]);
     expect(await refusal()).toContain("no single finalized install");
     installedRowsMock.mockResolvedValue([row]);
     expect(await refusal({ packageVersion: "9.9.9" as never })).toContain("not the version this run pins");
@@ -1122,6 +1128,98 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
 
   it("refuses a caller that names no run", async () => {
     expect(await authorizeToolMaterializeWrite({ ...INPUT, runId: undefined })).toMatchObject({ ok: false, error: expect.stringContaining("names no run") });
+  });
+
+  it("decides the image road from the installed copy, by the same rule", async () => {
+    const write = { ...IMAGE_WRITE, extension: PAGE, templateId: "tpl-1", packageVersion: null, nodeId: "persist_draft" };
+    const producesRefs = [{ extension: PAGE, objectTypeId: `${PAGE}:page` }];
+    expect(await loadRunImageWriteFacts(write)).toEqual({ producesRefs, reviewed: true });
+    expect(await loadRunImageWriteFacts({ ...write, nodeId: "other_step" })).toEqual({ producesRefs, reviewed: false });
+    expect((await loadRunImageWriteFacts({ ...write, objectTypeId: `${PAGE}:ledger` })).refused).toContain("is not declared");
+    dispatched = null;
+    expect((await loadRunImageWriteFacts(write)).refused).toContain("not the one this run was started with");
+    await rm(storeDir, { recursive: true, force: true });
+    expect(await loadRunImageWriteFacts(write)).toMatchObject({
+      producesRefs: [],
+      reviewed: false,
+      refused: expect.stringContaining("missing or was changed"),
+    });
+    expect(getAgentPackageMock).not.toHaveBeenCalled();
+  });
+
+  it("reads the files once for the members of a list, and still checks the run for each; the next call reads again", async () => {
+    const members = [1, 2, 3].map((n) => ({ title: `Page ${n}`, content: `# ${n}` }));
+    // The copy goes away once the first member is filed: only a second reading would notice.
+    createSemanticArtifactMock.mockImplementation(async () => {
+      await rm(storeDir, { recursive: true, force: true });
+      return { artifactId: "art-1", representationRevisionId: "rep-1" };
+    });
+    expect(await materializeToolArtifactList({ ...INPUT, members })).toMatchObject({ ok: true, artifacts: [{}, {}, {}] });
+    expect(await materializeToolArtifactList({ ...INPUT, members })).toMatchObject({
+      ok: false,
+      memberIndex: 0,
+      error: expect.stringContaining("missing or was changed"),
+    });
+    // The run's own record is asked for every member.
+    await upload(reviewedFlow());
+    createSemanticArtifactMock.mockImplementation(async () => {
+      dispatched = null;
+      return { artifactId: "art-1", representationRevisionId: "rep-1" };
+    });
+    expect(await materializeToolArtifactList({ ...INPUT, members })).toMatchObject({
+      ok: false,
+      memberIndex: 1,
+      error: expect.stringContaining("not the one this run was started with"),
+    });
+  });
+
+  it("keeps the registry's answer for an organization with no uploaded copy of its own, whatever others uploaded under the name", async () => {
+    const orgB = { ...row, organizationId: "org-b", ownerLevel: "organization", ownerId: "org-b" };
+    const ownFromRegistry = {
+      ...row, id: "install-a", organizationId: "org-a", ownerLevel: "organization", ownerId: "org-a",
+      source: { type: "verdaccio", version: "1.0.0" },
+    };
+    const image = { ...IMAGE_WRITE, extension: PAGE, templateId: "tpl-1", packageVersion: null, nodeId: "persist_draft" };
+    for (const rows of [
+      [orgB], // org-a holds no install row: its agent runs from its own template
+      [orgB, { ...ownFromRegistry, status: "archived" }],
+      [orgB, ownFromRegistry],
+      [{ ...row, kind: "connector" }], // the name of something that is no agent
+    ]) {
+      installedRowsMock.mockResolvedValue(rows);
+      getAgentPackageMock.mockReset().mockResolvedValue({
+        manifest: { name: AGENT, cinatra: { produces: [{ extension: PAGE, objectTypeId: `${PAGE}:page` }] } },
+        payload: reviewedFlow(),
+      });
+      expect(await materializeToolArtifact(INPUT)).toMatchObject({ ok: true });
+      expect(await loadRunImageWriteFacts(image)).toEqual({
+        producesRefs: [{ extension: PAGE, objectTypeId: `${PAGE}:page` }],
+        reviewed: true,
+      });
+      expect(getAgentPackageMock).toHaveBeenCalledTimes(2);
+    }
+    // The organization that uploaded it still reads its own copy only, and an
+    // instance-wide upload is in force beside an organization's registry row.
+    for (const [orgId, rows] of [["org-b", [orgB, ownFromRegistry]], ["org-a", [row, ownFromRegistry]]] as const) {
+      installedRowsMock.mockResolvedValue([...rows]);
+      getAgentPackageMock.mockClear();
+      expect(await materializeToolArtifact({ ...INPUT, orgId })).toMatchObject({ ok: true });
+      expect(getAgentPackageMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it("notices a reinstall in the middle of a list call", async () => {
+    const members = [1, 2].map((n) => ({ title: `Page ${n}`, content: `# ${n}` }));
+    // The same flow in another version: only the new copy's own files tell them apart.
+    createSemanticArtifactMock.mockImplementation(async () => {
+      await upload(reviewedFlow(), "1.1.0");
+      return { artifactId: "art-1", representationRevisionId: "rep-1" };
+    });
+    expect(await materializeToolArtifactList({ ...INPUT, packageVersion: "1.0.0" as never, members })).toMatchObject({
+      ok: false,
+      memberIndex: 1,
+      error: expect.stringContaining("not the version this run pins"),
+    });
   });
 
   it("reads a registry install as before", async () => {

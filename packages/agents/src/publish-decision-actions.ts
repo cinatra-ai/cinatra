@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -772,15 +772,27 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
+    let leg: number | undefined; // cinatra#6074: the leg the fence starts
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      await transitionRunStatus(run.id, "pending_approval", "running",
+        { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive); the keeper is
+    // stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // cinatra#6074: the send also records the end of the leg the fence started, once the answer is handled; a send
+    // that throws records none, so the run's repair stays open.
+    const keeper = keepSenderAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
+    try {
+      await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token,
+        resumed: { leg, previousLegEnded: claim.previousLegEnded } });
+    } finally {
+      keeper.stop();
+    }
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });

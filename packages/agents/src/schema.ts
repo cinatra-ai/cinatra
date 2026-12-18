@@ -357,28 +357,30 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // pre-dispatch, including the #1058 human wait (fires from queued).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS).
   humanWaitAttemptId: text("human_wait_attempt_id"),
-  // cinatra#5961: THE RECORD THAT A RUN'S FIRST LEG OF EXECUTION HAS ENDED.
+  // cinatra#5961: THE RECORD THAT THE LATEST LEG OF A RUN'S EXECUTION HAS ENDED.
   // A leg is one stretch of execution that starts with an edge into `running`
   // (a dispatch or a resume claim) and sends one task to the runtime.
   // `execution_leg` counts those starts: the status CAS raises it by 1 on EVERY
   // edge into `running` (every road: they all move the run through that one
   // CAS), in the same statement, and clears `execution_leg_ended_at`.
-  // ONE ROAD ONLY WRITES `execution_leg_ended_at`: the worker's first dispatch
-  // of a WayFlow run (execution.ts, the queued -> running dispatch and its one
-  // handler call), once the runtime has answered that leg's task in a final
-  // state (completed, failed, canceled, rejected, or paused for input) and the
-  // handler RETURNED (see WHAT "ENDED" MEANS below); the write lands only
-  // while `execution_leg` is still that leg's number, so it never marks a later
-  // leg. A handler that throws (an unrecordable review hold, a status write
-  // that failed) writes nothing, and the recovery of an unrecordable hold
-  // writes nothing either.
-  // NO OTHER ROAD WRITES IT: not the external agent dispatch, not any resume
-  // (the review-gate resume delivery and its two replays, the resume tool, the
-  // review actions' resume, the publish card's Allow, the operator's resume of
-  // a stopped orchestrator), not the host content editor carrier, not the
-  // in-chat send to an external agent (whose run never enters `running`). Each
-  // resume still raises the counter and clears the record, so after any resume
-  // the column stays NULL and the run reads as "may still write".
+  // FOUR ROADS WRITE `execution_leg_ended_at`: the worker's first dispatch of a
+  // WayFlow run (execution.ts) and, since cinatra#6074, the resume tool,
+  // Continue and the publish card's Allow. On each, one handler runs per leg. It
+  // is written once the runtime has answered that leg's task in a final state
+  // (completed, failed, canceled, rejected, or paused for input) and the handler
+  // RETURNED (see WHAT "ENDED" MEANS below); the write lands only while
+  // `execution_leg` is still that leg's number, so it never marks a later leg.
+  // A handler that throws (an unrecordable review hold, a status write that
+  // failed) writes nothing, and the recovery of an unrecordable hold writes
+  // nothing either. A resume writes it only when its answer was applied AND the
+  // leg before it had recorded its own end (the pause claim reads that): a resume
+  // keeps the execution attempt, so an earlier leg whose send failed may still write.
+  // NO OTHER ROAD WRITES IT: not the external agent dispatch, not the review-gate
+  // resume delivery and its two replays (a replay can overlap the first handler),
+  // not the operator's resume of a stopped orchestrator, not the host content
+  // editor carrier, not the in-chat send to an external agent (whose run never
+  // enters `running`). Each resume still raises the counter and clears the record,
+  // so after one of those the column stays NULL and the run reads as "may still write".
   // WHAT "ENDED" MEANS HERE, and no more: the HANDLING OF THE LEG'S ANSWER
   // ended. The runtime answered the leg's task in a final state, and the
   // handler that took that answer returned: the leg's artifacts and their
@@ -572,6 +574,11 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   pauseClaimToken: text("pause_claim_token"),
   pauseClaimPhase: text("pause_claim_phase"),
   pauseClaimExpiresAt: timestamp("pause_claim_expires_at", { withTimezone: true }),
+  // cinatra#5983: when the sender of a Publish send last showed that it is alive. Written only by the keeper of that
+  // send (run-pause-claim.ts keepSenderAlive), and only while the sender's token is in phase `sending`; it means
+  // something only together with that phase. Nothing reads it yet. NULL: no such send has written it. Additive
+  // nullable column: the bootstrap leaf agentRunPauseSendAliveSchemaQueries.
+  pauseSendAliveAt: timestamp("pause_send_alive_at", { withTimezone: true }),
 }, (t) => ({
   templateIdIdx:    index("agent_runs_template_id_idx").on(t.templateId),
   statusIdx:        index("agent_runs_status_idx").on(t.status),
