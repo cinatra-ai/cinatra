@@ -44,6 +44,80 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+/** cinatra#5961: the task states in which the runtime has stopped executing a
+ *  leg's task: it ended (completed, failed, canceled, rejected) or it waits for
+ *  an answer (input-required, auth-required). A `submitted` or `working` answer,
+ *  or none, is not one: the runtime may still be executing and writing. */
+const LEG_ENDED_TASK_STATES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "canceled",
+  "rejected",
+  "input-required",
+  "auth-required",
+]);
+
+/** cinatra#5961: did the runtime's answer to a leg's task end that leg? */
+export function taskStateEndsExecutionLeg(state: string | null | undefined): boolean {
+  return typeof state === "string" && LEG_ENDED_TASK_STATES.has(state);
+}
+
+/**
+ * cinatra#5961 — IS THIS RUN'S EXECUTION OVER: no leg still running, and no
+ * later leg expected? Read from three recorded facts, never from who wrote the
+ * status or from any text:
+ *   - `executionLegEndedAt`: the run's latest leg ended, and no later leg started
+ *     (every edge into `running` clears it). The worker's first dispatch writes it
+ *     and, since cinatra#6074, the resume tool, Continue and the publish card's Allow,
+ *     each after its one handler returned on a final answer; a resume only when the leg
+ *     before it had recorded its end too. A run whose latest leg another road started
+ *     (the review-gate resume delivery) falls into the "NOT over" row: its repair stays open;
+ *   - `executionAttemptId` and `executionLeg`: written only by an edge into
+ *     `running`, never cleared; both empty means no leg ever started;
+ *   - `parkedOnItsOwnWork`: the caller's reading with the hold's own reader
+ *     (`isParkedOnProducedReview`).
+ *
+ *   status                      leg ended   no leg ever   answer
+ *   completed, failed, stopped  yes         -             over
+ *   completed, failed, stopped  no          yes           over (never began)
+ *   completed, failed, stopped  no          no            NOT over: a leg may
+ *                                                         still be executing
+ *   pending_approval, parked
+ *     on its own work           yes         -             over: only the release
+ *                                                         moves it, and that only
+ *                                                         performs the withheld
+ *                                                         terminal write
+ *   pending_approval, at a gate
+ *     or a setup screen         any         any           NOT over: a person's
+ *                                                         answer starts a leg
+ *   pending_input               any         any           NOT over: waits for a
+ *                                                         person, then is queued
+ *   queued                      any         any           NOT over: a worker
+ *                                                         starts it
+ *   armed, pending_trigger,
+ *     waiting_trigger           any         any           NOT over: a trigger
+ *                                                         starts it
+ *   running                     any         any           NOT over
+ *
+ * A terminal run can still be started again by a person (a retry's reset, an
+ * orchestrator resume); a leg started after an escalation writes work no open
+ * repair claims, and the orchestration reviews it like any other.
+ */
+export function runExecutionIsOver(run: {
+  status: string;
+  executionLegEndedAt: Date | string | null;
+  executionAttemptId: string | null;
+  executionLeg: number | null;
+  parkedOnItsOwnWork: boolean;
+}): boolean {
+  const legEnded = run.executionLegEndedAt !== null;
+  if (TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+    return legEnded || (run.executionAttemptId === null && (run.executionLeg ?? 0) === 0);
+  }
+  if (run.status === "pending_approval" && run.parkedOnItsOwnWork) return legEnded;
+  return false;
+}
+
 /**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *
@@ -363,6 +437,12 @@ export const PAUSE_CLAIM_LEASE_SECONDS = 120;
  *  answer. Written as a number so this module stays dependency-free; a unit test
  *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
 export const PAUSE_SEND_LEASE_SECONDS = 86_700;
+
+/** The longest the host keeps a waiting run's conversation (cinatra#5989,
+ *  waiting-conversation-store.ts). An answer after it ends the run with the
+ *  plain restart reason when the runtime restarted in the meantime; a runtime
+ *  that did not restart needs no row. */
+export const WAITING_CONVERSATION_MAX_AGE_DAYS = 30;
 
 /** `pending_approval → running` under a live `claimed` lease of this token at
  *  this generation (seam rule 3). */

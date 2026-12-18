@@ -137,7 +137,8 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   }
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
-  const { callsInFlight: _inFlight, releaseBasis: _basis, ...record } = row;
+  // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
   return { ...record, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
     ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
 }
@@ -384,20 +385,21 @@ export type RunRowLockTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * output of the run is in flight: each writer that began writing before the lock committed first (its event is
  * visible to every statement of `fn`), and any other waits for this transaction to end before its first write. With
  * the review orchestration switched off no event is written and no writer takes the lock. `run` is the locked row's
- * org and reset generation, or null when the run is gone.
+ * org, reset generation and status (cinatra#5983: read under the same lock, so a status change, a stop's included,
+ * waits for this transaction and is either seen here or comes after it), or null when the run is gone.
  */
 export async function withRunRowLock<T>(
   runId: string,
-  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number } | null) => Promise<T>,
+  fn: (tx: RunRowLockTx, run: { orgId: string; resetGeneration: number; status: string } | null) => Promise<T>,
 ): Promise<T> {
   const id = requireText(runId, "runId");
   return db.transaction(async (tx) => {
     const [run] = await tx
-      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration })
+      .select({ orgId: agentRuns.orgId, resetGeneration: agentRuns.resetGeneration, status: agentRuns.status })
       .from(agentRuns)
       .where(eq(agentRuns.id, id))
       .for("update");
-    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration } : null);
+    return fn(tx, run ? { orgId: run.orgId, resetGeneration: run.resetGeneration, status: run.status } : null);
   });
 }
 
@@ -437,11 +439,20 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
  * each takes the run row FOR KEY SHARE before it reads the count, so it either committed before the fence read (and
  * the fence saw it) or reads the count after this transaction committed. True when the row was taken: still
  * `released`. A write error propagates.
+ * cinatra#5983: the same UPDATE stamps `first_call_at` when it is still empty, so the decision keeps the time its first
+ * publishing call was started; a later claim, and the end of a call (endPublishCall), never change it. It records
+ * that a call was started, not that the action outside completed. The time is the database clock read by
+ * `clock_timestamp()` when this UPDATE runs, NOT `now()`: the caller's transaction (withRunRowLock) starts before it
+ * waits for the run row's lock and reads the review fence, and `now()` is that start, so a claim that waited would be
+ * stamped with a moment before the wait (the hazard src/lib/artifacts/page-capture-budget.ts documents).
  */
 export async function claimPublishCall(decisionId: string, executor: Pick<typeof db, "update">): Promise<boolean> {
   const taken = await executor
     .update(agentRunPublishDecisions)
-    .set({ callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1` })
+    .set({
+      callsInFlight: sql`coalesce(${agentRunPublishDecisions.callsInFlight}, 0) + 1`,
+      firstCallAt: sql`coalesce(${agentRunPublishDecisions.firstCallAt}, clock_timestamp())`,
+    })
     .where(and(eq(agentRunPublishDecisions.id, requireText(decisionId, "decisionId")), eq(agentRunPublishDecisions.status, "released")))
     .returning({ id: agentRunPublishDecisions.id });
   return taken.length === 1;
@@ -566,6 +577,24 @@ export async function readLatestDecisionForRun(runId: string, opts?: { orEarlier
   if (!row) return null;
   const { current, ...stored } = row;
   return { ...deserialize(stored), current: current === true };
+}
+
+/**
+ * cinatra#6042 — the decision a resume of the run names: the newest decision of the run's current attempt (the rows and
+ * the order readDecisionForRunNode reads for the call check), when it is `released` and no publishing call was ever
+ * started under it; else null. claimPublishCall writes both columns when it takes the decision and neither is cleared,
+ * so a resume after a started call names nothing, and its publishing call is not taken for the one a person allowed.
+ * `calls_in_flight` is read too, since it is the older column: a row claimed before `first_call_at` existed has it.
+ */
+export async function readUnusedReleasedDecisionId(runId: string): Promise<string | null> {
+  const d = agentRunPublishDecisions;
+  const [row] = await db
+    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt })
+    .from(d)
+    .where(and(eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
+    .orderBy(desc(d.createdAt), desc(d.id))
+    .limit(1);
+  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
 }
 
 /** Stops left unmade: the NEWEST decision of each run, when it is declined or expired, of the run's current attempt, and

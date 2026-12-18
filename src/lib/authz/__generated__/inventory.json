@@ -642,13 +642,13 @@
       "primitiveName": "email_send",
       "file": "extensions/cinatra-ai/email-connector/src/mcp/module.ts",
       "road": "mcp",
-      "line": 59
+      "line": 41
     },
     {
       "primitiveName": "email_send",
       "file": "extensions/cinatra-ai/email-connector/src/register.ts",
       "road": "register_ctx",
-      "line": 120
+      "line": 107
     },
     {
       "primitiveName": "email_sender_identities_list",

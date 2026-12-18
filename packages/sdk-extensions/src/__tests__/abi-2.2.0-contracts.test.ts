@@ -33,14 +33,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.8.1 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.10.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.8.1");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.10.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -99,7 +99,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.8.1");
+    expect(ctxAbi).toBe("2.10.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -179,6 +179,23 @@ describe("SDK ABI 2.2.0 foundation", () => {
     type OutwardOnConfig = ExtensionMcpToolConfig["outward"];
     const sameType: Expect<Equals<OutwardOnRegistration, OutwardOnConfig>> = true;
     expect(sameType).toBe(true);
+  });
+
+  it("lets a registration state that its tool does not act outward, on both shapes (additive 2.9.0 minor)", () => {
+    // cinatra#4515. `"none"` is the one text of the field's type; a boolean or
+    // another text does not type-check, because the host reads it as outward.
+    const registration: HostMcpToolRegistration = {
+      name: "example_reading_tool",
+      handler: () => ({}),
+      outward: "none",
+    };
+    const config: ExtensionMcpToolConfig = { outward: "none" };
+    expect(registration.outward).toBe("none");
+    expect(config.outward).toBe("none");
+    type Texts = Extract<ExtensionMcpToolConfig["outward"], string | boolean | number>;
+    const onlyNone: Expect<Equals<Texts, "none">> = true;
+    expect(onlyNone).toBe(true);
+    expect(contractSource).toMatch(/export type ExtensionToolOutwardDeclaration =\s*\| \{[^;]*;[^}]*\} \}\s*\| "none";/);
   });
 
   it("declares the chat step as OPTIONAL on the (name, config, handler) shape, with an exported type", () => {

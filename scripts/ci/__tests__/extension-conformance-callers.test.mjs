@@ -1,7 +1,7 @@
 // The conformance caller rule of scripts/ci/extension-suite-gate.mjs (cinatra#3828): every pinned
 // pack, of whatever kind its manifest declares, has a job that calls the reusable conformance
-// workflow of this repository, with `enforce: true`, at a commit of this repository that is not
-// more than 30 days older than this repository's HEAD commit. What is not fulfilled today is
+// workflow of this repository, with `enforce: true`, at a commit of this repository whose shared
+// rules lack no rule that core has had for more than 30 days. What is not fulfilled today is
 // recorded as three numbers (how many pinned packs lack each property), which only go down and
 // stay exact. Core holds no list that names a pack.
 //
@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 // Reached by name through the namespace, so that a gate without a function fails an assertion
 // in each case and not at the import.
@@ -30,13 +31,21 @@ const need = (name) => {
   return gate[name];
 };
 
-// Two commits of core: FRESH is 5 days older than HEAD, STALE is 31 days older.
+// Two commits of core: FRESH is 5 days older than HEAD and has both rules; STALE is 31 days older
+// and lacks the rule that came 31 days before HEAD.
 const HEAD_TIME = 1_800_000_000;
 const FRESH = "f".repeat(40);
 const STALE = "5d".repeat(20);
 const UNKNOWN = "9c".repeat(20);
 const times = { [FRESH]: HEAD_TIME - 5 * DAY, [STALE]: HEAD_TIME - 31 * DAY };
 const commitTime = (sha) => (sha in times ? { ok: true, time: times[sha] } : { ok: false, reason: `the commit ${sha.slice(0, 12)} is not in core's history` });
+
+const dayOf = (time) => new Date(time * 1000).toISOString().slice(0, 10);
+const OLD_RULE = "made-up.old-rule";
+const LATE_RULE = "made-up.late-rule";
+const RULE_DAYS = { [dayOf(HEAD_TIME - 90 * DAY)]: [OLD_RULE], [dayOf(HEAD_TIME - 31 * DAY)]: [LATE_RULE] };
+const CORE_RULES = new Set([OLD_RULE, LATE_RULE]);
+const rulesAt = (sha) => ({ ok: true, names: new Set(sha === STALE ? [OLD_RULE] : CORE_RULES) });
 
 const ON_BOTH = "on:\n  pull_request:\n  push:\n    branches: [main]\n";
 const callerText = ({ pin = FRESH, enforce = "true", ref, on = ON_BOTH } = {}) =>
@@ -56,7 +65,7 @@ const pack = (slug, kind, files, over = {}) => ({
 
 const ZERO = { "no-caller": 0, "not-enforcing": 0, "pin-too-old": 0 };
 const nums = (o) => ({ ...ZERO, ...o });
-const judgeIt = (packages, recorded = ZERO) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime });
+const judgeIt = (packages, recorded = ZERO) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime, rulesAt, coreRules: CORE_RULES, ruleDays: RULE_DAYS });
 const lines = (r) => r.findings.map((f) => `${f.kind} ${f.slug}`).sort();
 
 describe("the caller rule over packs of every kind", () => {
@@ -69,7 +78,7 @@ describe("the caller rule over packs of every kind", () => {
     expect(r.packs.every((p) => p.gaps.join() === "no-caller")).toBe(true);
   });
 
-  it("passes a pack of each kind with an enforcing caller at a fresh pin", () => {
+  it("passes a pack of each kind with an enforcing caller whose rules are complete", () => {
     const r = judgeIt(["agent", "skill", "artifact", "connector"].map((k, i) => pack(`gadget-${i}`, k, [ciText, callerText()])));
     expect(r.findings).toEqual([]);
     expect(r.packs.every((p) => p.gaps.length === 0)).toBe(true);
@@ -84,20 +93,13 @@ describe("the caller rule over packs of every kind", () => {
     }
   });
 
-  it("fails a caller whose pinned commit of core is more than 30 days older than core's HEAD commit", () => {
+  it("fails a caller whose pinned rules lack a rule core has had for more than 30 days, naming the rule and its last day", () => {
     const r = judgeIt([pack("lever-skill", "skill", [callerText({ pin: STALE })])]);
     expect(r.packs[0].gaps).toEqual(["pin-too-old"]);
     expect(lines(r)).toEqual(["caller-gap pin-too-old"]);
-    expect(Math.floor(r.packs[0].ageDays)).toBe(31);
-    // exactly 30 days is still in time
-    const edge = "e".repeat(40);
-    const at30 = need("judgeConformanceCallers")({
-      packages: [pack("lever-skill", "skill", [callerText({ pin: edge })])],
-      recorded: ZERO,
-      headTime: HEAD_TIME,
-      commitTime: () => ({ ok: true, time: HEAD_TIME - 30 * DAY }),
-    });
-    expect(at30.findings).toEqual([]);
+    const due = dayOf(HEAD_TIME - DAY);
+    expect(r.findings[0].message).toContain(`The missing rule(s): ${LATE_RULE} (due ${due}).`);
+    expect(r.packs[0].reason).toBe(`its pinned shared rules lack ${LATE_RULE} (due ${due})`);
   });
 
   it("finds both gaps of a caller that neither enforces nor is fresh", () => {
@@ -424,7 +426,7 @@ describe("checkConformanceCallers — the rule as the gate runs it", () => {
   const reads = (map) => ({ pkgDir }) => map[path.basename(pkgDir)] ?? { ok: true, files: [] };
   const files = (...texts) => ({ ok: true, files: texts.map((text, i) => ({ path: `.github/workflows/w${i}.yml`, text })) });
   const p = (slug, kind) => ({ id: `example-org/${slug}`, slug, kind, sha: "a".repeat(40), dir: `extensions/example-org/${slug}` });
-  const run = (o) => need("checkConformanceCallers")({ env: {}, packRoot: "/root", commitTime: (sha) => (sha === "HEAD" ? { ok: true, time: HEAD_TIME } : commitTime(sha)), ...o });
+  const run = (o) => need("checkConformanceCallers")({ env: {}, packRoot: "/root", commitTime: (sha) => (sha === "HEAD" ? { ok: true, time: HEAD_TIME } : commitTime(sha)), rulesAt, ruleDays: RULE_DAYS, ...o });
 
   it("judges every pack against the numbers and counts per kind and per missing property", () => {
     const r = run({
@@ -516,5 +518,277 @@ describe("main — the caller rule in the gate process", () => {
     const out = `${r.stdout}${r.stderr}`;
     expect(out).toMatch(/::error title=extension-suite-gate::example-org\/widget-agent: the workflows of this pack at its pinned commit cannot be read/);
     expect(r.status, out).toBe(1);
+  });
+});
+
+// A caller job's `if:` (cinatra#3828): a job whose `if` can keep it from running for a pull request or
+// for a push to the default branch does not enforce. Forms read: `false`, a comparison of
+// github.event_name with a string and such comparisons joined by && and ||. Any other form is not
+// read: the job counts as before. The packs are made up.
+const ifCallerText = (ifLine, { enforce = "true", pin = FRESH } = {}) =>
+  `name: conformance\n${ON_BOTH}jobs:\n  conformance:\n${ifLine === null ? "" : `    ${ifLine}\n`}    uses: ${REUSABLE}@${pin}\n    with:\n      ref: ${pin}\n      enforce: ${enforce}\n`;
+const ifVerdict = (ifLine, opts) => judgeIt([pack("lever-agent", "agent", [ifCallerText(ifLine, opts)])]);
+
+describe("the caller rule reads a caller job's `if`", () => {
+  const SKIPPED = [
+    ["an if of the YAML boolean false", "if: false", "pull_request and push"],
+    ["an if of the string false", 'if: "false"', "pull_request and push"],
+    ["an if of the expression false", "if: ${{ false }}", "pull_request and push"],
+    ["an if that holds for push only", "if: github.event_name == 'push'", "pull_request"],
+    ["an if that holds for pull_request only", "if: ${{ github.event_name == 'pull_request' }}", "push"],
+    ["an if with the string on the left", `if: "'push' == github.event_name"`, "pull_request"],
+    ["an if that excludes pull_request", "if: github.event_name != 'pull_request'", "pull_request"],
+    ["an if that excludes both", "if: github.event_name != 'push' && github.event_name != 'pull_request'", "pull_request and push"],
+    ["an if that names two other events", "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", "pull_request and push"],
+    ["an if that compares in another case", "if: github.event_name == 'PUSH'", "pull_request"],
+  ];
+  it.each(SKIPPED)("%s: the job is not an enforcing caller, and the report says which events", (label, ifLine, events) => {
+    const r = ifVerdict(ifLine);
+    expect(lines(r), label).toEqual(["caller-gap not-enforcing"]);
+    expect(r.packs[0].gaps, label).toEqual(["not-enforcing"]);
+    expect(r.packs[0].reason, label).toBe(`its job has an \`if:\` that does not hold for ${events}, so the job is skipped`);
+  });
+
+  const HOLDS = [
+    ["no if", null],
+    ["an if of true", "if: true"],
+    ["an if of the expression true", "if: ${{ true }}"],
+    ["an if that excludes only schedule", "if: github.event_name != 'schedule'"],
+    ["an if that names both events", "if: github.event_name == 'push' || github.event_name == 'pull_request'"],
+    ["an if that excludes two other events", "if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"],
+    ["an if with the string on the left that excludes schedule", `if: "'schedule' != github.event_name"`],
+  ];
+  // red-first-pin: no if: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if of true: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if of the expression true: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that excludes only schedule: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that names both events: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if that excludes two other events: an if that holds for every pull request and every push is an enforcing caller
+  // red-first-pin: an if with the string on the left that excludes schedule: an if that holds for every pull request and every push is an enforcing caller
+  it.each(HOLDS)("%s: an if that holds for every pull request and every push is an enforcing caller", (label, ifLine) => {
+    const r = ifVerdict(ifLine);
+    expect(r.findings, label).toEqual([]);
+    expect(r.packs[0].gaps, label).toEqual([]);
+    expect(r.packs[0].reason, label).toBeUndefined();
+  });
+
+  const UNREAD = [
+    "if: github.ref == 'refs/heads/main'",
+    "if: github.actor != 'dependabot[bot]'",
+    "if: always()",
+    'if: "!cancelled()"',
+    "if: success()",
+    "if: ${{ vars.RUN_CONFORMANCE == 'yes' }}",
+    "if: needs.setup.outputs.run == 'true'",
+    "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    "if: (github.event_name == 'push')",
+    `if: "!(github.event_name == 'pull_request')"`,
+    "if: false || github.event_name == 'push'",
+    "if: contains(github.event_name, 'push')",
+    "if: 0",
+    "if:",
+  ];
+  // red-first-pin: an if of a form that is not read counts as before: the job runs, and no finding follows
+  it("an if of a form that is not read counts as before: the job runs, and no finding follows", () => {
+    for (const ifLine of UNREAD) {
+      const r = ifVerdict(ifLine);
+      expect(r.findings, ifLine).toEqual([]);
+      expect(r.packs[0].gaps, ifLine).toEqual([]);
+    }
+  });
+
+  // red-first-pin: a caller that is skipped by its if and also sets enforce: false has the one gap not-enforcing
+  it("a caller that is skipped by its if and also sets enforce: false has the one gap not-enforcing", () => {
+    const r = ifVerdict("if: false", { enforce: "false" });
+    expect(r.packs[0].gaps).toEqual(["not-enforcing"]);
+  });
+
+  // red-first-pin: a pack with a skipped caller job and an enforcing one takes the best caller
+  it("a pack with a skipped caller job and an enforcing one takes the best caller", () => {
+    const job = (id, ifLine) => `  ${id}:\n${ifLine}    uses: ${REUSABLE}@${FRESH}\n    with:\n      ref: ${FRESH}\n      enforce: true\n`;
+    const text = `name: conformance\n${ON_BOTH}jobs:\n${job("skipped", "    if: false\n")}${job("runs", "")}`;
+    const r = judgeIt([pack("lever-agent", "agent", [text])]);
+    expect(r.findings).toEqual([]);
+    expect(r.packs[0].gaps).toEqual([]);
+  });
+
+  it("a skipped caller does not hide a stale pin: both gaps are found", () => {
+    const r = judgeIt([pack("lever-agent", "agent", [ifCallerText("if: false", { pin: STALE })])]);
+    expect(r.packs[0].gaps, "a skipped caller with a stale pin").toEqual(["not-enforcing", "pin-too-old"]);
+  });
+
+  // red-first-pin: a caller workflow whose trigger lacks pull_request or push has no caller
+  it("a caller workflow whose trigger lacks pull_request or push has no caller (the trigger is read already)", () => {
+    for (const on of ["on:\n  workflow_dispatch:\n", "on:\n  schedule:\n    - cron: '0 3 * * 1'\n", "on:\n  pull_request:\n", "on:\n  push:\n    branches: [main]\n"]) {
+      const r = judgeIt([pack("lever-agent", "agent", [callerText({ on })])]);
+      expect(r.packs[0].gaps, on).toEqual(["no-caller"]);
+    }
+  });
+});
+
+// The lexical rules of the `if` reader are GitHub's (cinatra#3828): the keywords true and false, the
+// context name and the compared strings in any case, white space free around operators and inside
+// `${{ }}`, an operator inside a quoted string is no operator. Each row: the YAML text of the `if`,
+// what GitHub reads (does the job run for a pull request, does it run for a push), and the rule's
+// reading follows from it: a job that does not run for both is `not-enforcing`.
+describe("the caller rule's reading of an `if` follows GitHub's lexical rules", () => {
+  const T = true;
+  const F = false;
+  const READ = [
+    ["the YAML boolean FALSE", "if: FALSE", F, F],
+    ["the YAML boolean False", "if: False", F, F],
+    ["the string FALSE", 'if: "FALSE"', F, F],
+    ["the string False", 'if: "False"', F, F],
+    ["the string false padded with spaces", 'if: "  false  "', F, F],
+    ["the expression ${{ FALSE }}", "if: ${{ FALSE }}", F, F],
+    ["the quoted expression ${{ FALSE }}", 'if: "${{ FALSE }}"', F, F],
+    ["the expression ${{false}} without spaces", "if: ${{false}}", F, F],
+    ["the expression ${{   False   }} with wide spaces", "if: ${{   False   }}", F, F],
+    ["a folded block scalar of false", "if: >-\n      false", F, F],
+    ["a literal block scalar of False", "if: |\n      False", F, F],
+    ["the YAML boolean TRUE", "if: TRUE", T, T],
+    ["the string TRUE", 'if: "TRUE"', T, T],
+    ["the expression ${{ TRUE }}", "if: ${{ TRUE }}", T, T],
+    ["GITHUB.EVENT_NAME in capitals", "if: GITHUB.EVENT_NAME == 'push'", F, T],
+    ["GitHub.Event_Name in mixed case", "if: GitHub.Event_Name != 'schedule'", T, T],
+    ["the string on the left in capitals", `if: "'PULL_REQUEST' == GITHUB.event_name"`, T, F],
+    ["a compared string of another case", "if: github.event_name == 'Pull_Request'", T, F],
+    ["no space around ==", "if: github.event_name=='push'", F, T],
+    ["wide space around !=", "if: github.event_name   !=   'push'", T, F],
+    ["no space around ||", "if: github.event_name=='push'||github.event_name=='pull_request'", T, T],
+    ["no space around &&", "if: github.event_name!='push'&&github.event_name!='pull_request'", F, F],
+    ["wide space inside the braces of a comparison", "if: ${{   github.event_name == 'push'   }}", F, T],
+    ["|| inside a quoted string is no operator", "if: github.event_name == 'a||b'", F, F],
+    ["&& inside a quoted string is no operator", "if: github.event_name == 'a&&b' || github.event_name == 'push'", F, T],
+    ["|| inside a quoted string, compared the other way round", `if: "'a||b' != github.event_name"`, T, T],
+  ];
+  it("each form of the table is read as GitHub reads it: a job that does not run for both events is not enforcing", () => {
+    for (const [label, ifLine, pullRequest, push] of READ) {
+      const runs = pullRequest && push;
+      const r = ifVerdict(ifLine);
+      expect(lines(r), label).toEqual(runs ? [] : ["caller-gap not-enforcing"]);
+      expect(r.packs[0].gaps, label).toEqual(runs ? [] : ["not-enforcing"]);
+      const left = [pullRequest ? null : "pull_request", push ? null : "push"].filter(Boolean).join(" and ");
+      expect(r.packs[0].reason, label).toBe(runs ? undefined : `its job has an \`if:\` that does not hold for ${left}, so the job is skipped`);
+    }
+  });
+
+  // The forms GitHub reads that this rule does not: the job counts as running (next stage), or GitHub
+  // refuses the workflow (no, off and n are no expression) and there is nothing to judge.
+  const UNREAD_BUT_VALID_OR_REFUSED = [
+    ["no, which the YAML reader gives as a string and GitHub refuses", "if: no"],
+    ["off, a string for the YAML reader that GitHub refuses", "if: off"],
+    ["the quoted string n, which GitHub refuses", 'if: "n"'],
+    ["an indexed context, which GitHub reads as the event name", "if: github['event_name'] == 'push'"],
+    ["a compared string with an escaped quote", "if: github.event_name == 'it''s'"],
+  ];
+  // red-first-pin: the forms GitHub reads that this rule does not count as running, and a refused spelling is not judged
+  it("the forms GitHub reads that this rule does not count as running, and a refused spelling is not judged", () => {
+    for (const [label, ifLine] of UNREAD_BUT_VALID_OR_REFUSED) {
+      const r = ifVerdict(ifLine);
+      expect(r.findings, label).toEqual([]);
+      expect(r.packs[0].gaps, label).toEqual([]);
+    }
+  });
+
+  // red-first-pin: the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others
+  it("the YAML reader of the gate gives booleans for the three spellings of true and false and strings for the others", () => {
+    const read = (text) => parseYaml(`if: ${text}\n`, { logLevel: "error" }).if;
+    for (const [text, value] of [
+      ["false", false], ["False", false], ["FALSE", false], ["true", true], ["True", true], ["TRUE", true],
+      ["no", "no"], ["No", "No"], ["NO", "NO"], ["off", "off"], ["Off", "Off"], ["n", "n"], ["yes", "yes"], ["on", "on"],
+      ['"false"', "false"], ['"FALSE"', "FALSE"], ["'False'", "False"], ['"no"', "no"],
+    ]) {
+      expect(read(text), text).toBe(value);
+    }
+  });
+});
+
+// The age of a caller is the age of the rule it lacks (cinatra#3828), not the age of its pinned commit.
+describe("a caller is too old by the rule it lacks, not by the calendar", () => {
+  const at = (day) => Date.parse(`${day}T12:00:00Z`) / 1000;
+  const PIN = "7a".repeat(20);
+  const STEP_RULE = "roles.step-screen-component-declared";
+  const LAST_DAY = "2026-12-16";
+  const ANY_LATER_TIME = at("2100-01-01");
+  // Core's real rules and their real days up to LAST_DAY, so that a rule that comes later does not move
+  // the verdicts below; the pinned commit has every rule that came up to 2026-12-04.
+  const real = async () => {
+    const rules = await import("../../extensions/lib/conformance-rules.mjs");
+    expect(rules.RULE_DAYS, "the shared rules carry RULE_DAYS").toBeTypeOf("object");
+    const days = Object.entries(rules.RULE_DAYS).filter(([day]) => day <= LAST_DAY);
+    return {
+      allDays: rules.RULE_DAYS,
+      allRules: need("readSharedRules")({ repoRoot: REPO_ROOT, sha: "HEAD" }),
+      ruleDays: Object.fromEntries(days),
+      core: { names: new Set(days.flatMap(([, names]) => names)) },
+      pinned: new Set(days.filter(([day]) => day <= "2026-12-04").flatMap(([, names]) => names)),
+    };
+  };
+  const judgeAt = (day, { core, pinned, ruleDays, pinDay = "2026-12-04", rules }) =>
+    need("judgeConformanceCallers")({
+      packages: [pack("wheel-agent", "agent", [callerText({ pin: PIN })])],
+      recorded: ZERO,
+      headTime: at(day),
+      commitTime: () => ({ ok: true, time: at(pinDay) }),
+      rulesAt: rules ?? (() => ({ ok: true, names: pinned })),
+      coreRules: core,
+      ruleDays,
+    });
+
+  it("a pin of 2026-12-04 passes on 2027-01-03 and until 2027-01-14, and fails on 2027-01-15 for the rule of 2026-12-15", async () => {
+    const { ruleDays, core, pinned } = await real();
+    for (const day of ["2027-01-03", "2027-01-04", "2027-01-14"]) expect(judgeAt(day, { core: core.names, pinned, ruleDays }).findings, day).toEqual([]);
+    const late = judgeAt("2027-01-15", { core: core.names, pinned, ruleDays });
+    expect(lines(late)).toEqual(["caller-gap pin-too-old"]);
+    expect(late.findings[0].message).toContain(`${STEP_RULE} (due 2027-01-14)`);
+  });
+
+  it("an old pinned commit that lacks no rule is in time", async () => {
+    const { ruleDays, core } = await real();
+    expect(judgeAt("2030-01-01", { core: core.names, pinned: core.names, ruleDays, pinDay: "2026-12-04" }).findings).toEqual([]);
+  });
+
+  it("each shared rule of core has one readable day, and each name in RULE_DAYS is a rule of core", async () => {
+    const { allDays, allRules } = await real();
+    expect(allRules.ok, allRules.reason).toBe(true);
+    const dated = Object.values(allDays).flat();
+    const { undated } = need("ruleDueDays")({ names: allRules.names, ruleDays: allDays, headTime: ANY_LATER_TIME });
+    expect(undated, "add each of these rules to RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs, once, under the UTC day it came to core's main").toEqual([]);
+    expect(dated.filter((name) => !allRules.names.has(name)), "remove each of these names from RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs: core has no such rule").toEqual([]);
+  });
+
+  it("fails closed on a rule with no day, a day that is none, a day given twice and a day after core's commit", () => {
+    const days = { "2026-12-01": ["a.good", "a.twice"], "2026-12-02": ["a.twice"], "2026-02-30": ["a.no-day"], soon: ["a.word"], "2027-06-01": ["a.later"] };
+    const core = new Set(["a.good", "a.twice", "a.no-day", "a.word", "a.later", "a.missing"]);
+    const r = judgeAt("2027-01-01", { core, pinned: core, ruleDays: days });
+    expect(r.findings.map((f) => f.kind)).toEqual(["caller-rule-day"]);
+    expect(r.findings[0].message).toContain("5 shared rule(s) have no readable day");
+    for (const name of ["a.later", "a.missing", "a.no-day", "a.twice", "a.word"]) expect(r.findings[0].message).toContain(name);
+    expect(r.findings[0].message).not.toContain("a.good");
+    expect(r.findings[0].message).toContain("What to add: in RULE_DAYS, list each of these names once");
+    expect(r.findings[0].message).toContain('as "YYYY-MM-DD": ["a.later"]');
+  });
+
+  it("fails closed on a pinned commit whose shared rules cannot be read: unreadable, never a pass", () => {
+    const r = judgeAt("2027-01-01", { core: new Set(["a.good"]), ruleDays: { "2026-12-01": ["a.good"] }, rules: () => ({ ok: false, reason: "the shared rules cannot be read" }) });
+    expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
+    expect(r.findings[0].message).toContain("the shared rules cannot be read");
+  });
+
+  it("reads the rules of a commit from core's history, and fails on a commit that lacks a rule file or names no rule", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const rulesText = 'export const MADE_UP_RULES = Object.freeze({\n  // "a.comment"\n  one: "a.one",\n});\nexport const DAYS = { "2026-12-01": ["a.only-a-day"] };\n';
+    const dir = makeRepo({ [rulesFile]: rulesText, [checkFile]: 'push({\n  rule: "a.two",\n});\n// rule: "a.in-a-comment"\n' });
+    const full = git(dir, ["rev-parse", "HEAD"]);
+    expect([...read({ repoRoot: dir, sha: full }).names].sort()).toEqual(["a.one", "a.two"]);
+    git(dir, ["rm", "-q", checkFile]);
+    git(dir, ["commit", "-q", "-m", "without the check"]);
+    const without = read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) });
+    expect(without.ok).toBe(false);
+    expect(without.reason).toContain(checkFile);
+    const empty = makeRepo({ [rulesFile]: "export {};\n", [checkFile]: "export {};\n" });
+    expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
   });
 });

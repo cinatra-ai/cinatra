@@ -273,6 +273,14 @@ export type McpBoundaryRequest = {
    * guarded outward run action only.
    */
   outwardSubject?: Readonly<{ artifactId: string; representationRevisionId: string }> | "malformed" | null;
+  /**
+   * cinatra#3745: a flow step calls a tool whose registration declares
+   * `passthroughStep`, without a model. Set by the host's own invoker of that
+   * road only. A tool the host inventory does not classify is then judged as an
+   * extension's tool (`platform/execute`), so core names no such tool; a
+   * classified one keeps its own row.
+   */
+  declaredPassthroughStep?: boolean;
   /** cinatra#3745: the call's prepared arguments, read only for the subject fields. */
   toolArguments?: unknown;
 };
@@ -385,6 +393,8 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
     if (effTool) {
       classification = { resourceType: "platform", action: "execute", status: "enforced" } satisfies PrimitiveClassification;
       extensionClassificationPackage = effTool.packageName;
+    } else if (req.declaredPassthroughStep === true) {
+      classification = { resourceType: "platform", action: "execute", status: "enforced" };
     }
   }
   // Owning-package provenance for extension-tool audit rows, threaded into the

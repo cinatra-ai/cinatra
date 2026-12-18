@@ -836,8 +836,8 @@ describe("the model bridge offers a run-bound step only the tools it declares", 
   });
 });
 
-// The Gemini media roads reach the provider without the text road's
-// orchestration. Each provider call of a run (the YouTube generate, the file
+// The media roads reach the provider without the text road's
+// orchestration. Each provider call of a run (the native-URL generate, the file
 // upload and the file generate) is preceded by the same current-source read:
 // a run re-dispatched since the entry check is refused with the fixed 403.
 describe("the model bridge's media roads read the current source before each provider call", () => {
@@ -845,6 +845,8 @@ describe("the model bridge's media roads read the current source before each pro
   const MEDIA = { preferredProvider: "gemini", capabilityRequired: "media_input" };
   const gemini = {
     provider: "gemini",
+    // cinatra#5113: what the adapter itself states it accepts (made up).
+    mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.com"] },
     generate: vi.fn(async () => ({ text: "transcript" })),
     uploadFile: vi.fn(async () => ({ id: "files/abc" })),
     generateFromMediaFile: vi.fn(async () => ({ text: "transcript" })),
@@ -863,9 +865,9 @@ describe("the model bridge's media roads read the current source before each pro
   });
 
   // (b23)
-  it("a YouTube call of a run whose source is no longer current is refused with the fixed 403 before the provider", async () => {
+  it("a native-URL call of a run whose source is no longer current is refused with the fixed 403 before the provider", async () => {
     readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-    const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://www.youtube.com/watch?v=abc" } },
+    const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://media.example.com/watch?v=abc" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual(REFUSED);
@@ -898,7 +900,7 @@ describe("the model bridge's media roads read the current source before each pro
 
   // (b26)
   it("a media call of a run whose source stays current reaches the provider after each read", async () => {
-    const yt = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://www.youtube.com/watch?v=abc" } },
+    const yt = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://media.example.com/watch?v=abc" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(yt.status).toBe(200);
     expect(gemini.generate).toHaveBeenCalledTimes(1);
@@ -927,6 +929,7 @@ describe("the model bridge's media roads read the current source before each pro
     ]);
     const declared = {
       provider: "openai",
+      mediaInput: { mimeTypes: ["audio/mpeg"] },
       generate: vi.fn(async () => ({ text: "transcript" })),
       uploadFile: vi.fn(async () => ({ id: "made-up-file-ref" })),
       generateFromMediaFile: vi.fn(async () => ({ text: "transcript" })),

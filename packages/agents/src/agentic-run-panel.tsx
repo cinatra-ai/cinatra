@@ -36,8 +36,11 @@ import { useRunWindowConversation } from "./use-run-window-conversation";
 import {
   AgentHitlScreenCard,
   AgentHitlScreenSetupContinue,
+  GateSurfaceMount,
   HITL_FIELDS_REGION_CLASS,
   hitlFieldPresentationFor,
+  selectGateSurface,
+  type GateSurfaceSend,
 } from "./agent-hitl-screen-card";
 import type { AgentRunMessageBody } from "./store";
 import {
@@ -92,7 +95,6 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
-  choiceGateAnswerFromAction,
   createGateValidityStore,
   gateAwaitsRendererValue,
   gateCarriesPresentationHint,
@@ -149,14 +151,6 @@ import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
-import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
-import {
-  A2UI_SURFACE_UNAVAILABLE_TEXT,
-  A2UiSurfaceRenderer,
-  choiceSurfaceListStepAnchor,
-  isA2UiChoiceSurface,
-  type A2UiSurfaceAction,
-} from "./a2ui-surface-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { agentUIOverrideRegistry } from "./agent-ui-override-registry";
 import { getFieldRendererContextForAgentBuilderAction, getSkillsForAgentAction, type SkillForChip } from "./server-actions";
@@ -1554,55 +1548,34 @@ export function AgenticRunPanel({
   );
 
   // THE GATE'S CHOICE SURFACE (cinatra#5785). A paused gate that publishes an
-  // A2UI choice surface is drawn by the general renderer, and the surface's own
-  // button is the gate's send. The answer is the picked row ids with their
-  // titles, read from the pressed action alone (`choiceGateAnswerFromAction`),
-  // and goes through the same submit core as every other gate. An action that
-  // carries no selection sends nothing; a selection that cannot be read draws
-  // the line for a view that cannot be drawn, and the rest of the panel stays.
-  const [refusedChoiceGate, setRefusedChoiceGate] = useState<string | null>(null);
-  const submitChoiceSurface = useCallback(
-    async (action: A2UiSurfaceAction) => {
+  // A2UI choice surface is drawn by the shared mount (`GateSurfaceMount`, in
+  // the step card's module), which reads the answer from the pressed action; it goes
+  // through the same submit core as every other gate.
+  const surfaceGate = effectiveHitlContext
+    ? {
+        reviewTaskId: effectiveHitlContext.reviewTaskId,
+        xRenderer: effectiveHitlContext.xRenderer,
+        fieldName: effectiveHitlContext.fieldName,
+      }
+    : null;
+  const gateSurface = selectGateSurface({ runId, gate: surfaceGate, surfaces: a2uiSurfaces });
+  const sendGateSurfaceAnswer = useCallback(
+    async (send: GateSurfaceSend) => {
       const ctx = latestHitlContextRef.current;
       if (!ctx) return;
-      if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) return;
-      const gateKey = hitlGateIdentityKey(ctx);
-      const answer = choiceGateAnswerFromAction(action);
-      if (answer === null) {
-        setRefusedChoiceGate(gateKey);
-        return;
-      }
-      const { payload } = buildChatGateSubmitPayload({
-        reviewTaskId: ctx.reviewTaskId,
-        value: answer,
-        buffered: {},
-        pendingAttachments: pendingAttachmentsRef.current,
-      });
       await performGateSubmit({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
-        payload,
+        payload: send.payload,
         trackApproving: true,
         suppressGate: true,
-        clearAttachmentsOnSuccess: true,
+        clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",
-        holdKey: gateKey,
+        holdKey: hitlGateIdentityKey(ctx),
       });
     },
     [performGateSubmit],
   );
-  const choiceSurfaceId = effectiveHitlContext
-    ? a2uiGateSurfaceId(runId, effectiveHitlContext.reviewTaskId)
-    : null;
-  // Only a choice surface takes the gate over: the same id also carries the
-  // surfaces of other gates (a form, a table, an output's review), and those
-  // gates keep their own screen and Continue.
-  const gateSurfaceFrames =
-    choiceSurfaceId !== null && Object.prototype.hasOwnProperty.call(a2uiSurfaces, choiceSurfaceId)
-      ? a2uiSurfaces[choiceSurfaceId]
-      : undefined;
-  const choiceSurfaceFrames =
-    gateSurfaceFrames !== undefined && isA2UiChoiceSurface(gateSurfaceFrames) ? gateSurfaceFrames : undefined;
 
   // cinatra#2566 — the SERVER-MINTED opaque ref a marked review gate carries.
   // It is the only handle the run card has on the gate: the run panel never
@@ -3238,32 +3211,15 @@ export function AgenticRunPanel({
               it can be selected". Nothing replaces it — the settled chips above
               the card are the reading. */}
           {drawSkillPicker ? <HitlSkillChips skills={hitlSkills} /> : null}
-          {choiceSurfaceFrames !== undefined ? (
-            <div
-              className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}
-              data-conformance-id="hitl-screen-fields"
-              data-field-presentation={hitlFieldPresentationFor("run_card")}
-              data-a2ui-gate-surface=""
-            >
-              {gateBlocked ? (
-                <ReviewGateBlocked reason={gateBlocked} />
-              ) : refusedChoiceGate === hitlGateIdentityKey(effectiveHitlContext) ? (
-                <p className="text-sm text-muted-foreground" data-a2ui-surface="unavailable">
-                  {A2UI_SURFACE_UNAVAILABLE_TEXT}
-                </p>
-              ) : (
-                <A2UiSurfaceRenderer
-                  // A new instance for each gate, so no pick carries over.
-                  key={hitlGateIdentityKey(effectiveHitlContext)}
-                  frames={choiceSurfaceFrames}
-                  onAction={(action) => void submitChoiceSurface(action)}
-                  disabled={isApproving}
-                  // The list step's anchor of the artifact review spec (section I)
-                  // for the reading drawn: several picks, or a list not read.
-                  conformanceId={choiceSurfaceListStepAnchor(choiceSurfaceFrames) ?? undefined}
-                />
-              )}
-            </div>
+          {gateSurface !== undefined && surfaceGate !== null ? (
+            <GateSurfaceMount
+              surface={gateSurface}
+              gate={surfaceGate}
+              submitting={isApproving}
+              blocked={gateBlocked}
+              readPendingAttachments={() => pendingAttachmentsRef.current}
+              onSend={sendGateSurfaceAnswer}
+            />
           ) : hitlRendererEntry?.entry || hitlPresentationHint ? (
             <div
               className={HITL_FIELDS_REGION_CLASS[hitlFieldPresentationFor("run_card")]}

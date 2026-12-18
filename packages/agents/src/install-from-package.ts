@@ -32,7 +32,9 @@ import {
   updateAgentTemplate,
   readAgentTemplateByPackageName,
   createAgentVersion,
+  type AgentTemplateRecord,
   type CompiledStep,
+  type CreateAgentTemplateInput,
   type ApprovalPolicy,
 } from "./store";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
@@ -62,6 +64,18 @@ import {
 // cinatra.dependencies edges, or the install refuses in the inert window.
 // Imported DYNAMICALLY at the call site (route-graph ratchet: keeps the gate
 // module + its sdk contract off every locked route's static graph).
+
+/** What `written` changed on the template, at the values `prior` held (cinatra#5567). */
+function priorTemplateValues(
+  prior: AgentTemplateRecord,
+  written: Partial<CreateAgentTemplateInput>,
+): Partial<CreateAgentTemplateInput> {
+  const held = prior as Record<string, unknown>;
+  const fields = Object.entries(written).flatMap(([key, value]) => (value === undefined ? [] : [key]));
+  return Object.fromEntries(
+    [...fields, "seededFlowDigest"].filter((key) => held[key] !== undefined).map((key) => [key, held[key]]),
+  );
+}
 
 export type InstallAgentFromPackageInput = {
   packageName: string;
@@ -113,6 +127,12 @@ export type InstallAgentFromPackageInput = {
    * claim as the root's organization instead of falling back to platform.
    */
   claimantOrgId?: string | null;
+  /**
+   * cinatra#5567: further work of this install, run while the previous version
+   * can still be put back: the new runtime files are in place, the template is
+   * untouched. A throw undoes the install and leaves the agent that was there.
+   */
+  whileReversible?: () => Promise<void>;
 };
 
 export type InstallAgentFromPackageResult = {
@@ -232,10 +252,37 @@ async function acquireAgentPackagePayload(
       err instanceof Error ? err.message : err,
     );
   }
-  return extractAgentPackage(
+  const extracted = await extractAgentPackage(
     { packageName: input.packageName, packageVersion: input.packageVersion },
     resolvedConfig,
   );
+  // cinatra#3828: the registry extract places an agent without the install
+  // pipeline (a transitive member of the full-tree installer, the re-install
+  // after a publish), so it runs the pipeline's role rules here, judged as the
+  // kind this road installs. The extract is this road's own temporary copy, so
+  // a refusal removes it; no store directory is touched. The finalized store
+  // payload above was judged by the pipeline when it was installed.
+  const { readKindRoleFindingsFromStore, KindRoleRuleError } = await import("@/lib/extension-kind-role-install-gate");
+  // No store stands before this road, so it refuses a manifest kind other than
+  // "agent" itself, as the store does for a contradicting kind.
+  const declaredKind = (extracted.manifest as { cinatra?: { kind?: unknown } } | undefined)?.cinatra?.kind;
+  if (typeof declaredKind === "string" && declaredKind !== "agent") {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    throw new Error(`[installAgentFromPackage] ${input.packageName}: manifest cinatra.kind ${JSON.stringify(declaredKind)} contradicts the agent this road installs; refusing.`);
+  }
+  let findings: Awaited<ReturnType<typeof readKindRoleFindingsFromStore>>;
+  try {
+    findings = await readKindRoleFindingsFromStore(extracted.tempDir, "agent");
+  } catch (err) {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    throw err;
+  }
+  if (findings.length > 0) {
+    await cleanupExtractedAgentPackage(extracted.tempDir);
+    const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
+    throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
+  }
+  return extracted;
 }
 
 async function _installAgentFromPackageImpl(
@@ -593,10 +640,13 @@ async function _installAgentFromPackageImpl(
 
     let templateId: string;
     let versionId: string;
-    // cinatra#4264 A1b: the adopted row's lifecycle column before this install
-    // rewrote it, restored when a later step fails and the files roll back.
-    let lifecycleRestore: { templateId: string; prior: string | null } | null = null;
+    // The template as it stood before this install rewrote it, put back when a
+    // later step fails and the files roll back (cinatra#4264 A1b, cinatra#5567).
+    let templateRestore: { templateId: string; prior: Partial<CreateAgentTemplateInput> } | null = null;
+    let edgesTouched = false;
     try {
+      await input.whileReversible?.();
+
       const claimed = await claimAgentTemplateIdentity(
         { packageName: extracted.packageName, claim },
         { insert: () => createLocalAgentTemplateVersion({ seed: freshSeed }) },
@@ -608,7 +658,7 @@ async function _installAgentFromPackageImpl(
         // cinatra#4264 A1b (review 2): a fresh row has no prior declaration;
         // a later failure clears the list this install wrote.
         if (freshSeed.lifecycleConfig !== null && freshSeed.lifecycleConfig !== undefined) {
-          lifecycleRestore = { templateId, prior: null };
+          templateRestore = { templateId, prior: { lifecycleConfig: null } };
         }
       } else {
         const existing = claimed.row;
@@ -622,78 +672,77 @@ async function _installAgentFromPackageImpl(
         // the WHERE of every statement the update issues, all inside one
         // transaction. The resolution in the inert window above is only a fast
         // path — a row adopted between then and now still refuses HERE.
-        const updated = await updateAgentTemplate(
-          existing.id,
-          {
-            name: seed.name,
-            description: seed.description ?? undefined,
-            sourceNl: seed.sourceNl,
-            compiledPlan: seed.compiledPlan as CompiledStep[] | undefined,
-            inputSchema: seed.inputSchema,
-            outputSchema: seed.outputSchema ?? undefined,
-            approvalPolicy: seed.approvalPolicy as ApprovalPolicy | undefined,
-            type,
-            taskSpec: seed.taskSpec ?? undefined,
-            lgGraphCode,
-            lgGraphId,
-            executionProvider: (executionProvider as "openai" | "anthropic" | "gemini" | "langgraph" | "wayflow" | "default" | null) ?? undefined,
-            // cinatra#2047 D-1: re-project the compiled manifest LIFECYCLE
-            // declaration on every (re)install. Passed EXPLICITLY (never omitted) so
-            // a version that DROPS the block clears the column instead of leaving a
-            // stale repairCapable behind.
-            lifecycleConfig: seed.lifecycleConfig,
-            // cinatra#2498: re-project the OAS compiler's own binding-presence
-            // result on every (re)install, exactly as lifecycleConfig does — a
-            // version that DROPS its last binding must flip the column back to
-            // false, not leave a stale true behind. packageVersion rides the SAME
-            // update (below), not a separate call, so the two land ATOMICALLY:
-            // the run-completion materializer only trusts has_artifact_bindings
-            // when it's read alongside a package_version that still matches the
-            // reading run's own pin (codex round-2 finding) — a window where one
-            // column reflects the new version and the other the old would let a
-            // concurrently-completing run of the OLD version see a package_version
-            // match paired with the NEW version's (wrong) flag.
-            hasArtifactBindings: seed.hasArtifactBindings,
-            // cinatra#3208: the executed declaration re-projects on every
-            // (re)install for the same reason and under the same atomicity
-            // rule — it rides THIS update, alongside packageVersion, never a
-            // separate write, so a concurrently-completing run of the OLD
-            // version can never see a matching package_version paired with the
-            // NEW version's bindings.
-            artifactBindings: seed.artifactBindings,
-            // cinatra#4150: re-projected on every (re)install, so a version
-            // that drops its last declaration clears the list.
-            publishingSteps: seed.publishingSteps,
-            publishRows: seed.publishRows,
-            // cinatra#4903: the row remembers the digest of the flow this
-            // install leaves on it, written in this update's transaction.
-            recordSeededFlowDigest: true,
-            packageVersion: extracted.packageVersion,
-            agentDependencies:
-              Object.keys(agentDependencies).length > 0 ? agentDependencies : undefined,
-            connectorDependencies:
-              Object.keys(connectorDependencies).length > 0 ? connectorDependencies : undefined,
-            hitlScreens: seed.hitlScreens ?? undefined,
-            status: input.status ?? (existing.status as "draft" | "published" | "active"),
-            // Org + owner tier must follow the install target on re-install too.
-            // Otherwise the audit row written by installRegistryPackageAtScope says
-            // targetScope: { level: "team", id: "team-X" } while this DB row keeps
-            // the prior owner_level / owner_id, producing an auth-vs-state divergence
-            // for any downstream reader (e.g. enforceResourceAccess) that consults
-            // agent_templates.owner_level / owner_id.
-            // org_id rides the same rule (cinatra#847): the freshSeed persists it,
-            // so re-installing a still-NULL-org row (e.g. a boot-seeded template a
-            // user installs) must stamp org_id here or the org-scoped /agents
-            // "Installed agents" card keeps excluding it. undefined leaves the
-            // column unchanged. cinatra#2616 additionally RECORDS the claim on an
-            // adopted org-less row, so an anchor-only marketplace update no longer
-            // leaves the name unclaimed for the next organization to take.
-            orgId: effectiveOrgId,
-            ownerLevel: input.ownerLevel,
-            ownerId: input.ownerId,
-          },
-          claim,
-        );
+        const written: Partial<CreateAgentTemplateInput> = {
+          name: seed.name,
+          description: seed.description ?? undefined,
+          sourceNl: seed.sourceNl,
+          compiledPlan: seed.compiledPlan as CompiledStep[] | undefined,
+          inputSchema: seed.inputSchema,
+          outputSchema: seed.outputSchema ?? undefined,
+          approvalPolicy: seed.approvalPolicy as ApprovalPolicy | undefined,
+          type,
+          taskSpec: seed.taskSpec ?? undefined,
+          lgGraphCode,
+          lgGraphId,
+          executionProvider: (executionProvider as "openai" | "anthropic" | "gemini" | "langgraph" | "wayflow" | "default" | null) ?? undefined,
+          // cinatra#2047 D-1: re-project the compiled manifest LIFECYCLE
+          // declaration on every (re)install. Passed EXPLICITLY (never omitted) so
+          // a version that DROPS the block clears the column instead of leaving a
+          // stale repairCapable behind.
+          lifecycleConfig: seed.lifecycleConfig,
+          // cinatra#2498: re-project the OAS compiler's own binding-presence
+          // result on every (re)install, exactly as lifecycleConfig does — a
+          // version that DROPS its last binding must flip the column back to
+          // false, not leave a stale true behind. packageVersion rides the SAME
+          // update (below), not a separate call, so the two land ATOMICALLY:
+          // the run-completion materializer only trusts has_artifact_bindings
+          // when it's read alongside a package_version that still matches the
+          // reading run's own pin (codex round-2 finding) — a window where one
+          // column reflects the new version and the other the old would let a
+          // concurrently-completing run of the OLD version see a package_version
+          // match paired with the NEW version's (wrong) flag.
+          hasArtifactBindings: seed.hasArtifactBindings,
+          // cinatra#3208: the executed declaration re-projects on every
+          // (re)install for the same reason and under the same atomicity
+          // rule — it rides THIS update, alongside packageVersion, never a
+          // separate write, so a concurrently-completing run of the OLD
+          // version can never see a matching package_version paired with the
+          // NEW version's bindings.
+          artifactBindings: seed.artifactBindings,
+          // cinatra#4150: re-projected on every (re)install, so a version
+          // that drops its last declaration clears the list.
+          publishingSteps: seed.publishingSteps,
+          publishRows: seed.publishRows,
+          // cinatra#4903: the row remembers the digest of the flow this
+          // install leaves on it, written in this update's transaction.
+          recordSeededFlowDigest: true,
+          packageVersion: extracted.packageVersion,
+          agentDependencies:
+            Object.keys(agentDependencies).length > 0 ? agentDependencies : undefined,
+          connectorDependencies:
+            Object.keys(connectorDependencies).length > 0 ? connectorDependencies : undefined,
+          hitlScreens: seed.hitlScreens ?? undefined,
+          status: input.status ?? (existing.status as "draft" | "published" | "active"),
+          // Org + owner tier must follow the install target on re-install too.
+          // Otherwise the audit row written by installRegistryPackageAtScope says
+          // targetScope: { level: "team", id: "team-X" } while this DB row keeps
+          // the prior owner_level / owner_id, producing an auth-vs-state divergence
+          // for any downstream reader (e.g. enforceResourceAccess) that consults
+          // agent_templates.owner_level / owner_id.
+          // org_id rides the same rule (cinatra#847): the freshSeed persists it,
+          // so re-installing a still-NULL-org row (e.g. a boot-seeded template a
+          // user installs) must stamp org_id here or the org-scoped /agents
+          // "Installed agents" card keeps excluding it. undefined leaves the
+          // column unchanged. cinatra#2616 additionally RECORDS the claim on an
+          // adopted org-less row, so an anchor-only marketplace update no longer
+          // leaves the name unclaimed for the next organization to take.
+          orgId: effectiveOrgId,
+          ownerLevel: input.ownerLevel,
+          ownerId: input.ownerId,
+        };
+        // The claimed row carries only its identity columns; the undo needs them all.
+        const held = await readAgentTemplateByPackageName(extracted.packageName);
+        const updated = await updateAgentTemplate(existing.id, written, claim);
         // A null result is a REFUSAL, not a shrug: the row moved or was removed
         // under us. Never write a version, an edge or a commit after one.
         if (!updated) {
@@ -702,15 +751,7 @@ async function _installAgentFromPackageImpl(
               "not be applied — the template row moved or was removed mid-install. Retry the install.",
           );
         }
-        if (existing.lifecycleConfig !== undefined) {
-          lifecycleRestore = { templateId: existing.id, prior: existing.lifecycleConfig ?? null };
-        }
-        await createAgentVersion({
-          id: versionId,
-          templateId: existing.id,
-          contentHash,
-          snapshot,
-        });
+        if (held) templateRestore = { templateId: existing.id, prior: priorTemplateValues(held, written) };
         templateId = existing.id;
       }
 
@@ -720,7 +761,14 @@ async function _installAgentFromPackageImpl(
       // read already happened in the inert window above; a WRITE failure here
       // throws into the catch below (materialize rollback) like any other
       // post-write failure on this path.
+      edgesTouched = true;
       await writeDependencyEdgesToCanonicalRows(dependencyEdgeTargets, dependencyEdges);
+
+      // The version row of an updated template is the LAST write (cinatra#5567):
+      // new runs take the latest one, so none may stay from a failed install.
+      if (claimed.mode !== "created") {
+        await createAgentVersion({ id: versionId, templateId, contentHash, snapshot });
+      }
 
       // Commit the materialize (deletes .old backup).
       if (materializeResult !== null) {
@@ -747,23 +795,32 @@ async function _installAgentFromPackageImpl(
       if (materializeResult !== null) {
         await rollbackMaterialize(materializeResult);
       }
-      // cinatra#4264 A1b (review 1): the files are back on the previous
-      // version, so the lifecycle column this install rewrote goes back too;
-      // a stored regenerate list must never outlive the flow it was checked
-      // against. Best-effort like the rollback: the original error is rethrown.
-      if (lifecycleRestore) {
+      // The files are back on the previous version, so everything this install
+      // rewrote on the template goes back too (cinatra#5567), as do the edges.
+      // Best-effort like the rollback: the original error is rethrown.
+      if (templateRestore) {
         try {
-          await updateAgentTemplate(
-            lifecycleRestore.templateId,
-            { lifecycleConfig: lifecycleRestore.prior },
-            claim,
-          );
+          await updateAgentTemplate(templateRestore.templateId, templateRestore.prior, claim);
         } catch (restoreErr) {
           console.warn(
-            `[installAgentFromPackage] could not restore the lifecycle declaration of ` +
+            `[installAgentFromPackage] could not restore the template of ` +
               `'${extracted.packageName}' after the rollback:`,
             restoreErr,
           );
+        }
+      }
+      if (edgesTouched) {
+        for (const target of dependencyEdgeTargets) {
+          if (!target.priorEdges) continue;
+          try {
+            await writeDependencyEdgesToCanonicalRows([target], target.priorEdges);
+          } catch (restoreErr) {
+            console.warn(
+              `[installAgentFromPackage] could not restore the dependency edges of ` +
+                `'${extracted.packageName}' after the rollback:`,
+              restoreErr,
+            );
+          }
         }
       }
       throw dbErr;

@@ -583,7 +583,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 34
+      "timeoutMinutes": 25
     },
     {
       "context": "Presence-degraded root integration suites (required-only universe)",

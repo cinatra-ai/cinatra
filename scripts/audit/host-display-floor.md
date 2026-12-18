@@ -352,9 +352,8 @@ removed entry is stale until `--write-baseline` drops it, and the base guard
 refuses a list that grew against the base. A section that is missing from the
 base's baseline is taken from this change only when the base's own copy of
 this script does not name that section; when it does, a missing section counts
-as empty. The list landed with four entries (`drafts-output`,
-`followups-output`, `recipients-output`, `send-output`). Each names
-cinatra#5376, the issue that deletes them. An entry that two unrelated
+as empty. The list landed with four entries and is empty now: the table holds
+no translator (cinatra#5376, cinatra#5849). An entry that two unrelated
 extensions name, or that no pinned extension names, is not a finding in this
 stage; the OK line counts both (zero of each today). The test is
 `__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).

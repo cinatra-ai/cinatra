@@ -38,7 +38,7 @@ import {
   type AgentRunStatus,
 } from "./store";
 import { resolveWayflowUrl } from "./wayflow-url";
-import { claimPause, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { declaredPublishRowsFor } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
@@ -772,15 +772,27 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     const { prepareWayflowResume, sendWayflowResume } = await import("./review-task-actions");
     // cinatra#3745: the resume names the decision this Publish released, for the calls of this visit.
     const prepared = await prepareWayflowResume(run.id, agentUrl, { publishDecisionId: releasedDecisionId });
+    let leg: number | undefined; // cinatra#6074: the leg the fence starts
     try {
-      await transitionRunStatus(run.id, "pending_approval", "running", { pauseFence: { token: claim.token, generation: claim.generation } }, authority);
+      await transitionRunStatus(run.id, "pending_approval", "running",
+        { pauseFence: { token: claim.token, generation: claim.generation }, onLegStarted: (n) => { leg = n; } }, authority);
     } catch (err) {
       // A stop or another claimer since the claim: the lease is no longer this Publish's, and nothing is sent.
       if (isStale(err)) stage = "fence-lost";
       throw err;
     }
     stage = "fenced";
-    await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token });
+    // cinatra#5983: while this sender lives, the run records that it is alive (keepSenderAlive); the keeper is
+    // stopped before the settle, on every road past the fence. The fence's send lease is unchanged.
+    // cinatra#6074: the send also records the end of the leg the fence started, once the answer is handled; a send
+    // that throws records none, so the run's repair stays open.
+    const keeper = keepSenderAlive({ runId: run.id, orgId: run.orgId, token: claim.token }, authority);
+    try {
+      await sendWayflowResume({ run, contextId, text: PUBLISH_RESUME_TEXT, authority, prepared, pauseClaimToken: claim.token,
+        resumed: { leg, previousLegEnded: claim.previousLegEnded } });
+    } finally {
+      keeper.stop();
+    }
   } catch (err) {
     console.warn(`[publish-decision] a released publish could not resume its run: ${nameOf(err)}`);
     if (stage === "before-fence") await giveBack().catch((fault: unknown) => { throw opaque(fault); });
@@ -1084,6 +1096,8 @@ export async function releasedPublishAwaitsResume(
 /**
  * The call-site check of the model bridge and the passthrough road (A6): may this call of `run` go on? `verifiedStepId`
  * is the step the runtime signed for the call, or undefined when the call carries no verified step.
+ *   - cinatra#5983: a call under a decision is served only while the run is `running`, read under the run row's lock in
+ *     the same transaction that claims the call, so a stop that committed first refuses it, nothing claimed.
  *   - A verified step with a decision row is served only while that row (its newest) reads `released` and the review
  *     fence of its attempt still holds (reviewFenceHolds, read under the run row's lock, cinatra#4762): an output of the
  *     attempt written after the release, or a review of it opened since, refuses the call until it is approved. In the
@@ -1123,7 +1137,10 @@ export async function publishCallAllowed(
       // read with no generation included) and moved the run to a newer attempt, whose own approval it is not. Under the
       // lock the decision is read again; only that reading decides, and it must still be the same released row.
       const claimed = await withRunRowLock(run.id, async (tx, locked) => {
-        if (!locked) return false;
+        // cinatra#5983: only a run that is still running publishes. The status is read under the run row's lock, in
+        // the transaction that claims the call: a stop either committed before (seen here: refused, nothing claimed)
+        // or waits for this claim and lands after it (the call was admitted while the run ran). Not a read-then-act.
+        if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
         if (!current || current.id !== row.id || current.status !== "released") return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;

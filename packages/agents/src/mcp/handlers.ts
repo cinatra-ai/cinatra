@@ -1,4 +1,5 @@
 import { ARTIFACT_ALLOWED_CINATRA_KEYS } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
 import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
@@ -73,6 +74,7 @@ import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 // Agent-source on-disk path resolution + vendor-segment derivation (extracted
 // from this file to stay under the file-size ratchet; cinatra#537 path-safety).
 import {
+  originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
   resolveAgentOasPathForRead,
@@ -4294,7 +4296,7 @@ async function handleAgentBuilderGitPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available. Otherwise the
         // fixture-backed fallback silently drops the dev-mode override.
@@ -4397,8 +4399,8 @@ async function handleAgentBuilderGitPublish(
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.
-      // single source of truth: scope comes from gitPublishConfig.packageScope,
-      // which reflects the dev-mode vendorScopeOverride when set.
+      // cinatra#6177 — the scope is the one the package was published under, not
+      // a differing scope from the environment.
       try {
         await updateAgentTemplateOrigin(result.packageName, {
           packageName: result.packageName,
@@ -4406,7 +4408,7 @@ async function handleAgentBuilderGitPublish(
           destinationId: destination === "private"
             ? (gitPublishConfig as { destinationId?: string }).destinationId ?? null
             : null,
-          scope: gitPublishConfig.packageScope,
+          scope: originScopeOfPublishedAgent(result.packageName, gitPublishConfig.packageScope),
           visibility: destination,
           registryUrl: gitPublishConfig.registryUrl,
           importedFrom: {
@@ -4693,9 +4695,11 @@ async function validateArtifactPackageOnDisk(
   packageRoot: string,
 ): Promise<{ valid: boolean; errors: string[] }> {
   let pkgCinatra: Record<string, unknown> = {};
+  let pkgName: unknown;
   try {
     const pkgRaw = await readFile(join(packageRoot, "package.json"), "utf8");
     const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+    pkgName = pkg.name;
     if (pkg.cinatra && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra)) {
       pkgCinatra = pkg.cinatra as Record<string, unknown>;
     }
@@ -4720,6 +4724,16 @@ async function validateArtifactPackageOnDisk(
     // widening of the canonical Set. Twin of the message in
     // `packages/extensions/src/artifact-handler.ts`.
     errors.push(`artifact extensions may only declare cinatra.{${[...ARTIFACT_ALLOWED_CINATRA_KEYS].join(",")}}; unexpected key(s): ${extraneous.join(", ")}.`);
+  }
+  // cinatra.declaredTables (cinatra#6254): the tables an artifact extension
+  // owns meet the SAME parser an agent's declaration meets at publish and at
+  // install preflight, so the author sees the same refusal for either kind.
+  if (pkgCinatra.declaredTables != null) {
+    try {
+      parseDeclaredTables(pkgCinatra.declaredTables, typeof pkgName === "string" ? pkgName : "");
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   // Forbidden kind-foreign sidecars on disk (stale from a reused slug): an
   // agent oas.json must not coexist in an artifact package.
@@ -5374,7 +5388,7 @@ async function publishDeclarativePackage(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         publishConfig = publishScopeOverride
           ? { ...fallback, packageScope: `@${publishScopeOverride}` }
           : fallback;
@@ -5972,7 +5986,7 @@ async function handleAgentBuilderRegistryPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError) {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available.
         registryPublishConfig = registryPublishScopeOverride

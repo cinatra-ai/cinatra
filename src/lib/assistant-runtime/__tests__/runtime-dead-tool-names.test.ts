@@ -52,6 +52,9 @@ const DEAD_LABEL_NAMES = [
   // The Drupal connector keeps this name off registerTool, and no production
   // caller or function-tool offer delivers it to the chat stream (cinatra#5102).
   "drupal_content_editor_run",
+  // The WordPress connector keeps this name off registerTool too (its relay is called
+  // in-process), so the label that was drawn for it was dead as well (cinatra#5102).
+  "wordpress_content_editor_run",
 ];
 
 describe("runtime tool-name tables carry no dead name", () => {

@@ -164,7 +164,6 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | hosted-mcp-wire-gate | name%3AAssistant-runtime%20suite%20(the%20gate's%20runtime-side%20companions) | 1706 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | devperf-invariants | name%3Adevperf%20invariants%20(scripts%2F__tests__%2F) | 1740 | CI_RUNNER_POOL | vitest | governed | 3 |
 | build-image.yml | devperf-invariants | name%3ADocker%20host-port%20drift%20guard%20(scripts%2Flib%2F) | 1743 | CI_RUNNER_POOL | node:test | node:test | 3 |
-| build-image.yml | perpetual-core | name%3AAgent%20extension%20code%20gate%20tests | 1892 | CI_RUNNER_POOL | node:test | node:test | 3 |
 | build-image.yml | perpetual-core | name%3APerpetual%20system%20loops%20gate%20tests | 1901 | CI_RUNNER_POOL | vitest | governed | 3 |
 | build-image.yml | perpetual-core | name%3AExtension%20license-field%20gate%20tests | 1913 | CI_RUNNER_POOL | vitest | governed | 3 |
 | build-image.yml | perpetual-core | name%3AWP%20MCP%20gateway%20fixture%20pin-integrity%20gate%20tests | 1930 | CI_RUNNER_POOL | node:test | node:test | 3 |

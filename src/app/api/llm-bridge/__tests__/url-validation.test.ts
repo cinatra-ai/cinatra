@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import {
   BridgeUrlError,
-  isYouTubeUrlStrict,
+  isUrlHostListed,
   stripBrackets,
   validateAddress,
   validateExternalUrl,
@@ -168,26 +168,44 @@ describe("stripBrackets", () => {
   });
 });
 
-describe("isYouTubeUrlStrict (host-allowlist)", () => {
+// cinatra#5113: the hosts are the ones an adapter states; core holds no list.
+// Made-up hosts only. Before the change the comparison does not exist yet:
+// red-first-expect: isUrlHostListed) is not a function
+describe("isUrlHostListed (exact host comparison over stated hosts)", () => {
+  const STATED = new Set([
+    "media.example.com",
+    "www.media.example.com",
+    "md.example",
+    "xn--mdia-bpa.example",
+    "Upper.Example.com",
+  ]);
+
   it.each([
-    "https://youtube.com/watch?v=dQw4w9WgXcQ",
-    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
-    "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
-    "https://youtube-nocookie.com/embed/dQw4w9WgXcQ",
-    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
-    "https://youtu.be/dQw4w9WgXcQ",
-  ])("accepts %s", (rawUrl) => {
-    expect(isYouTubeUrlStrict(rawUrl)).toBe(true);
+    "https://media.example.com/watch?v=abc",
+    "https://www.media.example.com/watch?v=abc",
+    "https://md.example/abc",
+    // The parser lowercases the URL's host name.
+    "https://MEDIA.Example.COM/watch?v=abc",
+    // An internationalised host is compared in its ASCII form.
+    "https://média.example/abc",
+  ])("matches %s", (rawUrl) => {
+    expect(isUrlHostListed(rawUrl, STATED)).toBe(true);
   });
 
   it.each([
-    "https://youtube.com.evil.example/x",
-    "https://evil.example/youtube.com/x",
-    "https://fake-youtube.com/x",
-    "https://yt.example/x",
+    "https://media.example.com.evil.example/x",
+    "https://evil.example/media.example.com/x",
+    "https://fake-media.example.com/x",
+    "https://sub.media.example.com/x",
+    "https://media.example.com./x",
+    // A stated entry that is not lowercase never matches (fail closed).
+    "https://upper.example.com/x",
     "not a url",
-  ])("rejects spoofing/non-youtube %s", (rawUrl) => {
-    expect(isYouTubeUrlStrict(rawUrl)).toBe(false);
+  ])("does not match %s", (rawUrl) => {
+    expect(isUrlHostListed(rawUrl, STATED)).toBe(false);
+  });
+
+  it("matches nothing when the adapter states no host", () => {
+    expect(isUrlHostListed("https://media.example.com/x", new Set())).toBe(false);
   });
 });

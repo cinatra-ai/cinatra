@@ -201,7 +201,6 @@ export {
 export {
   selectSkillDeliveryAdapter,
   OpenAiShellSkillDelivery,
-  GeminiInlineSkillDelivery,
   AnthropicContainerSkillDelivery,
   type SkillDeliveryAdapter,
   type SkillDeliveryResult,
@@ -498,6 +497,7 @@ export {
 } from "./usage-metering";
 export type { UsageAttribution } from "./usage-metering";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
 import { withActorContext, getActorContext } from "./actor-context";
 import {
   assertScriptedProviderNotProduction,
@@ -1151,12 +1151,13 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   let personalContext = "";
 
   if (!isEmptyInjectedSkillSet(input.injectedSkills)) {
-    // Core-owned provider -> mechanism map. An INLINE provider SHORT-CIRCUITS
+    // The transport the provider's connector declares, else core's provider ->
+    // mechanism map (cinatra#5112). An INLINE provider SHORT-CIRCUITS
     // here: core performs the budgeted one-hop reference expansion itself and
     // never consults a delivery adapter or a connector surface, so a router
     // skill's reference files are reachable on an inline provider exactly as
     // they are through tool-mount / container delivery.
-    if (isInlineSkillMechanism(input.provider)) {
+    if (isInlineSkillMechanism(input.provider, declaredSkillDeliveryTransport(input.provider))) {
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
       });
