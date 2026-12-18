@@ -63,6 +63,22 @@ export function hitlGateIdentityKey(gate: {
 }
 
 /**
+ * WHETHER A GATE NAMES ONE OF THE APPLICATION'S OWN RENDERERS: the id itself,
+ * and with `variants` also its `<id>:` prefixed variants. The one comparison of
+ * a renderer id with an application renderer's own id in this module; the
+ * grouped setup form and the schema-field fallback both read it here
+ * (cinatra#6168), so a shared reading adds no comparison of its own.
+ */
+function namesOwnRenderer(xRenderer: string, rendererId: string, variants: boolean): boolean {
+  return xRenderer === rendererId || (variants && xRenderer.startsWith(`${rendererId}:`));
+}
+
+/** Whether a gate names the schema-field fallback renderer (its id exactly). */
+function isSchemaFieldFallbackRenderer(xRenderer: string): boolean {
+  return namesOwnRenderer(xRenderer, SCHEMA_FIELD_FALLBACK_RENDERER_ID, false);
+}
+
+/**
  * Grouped-setup form classification. Both panels match the base renderer
  * id and its `<id>:` prefixed variants; the orchestrator stepper
  * additionally treats a renderer whose binding declares the setup form kind
@@ -74,12 +90,7 @@ export function isGroupedSetupRenderer(
   xRenderer: string,
   opts?: { includeSetupFormSuffix?: boolean },
 ): boolean {
-  if (
-    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||
-    xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)
-  ) {
-    return true;
-  }
+  if (namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID, true)) return true;
   return opts?.includeSetupFormSuffix === true && hasSetupFormBinding(xRenderer);
 }
 
@@ -1138,7 +1149,7 @@ export function fallbackGateFieldsSchema(gate: {
   reviewTaskId: string;
   schema: unknown;
 }): Record<string, unknown> | null {
-  if (gate.xRenderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID) return null;
+  if (typeof gate.xRenderer !== "string" || !isSchemaFieldFallbackRenderer(gate.xRenderer)) return null;
   if (isSetupGateTaskId(gate.reviewTaskId)) return null;
   const reading = readSchemaFieldGate(gate.schema);
   return reading.kind === "fields" ? reading.renderSchema : null;
