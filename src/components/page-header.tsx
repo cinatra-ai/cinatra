@@ -70,7 +70,7 @@ interface PageHeaderProps {
    */
   align?: "start" | "center";
   /**
-   * Render an etched paired-line `<Separator major>` beneath the header
+   * Render an etched paired-line `<Separator data-major>` beneath the header
    * block as a section-rule divider. Default ON (owner directive
    * 2026-05-20 — every page chrome carries the section rule beneath its
    * PageHeader); pass `divider={false}` to opt a specific surface out.

@@ -16,6 +16,13 @@ const PALETTES = [
 // Tailwind composes box-shadow from five layers; the four it leaves unset compute to this transparent zero layer.
 const UNSET_SHADOW_LAYER = "rgba(0, 0, 0, 0) 0px 0px 0px 0px";
 
+// The retro stylesheet mixes the light shadow from the ink token. The browser
+// writes a mixed colour as `color(srgb r g b / a)` with channels from 0 to 1.
+// The reading compares the colour value, so that notation is written as rgba().
+const asRgba = (layer: string) =>
+  layer.replace(/color\(srgb ([\d.]+) ([\d.]+) ([\d.]+) \/ ([\d.]+)\)/, (_match, r, g, b, a) =>
+    `rgba(${[r, g, b].map((channel) => Math.round(Number(channel) * 255)).join(", ")}, ${Number(a)})`);
+
 for (const palette of PALETTES) {
   test(`specs/app-components.html#Tooltip / Popover default padding, corners and shadow — ${palette.name}`, async ({ page }) => {
     // Initialize next-themes as the maintained primitive conformance cases do.
@@ -47,7 +54,7 @@ for (const palette of PALETTES) {
       topLeft: "6px", topRight: "6px", bottomLeft: "6px", bottomRight: "6px" });
     const shadow = await content.evaluate((element) => getComputedStyle(element).boxShadow);
     // Split on the commas between layers, never on the commas inside a colour.
-    const drawn = shadow.split(/,(?![^(]*\))/).map((layer) => layer.trim()).filter((layer) => layer !== UNSET_SHADOW_LAYER);
+    const drawn = shadow.split(/,(?![^(]*\))/).map((layer) => asRgba(layer.trim())).filter((layer) => layer !== UNSET_SHADOW_LAYER);
     expect(drawn).toEqual([palette.shadow]);
   });
 }

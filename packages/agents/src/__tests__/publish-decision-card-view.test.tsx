@@ -233,7 +233,11 @@ describe("the drawn card", () => {
     const rows = Array.from(root.querySelector("dl")!.children) as HTMLElement[];
     expect(rows).toHaveLength(3);
     for (const row of rows) expect(Array.from(row.classList)).toContain("min-w-0");
-    const tableFrame = root.querySelector("table")!.parentElement!;
+    // The table is the stock table: it scrolls in its own container, and the frame around it keeps to the card.
+    const tableScroll = root.querySelector<HTMLElement>('[data-slot="table-container"]')!;
+    expect(tableScroll.firstElementChild).toBe(root.querySelector("table"));
+    expect(Array.from(tableScroll.classList)).toContain("overflow-x-auto");
+    const tableFrame = tableScroll.parentElement!;
     for (const token of ["min-w-0", "max-w-full", "overflow-x-auto"]) expect(Array.from(tableFrame.classList)).toContain(token);
     const itemsValue = root.querySelector<HTMLElement>('dd[data-publish-row-kind="artifacts"]')!;
     for (const token of ["min-w-0", "max-w-full"]) expect(Array.from(itemsValue.classList)).toContain(token);

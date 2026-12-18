@@ -152,6 +152,15 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
     shiftOnMaxFiles: true,
   });
 
+  // The input sits in the label of the trigger, so the trigger text names
+  // it. Since 18.0.2 react-dropzone gives the input the generic name "file
+  // upload", and that name would replace the trigger text. `undefined`
+  // removes the attribute. The dropzone is the community file, so the fix is
+  // here, at the call site.
+  const getInputProps = ((props) => ({
+    ...dropzone.getInputProps(props),
+    "aria-label": undefined,
+  })) as typeof dropzone.getInputProps;
   const hasFile = dropzone.fileStatuses.length > 0;
 
   /** Cancel: clear the selection and return to the "choose a package" state. */
@@ -204,13 +213,13 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
 
   return (
     <div className="flex flex-col gap-6">
-      <Dropzone {...dropzone}>
+      <Dropzone {...dropzone} getInputProps={getInputProps}>
         <div className="flex justify-end">
           <DropzoneMessage />
         </div>
         {!hasFile && (
           <DropZoneArea className="border-none bg-transparent p-0 shadow-none ring-0 focus-visible:ring-0">
-            <DropzoneTrigger className="flex flex-col items-center gap-4 p-8 text-center text-sm w-full">
+            <DropzoneTrigger className="flex flex-col items-center gap-4 bg-transparent p-8 text-center text-sm w-full hover:bg-transparent">
               <CloudUploadIcon className="h-8 w-8 text-muted-foreground" />
               <div>
                 <p className="font-medium text-foreground">Select an extension package</p>

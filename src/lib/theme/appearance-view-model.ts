@@ -13,16 +13,22 @@ import {
   type OverrideScope,
 } from "./operator-theme";
 import { packValues, resolveTokenValue, tokenKind, type TokenKind } from "./theme-pack-values";
-import type { Measurement, Refusal } from "./validate-overrides";
+import type { Measurement, MeasurementLevel, Refusal } from "./validate-overrides";
 
-export type RowState = "ok" | "refused" | "unchecked";
+/** `warning`: a reading under what the shadcn default reaches. It is stored; it never refuses. */
+export type RowState = "ok" | "warning" | "refused" | "unchecked";
 
 export type MeasuredCell = {
   mode: Mode;
   against: string;
   rule: Measurement["rule"];
   measured: number;
+  /** The floor a refusal is decided on; for a role that never refuses, the warning floor of the mode. */
   floor: number;
+  /** The warning floor of the mode: what the shadcn default reaches. */
+  warningFloor: number;
+  level: MeasurementLevel;
+  /** False only under an error floor. */
   ok: boolean;
 };
 
@@ -43,16 +49,23 @@ export type AppearanceRow = {
 /** `6.3:1`, `21.4`, or an em-dash-free fallback for a token no pair measures. */
 export function formatMeasured(cell: MeasuredCell | undefined): string {
   if (!cell) return "no check";
-  if (cell.rule === "status-separation") return `${cell.measured.toFixed(1)} apart (floor ${cell.floor})`;
-  return `${cell.measured.toFixed(2)}:1 on ${cell.against} (floor ${cell.floor}:1)`;
+  const apart = cell.rule === "status-separation";
+  const reading = apart ? `${cell.measured.toFixed(1)} apart` : `${cell.measured.toFixed(2)}:1 on ${cell.against}`;
+  if (cell.level === "warning") {
+    return `${reading} (the shadcn default reaches ${cell.warningFloor}${apart ? "" : ":1"})`;
+  }
+  return `${reading} (floor ${cell.floor}${apart ? "" : ":1"})`;
 }
+
+const LEVEL_ORDER: readonly MeasurementLevel[] = ["pass", "warning", "error"];
 
 function worst(cells: MeasuredCell[]): MeasuredCell | undefined {
   return cells.reduce<MeasuredCell | undefined>((acc, cell) => {
     if (!acc) return cell;
-    // A failing cell beats a passing one; otherwise the lowest margin wins.
-    if (cell.ok !== acc.ok) return cell.ok ? acc : cell;
-    return cell.measured / cell.floor < acc.measured / acc.floor ? cell : acc;
+    // The worse level wins; within one level the lowest margin wins.
+    if (cell.level !== acc.level) return LEVEL_ORDER.indexOf(cell.level) > LEVEL_ORDER.indexOf(acc.level) ? cell : acc;
+    const margin = (c: MeasuredCell) => c.measured / (c.level === "warning" ? c.warningFloor : c.floor);
+    return margin(cell) < margin(acc) ? cell : acc;
   }, undefined);
 }
 
@@ -93,13 +106,17 @@ export function appearanceRows(
           rule: m.rule,
           measured: m.measured,
           floor: m.floor,
+          warningFloor: m.warningFloor,
+          level: m.level,
           ok: m.ok,
         }));
       const cell = worst(cells);
       if (cell) measured[mode] = cell;
     }
     const own = refusals.filter((r) => r.token === token || r.against === token);
-    const state: RowState = own.length > 0 ? "refused" : Object.keys(measured).length > 0 ? "ok" : "unchecked";
+    const warned = Object.values(measured).some((cell) => cell?.level === "warning");
+    const state: RowState =
+      own.length > 0 ? "refused" : warned ? "warning" : Object.keys(measured).length > 0 ? "ok" : "unchecked";
     return {
       token,
       kind: tokenKind(token),

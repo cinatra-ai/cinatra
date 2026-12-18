@@ -32,9 +32,18 @@
  * `canWrite`, never assumed.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Loader2, Plus } from "lucide-react";
+import { AlertTriangle, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { FieldError } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
 
 import type { DashboardConfigV1_1 } from "../store/dashboard-config";
 import {
@@ -386,46 +395,49 @@ export function EntityDashboardsShell({
     // Top-level error: the very first load failed and there is nothing to show.
     if (listError && view == null) {
       return (
-        <div
+        <Empty
           role="alert"
-          className="flex flex-col items-center gap-3 rounded-lg border border-border bg-surface p-8 text-center"
+          className="border"
           data-cinatra-entity-dashboards-state="error"
         >
-          <AlertTriangle aria-hidden="true" className="size-5 text-destructive" />
-          <p className="text-sm text-muted-foreground">
-            Couldn’t load dashboards.
-          </p>
-          <Button variant="outline" onClick={() => void loadList()}>
-            Retry
-          </Button>
-        </div>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <AlertTriangle aria-hidden="true" />
+            </EmptyMedia>
+            <EmptyTitle>Couldn’t load dashboards.</EmptyTitle>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button variant="outline" onClick={() => void loadList()}>
+              Retry
+            </Button>
+          </EmptyContent>
+        </Empty>
       );
     }
 
     // Initial loading: no view yet and a load is in flight.
     if (view == null && (list == null || pendingId != null)) {
       return (
-        <div
-          role="status"
-          className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground"
-          data-cinatra-entity-dashboards-state="loading"
-        >
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          Loading dashboards…
-        </div>
+        <Empty data-cinatra-entity-dashboards-state="loading">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Spinner />
+            </EmptyMedia>
+            <EmptyTitle>Loading dashboards…</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
       );
     }
 
     // Empty: the list resolved with no readable dashboards.
     if (view == null && list != null && list.dashboards.length === 0) {
       return (
-        <div
-          className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border bg-surface p-8 text-center"
-          data-cinatra-entity-dashboards-state="empty"
-        >
-          <p className="text-sm text-muted-foreground">No dashboards yet.</p>
+        <Empty className="border" data-cinatra-entity-dashboards-state="empty">
+          <EmptyHeader>
+            <EmptyTitle>No dashboards yet.</EmptyTitle>
+          </EmptyHeader>
           {list.canCreate ? (
-            <>
+            <EmptyContent>
               <Button onClick={() => setEmptyCreateOpen(true)}>
                 <Plus aria-hidden="true" className="size-3.5 shrink-0" />
                 New dashboard
@@ -438,9 +450,9 @@ export function EntityDashboardsShell({
                 submitLabel="Create"
                 onSubmit={onCreate}
               />
-            </>
+            </EmptyContent>
           ) : null}
-        </div>
+        </Empty>
       );
     }
 
@@ -450,13 +462,9 @@ export function EntityDashboardsShell({
       return (
         <>
           {switchError ? (
-            <p
-              role="alert"
-              className="mb-2 text-sm text-destructive"
-              data-cinatra-entity-dashboards-state="switch-error"
-            >
+            <FieldError className="mb-2" data-cinatra-entity-dashboards-state="switch-error">
               {switchError}
-            </p>
+            </FieldError>
           ) : null}
           <div key={view.id}>
             {renderDashboard({

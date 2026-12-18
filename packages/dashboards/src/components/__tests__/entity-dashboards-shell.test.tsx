@@ -726,7 +726,7 @@ describe("EntityDashboardsShell — Rename / Delete in the edit-mode toolbar", (
     // select group, this one edit group and the trailing Save group, with the
     // single separator that already divided them.
     expect(toolbar.querySelectorAll('[data-slot="toolbar-group"]').length).toBe(3);
-    expect(toolbar.querySelectorAll("div[aria-hidden].w-px").length).toBe(1);
+    expect(toolbar.querySelectorAll('[data-slot="toolbar-separator"]').length).toBe(1);
     // Still worded controls, never a re-grown overflow.
     expectNoOverflowControl(toolbar);
   });
@@ -743,7 +743,7 @@ describe("EntityDashboardsShell — Rename / Delete in the edit-mode toolbar", (
         .map((b) => b.textContent?.trim()),
     ).toEqual(["Add text", "Add portlet"]);
     expect(toolbar.querySelectorAll('[data-slot="toolbar-group"]').length).toBe(3);
-    expect(toolbar.querySelectorAll("div[aria-hidden].w-px").length).toBe(1);
+    expect(toolbar.querySelectorAll('[data-slot="toolbar-separator"]').length).toBe(1);
   });
 
   test("the default (Overview) dashboard raises neither — the original gate, unchanged", async () => {

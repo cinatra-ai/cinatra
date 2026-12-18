@@ -40,7 +40,7 @@ export function TokenTimeSeriesChart({ data, days }: TokenTimeSeriesChartProps) 
               type="button"
               variant="ghost"
               onClick={() => handleRangeChange(r)}
-              className={`h-auto rounded-chip px-3 py-1 text-xs font-medium transition ${
+              className={`h-auto rounded-chip px-[0.75rem] py-1 text-xs font-medium transition ${
                 days === r
                   ? "bg-foreground text-background"
                   : "bg-surface-muted text-muted-foreground hover:bg-surface-strong"

@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { CircleX } from "lucide-react";
 
-import { Button, Spinner } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import {
   reviewBlockedCopy,
   reviewSettledCopy,

@@ -33,9 +33,14 @@ afterAll(() => {
 
 async function renderPicker(enabled: boolean) {
   const { MatchesCronPicker } = await import("../_matches-cron-picker");
-  return render(
+  const view = render(
     <MatchesCronPicker initial={{ enabled, cronExpression: enabled ? "0 9 * * *" : null, timezone: "UTC" }} />,
   );
+  // The schedule is a closed collapsible: a user opens it first, and its
+  // controls are not in the document before that.
+  expect(screen.queryByRole("checkbox", { name: "Enabled" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Schedule \(/ }));
+  return view;
 }
 
 describe("Matches tab: the schedule's Enabled control", () => {

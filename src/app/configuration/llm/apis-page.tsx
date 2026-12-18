@@ -28,9 +28,9 @@ import { DefaultProvidersCard } from "@/app/configuration/llm/_default-llm-selec
 // into an on-demand Administration diagnostic.
 import { AnthropicDiagnosticsCard } from "@/app/configuration/llm/anthropic-diagnostics-card";
 import { Input } from "@/components/ui/input";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -207,13 +207,13 @@ async function OpenAIModalContent() {
               <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {openai.OPENAI_SERVICE_TIER_OPTIONS.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Field>
           <Field>
@@ -227,13 +227,13 @@ async function OpenAIModalContent() {
                   <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     {availableModels.map((model) => (
                       <SelectItem key={model} value={model} disabled={!selectableModels.has(model)}>
                         {model}
                       </SelectItem>
                     ))}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
               </>
             ) : (
@@ -254,10 +254,10 @@ async function OpenAIModalContent() {
               <SelectTrigger className="w-full rounded-control border border-line bg-surface-strong px-4 py-3">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 <SelectItem value="on">Enabled</SelectItem>
                 <SelectItem value="off">Disabled</SelectItem>
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           </Field>
           <div className="sm:col-span-2 flex justify-end">

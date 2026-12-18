@@ -23,6 +23,14 @@ import type {
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { buildRunStepPath } from "@/lib/agent-url";
 import { runReviewGateStepKey } from "@cinatra-ai/agents/run-surface-rail-step";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 /**
  * Deep-link a gate to the reading that decides it: the RUN's own address, with
@@ -153,56 +161,47 @@ export function GateVolumePanel({
           className="overflow-hidden rounded-lg border border-line bg-surface-strong"
           data-testid="gate-volume-listing"
         >
-          <div className="overflow-x-auto">
-            <table className="w-full border-separate border-spacing-0 text-xs">
-              <thead>
-                <tr>
-                  {["Artifact type", "Destination", "Origin", "Targets", "Open for", ""].map((h, i) => (
-                    <th
-                      key={h || `col-${i}`}
-                      className="border-b border-line bg-surface px-3.5 py-2.5 text-left font-mono text-badge-2xs font-bold uppercase tracking-kicker text-muted-foreground"
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {volume.openGates.length === 0 ? (
-                  <tr>
-                    <td
-                      className="px-3.5 py-6 text-center text-muted-foreground"
-                      colSpan={6}
-                      data-testid="gate-volume-listing-empty"
-                    >
-                      None of the open reviews are on a run you can access.
-                    </td>
-                  </tr>
-                ) : null}
-                {volume.openGates.map((g, i) => {
-                  const last = i === volume.openGates.length - 1;
-                  const cell = `px-3.5 py-3${last ? "" : " border-b border-line"}`;
-                  return (
-                    <tr key={g.gateId} data-testid="gate-volume-row">
-                      <td className={`${cell} font-mono text-foreground`}>{g.artifactType}</td>
-                      <td className={`${cell} text-muted-foreground`}>{g.destinationClass}</td>
-                      <td className={`${cell} text-muted-foreground`}>{g.originKind}</td>
-                      <td className={`${cell} tabular-nums text-muted-foreground`}>{g.targetCount}</td>
-                      <td className={`${cell} tabular-nums text-muted-foreground`}>{formatAge(g.ageMs)}</td>
-                      <td className={cell}>
-                        <Link
-                          href={gateReviewHref(g.runId, g.reviewTaskId, g.runPackageName)}
-                          className="font-semibold text-foreground underline underline-offset-2"
-                        >
-                          Open review
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {["Artifact type", "Destination", "Origin", "Targets", "Open for", ""].map((h, i) => (
+                  <TableHead key={h || `col-${i}`}>{h}</TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {volume.openGates.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    className="py-6 text-center whitespace-normal text-muted-foreground"
+                    colSpan={6}
+                    data-testid="gate-volume-listing-empty"
+                  >
+                    None of the open reviews are on a run you can access.
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {volume.openGates.map((g) => {
+                return (
+                  <TableRow key={g.gateId} data-testid="gate-volume-row">
+                    <TableCell className="font-mono text-xs text-foreground">{g.artifactType}</TableCell>
+                    <TableCell className="text-muted-foreground">{g.destinationClass}</TableCell>
+                    <TableCell className="text-muted-foreground">{g.originKind}</TableCell>
+                    <TableCell className="tabular-nums text-muted-foreground">{g.targetCount}</TableCell>
+                    <TableCell className="tabular-nums text-muted-foreground">{formatAge(g.ageMs)}</TableCell>
+                    <TableCell>
+                      <Link
+                        href={gateReviewHref(g.runId, g.reviewTaskId, g.runPackageName)}
+                        className="font-semibold text-foreground underline underline-offset-2"
+                      >
+                        Open review
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         </div>
       ) : null}
 

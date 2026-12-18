@@ -35,7 +35,7 @@ import {
 import { ArrowRight, CircleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { DatePicker } from "@/components/ui/calendar";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -281,7 +281,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         <div key={node.id} className="flex flex-col gap-3">
           {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
           {/* The design keeps the message in ink; only the icon and the border are red. */}
-          <Alert variant="destructive" className="text-foreground *:data-[slot=alert-description]:text-foreground">
+          <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
             <CircleAlert aria-hidden="true" />
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
               {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
@@ -560,7 +560,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId,
       <span id={`${domId}/${encodeURIComponent(question.id)}`} className="font-sans text-sm font-bold text-foreground">
         {question.text}
       </span>
-      <StatusPill status="hold" glyph="dot" className="font-sans text-xs">
+      <StatusPill status="hold" glyph="dot" className="font-sans">
         {severalPicks ? A2UI_CHOICE_WAITING_SEVERAL_TEXT : A2UI_CHOICE_WAITING_ONE_TEXT}
       </StatusPill>
     </div>

@@ -158,7 +158,7 @@ export function ExtensionSettingsView({
   execution,
   actions,
 }: ExtensionSettingsViewProps) {
-  const { bg } = ACCENT_PALETTE[deriveExtensionAccent(packageName)];
+  const { mark } = ACCENT_PALETTE[deriveExtensionAccent(packageName)];
 
   return (
     <main data-surface-id="extension-settings" className="min-h-screen">
@@ -169,7 +169,7 @@ export function ExtensionSettingsView({
           <div
             data-slot="extension-settings-tile"
             className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-[15px] border border-line bg-surface-strong shadow-sm"
-            style={{ color: bg }}
+            style={{ color: mark }}
           >
             {extensionKindEmblem(kind as ExtensionEmblemKind, "size-8.5")}
           </div>
@@ -181,7 +181,7 @@ export function ExtensionSettingsView({
               {displayName}
             </h1>
             <p className="flex items-center gap-1.25 text-sm text-muted-foreground">
-              <span aria-hidden="true" className="shrink-0" style={{ color: bg }}>
+              <span aria-hidden="true" className="shrink-0" style={{ color: mark }}>
                 {extensionKindEmblem(kind as ExtensionEmblemKind, "size-3.5")}
               </span>
               <span className="min-w-0 truncate">

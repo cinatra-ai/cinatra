@@ -17,7 +17,8 @@ import { cleanup, render } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 
 afterEach(cleanup);
 
@@ -63,8 +64,10 @@ describe("TabsListRow — the trailing rule gives way to a toolbar (cinatra#3228
 
   it("keeps the SDK mirror in lockstep: packages/sdk-ui's TabsListRow carries the same trailingRule prop and default", () => {
     const root = join(__dirname, "..", "..", "..", "..");
-    const host = readFileSync(join(root, "src", "components", "ui", "tabs.tsx"), "utf8");
-    const sdk = readFileSync(join(root, "packages", "sdk-ui", "src", "ui", "tabs.tsx"), "utf8");
+    // The tab row is a composition of the application: it lives in the host
+    // file, and `ui/tabs` is the stock shadcn file (cinatra#5902).
+    const host = readFileSync(join(root, "src", "components", "tabs-list-row.tsx"), "utf8");
+    const sdk = readFileSync(join(root, "packages", "sdk-ui", "src", "tabs.tsx"), "utf8");
     for (const src of [host, sdk]) {
       expect(src).toMatch(/trailingRule = true/);
       expect(src).toMatch(/trailingRule\?: boolean/);

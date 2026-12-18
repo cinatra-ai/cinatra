@@ -9,7 +9,7 @@
 // shadcn rules (flex + gap, no space-x).
 "use client";
 
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/status-badge";
 import { InstalledStatusIndicator } from "@/components/extensions/installed-status-indicator";
 
 import type { InstalledExtension } from "../canonical-types";
@@ -28,9 +28,9 @@ export function LifecycleBadges({ extension, className }: LifecycleBadgesProps) 
         b.key === "locked" || b.key === "archived" ? (
           <InstalledStatusIndicator key={b.key} status={b.key} />
         ) : (
-          <Badge key={b.key} variant={b.variant} title={b.title}>
+          <StatusBadge key={b.key} variant={b.variant} title={b.title}>
             {b.label}
-          </Badge>
+          </StatusBadge>
         ),
       )}
     </div>

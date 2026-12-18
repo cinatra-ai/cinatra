@@ -51,13 +51,14 @@ export function AppDialog({
       {mounted && open && createPortal(<div className="fixed top-16 left-0 md:left-64 right-0 bottom-0 z-[145] bg-black/50" />, document.body)}
       <Dialog open={open} onOpenChange={onOpenChange} modal={false}>
         <DialogContent
-          // Opt out of DialogContent's default backdrop: this non-modal dialog
-          // renders its own content-area-only scrim above (left-64 keeps the
-          // sidebar interactive). The default full-content overlay would
-          // double-dim and cover the sidebar the modal={false} mode keeps live.
-          showOverlay={false}
+          // This dialog is not modal, so the stock overlay does not render:
+          // the library draws the overlay of a modal dialog only. The scrim
+          // above covers the content area (left-64 keeps the sidebar live).
           showCloseButton={showCloseButton}
-          className={cn(maxWidth, className)}
+          // The width from 640 px up is geometry of the application: the
+          // stock dialog is narrower there, and each dialog of the application
+          // keeps the width it had before the stock file (cinatra#5902).
+          className={cn(maxWidth, "sm:max-w-lg", className)}
           onInteractOutside={(e) => {
             if (!dismissible) e.preventDefault();
           }}

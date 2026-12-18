@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { FieldError } from "@/components/ui/field";
 import { WidgetAuthSuccess } from "@/components/widget-auth/widget-auth-success";
 import type { WidgetAuthGrantResult } from "@/app/widget-auth/actions";
 
@@ -113,9 +114,9 @@ export function WidgetAuthGrant({ txnId, nonce }: { txnId: string; nonce: string
 
   if (outcome) {
     return (
-      <p className="text-sm text-destructive" role="alert">
+      <FieldError>
         {FAILURE_MESSAGES[outcome.reason] ?? "Could not complete sign-in."}
-      </p>
+      </FieldError>
     );
   }
 
