@@ -1017,11 +1017,14 @@ export type LlmImageResponse = {
  * (cinatra#5113). Plain data: a provider author fills it from the provider's
  * documentation, with no knowledge of the host's internals.
  *
- * NOT READ YET. The host does not read this member before a later change; until
- * then it decides media input as it does today. Setting it changes nothing yet.
+ * The host's media input road reads this member and holds no list of its own:
+ * an adapter that states nothing accepts no media type and reads no URL itself.
+ * The statement is valid as a whole or refused as a whole: an entry that is not
+ * of the form below refuses the whole member, and the host then treats it as
+ * stating nothing.
  *
  * Two ways a media item can reach the provider, one field each. What each field
- * says the host does is what it does once it reads this member:
+ * says is what the host does:
  *
  * - `mimeTypes` — BY FILE. The media types the provider accepts as a file: the
  *   host fetches the bytes, uploads them with `uploadFile` and asks
@@ -1136,7 +1139,7 @@ export interface LlmProviderAdapter {
    * ({@link LlmMediaInputSurface}; cinatra#5113). Optional and additive: an
    * adapter without it keeps working unchanged. Absent ⇒ media input by file is
    * not offered through this member, and no URL is read by the provider itself.
-   * The host does not read it before a later change.
+   * The host reads it on its media input road and holds no list of its own.
    */
   readonly mediaInput?: LlmMediaInputSurface;
 
