@@ -1,0 +1,145 @@
+{
+  "note": "cinatra#6431: each model step of a pinned agent that declares no metadata.cinatra.tools (the run offers such a step the whole toolbox), as `<package>: cinatra/oas.json <step id>`, with the issue that removes it. An entry leaves this list when its step declares its list, an empty list for a step that needs no tool. The list may only shrink: a new item fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. See scripts/audit/step-tools-provided-gate.mjs.",
+  "findings": [
+    {
+      "item": "@cinatra-ai/apollo-prospecting-agent: cinatra/oas.json prospect",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/author-agent: cinatra/oas.json author",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-draft-writer-agent: cinatra/oas.json write",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-idea-generator-agent: cinatra/oas.json generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-image-generator-agent: cinatra/oas.json generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-image-prompt-agent: cinatra/oas.json generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-linkedin-publish-agent: cinatra/oas.json publish",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-linkedin-writer-agent: cinatra/oas.json write",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-draft-writer-agent__write",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-image-generator-agent__generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-linkedin-writer-agent__write",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/blog-wordpress-publish-agent: cinatra/oas.json write_post_html",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/code-reviewer-agent: cinatra/oas.json review",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/company-discovery-agent: cinatra/oas.json discover",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/contact-discovery-agent: cinatra/oas.json discover",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/drupal-agent: cinatra/oas.json compose_change",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/drupal-agent: cinatra/oas.json load_node",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/drupal-agent: cinatra/oas.json read_node",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/email-drafting-agent: cinatra/oas.json draft",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/email-follow-up-agent: cinatra/oas.json followup",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json drafts-draft",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json recipients-generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/email-recipient-selection-agent: cinatra/oas.json generate",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/list-curator-agent: cinatra/oas.json collect",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/list-curator-agent: cinatra/oas.json create",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/list-curator-agent: cinatra/oas.json propose",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/media-feed-lister-agent: cinatra/oas.json list",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/media-transcript-agent: cinatra/oas.json call_bridge",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/planner-agent: cinatra/oas.json review",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/security-reviewer-agent: cinatra/oas.json review",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/web-research-agent: cinatra/oas.json research",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/web-scrape-agent: cinatra/oas.json extract",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/wordpress-agent: cinatra/oas.json compose_change",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/wordpress-agent: cinatra/oas.json edit",
+      "issue": "cinatra#6431"
+    },
+    {
+      "item": "@cinatra-ai/wordpress-agent: cinatra/oas.json read_page",
+      "issue": "cinatra#6431"
+    }
+  ]
+}
