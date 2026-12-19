@@ -149,6 +149,52 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
   return typeof row?.integrity === "string" ? row.integrity : null;
 }
 
+/**
+ * cinatra#6332 — the admission of the versions a registry LISTING shows and a
+ * version RESOLUTION takes (registered with the registry client by
+ * `@/lib/verdaccio-config`). For the instance's own local registry, a version
+ * of the instance's own scope is admitted only when this instance recorded
+ * publishing exactly those bytes: the record the installers check. An agent
+ * proposal that is not approved, or was rejected, has no record, so it is not
+ * listed, not swept to a catalog and not picked by a range. Any other registry,
+ * and any other scope, is not filtered here. Fail-closed: a failure to read the
+ * identity, the registry setting or the record admits no version of the own
+ * scope.
+ */
+export async function localRegistryVersionAdmission(
+  registryUrl: string,
+): Promise<((v: { packageName: string; version: string; integrity: string | null }) => Promise<boolean>) | null> {
+  const refuseOwnScope = async () => false;
+  let ownScope: string;
+  try {
+    const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
+    const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
+    const segment = identity?.vendorName ?? identity?.instanceNamespace ?? null;
+    if (!segment) return null; // no scope of its own: nothing of this instance is published
+    ownScope = `@${segment}/`;
+  } catch {
+    return refuseOwnScope;
+  }
+  try {
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    const localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+    if (!localHost || registryHostOf(registryUrl) !== localHost) return null;
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && REGISTRY_NOT_CONFIGURED_CODES.has(code)) return null;
+    // Cannot tell whether this registry is the local one: fail closed for the own scope.
+  }
+  return async ({ packageName, version, integrity }) => {
+    if (!packageName.startsWith(ownScope)) return true;
+    try {
+      const recorded = await readInstanceLocalPublishIntegrity(packageName, version);
+      return recorded !== null && recorded === integrity;
+    } catch {
+      return false;
+    }
+  };
+}
+
 /** The loader errors that mean "this instance has no registry of its own", by design, not a fault. */
 const REGISTRY_NOT_CONFIGURED_CODES = new Set(["INSTANCE_NAMESPACE_NOT_CONFIGURED", "VENDOR_CREDENTIALS_MISSING"]);
 

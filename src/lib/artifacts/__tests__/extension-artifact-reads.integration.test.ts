@@ -196,7 +196,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     // "the types the calling extension declares as artifact dependencies" a
     // real distinction rather than a naming convention.
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
-    const def = (type: string) =>
+    const def = (type: string, extra: Record<string, unknown> = {}) =>
       ({
         type,
         category: "content",
@@ -204,8 +204,20 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
         lifecycle: { states: ["active"], initial: "active", transitions: {} },
         renderers: {},
         isArtifact: true,
+        ...extra,
       }) as never;
-    objectTypeRegistry.register(def(IDEA_TYPE), IDEA_PKG);
+    // The idea type declares the published fields a publish run writes back
+    // (cinatra#6401); the read returns them.
+    objectTypeRegistry.register(
+      def(IDEA_TYPE, {
+        publishedFields: [
+          { field: "ideaPostedUrl", kind: "address" },
+          { field: "ideaPostedId", kind: "text" },
+          { field: "ideaPostedRevisionId", kind: "text" },
+        ],
+      }),
+      IDEA_PKG,
+    );
     objectTypeRegistry.register(def(POST_TYPE), POST_PKG);
 
     // The REGISTRATIONS the admission reads an owner from (cinatra#3597): each
@@ -302,7 +314,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     expect(capped.totalBytes).toBeGreaterThan(capped.bytesRead);
   });
 
-  it("the get answers the published page address a publish run wrote onto the artifact (cinatra#4313)", async () => {
+  it("the get answers the published fields the type declares, which a publish run wrote onto the artifact (cinatra#4313, cinatra#6401)", async () => {
     const { extensionArtifactGet } = await import("@/lib/artifacts/extension-artifact-reads");
     await seedArtifact({
       id: "idea-published",
@@ -310,19 +322,21 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       orgId: ORG,
       createdAt: "2026-08-20T09:00:00Z",
       data: {
-        wordpressPublishedUrl: "https://blog.example.com/2026/09/the-lighthouse/",
-        wordpressPublishedExternalId: "4711",
-        wordpressPublishedRevisionId: "rev-wp-2",
+        ideaPostedUrl: "https://blog.example.com/2026/09/the-lighthouse/",
+        ideaPostedId: "4711",
+        ideaPostedRevisionId: "rev-wp-2",
       },
     });
     try {
-      const got = await extensionArtifactGet(await readCtx(), { artifactId: "idea-published" });
-      expect(got.wordpressPublishedUrl).toBe("https://blog.example.com/2026/09/the-lighthouse/");
-      expect(got.wordpressPublishedExternalId).toBe("4711");
-      expect(got.wordpressPublishedRevisionId).toBe("rev-wp-2");
+      const got = (await extensionArtifactGet(await readCtx(), {
+        artifactId: "idea-published",
+      })) as unknown as Record<string, unknown>;
+      expect(got.ideaPostedUrl).toBe("https://blog.example.com/2026/09/the-lighthouse/");
+      expect(got.ideaPostedId).toBe("4711");
+      expect(got.ideaPostedRevisionId).toBe("rev-wp-2");
       // A row the run never published answers none of the keys.
       const plain = await extensionArtifactGet(await readCtx(), { artifactId: "idea-3" });
-      expect(plain).not.toHaveProperty("wordpressPublishedUrl");
+      expect(plain).not.toHaveProperty("ideaPostedUrl");
     } finally {
       await admin.query(`DELETE FROM "${q(SCHEMA)}"."objects" WHERE id = 'idea-published'`);
     }

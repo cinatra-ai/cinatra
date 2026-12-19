@@ -24,6 +24,7 @@ import { cleanup, render, within } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({
   loadInstalledCardRows: vi.fn(),
   readMarketplaceVendorStatus: vi.fn(),
+  readInstalledUpdateReadouts: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 // The view reads one lookup table from the server-only loader module, and the
@@ -74,7 +75,7 @@ vi.mock("@/app/configuration/environment/marketplace-publish-actions", () => ({
   readMarketplaceVendorStatus: () => mocks.readMarketplaceVendorStatus(),
 }));
 vi.mock("@/lib/extension-update-read-model-store", () => ({
-  readInstalledUpdateReadouts: async () => [],
+  readInstalledUpdateReadouts: () => mocks.readInstalledUpdateReadouts(),
 }));
 vi.mock("@/components/execution/agent-execution-config-section", () => ({
   AgentExecutionConfigSection: () => null,
@@ -392,4 +393,45 @@ describe("§V Marketplace group: one of the three drawn states, on the real load
     expect(group.textContent).not.toContain("Register for marketplace");
     expect(group.textContent).not.toContain(UNAVAILABLE_REASON);
   });
+});
+
+describe("§V Maintenance · Update of an uploaded extension (cinatra#5567)", () => {
+  for (const kind of ["agent", "artifact"] as const) {
+    // red-first-expect: to contain 'No registry version to compare.'
+    it(`an uploaded ${kind} has no registry version to compare, even where a registry has its name`, async () => {
+      const packageName = `@quorvane/fennimore-${kind}`;
+      mocks.readInstalledUpdateReadouts.mockResolvedValueOnce([
+        { packageName, stale: false, entry: { latestVersion: "9.0.0", latestSdkAbiRange: null } },
+      ]);
+      const uploaded = {
+        ...installedRow({
+          kind,
+          packageName,
+          displayName: "Fennimore",
+          rawVersion: "1.1.0",
+          visibility: "private",
+        }),
+        canonical: {
+          packageName,
+          kind,
+          status: "active",
+          version: "1.1.0",
+          source: {
+            type: "local",
+            resolvedCommitOrTreeHash: "a".repeat(64),
+            contentDigest: "a".repeat(64),
+          },
+        },
+      } as unknown as InstalledCardRow;
+      const { container } = await renderSettingsPage(uploaded, null);
+
+      expect(container.textContent).toContain("No registry version to compare.");
+      expect(container.textContent).not.toContain("Currently on version");
+      const update = within(container).getByRole("button", { name: "Update" });
+      expect((update as HTMLButtonElement).disabled).toBe(true);
+      // Its version is known all the same, so it can be archived.
+      const archive = within(container).getByRole("button", { name: "Archive" });
+      expect((archive as HTMLButtonElement).disabled).toBe(false);
+    });
+  }
 });

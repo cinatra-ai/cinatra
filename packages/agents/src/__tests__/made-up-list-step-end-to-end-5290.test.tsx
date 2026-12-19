@@ -52,6 +52,9 @@ const world = vi.hoisted(() => ({
   deliver: null as null | ((event: StreamEvent) => void),
   sent: [] as string[],
   answer: null as null | ((text: string) => unknown),
+  // The gate records the park writes and the node claims it remembers, read back by the answer.
+  gates: {} as Record<string, { values?: Record<string, unknown> }>,
+  claims: {} as Record<string, unknown>,
 }));
 const publish = (name: StreamEvent["name"], payload: unknown) => {
   const event = { name, data: JSON.stringify(payload) };
@@ -92,7 +95,7 @@ vi.mock("../store", () => {
       return { written: true };
     }),
     updateAgentRunA2AContextId: vi.fn(async () => undefined),
-    writeDurableHitlGateArtifact: vi.fn(async () => undefined),
+    writeDurableHitlGateArtifact: vi.fn(async (gate: { reviewTaskId: string; values?: Record<string, unknown> }) => void (world.gates[gate.reviewTaskId] = gate)),
     transitionRunStatus: vi.fn(async (_run: string, from: string, to: string) => {
       if (world.run.status !== from) throw new RunTransitionError("stale_from_status", `the run is ${world.run.status}`);
       world.run.status = to;
@@ -121,7 +124,7 @@ vi.mock("../db", () => ({
   agentBuilderPool: { on: () => {}, listenerCount: () => 1 },
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
-  readDurableHitlGateForContinue: async () => null,
+  readDurableHitlGateForContinue: async (_run: string, reviewTaskId: string) => world.gates[reviewTaskId] ?? null,
   captureHitlPromptForContinue: vi.fn(async () => "prompt-1"),
   recordSuccessfulContinue: async () => {},
   writeDurableHitlGateArtifact: async () => undefined,
@@ -148,7 +151,8 @@ vi.mock("@cinatra-ai/a2a", () => ({
   })),
   rememberLatestWayflowGateTask: vi.fn(async (_run: string, task: string) => void (world.latestTask = task)),
   rememberWayflowGateTask: vi.fn(async () => undefined),
-  rememberWayflowGateNodeClaim: vi.fn(async () => undefined),
+  rememberWayflowGateNodeClaim: vi.fn(async (_run: string, task: string, claim: unknown) => void (world.claims[task] = claim)),
+  resolveWayflowGateNodeClaim: vi.fn(async (_run: string, task: string) => world.claims[task] ?? null),
   rememberAnsweredGateSubmission: vi.fn(async () => undefined),
   resolveRunIdByWayflowTaskId: vi.fn(async (task: string) => (task.startsWith("task-") ? "run-g-1" : null)),
   resolveLatestWayflowGateTaskId: vi.fn(async () => world.latestTask),
@@ -357,7 +361,7 @@ class EventSourceStub {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(world, { policy: null, latestTask: null, claimed: false, stream: [], deliver: null, sent: [], answer: null });
+  Object.assign(world, { policy: null, latestTask: null, claimed: false, stream: [], deliver: null, sent: [], answer: null, gates: {}, claims: {} });
   world.run = {
     id: RUN, templateId: "tmpl-1", versionId: null, runBy: "user-1", status: "running", orgId: "org-1", inputParams: {},
     a2aTaskId: null, a2aContextId: CTX, pauseGeneration: 1, sourceType: "agent_builder", createdAt: new Date("2026-01-01"),

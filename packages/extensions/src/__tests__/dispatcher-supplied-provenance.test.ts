@@ -386,3 +386,102 @@ describe("an upload over an archived row of the same package", () => {
     expect(rows).toEqual([archived()]);
   });
 });
+
+// cinatra#5567: the person confirmed that an uploaded package replaces the
+// installed version of it. The old row names the installed bytes until the new
+// ones are in, so every failure leaves the old version the installed one.
+describe("an upload that replaces the installed version", () => {
+  const NEW_DIGEST = "c".repeat(64);
+  const PACKAGE = "@acme/thing-agent";
+  const installed = (): Row & { kind: string } => ({
+    id: "iext_live",
+    packageName: PACKAGE,
+    kind: "agent",
+    status: "active",
+    ownerLevel: "organization",
+    ownerId: "org-1",
+    organizationId: "org-1",
+    version: "1.0.0",
+    source: { type: "local", path: "snapshots/old.tgz", contentDigest: DIGEST, activeDigest: "old" },
+    dependencies: [],
+  });
+  const uploaded = ref({
+    packageName: PACKAGE,
+    version: "1.1.0",
+    provenance: { type: "local", path: "snapshots/new.tgz", contentDigest: NEW_DIGEST },
+  });
+  const replace = (kind = "agent", id = "iext_live") =>
+    extensionRegistry.install(kind, uploaded, actor, {
+      rowOwnership: { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" },
+      replaceInstalledRowId: id,
+    } as never);
+  /** What each run of the pipeline was asked to install, and what the row said then. */
+  let asked: unknown[][];
+
+  beforeEach(() => {
+    asked = [];
+    rows = [installed()];
+    // The host's pipeline: installs the named bytes and records them on the row.
+    fireExtensionActivate.mockImplementation(
+      async (_pkg: string, _org: string | null, version: string, anchor?: { suppliedSource?: Row["source"] }) => {
+        asked.push([version, anchor?.suppliedSource?.contentDigest, rows[0]?.version]);
+        replaceRow("iext_live", null, { version, source: anchor?.suppliedSource ?? null });
+        return { finalized: true, activated: false };
+      },
+    );
+  });
+
+  // red-first-expect: to deeply equal
+  it("installs the uploaded bytes over the row, which names the old version until then", async () => {
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+    await replace();
+    expect(asked).toEqual([["1.1.0", NEW_DIGEST, "1.0.0"]]);
+    expect(rows.map((r) => [r.id, r.status, r.version])).toEqual([["iext_live", "active", "1.1.0"]]);
+    expect(handler.install).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: to deeply equal
+  it("installs the old version's own bytes again when the new one cannot be registered", async () => {
+    const handler = makeHandler("agent");
+    vi.mocked(handler.install).mockRejectedValueOnce(new Error("bad flow"));
+    extensionRegistry.register(handler);
+    await expect(replace()).rejects.toThrow("bad flow");
+    expect(asked).toEqual([
+      ["1.1.0", NEW_DIGEST, "1.0.0"],
+      ["1.0.0", DIGEST, "1.1.0"],
+    ]);
+    expect(rows).toEqual([installed()]);
+    // The agent handler puts its own agent back; it is not asked a second time.
+    expect(handler.install).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: to deeply equal
+  it("registers the old version of a skill package again", async () => {
+    rows = [{ ...installed(), kind: "skill" } as Row];
+    const handler = makeHandler("skill");
+    vi.mocked(handler.install).mockRejectedValueOnce(new Error("bad skill"));
+    extensionRegistry.register(handler);
+    await expect(replace("skill")).rejects.toThrow("bad skill");
+    expect(vi.mocked(handler.install).mock.calls.map(([r]) => r.version)).toEqual(["1.1.0", "1.0.0"]);
+    expect(rows[0]).toMatchObject({ version: "1.0.0", source: { contentDigest: DIGEST } });
+  });
+
+  // red-first-expect: resolved "undefined" instead of rejecting
+  it("leaves the row alone when the new bytes are refused", async () => {
+    fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false, reason: "refused" });
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+    await expect(replace()).rejects.toThrow(/did not finalize.*left intact/);
+    expect(rows).toEqual([installed()]);
+    expect(handler.install).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: resolved "undefined" instead of rejecting
+  it("refuses when the installation the person was asked about is gone", async () => {
+    extensionRegistry.register(makeHandler("agent"));
+    await expect(replace("agent", "iext_other")).rejects.toThrow(/no longer there/);
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+    expect(rows).toEqual([installed()]);
+  });
+});
