@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Vendor-token core gate: the entry the CI step "Vendor-token core gate"
-// (.github/workflows/build-image.yml, job perpetual-core) and the closeout
+// (.github/workflows/build-image.yml, job perpetual-core-gates) and the closeout
 // suite (scripts/ci/closeout-suite.mjs) call.
 //
 // Every rule of this gate read words: the vendor words in core file paths and
