@@ -1638,7 +1638,67 @@ start input name>`).
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
   Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
 
+## Every tool registration states whether it acts outward (cinatra#6423)
+
+During an agent run the host holds a tool call for a person's recorded decision
+when the tool's name is in core's own set or its registration states that it
+acts outward. The SDK contract gives a registration three states:
+`outward: {}` (or a subject or binding) acts outward, `outward: "none"` does
+not, and no field states nothing. A tool that states nothing is not held. The
+check `scripts/audit/tools-state-outward-gate.mjs` fails for every tool
+registration of a pinned extension that states nothing; its test of record
+`src/lib/__tests__/extension-tools-state-outward.test.ts` reads the
+registrations. Findings at the pins when it landed are recorded in
+`scripts/audit/tools-state-outward-gate.recorded.json` (`unstated`, each
+`{ item, issue }`, item `<package>: <tool>`; `core`, the count of core's
+registrations that state nothing); the list may only shrink. It held 11 tools
+of three connectors and a core count of 189 when the check landed.
+
+- **What it reads (first stage).** The host's own registration, booted
+  in-process as the tool-name border test and the outward census test boot it:
+  the boot wiring of `src/instrumentation.node.ts`, then
+  `loadStaticBundleExtensions`; every `ctx.mcp.registerTool` registration in
+  the host registry (`listExtensionMcpTools`), owned by the package the host
+  recorded; every `registerTool(name, config, ...)` call of each connector MCP
+  module of the generated manifest (`GENERATED_CONNECTOR_MCP_MODULES`), owned
+  by the package whose manifest record has that module's folder. Each
+  registration's statement is read by the host's one reader of the field,
+  `readOutwardStatement` (`packages/mcp-server/src/capability-plan.ts`). A tool
+  on both roads is one item and states nothing when one registration states
+  nothing. Core's tools: the host's MCP registration pass
+  (`registerAllCapabilities`) against a recording server; a registration whose
+  name no extension road registered is core's, and only their count is
+  recorded. No word list and no per-extension data in core. A static reading
+  of the extensions' files is not used: the pinned connectors register their
+  tools in a loop over a handler map and spread the statement from a constant
+  chosen by the tool's name.
+- **Stated limits.** The check reads the statement, never what the tool does:
+  a tool that states `"none"` and acts outward passes. That is a deliberate
+  false statement; the review of the connector covers it. Not read: the tools
+  of an extension version other than the pinned one, of external MCP toolboxes
+  and of published agents; the reserved built-ins the runtime server registers
+  after the pass; the primitive handler maps
+  (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no registration. A
+  name that core and an extension both register is judged as the extension's.
+- **Next stages.** Stage 2: core's registrations and the generated
+  authorization inventory carry the statement, and core's name set
+  (`OUTWARD_EFFECT_TOOL_NAMES`) shrinks as they state it. Stage 3: the
+  publishing-step check of cinatra#6422 reads the connectors' statements.
+- **An absent pack.** A pack pinned only for development that is not on disk
+  (the tree pruned to the required extensions) is not read and is named; its
+  recorded items are not judged. A pack of the required lock that is not on
+  disk fails the check.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record, which boots the host and so needs the suite's module graph.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `TOOLS_STATE_OUTWARD_BASE` names another
+  base).
+  Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
+
 ## A pinned agent's step names only tools that something provides (cinatra#6402)
+
+(The same check also holds the second rule below: a model step declares its
+tool list, cinatra#6431.)
 
 Every tool a pinned agent's flow names is provided: by core, or by a connector
 the agent declares as a dependency. The check
@@ -1647,9 +1707,11 @@ change (the pin-advance host-tool check reads only the passthrough steps of
 the pins a change moves). Findings at the pins when it landed are recorded in
 `scripts/audit/step-tools-provided-gate.recorded.json` (`findings`, each
 `{ item, issue }`, item `<package>: cinatra/oas.json <step id> <tool>`); the
-list may only shrink. It held 4 entries when the check landed; it is empty
-since core's pins of the email connector, the CRM connector and the email
-outreach agent moved to their repairs (cinatra#6406), so any entry is new growth.
+list may only shrink. It held 4 entries when the check landed; it was empty
+after core's pins of the email connector, the CRM connector and the email
+outreach agent moved to their repairs (cinatra#6406), so any entry is new
+growth. The model steps that declare no tool list (see below) are recorded on a
+list of their own.
 
 - **What it reads (first stage).** Both extension locks and
   `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
@@ -1677,6 +1739,42 @@ outreach agent moved to their repairs (cinatra#6406), so any entry is new growth
 - **Next stage.** A static declaration of each connector's tool names, read at
   its pin, in place of the prefix; the `passthroughStep` declaration of a
   connector's tool.
+- **Second rule: a model step declares its tool list (cinatra#6431, first
+  stage).** A model step is a step in which a model may call tools. A model
+  step that declares no `metadata.cinatra.tools` is offered the whole toolbox at
+  run time (the bridge falls back to its default toolbox and offers it
+  unrestricted), so its prompt text alone decides which tools it uses. Every
+  model step of a pinned agent declares its list; a step that needs no tool
+  declares an empty list. The steps without a list at the pins are recorded in
+  `scripts/audit/step-tools-no-list.recorded.json` (`findings`, each
+  `{ item, issue }`, item `<package>: cinatra/oas.json <step id>`, issue
+  `cinatra#6431`); the list may only shrink, through the floor base guard with
+  its own variable `MODEL_STEP_TOOL_LIST_BASE` (on the change that introduces
+  the file the base does not hold it, and it is not compared). It held 35 such
+  steps of 26 pinned agents when the rule landed. A new step without a list
+  fails, naming the package and the step. A recorded step that
+  now declares its list fails with "remove it from the list" until its entry
+  is removed; an entry for a step or a pack that no longer exists fails the
+  same way.
+  - *What it reads.* In the `cinatra/oas.json` of each pinned agent, every
+    ApiNode that has a string `id` and that the run reads as a step
+    (`forEachRunStep`) and takes for a model step (`isModelBridgeApiNode`: its
+    url path ends at the bridge route); its list through the run's own reader
+    `findStepToolDeclaration`: the step is without a list when no model-bridge
+    step with that id carries the key `metadata.cinatra.tools`. Same packs, same
+    pins and same absent-pack rule as above. No word list and no per-extension
+    data.
+  - *Stated limits.* A step that is not a model step (a passthrough step, an
+    input step, an ApiNode of another route) is not read. The check asks that a
+    list is declared, not that it is right: which tools it names is the first
+    rule's question and the outward tool check's. A model step without a string
+    `id` is not read; a model step in a holder the run does not read steps from
+    is judged by the runtime invariant OAS-RUNTIME-016. A flow file other than
+    `cinatra/oas.json` and a bridge url built at run time are not read. An agent
+    that declares a pack that is not checked out is not judged by either rule.
+  - *Next stage.* The run offers a step exactly its declared tools and the
+    fallback to the whole toolbox is removed once the recorded model steps are
+    gone (cinatra#6431); the two publishing steps without a list declare theirs.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; an agent that declares
   such a pack is named and not judged; a pack of the required lock that is
