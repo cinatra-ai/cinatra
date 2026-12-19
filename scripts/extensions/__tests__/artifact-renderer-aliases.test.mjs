@@ -75,10 +75,50 @@ describe("the build configuration merges the generated aliases into tsconfig.jso
     // red-first-expect: is not a function
     const tsconfig = '{\n  "compilerOptions": {\n    "paths": {\n    }\n  }\n}\n';
     const rendered = renderTsconfig(tsconfig, withGeneratedTsconfigPaths(manifest, generatedPaths()));
-    expect(rendered).toContain('"@example-org/core": ["./packages/core/src/index.ts"],');
+    // The last hand-kept entry keeps its place and its (absent) trailing comma.
     expect(rendered).toContain(
-      '"@example-org/zeta-artifact/src/renderers/detail": ["./extensions/example-org/zeta-artifact/src/renderers/detail.tsx"]\n',
+      '"@example-org/zeta-artifact/src/renderers/detail": ["./extensions/example-org/zeta-artifact/src/renderers/detail.tsx"],\n',
     );
+    expect(rendered).toContain('"@example-org/core": ["./packages/core/src/index.ts"]\n');
+  });
+
+  it("moves and changes no hand-kept line: generated aliases go in beside the packs they belong to", () => {
+    // red-first-expect: is not a function
+    const hand = (alias) => ({ alias, target: `./${alias.replace("@example-org/", "")}.tsx` });
+    const handKept = [
+      hand("@example-org/first"),
+      hand("@example-org/alpha-artifact/src/renderers/detail"),
+      hand("@example-org/gamma-artifact/src/renderers/detail"),
+      hand("@example-org/last"),
+    ];
+    const generated = {
+      tsconfigPaths: [
+        { alias: "@example-org/alpha-artifact/src/renderers/detail", target: "./alpha-artifact/src/renderers/detail.tsx" },
+        { alias: "@example-org/beta-artifact/src/renderers/detail", target: "./beta-artifact/src/renderers/detail.tsx" },
+        { alias: "@example-org/zeta-artifact/src/renderers/detail", target: "./zeta-artifact/src/renderers/detail.tsx" },
+        { alias: "@example-org/aaa-artifact/src/renderers/detail", target: "./aaa-artifact/src/renderers/detail.tsx" },
+      ],
+    };
+    const merged = withGeneratedTsconfigPaths({ ...manifest, tsconfigPaths: handKept }, generated).tsconfigPaths;
+    const aliases = merged.map((e) => e.alias);
+    expect(aliases).toEqual([
+      "@example-org/first",
+      "@example-org/aaa-artifact/src/renderers/detail",
+      "@example-org/alpha-artifact/src/renderers/detail",
+      "@example-org/beta-artifact/src/renderers/detail",
+      "@example-org/zeta-artifact/src/renderers/detail",
+      "@example-org/gamma-artifact/src/renderers/detail",
+      "@example-org/last",
+    ]);
+    // Every hand-kept entry is the same object content, in the same relative order.
+    expect(merged.filter((e) => handKept.includes(e))).toEqual(handKept);
+  });
+
+  it("writes the generated aliases before the last hand-kept entry when no pack of the manifest is among them", () => {
+    // red-first-expect: is not a function
+    const aliases = withGeneratedTsconfigPaths(manifest, generatedPaths()).tsconfigPaths.map((e) => e.alias);
+    expect(aliases.at(-1)).toBe("@example-org/core");
+    expect(aliases).toHaveLength(4);
   });
 
   it("keeps an alias written both by hand and by the generator once, and refuses it with another target", () => {

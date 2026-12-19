@@ -86,7 +86,7 @@ function loadManifest() {
   return JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
 }
 
-/** The manifest as the generator renders it: with the generated aliases appended. */
+/** The manifest as the generator renders it: with the generated aliases merged in. */
 function loadRenderedManifest() {
   return withGeneratedTsconfigPaths(
     loadManifest(),

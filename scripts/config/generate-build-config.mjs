@@ -21,8 +21,9 @@
 // src/lib/generated/artifact-renderer-aliases.json, which
 // scripts/extensions/generate-extension-manifest.mjs writes from the extension
 // manifests (one alias per artifact renderer specifier it imports). Its entries
-// are appended to the manifest's tsconfigPaths. It is a committed file, so this
-// generator still reads no extension tree.
+// are merged into the manifest's tsconfigPaths without moving or changing a
+// line the manifest already holds (see withGeneratedTsconfigPaths). It is a
+// committed file, so this generator still reads no extension tree.
 //
 // The generator OWNS the formatting of the two regions it writes (it normalizes
 // the previously hand-aligned whitespace), exactly like
@@ -109,31 +110,62 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
+/** The package an alias belongs to: `@scope/name` for a scoped alias, else its first segment. */
+function aliasPackage(alias) {
+  return /^@[^/]+\/[^/]+|^[^/]+/.exec(alias)?.[0] ?? alias;
+}
+
 /**
- * Append the generated tsconfig paths to the manifest's own and validate the
- * result. A generated entry the manifest already holds with the same target is
- * kept once, at the manifest's position, so the rendered tsconfig.json does not
- * change when the generator starts to emit an alias that is still written by
- * hand; the same alias with another target is refused. Pure; exported for unit
- * testing.
+ * Merge the generated tsconfig paths into the manifest's own and validate the
+ * result. No manifest entry moves or changes, and the last manifest entry keeps
+ * its place (it renders without a trailing comma, so an alias written after it
+ * would change its line): the diff of the rendered tsconfig.json against the
+ * file before the generator emitted an alias is only added lines.
+ *
+ * A generated entry the manifest already holds with the same target is kept
+ * once, at the manifest's position; the same alias with another target is
+ * refused. Every other generated entry (taken in alias order) is written
+ * directly before the first manifest alias that sorts after it among the
+ * manifest aliases of a package the generator also writes, else directly after
+ * the last such manifest alias, else directly before the last manifest entry.
+ * Pure; exported for unit testing.
  */
 export function withGeneratedTsconfigPaths(manifest, generated) {
   if (generated === null || typeof generated !== "object" || !Array.isArray(generated.tsconfigPaths)) {
     throw new Error("the generated tsconfig paths file must be an object with a tsconfigPaths array");
   }
-  const handTargets = new Map(manifest.tsconfigPaths.map((e) => [e.alias, e.target]));
+  const hand = manifest.tsconfigPaths;
+  const handTargets = new Map(hand.map((e) => [e.alias, e.target]));
   const added = [];
   for (const entry of generated.tsconfigPaths) {
-    const hand = handTargets.get(entry?.alias);
-    if (hand === undefined) {
+    const handTarget = handTargets.get(entry?.alias);
+    if (handTarget === undefined) {
       added.push(entry);
-    } else if (hand !== entry.target) {
+    } else if (handTarget !== entry.target) {
       throw new Error(
-        `generated alias ${entry.alias} -> ${entry.target} differs from the hand-written target ${hand}`,
+        `generated alias ${entry.alias} -> ${entry.target} differs from the hand-written target ${handTarget}`,
       );
     }
   }
-  return validateManifest({ ...manifest, tsconfigPaths: [...manifest.tsconfigPaths, ...added] });
+  const generatedPackages = new Set(generated.tsconfigPaths.map((e) => aliasPackage(e.alias)));
+  const anchors = hand.flatMap((e, i) => (generatedPackages.has(aliasPackage(e.alias)) ? [i] : []));
+  const before = new Map(); // manifest index -> generated entries written directly before it
+  const slotOf = (alias) => {
+    const next = anchors.find((i) => hand[i].alias > alias);
+    if (next !== undefined) return next;
+    if (anchors.length > 0) return anchors[anchors.length - 1] + 1;
+    return Math.max(hand.length - 1, 0);
+  };
+  for (const entry of [...added].sort((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0))) {
+    const slot = slotOf(entry.alias);
+    before.set(slot, [...(before.get(slot) ?? []), entry]);
+  }
+  const merged = [];
+  for (let i = 0; i <= hand.length; i++) {
+    merged.push(...(before.get(i) ?? []));
+    if (i < hand.length) merged.push(hand[i]);
+  }
+  return validateManifest({ ...manifest, tsconfigPaths: merged });
 }
 
 function readJson(path, label) {
