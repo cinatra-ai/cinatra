@@ -25,9 +25,12 @@
 //      With the flag unset, a verified signature is the sole vendor-agnostic
 //      in-process trust root, so unsigned marketplace code stays inert by default.
 //
-// BOOT-SAFE CONTRACT: both helpers are safe to call from the boot
+// BOOT-SAFE CONTRACT: these two helpers are safe to call from the boot
 // path (`instrumentation.node.ts` → `runtime-package-loader.ts`). They perform NO
-// auth gate, NO database I/O, and have no `next build` page-data hazard.
+// auth gate, NO database I/O, and have no `next build` page-data hazard. The
+// cinatra#6316 helpers further down (the instance's own registry and its publish
+// record) are install-time only: they read the instance identity and the
+// metadata table.
 // `trustedActivationHosts` reads ONLY `publicRegistryUrl` — a public, non-secret
 // policy field — so it does NOT require the caller auth gate the broader
 // `loadDeploymentRegistryConfig` consumers run (see the note in
@@ -144,6 +147,56 @@ export async function readInstanceLocalPublishIntegrity(packageName: string, ver
   const { readMetadataValueFromDatabase } = await import("@/lib/database");
   const row = readMetadataValueFromDatabase<{ integrity?: unknown } | null>(instanceLocalPublishKey(packageName, version), null);
   return typeof row?.integrity === "string" ? row.integrity : null;
+}
+
+/**
+ * The admission of a package the DIRECT agent installer fetches by registry
+ * extract (cinatra#6316): its root without a finalized store payload and every
+ * transitive dependency, which never pass the install pipeline. When the
+ * registry is the instance's OWN local registry, the package passes the same
+ * admission as the pipeline (that host, the instance's own scope, the sha512 this
+ * instance recorded publishing for that exact version) or is refused; anyone who
+ * can reach the local registry can publish there, so nothing else is taken from
+ * it. Returns null when admitted or when the registry is not the local one, else
+ * the refusal.
+ *
+ * Which registry is local: the host of `loadVerdaccioConfigForServer()`, the
+ * config the install environment's own-scope fallback reads. When it cannot be
+ * read, no install environment names that registry, so the registry in hand is
+ * not it. The marketplace host and a configured private destination keep their
+ * rules unchanged. Fail-closed: a failure to read the deployment config, the
+ * integrity, the identity or the record refuses.
+ */
+export async function refuseUnadmittedLocalRegistryPackage(input: {
+  registryUrl: string;
+  packageName: string;
+  version: string;
+  resolveIntegrity: () => Promise<string>;
+}): Promise<string | null> {
+  let localHost: string | null;
+  try {
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    localHost = registryHostOf((await loadVerdaccioConfigForServer()).registryUrl);
+  } catch {
+    return null;
+  }
+  const host = registryHostOf(input.registryUrl);
+  if (!localHost || host !== localHost) return null;
+  const what = `${input.packageName}@${input.version} from the instance's own registry (${host})`;
+  try {
+    const deployment = loadDeploymentRegistryConfig();
+    if (registryHostOf(deployment.publicRegistryUrl) === host) return null;
+    if (deployment.privateDestinationConfigured && registryHostOf(deployment.privateRegistryUrl) === host) return null;
+    const integrity = await input.resolveIntegrity();
+    const local = await instanceLocalRegistry({ packageName: input.packageName, version: input.version, integrity });
+    if (local && local.host === host && input.packageName.startsWith(`${local.scope}/`) && local.publishedByThisInstance) return null;
+    return (
+      `${what} is refused: only a package of the instance's own scope whose exact bytes this instance ` +
+      "published is taken from that registry (cinatra#6316)."
+    );
+  } catch (err) {
+    return `${what} is refused: its admission could not be checked (${err instanceof Error ? err.message : String(err)}).`;
+  }
 }
 
 /** The explicit, loud opt-in env that re-enables the unsigned bootstrap-trust

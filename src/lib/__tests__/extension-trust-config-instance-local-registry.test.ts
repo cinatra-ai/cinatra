@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   recorded: null as string | null,
   metadata: new Map<string, unknown>(),
   recordFromMetadata: false,
+  recordStoreDown: false,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -36,6 +37,7 @@ vi.mock("@/lib/verdaccio-config", () => ({
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => state.identity }));
 vi.mock("@/lib/database", () => ({
   readMetadataValueFromDatabase: (key: string, fallback: unknown) => {
+    if (state.recordStoreDown) throw new Error("connect ECONNREFUSED");
     if (!state.recordFromMetadata) return state.recorded === null ? fallback : { integrity: state.recorded };
     return state.metadata.has(key) ? state.metadata.get(key) : fallback;
   },
@@ -61,6 +63,7 @@ beforeEach(() => {
   state.recorded = "sha512-aaa";
   state.metadata.clear();
   state.recordFromMetadata = false;
+  state.recordStoreDown = false;
 });
 
 describe("instanceLocalRegistry()", () => {
@@ -82,6 +85,11 @@ describe("instanceLocalRegistry()", () => {
   it("prefers the vendor name over the namespace", async () => {
     state.identity = { vendorName: "acme-vendor", instanceNamespace: "acme-instance" };
     expect((await instanceLocalRegistry(PROBE))?.scope).toBe("@acme-vendor");
+  });
+
+  it("fails closed when the record store cannot be read", async () => {
+    state.recordStoreDown = true;
+    expect(await instanceLocalRegistry(PROBE)).toBeNull();
   });
 
   it("fails closed when the deployment config cannot be read (note b)", async () => {
