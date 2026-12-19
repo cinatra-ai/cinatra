@@ -42,7 +42,6 @@
       "@cinatra-ai/extensions/protected-extension": ["./packages/extensions/src/protected-extension.ts"],
       "@cinatra-ai/extensions/dev-version": ["./packages/extensions/src/dev-version.ts"],
       "@cinatra-ai/extensions/publish-authority": ["./packages/extensions/src/publish-authority.ts"],
-      "@cinatra-ai/extensions/add-from-chat": ["./packages/extensions/src/add-from-chat.ts"],
       "@cinatra-ai/extensions/lifecycle-ui": ["./packages/extensions/src/lifecycle-ui.ts"],
       "@cinatra-ai/extensions/components/lifecycle-badges": ["./packages/extensions/src/components/lifecycle-badges.tsx"],
       "@cinatra-ai/workflows": ["./packages/workflows/src/index.ts"],
