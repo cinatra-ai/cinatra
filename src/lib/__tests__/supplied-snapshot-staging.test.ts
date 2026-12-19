@@ -29,6 +29,7 @@ async function withRoot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+// red-first-expect: to throw error matching
 describe("writeSuppliedSnapshot", () => {
   it("stages bytes the reader reads back unchanged", async () => {
     await withRoot(async () => {
