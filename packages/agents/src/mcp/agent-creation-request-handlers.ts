@@ -235,7 +235,12 @@ export async function handleAgentCreationRequestPropose(
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
   if (!placement.ok) return { error: placement.error, code: placement.code };
-  // cinatra#6318 — the limits, before any model review, build or write.
+  // cinatra#6318 — the text and the limits, before any model review, build or write.
+  const textRefusal = proposalTextRefusal({
+    names: [input.packageSlug, input.packageName, input.packageVersion],
+    snapshot,
+  });
+  if (textRefusal) return textRefusal;
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
 
@@ -287,15 +292,15 @@ export async function handleAgentCreationRequestPropose(
     };
   }
 
-  const row = createAgentCreationRequest({
+  const row = recordReviewRun(allowed.ticket, () => createAgentCreationRequest({
     orgId,
     authorId: userId,
     packageSlug: input.packageSlug,
     packageName: input.packageName,
     packageVersion: input.packageVersion,
     proposalSnapshot: snapshot,
-    reviewReport: withReviewRun(reviewReport, allowed.ticket),
-  });
+    reviewReport: withReviewRun(reviewReport),
+  }));
 
   // Admin "instant grant" (issue #382): when the authoring actor is a
   // platform_admin, the documented design is that the admin publishes DIRECTLY
@@ -399,10 +404,12 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
   if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // cinatra#6318 — only a rejected request can be edited: refused before its
-  // review runs, then the limits, before any model review, build or write.
+  // review runs, then the text and the limits, before any model review, build or write.
   if (cur.status !== "rejected") {
     return { error: new InvalidStateTransitionError(cur.status, "proposed").message };
   }
+  const editTextRefusal = proposalTextRefusal({ names: [input.packageVersion], snapshot: newSnapshot });
+  if (editTextRefusal) return editTextRefusal;
   const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
   if ("code" in allowed) return allowed;
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
@@ -428,14 +435,15 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
   }
   try {
-    const row = editRejectedRequest({
+    // A lost race for the same rejected request throws here; its run stays counted.
+    const row = recordReviewRun(allowed.ticket, () => editRejectedRequest({
       id: input.id,
       orgId,
       authorId: userId,
       newSnapshot,
-      newReviewReport: withReviewRun(editReviewReport, allowed.ticket, cur),
+      newReviewReport: withReviewRun(editReviewReport, cur),
       packageVersion: input.packageVersion,
-    });
+    }));
     return toEnvelope(row);
   } catch (err) {
     if (err instanceof InvalidStateTransitionError) {
@@ -495,9 +503,12 @@ function readAllowSelfApproval(): boolean {
 // Every propose and every edit runs the creation review: the fixed rule check
 // and one model call per declared reviewer agent. Without a bound one member
 // (or a chat that repeats the call) can file proposals and start model reviews
-// without end. The propose and edit handlers ask `checkAgentCreationLimits`
+// without end. The propose and edit handlers check the proposal's text
+// (`proposalTextRefusal`) and then the limits (`checkAgentCreationLimits`)
 // right after their free input checks, so a refusal comes before any model
-// call, any build and any write. Every author is bound, an administrator included.
+// call, any build and any write. Every author is bound, an administrator
+// included. An administrator's decision (approve or reject) is never limited:
+// it is what frees an open slot.
 //
 // What counts:
 //   - An OPEN proposal is a row at `proposed` (it waits for a decision). An
@@ -509,13 +520,25 @@ function readAllowSelfApproval(): boolean {
 //     a row written before this rule counts one run at its creation time.
 //
 // The limits are the instance's `agent_creation` setting (the same stored
-// setting as `allowSelfApproval`); a missing or invalid value takes the
-// default below. The count reads the proposal rows, so no table is added.
-// Calls that are still in their review (not yet saved) are counted from this
-// process's own list, so parallel calls in one chat turn cannot pass together.
+// setting as `allowSelfApproval`); a missing or malformed value takes the
+// default below and a value over its ceiling takes the ceiling. The count reads
+// the proposal rows, so no table is added.
+//
+// This process also keeps a HOLD per call that passed the check (`recordReviewRun`):
+//   - while the call reviews, the hold counts as an open proposal and a run;
+//   - when the row is written, the row holds the run and the hold is removed;
+//   - when the write throws after the review ran (a database error, or an edit
+//     that lost a race for the same rejected request), the hold stays as a
+//     SPENT run for the review window, so the paid review still counts.
+// Holds live in this process's memory only. Another server process does not
+// see them and a restart forgets them; the rows are the shared count. So the
+// overshoot is bounded: per process, calls that overlap one review, plus spent
+// runs forgotten by a restart (at most the window's maximum per author per
+// process start).
 // ---------------------------------------------------------------------------
 
 const AGENT_CREATION_LIMIT_REACHED = "agent_creation_limit_reached" as const;
+const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;
 
 type AgentCreationLimits = {
   maxOpenProposalsPerAuthor: number;
@@ -531,10 +554,18 @@ const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
   reviewWindowMinutes: 24 * 60,
 };
 
+/** The highest value each setting takes; a larger stored value is clamped. */
+const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
+  maxOpenProposalsPerAuthor: 1_000,
+  maxOpenProposalsPerOrganization: 10_000,
+  maxReviewsPerAuthorPerWindow: 10_000,
+  reviewWindowMinutes: 366 * 24 * 60,
+};
+
 const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
 /** Runs kept on a row: enough for any window the setting can name. */
 const MAX_KEPT_RUNS = 50;
-/** A call that never saved its review (it failed) stops counting after this. */
+/** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
 function readAgentCreationLimits(): AgentCreationLimits {
@@ -546,9 +577,10 @@ function readAgentCreationLimits(): AgentCreationLimits {
   }
   const pick = (key: keyof AgentCreationLimits): number => {
     const value = cfg[key];
-    return typeof value === "number" && Number.isInteger(value) && value > 0
-      ? value
-      : DEFAULT_AGENT_CREATION_LIMITS[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+      return DEFAULT_AGENT_CREATION_LIMITS[key];
+    }
+    return Math.min(value, AGENT_CREATION_LIMIT_CEILINGS[key]);
   };
   return {
     maxOpenProposalsPerAuthor: pick("maxOpenProposalsPerAuthor"),
@@ -558,7 +590,51 @@ function readAgentCreationLimits(): AgentCreationLimits {
   };
 }
 
-type InFlight = { orgId: string; authorId: string; at: number };
+/** Bounds of a proposal's text; the database refuses NUL and lone surrogates. */
+const MAX_NAME_LENGTH = 214;
+const MAX_SKILL_TEXT_LENGTH = 200_000;
+const MAX_SNAPSHOT_JSON_LENGTH = 2_000_000;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function badText(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("\u0000") || LONE_SURROGATE.test(value);
+  if (Array.isArray(value)) return value.some(badText);
+  if (value && typeof value === "object") {
+    return Object.entries(value).some(([key, inner]) => badText(key) || badText(inner));
+  }
+  return false;
+}
+
+/**
+ * A proposal the store would refuse to write is refused here, before the
+ * limits and the review: a NUL character or a lone surrogate anywhere in its
+ * text, or a name, skill text or snapshot over its length bound.
+ */
+function proposalTextRefusal(input: {
+  names: Array<string | undefined>;
+  snapshot: AgentCreationRequestSnapshot;
+}): { error: string; code: typeof PROPOSAL_TEXT_INVALID } | null {
+  const refuse = (why: string) => ({
+    code: PROPOSAL_TEXT_INVALID,
+    error: `The proposal cannot be saved: ${why}. Correct it and send it again; no review ran.`,
+  });
+  if (badText(input.names) || badText(input.snapshot)) {
+    return refuse("its text holds a NUL character or an unpaired surrogate");
+  }
+  if (input.names.some((n) => (n?.length ?? 0) > MAX_NAME_LENGTH)) {
+    return refuse(`a package slug, name or version is longer than ${MAX_NAME_LENGTH} characters`);
+  }
+  if ((input.snapshot.skillMd?.length ?? 0) > MAX_SKILL_TEXT_LENGTH) {
+    return refuse(`its skill text is longer than ${MAX_SKILL_TEXT_LENGTH} characters`);
+  }
+  const json = JSON.stringify([input.snapshot.oas ?? null, input.snapshot.packageJson ?? null]);
+  if (json.length > MAX_SNAPSHOT_JSON_LENGTH) {
+    return refuse(`its flow and package.json are longer than ${MAX_SNAPSHOT_JSON_LENGTH} characters`);
+  }
+  return null;
+}
+
+type InFlight = { orgId: string; authorId: string; at: number; spent: boolean; expiresAt: number };
 
 declare global {
   var __cinatraAgentCreationInFlight: Map<string, InFlight> | undefined;
@@ -566,7 +642,7 @@ declare global {
 
 function inFlight(now: number): InFlight[] {
   const map = (globalThis.__cinatraAgentCreationInFlight ??= new Map());
-  for (const [id, entry] of map) if (now - entry.at > IN_FLIGHT_TTL_MS) map.delete(id);
+  for (const [id, entry] of map) if (now >= entry.expiresAt) map.delete(id);
   return [...map.values()];
 }
 
@@ -580,15 +656,16 @@ type AgentCreationLimitRefusal = {
   code: typeof AGENT_CREATION_LIMIT_REACHED;
   limit: keyof Omit<AgentCreationLimits, "reviewWindowMinutes">;
   max: number;
+  open?: number;
   retryAfter?: string;
 };
 
 /**
  * Refuse, by name, a propose or edit that would go over a limit; otherwise
- * hold a place for this call until its review is saved (`withReviewRun`).
- * It reads the proposal rows and the setting only; nothing is written. The
- * handlers ask it after their checks that cost nothing (input, author, skill
- * text placement) and before the review, any build and any write.
+ * hold a place for this call (`recordReviewRun` ends the hold). It reads the
+ * proposal rows and the setting only; nothing is written. The handlers ask it
+ * after their checks that cost nothing (input, author, text, skill text
+ * placement) and before the review, any build and any write.
  */
 function checkAgentCreationLimits(input: {
   orgId: string;
@@ -597,8 +674,10 @@ function checkAgentCreationLimits(input: {
 }): { ticket: string } | AgentCreationLimitRefusal {
   const now = input.now ?? new Date();
   const limits = readAgentCreationLimits();
-  const pending = inFlight(now.getTime()).filter((p) => p.orgId === input.orgId);
-  const ownPending = pending.filter((p) => p.authorId === input.authorId);
+  const held = inFlight(now.getTime()).filter((p) => p.orgId === input.orgId);
+  const pending = held.filter((p) => !p.spent);
+  const ownHeld = held.filter((p) => p.authorId === input.authorId);
+  const ownPending = ownHeld.filter((p) => !p.spent);
   const setting = `the "${LIMITS_CONFIG_KEY}" setting`;
 
   const ownOpen = listAgentCreationRequests({
@@ -625,14 +704,23 @@ function checkAgentCreationLimits(input: {
     limit: limits.maxOpenProposalsPerOrganization,
   }).length;
   if (orgOpen + pending.length >= limits.maxOpenProposalsPerOrganization) {
+    // Only on a refusal: the exact number, read up to the ceiling.
+    const open =
+      listAgentCreationRequests({
+        orgId: input.orgId,
+        status: "proposed",
+        limit: AGENT_CREATION_LIMIT_CEILINGS.maxOpenProposalsPerOrganization,
+      }).length + pending.length;
     return {
       code: AGENT_CREATION_LIMIT_REACHED,
       limit: "maxOpenProposalsPerOrganization",
       max: limits.maxOpenProposalsPerOrganization,
+      open,
       error:
-        `This organization already has ${limits.maxOpenProposalsPerOrganization} agent proposals waiting for a decision, ` +
-        "the most it may have open. Wait until an administrator approves or rejects some of them, then send this " +
-        `again. An administrator can raise the limit (maxOpenProposalsPerOrganization in ${setting}).`,
+        `This organization has ${open} agent proposals waiting for an administrator's decision; it may have at ` +
+        `most ${limits.maxOpenProposalsPerOrganization} open. A slot frees only when an administrator approves or ` +
+        "rejects one of the open proposals. Ask an administrator to decide on them, then send this again. " +
+        `An administrator can also raise the limit (maxOpenProposalsPerOrganization in ${setting}).`,
     };
   }
 
@@ -641,8 +729,8 @@ function checkAgentCreationLimits(input: {
   const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
     .flatMap(reviewRunsOf)
     .map((r) => Date.parse(r))
-    .filter((t) => Number.isFinite(t) && t > since)
-    .concat(ownPending.map((p) => p.at));
+    .concat(ownHeld.map((p) => p.at))
+    .filter((t) => Number.isFinite(t) && t > since);
   if (runs.length >= limits.maxReviewsPerAuthorPerWindow) {
     const oldest = Math.min(...runs);
     const retryAfter = new Date(oldest + windowMs).toISOString();
@@ -664,21 +752,40 @@ function checkAgentCreationLimits(input: {
     orgId: input.orgId,
     authorId: input.authorId,
     at: now.getTime(),
+    spent: false,
+    expiresAt: now.getTime() + IN_FLIGHT_TTL_MS,
   });
   return { ticket };
 }
 
 /**
- * The review report to save: this run's time added to the runs the row already
- * had (an edit keeps the earlier ones). Frees the place `checkAgentCreationLimits`
- * held, since the saved row now counts the run.
+ * Write the row that records this call's review run, and end the call's hold:
+ * removed when the write succeeded (the row now counts the run), kept as a
+ * SPENT run for the review window when the write threw (then rethrown).
  */
-function withReviewRun(
-  report: unknown,
-  ticket: string,
-  previous?: AgentCreationRequestRow,
-): Record<string, unknown> {
-  globalThis.__cinatraAgentCreationInFlight?.delete(ticket);
+function recordReviewRun<T>(ticket: string, write: () => T): T {
+  const map = globalThis.__cinatraAgentCreationInFlight;
+  let written = false;
+  try {
+    const result = write();
+    written = true;
+    return result;
+  } finally {
+    const hold = map?.get(ticket);
+    if (hold && written) {
+      map!.delete(ticket);
+    } else if (hold) {
+      hold.spent = true;
+      hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
+    }
+  }
+}
+
+/**
+ * The review report to save: this run's time added to the runs the row already
+ * had (an edit keeps the earlier ones).
+ */
+function withReviewRun(report: unknown, previous?: AgentCreationRequestRow): Record<string, unknown> {
   const earlier = previous ? reviewRunsOf(previous) : [];
   const runs = [...earlier, new Date().toISOString()].slice(-MAX_KEPT_RUNS);
   const base = report && typeof report === "object" && !Array.isArray(report) ? report : { review: report ?? null };

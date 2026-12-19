@@ -51,10 +51,17 @@ vi.mock("../agent-creation-review", () => reviewMock);
 const builderMock = vi.hoisted(() => ({ createAgentBuilderPrimitiveHandlers: vi.fn(() => ({})) }));
 vi.mock("../mcp/handlers", () => builderMock);
 vi.mock("../store", () => ({ readAgentTemplates: vi.fn(async () => ({ items: [] })) }));
+// The approval path reads the publish destination first; it is configured here.
+vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
+  resolvePublishDestination: vi.fn(async () => ({ token: "registry-token" })),
+}));
+vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForServer: vi.fn(async () => ({ token: "registry-token" })) }));
+vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
 
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
+  handleAgentCreationRequestDecide,
 } from "../mcp/agent-creation-request-handlers";
 
 type Answer = {
@@ -62,6 +69,7 @@ type Answer = {
   code?: string;
   limit?: string;
   max?: number;
+  open?: number;
   retryAfter?: string;
   structuredContent?: { request?: { id?: string } };
 };
@@ -292,5 +300,170 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
     expect(answers.filter((a) => a.code === "agent_creation_limit_reached")).toHaveLength(1);
     expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("a write that throws after the review still counts that review for the window", async () => {
+    h.config = { maxReviewsPerAuthorPerWindow: 1 };
+    storeMock.createAgentCreationRequest.mockImplementationOnce(() => {
+      throw new Error("invalid input syntax for type json");
+    });
+
+    await expect(
+      handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member)),
+    ).rejects.toThrow(/invalid input syntax/);
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+
+    const next = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+    expect(next.code).toBe("agent_creation_limit_reached");
+    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a NUL character or an unpaired surrogate in the proposal's text before any review", async () => {
+    const bad = [
+      { ...proposal, oas: { component_type: "Flow", description: "tide\u0000notes" } },
+      { ...proposal, packageName: "@quarry/tide\u0000notes" },
+      { ...proposal, packageJson: { name: "@quarry/tide-notes", description: "half \uD800 pair" } },
+    ];
+    for (const input of bad) {
+      const out = (await handleAgentCreationRequestPropose(
+        call("agent_creation_request_propose", input, member),
+      )) as Answer;
+      expect(out.code).toBe("proposal_text_invalid");
+    }
+    expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+  });
+
+  it("two parallel edits of one rejected request: the losing edit's review counts too", async () => {
+    h.config = { maxReviewsPerAuthorPerWindow: 2 };
+    const rejected = row({ id: "req-ember", status: "rejected", reviewReport: { reviewRuns: [] } });
+    h.rows = [rejected];
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...rejected,
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+    storeMock.editRejectedRequest
+      .mockImplementationOnce((input: Record<string, unknown>) => {
+        h.rows = [{ ...rejected, status: "proposed", reviewReport: input.newReviewReport }];
+        return h.rows[0];
+      })
+      .mockImplementationOnce(() => {
+        throw new storeMock.InvalidStateTransitionError();
+      });
+
+    // Both edits start in the same turn, so both pass the limits before either writes.
+    const editOnce = () =>
+      handleAgentCreationRequestEdit(call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member));
+    const answers = (await Promise.all([editOnce(), editOnce()])) as Answer[];
+    expect(storeMock.editRejectedRequest).toHaveBeenCalledTimes(2);
+    expect(answers.filter((a) => a.error !== undefined)).toHaveLength(1);
+
+    const next = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+  });
+
+  it("a malformed setting takes the default, and a huge one takes the ceiling", async () => {
+    h.rows = Array.from({ length: 5 }, () => row({}));
+    for (const value of [0, -3, "7", Number.NaN, 2.5, null]) {
+      h.config = { maxOpenProposalsPerAuthor: value };
+      const out = (await handleAgentCreationRequestPropose(
+        call("agent_creation_request_propose", proposal, member),
+      )) as Answer;
+      expect(out.limit).toBe("maxOpenProposalsPerAuthor");
+      expect(out.max).toBe(5);
+    }
+
+    h.rows = Array.from({ length: 1_000 }, () => row({}));
+    h.config = { maxOpenProposalsPerAuthor: 1e20, maxOpenProposalsPerOrganization: 1e20 };
+    const clamped = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+    expect(clamped.limit).toBe("maxOpenProposalsPerAuthor");
+    expect(clamped.max).toBe(1_000);
+
+    h.rows = [row({ status: "rejected", reviewReport: { reviewRuns: [new Date().toISOString()] } })];
+    h.config = { maxReviewsPerAuthorPerWindow: 1, reviewWindowMinutes: 1e15 };
+    const windowed = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+    expect(windowed.limit).toBe("maxReviewsPerAuthorPerWindow");
+    expect(Number.isFinite(Date.parse(windowed.retryAfter!))).toBe(true);
+    expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
+  });
+
+  it("the organization refusal says how many are open and that an administrator's decision frees a slot", async () => {
+    h.config = { maxOpenProposalsPerOrganization: 3 };
+    h.rows = [row({ authorId: "user-moss" }), row({ authorId: "user-moss" }), row({ authorId: "user-lark" })];
+
+    const out = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+
+    expect(out.limit).toBe("maxOpenProposalsPerOrganization");
+    expect(out.open).toBe(3);
+    expect(out.error).toContain("has 3 agent proposals waiting for an administrator's decision");
+    expect(out.error).toContain("A slot frees only when an administrator approves or rejects one of the open proposals");
+  });
+
+  it("an administrator's decide is never blocked by these limits", async () => {
+    h.config = { maxOpenProposalsPerAuthor: 1, maxOpenProposalsPerOrganization: 1, maxReviewsPerAuthorPerWindow: 1 };
+    const recent = new Date().toISOString();
+    const waiting = row({
+      id: "req-sable",
+      authorId: "user-moss",
+      reviewReport: { ok: true, blockers: [], warnings: [], reviewRuns: [recent] },
+      snapshotHash: "hash-of-snapshot",
+      packageName: "@quarry/sable",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+    h.rows = [waiting, row({ authorId: "user-heron", reviewReport: { reviewRuns: [recent] } })];
+    storeMock.readAgentCreationRequestById.mockReturnValue(waiting);
+    storeMock.decideAgentCreationRequestCas
+      .mockImplementationOnce(() => ({ ...waiting, status: "rejected", decidedBy: "user-heron" }))
+      .mockImplementationOnce(() => {
+        throw new storeMock.StaleProposalError();
+      });
+    const admin = {
+      actorType: "human",
+      source: "ui",
+      userId: "user-heron",
+      organizationId: "org-quarry",
+      platformRole: "platform_admin",
+    };
+
+    const rejected = (await handleAgentCreationRequestDecide(
+      call(
+        "agent_creation_request_decide",
+        { id: "req-sable", decision: "reject", reason: "out of scope", expectedSnapshotHash: "hash-of-snapshot" },
+        admin,
+      ),
+    )) as Answer;
+    const approved = (await handleAgentCreationRequestDecide(
+      call(
+        "agent_creation_request_decide",
+        {
+          id: "req-sable",
+          decision: "approve",
+          expectedSnapshotHash: "hash-of-snapshot",
+          accessTarget: { level: "organization", id: "org-quarry" },
+        },
+        admin,
+      ),
+    )) as Answer;
+
+    expect(rejected.code).not.toBe("agent_creation_limit_reached");
+    expect(approved.code).not.toBe("agent_creation_limit_reached");
+    expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(2);
+    expect(storeMock.decideAgentCreationRequestCas.mock.calls.map((c) => (c[0] as { decision: string }).decision)).toEqual([
+      "reject",
+      "approve",
+    ]);
   });
 });
