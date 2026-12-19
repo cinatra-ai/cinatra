@@ -70,6 +70,10 @@ export function UploadExtensionScreenBody({
       <PageHeader
         label="Extensions"
         title="Upload Extension"
+        // Below 640 px the header row wraps when the title and the action do not
+        // fit side by side, so the action drops under the title instead of
+        // ending outside the page gutter. From 640 px up the row is the shared one.
+        className="max-sm:[&>div:first-child]:flex-wrap max-sm:[&>div:first-child]:gap-y-3"
         // The smallest title size on a phone, so that the action beside it stays
         // whole and inside the page.
         titleContent={

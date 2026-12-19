@@ -342,7 +342,7 @@ test("the upload screen fits a 360 px wide window", async ({ page }) => {
   await waitForHydration(page);
   const right = (selector: string) =>
     page.locator(selector).evaluate((node) => node.getBoundingClientRect().right);
-  // The tab strip ends at the page gutter; the header action ends there too.
+  // The tab strip ends at the page gutter; the header action ends within it.
   const gutter = await right('[data-conformance-id="upload-extension-screen"] [role="tabpanel"]:not([hidden])');
   expect(await right('[data-conformance-id="back-to-marketplace"]')).toBeLessThanOrEqual(gutter + 0.5);
 
