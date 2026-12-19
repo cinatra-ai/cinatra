@@ -24,7 +24,7 @@ vi.mock("@/lib/wayflow-bridge-auth", () => ({
 // scanners are tested where they live (packages/agents). The per-scanner
 // exports the route called before stay mocked as empty so this file also runs
 // against that earlier route.
-vi.mock("@cinatra-ai/agents", () => ({
+vi.mock("@cinatra-ai/agents/mcp-handlers", () => ({
   runLintPolicyScan: vi.fn(() => []),
   LINT_POLICY_RULES_RUN: ["made_up_rule_one", "made_up_rule_two"],
   scanOasForLiteralSecrets: vi.fn(() => []),
@@ -39,7 +39,8 @@ vi.mock("@cinatra-ai/agents", () => ({
 
 import { POST } from "../route";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
-import { runLintPolicyScan, type ReviewFinding } from "@cinatra-ai/agents";
+import type { ReviewFinding } from "@cinatra-ai/agents";
+import { runLintPolicyScan } from "@cinatra-ai/agents/mcp-handlers";
 
 const isAuthorizedBridgeRequestMock = vi.mocked(isAuthorizedBridgeRequest);
 const runLintPolicyScanMock = vi.mocked(runLintPolicyScan);

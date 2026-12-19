@@ -712,8 +712,6 @@ export {
   scanAgentForRequiredLicense,
   normalizeReviewFindings,
   BLOCKER_AUTHORIZED_SOURCES,
-  runLintPolicyScan,
-  LINT_POLICY_RULES_RUN,
 } from "./validate-agent-json";
 export type {
   ReviewFinding,

@@ -2,11 +2,8 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  runLintPolicyScan,
-  LINT_POLICY_RULES_RUN,
-  type ReviewFinding,
-} from "@cinatra-ai/agents";
+import type { ReviewFinding } from "@cinatra-ai/agents";
+import { runLintPolicyScan, LINT_POLICY_RULES_RUN } from "@cinatra-ai/agents/mcp-handlers";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 
 /**
