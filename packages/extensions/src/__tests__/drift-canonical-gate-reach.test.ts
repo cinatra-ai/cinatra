@@ -206,7 +206,7 @@ describe("canonical lifecycle status reachability guard", () => {
         // canonical primitive refuses that kind now — and then runs the real
         // migration statements (raw UPDATE by design). Confined to its own
         // per-test schema.
-        "src/lib/__tests__/integration/extension-source-git-kind-core0146.test.ts",
+        "src/lib/__tests__/integration/extension-source-git-kind-core0146.integration.test.ts",
         // Org-anchor backfill migration test (cinatra#1125): its FIXTURE seeds
         // pre-migration org-less rows with raw INSERTs to reproduce the legacy
         // DB state the canonical primitive would refuse to recreate under

@@ -431,7 +431,6 @@ describe("an upload that replaces the installed version", () => {
     );
   });
 
-  // red-first-expect: to deeply equal
   it("installs the uploaded bytes over the row, which names the old version until then", async () => {
     const handler = makeHandler("agent");
     extensionRegistry.register(handler);
@@ -441,7 +440,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
-  // red-first-expect: to deeply equal
   it("installs the old version's own bytes again when the new one cannot be registered", async () => {
     const handler = makeHandler("agent");
     vi.mocked(handler.install).mockRejectedValueOnce(new Error("bad flow"));
@@ -456,7 +454,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).toHaveBeenCalledTimes(1);
   });
 
-  // red-first-expect: to deeply equal
   it("registers the old version of a skill package again", async () => {
     rows = [{ ...installed(), kind: "skill" } as Row];
     const handler = makeHandler("skill");
@@ -467,7 +464,6 @@ describe("an upload that replaces the installed version", () => {
     expect(rows[0]).toMatchObject({ version: "1.0.0", source: { contentDigest: DIGEST } });
   });
 
-  // red-first-expect: resolved "undefined" instead of rejecting
   it("leaves the row alone when the new bytes are refused", async () => {
     fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false, reason: "refused" });
     const handler = makeHandler("agent");
@@ -477,7 +473,6 @@ describe("an upload that replaces the installed version", () => {
     expect(handler.install).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: resolved "undefined" instead of rejecting
   it("refuses when the installation the person was asked about is gone", async () => {
     extensionRegistry.register(makeHandler("agent"));
     await expect(replace("agent", "iext_other")).rejects.toThrow(/no longer there/);

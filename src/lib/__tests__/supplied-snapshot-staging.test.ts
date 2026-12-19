@@ -36,7 +36,7 @@ describe("writeSuppliedSnapshot", () => {
       const name = await writeSuppliedSnapshot(DIGEST, bytes);
       expect(name).toBe(`${DIGEST}.tgz`);
       const read = await readSuppliedSnapshot({
-        type: "git",
+        type: "github",
         path: name,
         repo: "acme/pkg",
         resolvedSha: "b".repeat(40),

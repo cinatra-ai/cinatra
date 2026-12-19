@@ -151,7 +151,7 @@ describe("every other case keeps its old outcome", () => {
       marketplace({
         status: "archived",
         source: {
-          type: "git", host: "git.example.test",
+          type: "github",
           repo: "acme/thing",
           ref: "main",
           resolvedSha: "0".repeat(40),
@@ -168,7 +168,7 @@ describe("every other case keeps its old outcome", () => {
       bundled(),
       marketplace({
         source: {
-          type: "git", host: "git.example.test",
+          type: "github",
           repo: "acme/thing",
           ref: "main",
           resolvedSha: "0".repeat(40),

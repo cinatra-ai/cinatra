@@ -788,7 +788,7 @@ describe("dispatcher host-install ordering + rollback", () => {
         packageName: "@v/m-skill",
         status: "archived",
         organizationId: "org-1",
-        source: { type: "git" },
+        source: { type: "github" },
       },
     ];
     extensionRegistry.register(makeHandler("skill"));

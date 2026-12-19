@@ -512,6 +512,7 @@ describe("installExtensionManifest", () => {
   });
 });
 
+// red-first-expect: unknown source type 'git'
 describe("sourceSwitchExtension", () => {
   it("preserves status when switching source type", async () => {
     vi.mocked(store.readInstalledExtensionById).mockResolvedValue({

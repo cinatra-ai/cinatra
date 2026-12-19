@@ -74,11 +74,11 @@ describe("planCanonicalVersionFlip", () => {
   });
 
   it("no-ops for a non-verdaccio (github skill) source", () => {
-    const github = { type: "git", host: "git.example.test", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } as ExtensionSource;
+    const github = { type: "github", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } as ExtensionSource;
     const plan = planCanonicalVersionFlip(github, "1.1.0");
     expect(plan.flip).toBe(false);
     if (plan.flip) throw new Error("expected no flip");
-    expect(plan.reason).toMatch(/non-verdaccio-source:git/);
+    expect(plan.reason).toMatch(/non-verdaccio-source:github/);
   });
 
   it("no-ops (refuses) a non-concrete new version (moving tag / placeholder)", () => {
@@ -133,7 +133,7 @@ describe("reconcileCanonicalVersionAfterNativeSwap", () => {
   });
 
   it("no-ops (does not write) for a github-sourced skill", async () => {
-    const github = { type: "git", host: "git.example.test", repo: "acme/foo-skill", ref: "v1", resolvedSha: "deadbeef" } as ExtensionSource;
+    const github = { type: "github", repo: "acme/foo-skill", ref: "v1", resolvedSha: "deadbeef" } as ExtensionSource;
     const outcome = await reconcileCanonicalVersionAfterNativeSwap({
       row: row(github, { kind: "skill" }),
       newVersion: "1.2.0",

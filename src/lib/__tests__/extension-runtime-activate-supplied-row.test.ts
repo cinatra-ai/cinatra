@@ -139,7 +139,7 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
     });
   });
 
-  // red-first-expect: to be 'snapshots/new.tgz'
+  // red-first-expect: reading 'supplied'
   it("installs the uploaded bytes that replace the row's version, not the row's own (cinatra#5567)", async () => {
     rows.mockResolvedValue([
       row({ type: "local", path: "snapshots/x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST }),

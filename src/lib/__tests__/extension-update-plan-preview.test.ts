@@ -46,7 +46,7 @@ function row(
     packageName,
     status: "active",
     organizationId: null,
-    source: version === null ? { type: "git", host: "git.example.test", ref: "main" } : { type: "verdaccio", version },
+    source: version === null ? { type: "github", ref: "main" } : { type: "verdaccio", version },
     dependencies: over.dependencies ?? [],
     ...over,
   } as unknown as InstalledExtension;

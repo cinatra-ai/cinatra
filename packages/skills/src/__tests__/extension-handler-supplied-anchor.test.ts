@@ -94,7 +94,7 @@ const suppliedRepositoryRef = {
   packageName: "@cinatra-ai/web-research-skill",
   version: "0.1.0",
   provenance: {
-    type: "git" as const, host: "git.example.test",
+    type: "github" as const,
     repo: "cinatra-ai/web-research-skill",
     ref: "main",
     resolvedSha: SUPPLIED_REPOSITORY_SHA,

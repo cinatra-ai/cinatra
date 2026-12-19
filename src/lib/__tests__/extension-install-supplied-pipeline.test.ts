@@ -226,6 +226,7 @@ describe("the supplied digest is VERIFIED, not believed", () => {
   });
 });
 
+// red-first-expect: requires complete provenance
 describe("honest provenance (criterion 20)", () => {
   it("records LOCAL provenance with the content digest — never a registry row", async () => {
     const writes: Record<string, unknown>[] = [];
