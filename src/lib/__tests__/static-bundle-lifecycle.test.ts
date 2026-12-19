@@ -24,6 +24,8 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({
   // cinatra#951: the access-declaration cache writer (drift-gated per record).
   recordExtensionAccessDeclaration: (...args: unknown[]) =>
     recordExtensionAccessDeclaration(...args),
+
+  recordExtensionConnectorConnectionDeclaration: async () => ({}),
 }));
 vi.mock("@cinatra-ai/extensions/required-in-prod", () => ({
   isPackageRequiredInProd: (pkg: string) => isPackageRequiredInProd(pkg),
@@ -60,7 +62,9 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     },
     {
       packageName: "@cinatra-ai/ui-only-ext",
-      kind: "connector",
+      // Another kind than connector: since cinatra#5317 every bundled connector
+      // is anchored at boot, so this record stands for the serverEntry-less kind.
+      kind: "skill",
       version: "0.1.0",
       serverEntry: null, // not activation-relevant → seeded ONLY when required-in-prod
       requestedHostPorts: [],
@@ -69,6 +73,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     },
   ],
   GENERATED_EXTENSION_SERVER_ENTRIES: {},
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 
 // The real anchor helpers (pure) — the seeder and the assertions below must
@@ -595,7 +600,7 @@ describe("ensureStaticBundleLifecycleAnchors — access-declaration caching (cin
   });
 
   it("non-connector records never trigger a declaration write", async () => {
-    // ui-only-ext is a connector in the fixture set but is not seeded (no
+    // ui-only-ext is of another kind and is not seeded (no
     // serverEntry, not required-in-prod) — the only seeded record is the
     // bundled connector, asserted above. This pins the kind gate directly:
     readInstalledExtensionsByPackageName.mockResolvedValue([]);

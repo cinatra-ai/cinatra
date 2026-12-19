@@ -17,6 +17,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
 import type { ConnectorAccessDeclarationInstallDeps } from "@/lib/connector-access-config-host";
 import type { WidgetAuthTokenKeysInstallDeps } from "@/lib/extension-install-canonical-row-deps";
+import type { ConnectorConnectionDeclarationInstallDeps } from "@/lib/extension-install-canonical-row-deps";
 import type { AssistantDeclarationInstallDeps } from "@/lib/assistant-declaration-host";
 import type { SkillPackagingInstallDeps } from "@/lib/skill-packaging-install-gate";
 import type { MaterializationPlan } from "@/lib/extension-materialization-plan-core";
@@ -399,7 +400,7 @@ export type InstallPipelineDeps = {
   // The assistant-declaration install-gate slice (cinatra#1874 W1) lives in
   // assistant-declaration-host.ts: readAssistantInstallSignals (pre-finalize
   // XOR + platform-scope gate).
-} & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps;
+} & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps & ConnectorConnectionDeclarationInstallDeps;
 
 /**
  * Structured operational event for a FAILED durable-restore step (cinatra#158).
@@ -410,7 +411,7 @@ export type InstallDurableRestoreFailureEvent = {
   packageName: string;
   orgId: string | null;
   /** Which durable axis failed to restore. */
-  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys";
+  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration";
   /** Which unwind path raised it. */
   scope: "pre-finalize" | "post-commit-rollback";
   reason: string;
