@@ -125,6 +125,7 @@ import {
   useCookieSessionSurface,
   useLifecycleCardAuth,
   useLifecycleCardHost,
+  useRunStepSurfaces,
   type LifecycleCardAuth,
 } from "./lifecycle-card-runtime";
 import {
@@ -1206,6 +1207,14 @@ export function AgentHitlScreenCard({
   });
 
   const gate = state !== null && state.state === "asking" ? state.gate : null;
+  // A STEP THAT DECLARES A CHOICE (cinatra#6267): the surface its run published
+  // for the step the server says is asking, relayed by the run panel beside this
+  // card. It takes the place of the fields and their Continue, as on the run page.
+  const runSurfaces = useRunStepSurfaces(present && !hostSuppliesScreen ? runId : "");
+  const gateSurface = useMemo(
+    () => (gate === null ? undefined : selectGateSurface({ runId, gate, surfaces: runSurfaces })),
+    [gate, runId, runSurfaces],
+  );
 
   // THE BUFFER BELONGS TO ONE GATE, AND ONLY TO IT.
   //
@@ -1465,6 +1474,17 @@ export function AgentHitlScreenCard({
     // No declared host, no fields region: the treatment §I asks for is a fact
     // about the surface, and there is no surface to read it off.
     if (host === null || !gate) return null;
+    // The step's own surface is the screen, answered through this card's submit.
+    if (gateSurface !== undefined) {
+      return (
+        <GateSurfaceMount
+          surface={gateSurface}
+          gate={gate}
+          submitting={submitting}
+          onSend={(send) => submit(send.payload, undefined)}
+        />
+      );
+    }
     // THE CONTINUE IS DRAWN WHERE THE PANEL DRAWS IT: on a mid-run gate that is
     // not a grouped-setup form. A grouped-setup form carries its own submit, and
     // a setup-loop field submits on change — a second Continue on either would
@@ -1527,6 +1547,7 @@ export function AgentHitlScreenCard({
     hostSuppliesScreen,
     screen,
     gate,
+    gateSurface,
     runId,
     host,
     activeBuffered,

@@ -416,6 +416,69 @@ export function useAnsweredHitlQuestionKey(runId: string): string | null {
   return useSyncExternalStore(register?.subscribe ?? noopSubscribe, read, noAnsweredQuestion);
 }
 
+// ---------------------------------------------------------------------------
+// THE RUN'S STEP SURFACES, TOLD BY THE PANEL THAT HOLDS THE STREAM (cinatra#6267).
+//
+// A paused step that declares a choice publishes its A2UI surface on the run's
+// stream (cinatra#5666), and only the run panel holds that stream. Inside a
+// conversation the step's question is drawn by the conversation's own HITL
+// screen card, a SIBLING of the panel (`runCardOwnsLifecycleCopy`), so the panel
+// hands the run's surfaces here and the card reads them. The card still asks
+// the server whether the run is asking and which step, and draws a surface only
+// for that step (`selectGateSurface`). It carries no credential and no answer,
+// and it authorizes nothing. One relay per conversation, inherited by a nested
+// declaration exactly as the answered-question register is.
+// ---------------------------------------------------------------------------
+
+/** The run's surfaces by surface id, as the run stream hook keeps them. */
+export type RunStepSurfaces = Readonly<Record<string, unknown>>;
+
+export type RunStepSurfacesRelay = {
+  subscribe: (listener: () => void) => () => void;
+  surfacesOf: (runId: string) => RunStepSurfaces | undefined;
+  /** The panel's current surfaces for its run; `undefined` takes them back. */
+  publish: (runId: string, surfaces: RunStepSurfaces | undefined) => void;
+};
+
+export function createRunStepSurfacesRelay(): RunStepSurfacesRelay {
+  const surfaces = new Map<string, RunStepSurfaces>();
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    surfacesOf(runId) {
+      return surfaces.get(runId);
+    },
+    publish(runId, next) {
+      if (typeof runId !== "string" || runId.length === 0) return;
+      if (surfaces.get(runId) === next) return;
+      if (next === undefined) surfaces.delete(runId);
+      else surfaces.set(runId, next);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const RunStepSurfacesContext = createContext<RunStepSurfacesRelay | null>(null);
+
+/** The conversation's surfaces relay, or `null` outside any host declaration. */
+export function useRunStepSurfacesRelay(): RunStepSurfacesRelay | null {
+  return useContext(RunStepSurfacesContext);
+}
+
+const noRunStepSurfaces = (): RunStepSurfaces | undefined => undefined;
+
+/** The surfaces the conversation's panel holds for this run, or `undefined`. */
+export function useRunStepSurfaces(runId: string): RunStepSurfaces | undefined {
+  const relay = useRunStepSurfacesRelay();
+  const read = useCallback(() => relay?.surfacesOf(runId), [relay, runId]);
+  return useSyncExternalStore(relay?.subscribe ?? noopSubscribe, read, noRunStepSurfaces);
+}
+
 /**
  * The hosts whose identity travels by COOKIE. Every other host must declare a
  * credential, and the provider refuses to mount without one.
@@ -471,6 +534,10 @@ export function LifecycleCardSurfaceProvider({
   const outerAnsweredRegister = useContext(AnsweredHitlQuestionContext);
   const [ownAnsweredRegister] = useState(createAnsweredHitlQuestionRegister);
   const answeredRegister = outerAnsweredRegister ?? ownAnsweredRegister;
+  // The conversation's step surfaces relay (cinatra#6267), inherited the same way.
+  const outerSurfacesRelay = useContext(RunStepSurfacesContext);
+  const [ownSurfacesRelay] = useState(createRunStepSurfacesRelay);
+  const surfacesRelay = outerSurfacesRelay ?? ownSurfacesRelay;
   const cookieHost = COOKIE_SESSION_HOSTS.has(host);
   // A broker declaration is checked for its SHAPE here; whether it holds a
   // widget user token is asked at each request (`lifecycleRequestCredential`),
@@ -504,7 +571,9 @@ export function LifecycleCardSurfaceProvider({
             >
               <LifecycleCardDeclarationRefusedContext.Provider value={!credentialOk}>
                 <AnsweredHitlQuestionContext.Provider value={answeredRegister}>
-                  {children}
+                  <RunStepSurfacesContext.Provider value={surfacesRelay}>
+                    {children}
+                  </RunStepSurfacesContext.Provider>
                 </AnsweredHitlQuestionContext.Provider>
               </LifecycleCardDeclarationRefusedContext.Provider>
             </InsideConversationContext.Provider>
