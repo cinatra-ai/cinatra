@@ -16,14 +16,14 @@
  * `attachment-envelope-payload.ts` and `agent-builder-ids.ts`.
  */
 
-import type { FormStep, FormStepField } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -1152,18 +1152,41 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
  * whose generic input is the browser's own number input.
  */
 const FORM_GATE_FIELD_KEYS: ReadonlyMap<unknown, readonly string[]> = new Map([
-  ["string", ["type", "title", "description", "format", "x-multiline", "x-required"]],
+  ["string", ["type", "title", "description", "format", "x-multiline", "x-required", "readOnly", "oneOf"]],
   ["boolean", ["type", "title", "description", "x-required"]],
 ]);
 
 const isAbsentOrText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+const hasAnyKey = (o: Record<string, unknown>, keys: readonly string[]): boolean => keys.some((k) => Object.prototype.hasOwnProperty.call(o, k));
+
+/**
+ * The declared answers of a decision (cinatra#6390): a string field's own
+ * `oneOf`, a list in which every answer carries a text `const` (its value) and
+ * may carry a `title` (its label). Null for any other field. `exact` marks an
+ * answer that is exactly `{ const, title }` with two texts, the one form the
+ * form reader draws. The form reader and the server's check of an answer read
+ * the answers alike.
+ */
+function readDeclaredAnswers(sub: Record<string, unknown>): { value: string; label: string; exact: boolean }[] | null {
+  const answers = ownValue(sub, "oneOf");
+  if (ownValue(sub, "type") !== "string" || !Array.isArray(answers) || answers.length === 0) return null;
+  const out: { value: string; label: string; exact: boolean }[] = [];
+  for (const answer of answers as unknown[]) {
+    if (!isPlainSchemaObject(answer)) return null;
+    const value = ownValue(answer, "const");
+    const title = ownValue(answer, "title");
+    if (typeof value !== "string") return null;
+    out.push({ value, label: typeof title === "string" ? title : value, exact: Object.keys(answer).length === 2 && typeof title === "string" });
+  }
+  return out;
+}
 
 function readGateFormField(
   name: string,
   sub: Record<string, unknown>,
   required: boolean,
   value: unknown,
-): FormStepField | null {
+): FormStepEntry | null {
   const type = ownValue(sub, "type");
   const allowed = FORM_GATE_FIELD_KEYS.get(type);
   if (allowed === undefined || Object.keys(sub).some((key) => !allowed.includes(key))) return null;
@@ -1178,6 +1201,23 @@ function readGateFormField(
   };
   const seed = value === undefined || value === null ? null : value;
   if (type === "boolean") return typeof seed === "boolean" ? { ...common, kind: "boolean", seed } : null;
+  // A READ-ONLY FACT: `readOnly: true`, drawn as its label over the value the
+  // gate gives it, as text. It is never answered.
+  if (ownValue(sub, "readOnly") !== undefined) {
+    if (ownValue(sub, "readOnly") !== true || hasAnyKey(sub, ["format", "x-multiline", "x-required", "oneOf"])) return null;
+    if (seed !== null && typeof seed !== "string") return null;
+    return { ...common, required: false, kind: "fact", seed: typeof seed === "string" ? seed : "" };
+  }
+  // THE DECISION (cinatra#6390): `oneOf` of its answers (readDeclaredAnswers),
+  // with `x-required: true` and no answer given in advance, so nothing is
+  // chosen for the person. The form builder refuses an answer whose value is
+  // blank once trimmed, so such a declaration keeps the generic form.
+  if (ownValue(sub, "oneOf") !== undefined) {
+    const answers = readDeclaredAnswers(sub);
+    if (answers === null || answers.some((a) => !a.exact)) return null;
+    if (ownValue(sub, "x-required") !== true || !required || seed !== null || hasAnyKey(sub, ["format", "x-multiline"])) return null;
+    return { ...common, kind: "decision", seed: null, options: answers.map(({ value, label }) => ({ value, label })) };
+  }
   const format = ownValue(sub, "format");
   const multiline = ownValue(sub, "x-multiline");
   if (format !== undefined && format !== "multiline") return null;
@@ -1202,6 +1242,10 @@ function readGateFormField(
  *  - each field is a string or a boolean carrying only its
  *    FORM_GATE_FIELD_KEYS, its title and description texts, and on a string
  *    a `format` of `multiline` only (a number gives no form);
+ *  - a string with `readOnly: true` is a read-only fact drawn from the text
+ *    the gate gives it; facts come first; a string with `oneOf` of
+ *    `{ const, title }` answers and `x-required: true`, with no value given,
+ *    is the form's decision (cinatra#6390);
  *  - the value the gate gives a field (`values`, which the generic form
  *    starts its fields with) is one its input holds: a text for a string
  *    (none or null: empty), and a boolean for a boolean. A boolean's value
@@ -1236,8 +1280,11 @@ export function readSchemaFieldGateForm(gate: {
   if (reading.fields.length !== Object.keys(properties).length) return null;
   const values = isPlainSchemaObject(gate.values) ? gate.values : {};
   const required = reading.renderSchema.required as string[];
-  const order = [...required, ...reading.fields.filter((name) => !required.includes(name))];
-  const fields: FormStepField[] = [];
+  // The facts first, read before anything is asked, then the generic form's order.
+  const isFact = (name: string) => ownValue(ownValue(properties, name) as Record<string, unknown>, "readOnly") === true;
+  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
+  const fields: FormStepEntry[] = [];
   for (const name of order) {
     const field = readGateFormField(
       name,
@@ -1325,6 +1372,65 @@ export function buildSchemaFieldGatePayload(args: {
   }
   payload.userResponse = JSON.stringify(answered);
   return payload;
+}
+
+// ---------------------------------------------------------------------------
+// The answer of a declared decision, checked where the answer is accepted (cinatra#6390)
+// ---------------------------------------------------------------------------
+
+/**
+ * Why the answer of a paused step does not answer its declared decision, or
+ * null. The WayFlow continue road asks it before it claims the pause, with the
+ * gate's own stored schema (`approveReviewTaskInternal`), so a refused answer
+ * leaves the step asking.
+ *
+ * It reads, in the gate's schema, each field that declares answers
+ * (`readDeclaredAnswers`), whatever screen draws the step. The answer is what the flow receives: the resume
+ * text (`userResponse`, unwrapped from its attachment envelope), read as the
+ * JSON object of the answered fields, or as the one field's text when the gate
+ * has one field. No resume text, or one that is no such object, answers
+ * nothing. Then a declared decision takes exactly one of its declared answers:
+ * a value that is not a text, is blank once trimmed (also when it is
+ * declared) or is not one of them is refused; a required decision with no
+ * value is refused. It adds no rule of its own about the other fields: what an answer means for
+ * the flow is the agent's business.
+ */
+export function declaredDecisionRefusal(schema: unknown, values: unknown): string | null {
+  const reading = readSchemaFieldGate(schema);
+  if (reading.kind !== "fields") return null;
+  const properties = reading.renderSchema.properties as Record<string, Record<string, unknown>>;
+  const required = reading.renderSchema.required as string[];
+  const decisions: { name: string; answers: { value: string }[] }[] = [];
+  for (const name of reading.fields) {
+    const answers = readDeclaredAnswers(ownValue(properties, name) as Record<string, unknown>);
+    if (answers !== null) decisions.push({ name, answers });
+  }
+  if (decisions.length === 0) return null;
+  const raw = isPlainSchemaObject(values) ? ownValue(values, "userResponse") : undefined;
+  let text = typeof raw === "string" && raw.trim() !== "" ? raw : null;
+  if (text !== null) text = tryParseWrappedUserResponse(text)?.text ?? text;
+  let answer: Record<string, unknown> = {};
+  if (text !== null) {
+    let parsed: unknown = undefined;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    if (isPlainSchemaObject(parsed)) answer = parsed;
+    else if (reading.fields.length === 1) setOwn(answer, reading.fields[0]!, text);
+  }
+  for (const { name, answers } of decisions) {
+    const value = ownValue(answer, name);
+    if (value === undefined) {
+      if (required.includes(name)) return `"${name}" has no answer`;
+      continue;
+    }
+    if (typeof value !== "string" || value.trim() === "" || !answers.some((a) => a.value === value)) {
+      return `"${name}" is not one of its declared answers`;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

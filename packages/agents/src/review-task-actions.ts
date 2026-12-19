@@ -39,6 +39,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { declaredDecisionRefusal } from "./hitl-gate-submit";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -966,6 +967,18 @@ export async function approveReviewTaskInternal(
       );
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
+
+    // A DECLARED DECISION TAKES EXACTLY ONE OF ITS ANSWERS (cinatra#6390),
+    // checked against the gate's own stored schema before the pause is claimed,
+    // so a refused answer leaves the step asking and nothing is sent. A gate
+    // whose stored record cannot be read is not checked here.
+    let declaredGate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>> = null;
+    try { declaredGate = await readDurableHitlGateForContinue(run.id, reviewTaskId); } catch { declaredGate = null; }
+    const decisionRefused = declaredGate === null ? null
+      : declaredDecisionRefusal(declaredGate.inputSchema, values);
+    if (decisionRefused !== null) {
+      throw new Error(`WayFlow approval rejected: gate ${taskId} on run ${run.id}: ${decisionRefused}`);
+    }
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
