@@ -23,6 +23,7 @@ import {
   restorePriorAccessDeclaration,
 } from "@/lib/connector-access-config-host";
 import {
+  captureConnectorConnectionDeclaration,
   persistWidgetAuthTokenKeysAtFinalize,
   restorePriorWidgetAuthTokenKeys,
 } from "@/lib/extension-install-canonical-row-deps";
@@ -989,6 +990,7 @@ async function runInstallPipelineCore(
   const priorWidgetAuthTokenKeys = isUpdate
     ? (await deps.readCurrentWidgetAuthTokenKeys?.(input.packageName, input.orgId)) ?? null
     : null;
+  const connectionDeclaration = await captureConnectorConnectionDeclaration(deps, { packageName: input.packageName, orgId: input.orgId, storeDir: mat.storeDir, isUpdate }); // (g) cinatra#5317: the declared connection fields + their prior, restored on BOTH unwind paths
 
   let grantStatus: "approved" | "pending" = "pending";
   try {
@@ -1139,6 +1141,7 @@ async function runInstallPipelineCore(
       orgId: input.orgId,
       tokenKeys: declaredTokenKeys,
     });
+    await connectionDeclaration.persist(); // the declared connection fields (cinatra#5317), same finalize seam
 
     // FORWARD INSTALL GATE (#180 item 5) — FRESH installs only: with the
     // candidate's edges persisted, refuse to finalize when an
@@ -1322,6 +1325,7 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
+      await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
     }
     throw err;
   }
@@ -1496,6 +1500,7 @@ async function runInstallPipelineCore(
         { packageName: input.packageName, orgId: input.orgId, accessDeclaration, isUpdate, prior: priorAccessDeclaration },
         (reason) => recordFailure("access-declaration", reason),
       );
+      await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
       return failedSteps.length === 0
         ? { complete: true }
         : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };
