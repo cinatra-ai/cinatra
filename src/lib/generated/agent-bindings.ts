@@ -62,6 +62,7 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
 export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {
   "agent-author": "@cinatra-ai/author-agent",
   "agent-code-reviewer": "@cinatra-ai/code-reviewer-agent",
+  "agent-lint-policy": "@cinatra-ai/lint-policy-agent",
   "agent-planner": "@cinatra-ai/planner-agent",
   "agent-security-reviewer": "@cinatra-ai/security-reviewer-agent",
   "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact",

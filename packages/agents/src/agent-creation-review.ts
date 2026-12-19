@@ -37,18 +37,14 @@ import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-  scanOasForLiteralSecrets,
-  scanOasForUntrustedUrls,
-  scanOasForLlmBridgeWiring,
-  scanOasForLlmMetadata,
-  scanOasForStartNodeInputsWithoutRequired,
-  scanOasForPackageVersionSync,
-  scanAgentForRequiredLicense,
-} from "./validate-agent-json";
-import { scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
+import { runLintPolicyScan } from "./validate-agent-json";
 import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
-import { declaredNewAgentReviewers, type NewAgentReviewer } from "./agent-roles";
+import { probeInstalledOasPathForRead } from "./installed-oas-path";
+import {
+  declaredNewAgentReviewers,
+  findAgentRole,
+  type NewAgentReviewer,
+} from "./agent-roles";
 import {
   mergeReviewLanes,
   restampLaneSource,
@@ -210,48 +206,197 @@ export type AgentCreationReviewResult = MergedReviewReport & {
    *  + short-circuit guards). Mirror of the prior `handleAgentSourceReview`
    *  shape so chat consumers don't need to branch. */
   ranAdvisoryAgents: string[];
+  /** The agent whose rule-check step ran the fixed rule check (the claimant of
+   *  the `agent-lint-policy` role, cinatra#6323), or null when the check ran
+   *  without it or the review stopped before it. */
+  ranPolicyAgent: string | null;
 };
 
 // ---------------------------------------------------------------------------
-// Deterministic lint lane — direct scanner calls (no HTTP self-call).
+// Lane 1 — the fixed rule check, through the lint policy agent (cinatra#6323).
+//
+// The check runs THROUGH the agent that claims the `agent-lint-policy` role:
+// that agent's flow is one step that calls the host's lint scan tool
+// (`/api/oas-lint/scan-all`) with the flow's `oasJson` and `packageJson`
+// inputs. The review runs that step in-process, the same way it runs each
+// declared reviewer's `review` step in-process (no A2A, no HTTP self-call):
+// it resolves the agent by its role, reads its flow, finds the scan step, and
+// calls `runLintPolicyScan`, the one function the scan route's handler calls,
+// with the step's inputs (the step must pass the flow's oasJson and
+// packageJson through unchanged, so those are the review's own inputs). The
+// scanners stay generic host code; core names no extension.
+//
+// Trust: the findings are the scanners' own output. No other step of the
+// agent's flow runs here, so no model step can rewrite or drop a blocker.
+// Fail-closed: when no present agent claims the role, or its flow has no such
+// scan step, the same scanners still run (so the blockers are the same) and
+// the report carries a warning that names the gap.
 // ---------------------------------------------------------------------------
 
+/** The host tool the policy agent's scan step calls. */
+const LINT_POLICY_SCAN_TOOL_PATH = "/api/oas-lint/scan-all";
+
+type LintPolicyLaneResult = {
+  findings: ReviewFinding[];
+  /** The agent whose scan step ran, or null when the check ran without it. */
+  policyAgent: string | null;
+};
+
+type ScanStep = { ok: true; packageName: string } | { ok: false; reason: string };
+
+const isPlaceholder = (value: unknown, name: string): boolean =>
+  typeof value === "string" &&
+  new RegExp(`^\\{\\{\\s*${name}\\s*\\}\\}$`).test(value);
+
+function isScanToolUrl(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  const path = url.replace(/^\{\{\s*CINATRA_BASE_URL\s*\}\}/, "");
+  return path === LINT_POLICY_SCAN_TOOL_PATH;
+}
+
+const componentRef = (value: unknown): string | null => {
+  const ref = value && typeof value === "object" ? (value as { $component_ref?: unknown }).$component_ref : null;
+  return typeof ref === "string" ? ref : null;
+};
+
 /**
- * Run every deterministic scanner relevant for the publish gate. Mirrors
- * `runDeterministicReview` (handlers.ts) but ADDS:
- *   - the runtime-invariants scanner family (OAS-RUNTIME-001 …
- *     OAS-RUNTIME-008) — those weren't in `runDeterministicReview`
- *     historically and the agent-creation-finalizer's lint lane (via
- *     `/api/oas-lint/scan-all`) called them separately.
- *   - package-adjacent scanners (`scanOasForPackageVersionSync` +
- *     `scanAgentForRequiredLicense`) — only when `parsedPackageJson` is
- *     provided. Mirrors the package-aware path of `/api/oas-lint/scan-all`
- *     (route.ts:143). Without this, `agent_creation_review` would return
- *     ok=true on version drift or missing-required-license that the
- *     finalizer + scan-all pipeline would surface as blockers.
- *
- * Source stamping happens via `restampLaneSource` at the call site — every
- * finding here is authored as `source: "agent-lint-policy"` (or
- * `source: "deterministic"` from the runtime invariants — both forms are
- * trusted blocker sources per `BLOCKER_AUTHORIZED_SOURCES`).
+ * True when the flow is ONE straight line from its start node to an EndNode
+ * that passes the scan step and every node the flow lists: no node with two
+ * outgoing or two incoming control edges (no branch, no join), no cycle, no
+ * listed node off the line. Anything else cannot be read as "the scan step
+ * always runs", so it falls to the fail-closed road.
  */
-function runDeterministicLintLane(
+function isOnTheOnlyPath(
+  flow: Record<string, unknown>,
+  scanKey: string,
+  refs: Record<string, unknown>,
+): boolean {
+  const listed = (Array.isArray(flow.nodes) ? flow.nodes : []).map(componentRef);
+  if (listed.some((r) => r === null)) return false;
+  const edges = Array.isArray(flow.control_flow_connections) ? flow.control_flow_connections : [];
+  const next = new Map<string, string>();
+  const incoming = new Set<string>();
+  for (const edge of edges) {
+    const from = componentRef((edge as { from_node?: unknown })?.from_node);
+    const to = componentRef((edge as { to_node?: unknown })?.to_node);
+    if (!from || !to || next.has(from) || incoming.has(to)) return false;
+    next.set(from, to);
+    incoming.add(to);
+  }
+  const start = componentRef(flow.start_node);
+  if (!start) return false;
+  const path = [start];
+  for (let at = start; next.has(at); ) {
+    at = next.get(at)!;
+    if (path.includes(at)) return false;
+    path.push(at);
+  }
+  const last = refs[path[path.length - 1]!] as { component_type?: unknown } | undefined;
+  return (
+    last?.component_type === "EndNode" &&
+    path.includes(scanKey) &&
+    path.length === new Set(listed).size &&
+    listed.every((r) => path.includes(r!))
+  );
+}
+
+/**
+ * Find the policy agent's scan step: exactly one ApiNode on the flow's node
+ * list that POSTs to the host scan tool, passes the flow's own `oasJson` and
+ * `packageJson` inputs through unchanged, and lies on the flow's one straight
+ * path from start to end.
+ */
+async function findScanStep(): Promise<ScanStep> {
+  const packageName = findAgentRole("agent-lint-policy");
+  if (!packageName) {
+    return { ok: false, reason: 'no present agent claims the role "agent-lint-policy"' };
+  }
+  // The installed flow: the runtime mount first (where a production image
+  // materialises its agents), the dev source tree second in strict development
+  // only — the shared resolver the run road's trust root uses.
+  const probe = probeInstalledOasPathForRead(packageName);
+  if (!probe.path) {
+    return {
+      ok: false,
+      reason: `no installed flow of ${packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
+    };
+  }
+  const flowPath = probe.path;
+  let flow: Record<string, unknown>;
+  try {
+    flow = JSON.parse(await readFile(flowPath, "utf8")) as Record<string, unknown>;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `the flow of ${packageName} could not be read: ${message}` };
+  }
+  const refs = flow.$referenced_components;
+  const nodes = Array.isArray(flow.nodes) ? flow.nodes : [];
+  const onFlow = new Set(
+    nodes
+      .map((n) => (n && typeof n === "object" ? (n as { $component_ref?: unknown }).$component_ref : null))
+      .filter((r): r is string => typeof r === "string"),
+  );
+  const steps = Object.entries(refs && typeof refs === "object" ? refs : {}).filter(
+    ([key, value]) => {
+      if (!onFlow.has(key) || !value || typeof value !== "object") return false;
+      const node = value as Record<string, unknown>;
+      return node.component_type === "ApiNode" && isScanToolUrl(node.url);
+    },
+  );
+  if (steps.length !== 1) {
+    return {
+      ok: false,
+      reason: `the flow of ${packageName} has ${steps.length} steps that call ${LINT_POLICY_SCAN_TOOL_PATH}, not one`,
+    };
+  }
+  if (!isOnTheOnlyPath(flow, steps[0]![0], refs as Record<string, unknown>)) {
+    return {
+      ok: false,
+      reason: `the scan step of ${packageName} is not on the flow's one path from start to end`,
+    };
+  }
+  const step = steps[0]![1] as Record<string, unknown>;
+  const data = (step.data ?? {}) as Record<string, unknown>;
+  if (
+    String(step.http_method ?? "").toUpperCase() !== "POST" ||
+    !isPlaceholder(data.oasJson, "oasJson") ||
+    !isPlaceholder(data.packageJson, "packageJson")
+  ) {
+    return {
+      ok: false,
+      reason: `the scan step of ${packageName} does not POST the flow's oasJson and packageJson unchanged`,
+    };
+  }
+  return { ok: true, packageName };
+}
+
+/**
+ * Run the fixed rule check through the policy agent's scan step. Never a
+ * silent pass: without the step, the same scanners run and a warning says so.
+ */
+async function runLintPolicyLane(
   parsedOas: Record<string, unknown>,
   parsedPackageJson: Record<string, unknown> | null,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [
-    ...scanOasForLiteralSecrets(parsedOas),
-    ...scanOasForUntrustedUrls(parsedOas),
-    ...scanOasForLlmBridgeWiring(parsedOas),
-    ...scanOasForLlmMetadata(parsedOas),
-    ...scanOasForStartNodeInputsWithoutRequired(parsedOas),
-    ...scanOasForRuntimeInvariantFindings(parsedOas),
-  ];
-  if (parsedPackageJson) {
-    findings.push(...scanOasForPackageVersionSync(parsedOas, parsedPackageJson));
-    findings.push(...scanAgentForRequiredLicense(parsedPackageJson));
-  }
-  return findings;
+): Promise<LintPolicyLaneResult> {
+  const step = await findScanStep();
+  // The agent's scan step, run in-process: the same function its tool (the
+  // host scan route) runs. Without the step, the same function still runs.
+  const findings = runLintPolicyScan(parsedOas, parsedPackageJson);
+  if (step.ok) return { findings, policyAgent: step.packageName };
+  console.warn(`[agent_creation_review] lint_policy_agent_not_dispatched: ${step.reason}`);
+  return {
+    findings: [
+      {
+        code: "lint_policy_agent_not_dispatched",
+        severity: "warning",
+        message:
+          "The fixed rule check ran without the lint policy agent (no installed agent with that role and its rule-check step was found). The same rules ran, so its blockers are unchanged.",
+        source: "agent-lint-policy",
+      },
+      ...findings,
+    ],
+    policyAgent: null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -386,8 +531,8 @@ async function loadReviewerPrompt(
       return withFallbackPrompt("flow file has no $referenced_components");
     }
     // Reviewer agents use a `review` ApiNode. The
-    // lint-policy agent uses `scan_all` instead and we don't dispatch it via
-    // this loader — it's covered by the deterministic lint lane above.
+    // lint-policy agent has a scan step instead; the review runs it through
+    // `runLintPolicyLane` above, not through this loader.
     const reviewNode = (refs as Record<string, unknown>).review as
       | Record<string, unknown>
       | undefined;
@@ -936,7 +1081,7 @@ export async function handleAgentCreationReview(
         lintFindings: findings,
         advisoryFindings: [],
       });
-      return { ok: false, ...merged, ranAdvisoryAgents: [] };
+      return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent: null };
     }
     // Preflight passed under an ACTIVE Anthropic pin —
     // emit syncing_skills milestone for the chat-side timeline.
@@ -957,13 +1102,12 @@ export async function handleAgentCreationReview(
     }
   }
 
-  // ---- Lane 1 — deterministic lint (direct scanner calls). ----------------
+  // ---- Lane 1 — the fixed rule check, through the lint policy agent. ------
   // Validating milestone (always emitted when progressContext threaded).
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "validating");
-  const lintFindings = restampLaneSource(
-    runDeterministicLintLane(parsedOas, parsedPackageJson),
-    "agent-lint-policy",
-  );
+  const policyLane = await runLintPolicyLane(parsedOas, parsedPackageJson);
+  const ranPolicyAgent = policyLane.policyAgent;
+  const lintFindings = restampLaneSource(policyLane.findings, "agent-lint-policy");
 
   // Early-exit on lint blockers (matches handleAgentSourceReview behavior —
   // no point running LLM advisors when the OAS is structurally unfit).
@@ -973,7 +1117,7 @@ export async function handleAgentCreationReview(
       lintFindings,
       advisoryFindings: [],
     });
-    return { ok: false, ...merged, ranAdvisoryAgents: [] };
+    return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent };
   }
 
   // ---- Derive actor context for the LLM orchestration ALS frame. ---------
@@ -1105,6 +1249,7 @@ export async function handleAgentCreationReview(
     ok: merged.blockers.length === 0,
     ...merged,
     ranAdvisoryAgents,
+    ranPolicyAgent,
   };
 }
 
@@ -1119,7 +1264,7 @@ function errorResult(code: string, message: string): AgentCreationReviewResult {
     lintFindings: [finding],
     advisoryFindings: [],
   });
-  return { ok: false, ...merged, ranAdvisoryAgents: [] };
+  return { ok: false, ...merged, ranAdvisoryAgents: [], ranPolicyAgent: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1128,7 +1273,6 @@ function errorResult(code: string, message: string): AgentCreationReviewResult {
 // ---------------------------------------------------------------------------
 
 export const __testOnly = {
-  runDeterministicLintLane,
   loadReviewerPrompt,
   substituteUserTemplate,
   parseReviewerResponse,
