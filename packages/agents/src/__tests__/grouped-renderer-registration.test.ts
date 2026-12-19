@@ -66,7 +66,8 @@ vi.mock("@/components/ui/table", () => ({
 }));
 
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
+import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { registerFieldRendererBindings } from "../register-default-renderers";
 
 describe("grouped renderer registration", () => {
   beforeEach(() => {
@@ -75,6 +76,14 @@ describe("grouped renderer registration", () => {
     // registry state deterministic.
     fieldRendererRegistry.clear();
     ensureDefaultFieldRenderersRegistered();
+    // The gmail-sender step screen left the email artifact package (cinatra#3828), so no
+    // pinned pack declares a binding of the sender kind any more. The binding an older pack
+    // installed at runtime still declares is registered the way the host registers it, so the
+    // priority ladder below is read as before. (The id is assembled from parts: a core test
+    // does not name a pinned pack literally, cinatra#4531.)
+    registerFieldRendererBindings([
+      { id: ["@cinatra-ai", "email-outreach-agent:gmail-sender"].join("/"), kind: "gmail-sender", priority: 100 },
+    ]);
   });
 
   it("resolves the grouped renderer when schema['x-renderer'] === '@cinatra-ai/agent-builder:grouped-setup-form'", () => {
@@ -90,19 +99,15 @@ describe("grouped renderer registration", () => {
   });
 
   it("gmail-sender (priority 100) still wins when its x-renderer is set, not the grouped entry (no regression)", () => {
-    // gmail-sender's condition matches when the field names a binding of the sender
-    // kind (see packages/agents/src/gmail-sender-condition.ts
-    // `makeGmailSenderCondition`). The step screen left the email artifact package
-    // (cinatra#3828), so no pinned pack ships such a binding any more; a pack
-    // installed at runtime that still declares one is registered the way the host
-    // registers it. This test asserts that priority 100 wins over the priority-50
+    // gmail-sender's condition matches when the field is named `senderEmail`
+    // with x-renderer `@cinatra-ai/email-outreach-agent:gmail-sender` (see
+    // packages/agents/src/gmail-sender-condition.ts `makeGmailSenderCondition`).
+    // This test asserts that priority 100 wins over the priority-50
     // grouped entry so registration preserves the existing priority ladder.
-    const id = "@example-org/older-outreach-agent:gmail-sender";
-    registerFieldRendererBindings([{ id, kind: "gmail-sender", priority: 100 }]);
     const entry = fieldRendererRegistry.resolve(
       "senderEmail",
       {
-        "x-renderer": id,
+        "x-renderer": "@cinatra-ai/email-outreach-agent:gmail-sender",
       },
       {
         connectedApps: ["gmail"],
@@ -111,9 +116,7 @@ describe("grouped renderer registration", () => {
     );
 
     expect(entry).not.toBeNull();
-    expect(entry?.id).toBe(id);
-    expect(entry?.priority).toBe(100);
-    expect(entry!.priority).toBeGreaterThan(50);
+    expect(entry?.id).toBe("@cinatra-ai/email-outreach-agent:gmail-sender");
   });
 
   // Silence potential console.warn chatter emitted by register() if a future

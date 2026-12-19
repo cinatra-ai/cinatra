@@ -113,7 +113,10 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # every declared input from the flow itself.
 _STANDALONE_GATE_AGENTS: Dict[str, Tuple[str, str]] = {
     "email-drafting-agent": ("approval_gate", "reviewTargets"),
-    "email-recipient-selection-agent": ("approval_gate", "confirmedRecipients"),
+    # Since the pin at ``8e48876d`` (cinatra#3828) the recipients review is a
+    # declared choice over the ``rows`` the flow read, not a gate over
+    # ``confirmedRecipients``.
+    "email-recipient-selection-agent": ("approval_gate", "rows"),
 }
 _ORCHESTRATOR = "email-outreach-agent"
 #: The orchestrator's OWN copies of the same two gates, mapped to the gate

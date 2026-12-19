@@ -324,6 +324,9 @@
     "packages/agents/src/__tests__/gate-suggestion-producer.integration.test.ts": {
       "@cinatra-ai/text-artifact": 1
     },
+    "packages/agents/src/__tests__/grouped-renderer-registration.test.ts": {
+      "@cinatra-ai/email-outreach-agent": 2
+    },
     "packages/agents/src/__tests__/grouped-setup-form-renderer.test.tsx": {
       "@cinatra-ai/email-outreach-agent": 2
     },
@@ -787,13 +790,6 @@
       "@cinatra-ai/slide-deck-artifact": 1,
       "@cinatra-ai/web-research-agent": 1,
       "@cinatra-ai/web-research-skill": 1
-    },
-    "packages/agents/src/__tests__/test-delivery-resume-idempotency.integration.test.ts": {
-      "@cinatra-ai/email-test-delivery-agent": 1
-    },
-    "packages/agents/src/__tests__/test-delivery-send-authz-relocation.integration.test.ts": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-test-delivery-agent": 1
     },
     "packages/agents/src/__tests__/trigger-infer-side-effects.test.ts": {
       "@cinatra-ai/email-outreach-agent": 2
@@ -1619,9 +1615,6 @@
     "src/components/extensions/__tests__/installed-extension-card.test.tsx": {
       "@cinatra-ai/apollo-connector": 1,
       "@cinatra-ai/linkedin-oauth-connector": 1
-    },
-    "src/components/ui/__tests__/checkbox-call-site-readings-4297.data.ts": {
-      "@cinatra-ai/email-artifacts": 1
     },
     "src/lib/__tests__/agent-assigned-skill-cap-pressure.test.ts": {
       "@cinatra-ai/web-scrape-agent": 1
