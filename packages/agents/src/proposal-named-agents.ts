@@ -13,8 +13,10 @@ import "server-only";
 //     entry of the legacy `cinatra.agentDependencies` map (read through the
 //     shared manifest reader, `parseManifestDependencyEdges`).
 // Every agent named there must be installed on this instance at a version that
-// passed the install's trust check (`readInstalledAgentTrust`): an agent from
-// the instance's own local registry and one from the marketplace both count; a
+// passed the install's trust check (`readInstalledAgentTrust`), or that shipped
+// with the instance: an agent from the instance's own local registry, one from
+// the marketplace, and one shipped in the image or synced from the development
+// lock (`shippedRowImage`) all count; a
 // proposal that waits for a decision or was rejected, an agent that is not
 // installed and an invented name do not. The two lists must agree: an agent a
 // subflow uses is declared as an agent dependency, and a declared agent
@@ -105,7 +107,10 @@ async function defaultDeps(): Promise<NamedAgentDeps> {
   return {
     readInstalled: async (packageName, orgId) => {
       const { readInstalledAgentTrust } = await import("@/lib/installed-agent-trust");
-      return readInstalledAgentTrust(packageName, orgId);
+      const { shippedRowImage } = await import("./shipped-row");
+      return readInstalledAgentTrust(packageName, orgId, {
+        shippedImage: async (row) => (await shippedRowImage(row, "agent")) !== null,
+      });
     },
     listProposals: async (orgId) => {
       const { listAgentCreationRequests } = await import("@/lib/agent-creation-requests-store");

@@ -160,17 +160,26 @@ vi.mock("@/lib/instance-identity-store", () => identityMock);
 
 
 type Trust =
-  | { state: "installed-trusted"; version: string | null; tier: "trusted-signed" | "trusted-bootstrap" }
+  | { state: "installed-trusted"; version: string | null; tier: "trusted-signed" | "trusted-bootstrap" | "shipped" }
   | { state: "installed-untrusted"; reason: string }
   | { state: "not-installed" };
 const trustMock = vi.hoisted(() => {
   const states = new Map<string, Trust>();
   return {
     states,
-    readInstalledAgentTrust: vi.fn(async (packageName: string): Promise<Trust> => states.get(packageName) ?? { state: "not-installed" }),
+    readInstalledAgentTrust: vi.fn(
+      async (...args: [packageName: string, orgId?: string, deps?: unknown]): Promise<Trust> =>
+        states.get(args[0]) ?? { state: "not-installed" },
+    ),
   };
 });
 vi.mock("@/lib/installed-agent-trust", () => ({ readInstalledAgentTrust: trustMock.readInstalledAgentTrust }));
+
+const shippedMock = vi.hoisted(() => ({
+  shippedRowImage: vi.fn(async (): Promise<{ sourceDir: string; version: string } | null> => null),
+  isShippedRowSource: vi.fn(() => true),
+}));
+vi.mock("../shipped-row", () => shippedMock);
 
 const batchMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => batchMock);
@@ -299,13 +308,34 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
     const out = await propose(proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] }));
     expect(out.error).toBeUndefined();
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalled();
-    expect(trustMock.readInstalledAgentTrust).toHaveBeenCalledWith(LOCAL_AGENT, "org-1");
+    expect(trustMock.readInstalledAgentTrust).toHaveBeenCalledWith(LOCAL_AGENT, "org-1", expect.anything());
   });
 
   it("an agent installed from the marketplace passes", async () => {
     const out = await propose(proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] }));
     expect(out.error).toBeUndefined();
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalled();
+  });
+
+  it("an agent shipped in the image (or synced from the development lock) passes", async () => {
+    const shipped = "@example-vendor/shipped-helper-agent";
+    trustMock.states.set(shipped, { state: "installed-trusted", version: "2.0.0", tier: "shipped" });
+    const out = await propose(proposal({ subflows: [shipped], agentDeps: [shipped] }));
+    expect(out.error).toBeUndefined();
+    expect(storeMock.createAgentCreationRequest).toHaveBeenCalled();
+  });
+
+  it("the check asks the shipped-row judgement for kind agent", async () => {
+    await propose(proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] }));
+    const deps = (trustMock.readInstalledAgentTrust.mock.calls[0] as unknown[])[2] as {
+      shippedImage: (row: unknown) => Promise<boolean>;
+    };
+    const row = { packageName: LOCAL_AGENT };
+    shippedMock.shippedRowImage.mockResolvedValueOnce({ sourceDir: "extensions/x/y", version: "1.0.0" });
+    expect(await deps.shippedImage(row)).toBe(true);
+    expect(shippedMock.shippedRowImage).toHaveBeenCalledWith(row, "agent");
+    shippedMock.shippedRowImage.mockResolvedValueOnce(null);
+    expect(await deps.shippedImage(row)).toBe(false);
   });
 
   it("a proposal that names no agent reads nothing", async () => {
@@ -385,7 +415,7 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
       proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT], connectorDeps: ["@example-vendor/mail-connector"] }),
     );
     expect(out.error).toBeUndefined();
-    expect(trustMock.readInstalledAgentTrust).not.toHaveBeenCalledWith("@example-vendor/mail-connector", "org-1");
+    expect(trustMock.readInstalledAgentTrust).not.toHaveBeenCalledWith("@example-vendor/mail-connector", "org-1", expect.anything());
   });
 
   it("an edit of a rejected proposal is checked the same way", async () => {

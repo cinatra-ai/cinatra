@@ -37,7 +37,24 @@ function anchor(registryUrl: string, extra: Partial<InstallTrustAnchor> = {}): I
   };
 }
 
-const liveAgentRow = [{ status: "active", kind: "agent", organizationId: ORG }];
+const liveAgentRow = [{ status: "active", kind: "agent", organizationId: ORG }] as never;
+// A made-up agent shipped in the image: the boot seeder's static-bundle anchor.
+const SHIPPED_AGENT = "@example-vendor/shipped-helper-agent";
+const shippedRow = {
+  id: "row-shipped",
+  packageName: SHIPPED_AGENT,
+  ownerLevel: "platform",
+  ownerId: null,
+  organizationId: null,
+  kind: "agent",
+  status: "locked",
+  source: { type: "bundled", packageName: SHIPPED_AGENT, version: "2.0.0" },
+  version: "2.0.0",
+  isDefault: true,
+  requiredInProd: true,
+  dependencies: [],
+  manifestHash: null,
+};
 
 describe("readInstalledAgentTrust (cinatra#6407)", () => {
   beforeEach(() => {
@@ -91,7 +108,7 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   it("no live row: not installed (a marketplace agent that is not installed, an invented name)", async () => {
     const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
-      readRows: async () => [{ status: "archived", kind: "agent", organizationId: ORG }],
+      readRows: async () => [{ status: "archived", kind: "agent", organizationId: ORG }] as never,
       resolveAnchor: async () => null,
     });
     expect(out).toEqual({ state: "not-installed" });
@@ -100,7 +117,7 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   it("a live row of another organization does not count", async () => {
     const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
-      readRows: async () => [{ status: "active", kind: "agent", organizationId: "org-2" }],
+      readRows: async () => [{ status: "active", kind: "agent", organizationId: "org-2" }] as never,
       resolveAnchor: async () => null,
     });
     expect(out).toEqual({ state: "not-installed" });
@@ -118,7 +135,7 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   it("a package installed as another kind is not an installed agent", async () => {
     const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
-      readRows: async () => [{ status: "active", kind: "connector", organizationId: ORG }],
+      readRows: async () => [{ status: "active", kind: "connector", organizationId: ORG }] as never,
       resolveAnchor: async () => anchor("https://marketplace.example/", { kind: "connector" }),
     });
     expect(out).toEqual({ state: "installed-untrusted", reason: "it is installed, but not as an agent" });
@@ -132,5 +149,52 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
       },
     });
     expect(out).toMatchObject({ state: "installed-untrusted", reason: expect.stringContaining("store down") });
+  });
+});
+
+describe("an agent that shipped with the instance (cinatra#6407)", () => {
+  it("a shipped row the image inventory binds counts as installed and approved", async () => {
+    const { readInstalledAgentTrust } = await load();
+    const shippedImage = vi.fn(async () => true);
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [shippedRow] as never,
+      resolveAnchor: async () => null,
+      shippedImage,
+    });
+    expect(out).toEqual({ state: "installed-trusted", version: "2.0.0", tier: "shipped" });
+    expect(shippedImage).toHaveBeenCalledWith(shippedRow);
+  });
+
+  it("a shipped row the image inventory does not bind does not count", async () => {
+    const { readInstalledAgentTrust } = await load();
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [shippedRow] as never,
+      resolveAnchor: async () => null,
+      shippedImage: async () => false,
+    });
+    expect(out).toEqual({
+      state: "installed-untrusted",
+      reason: "its install record does not show an install that passed the trust check",
+    });
+  });
+
+  it("without the shipped-row judgement no row counts as shipped (fail-closed default)", async () => {
+    const { readInstalledAgentTrust } = await load();
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [shippedRow] as never,
+      resolveAnchor: async () => null,
+    });
+    expect(out.state).toBe("installed-untrusted");
+  });
+
+  it("a pipeline install that fails the trust check is still refused when nothing shipped", async () => {
+    const { readInstalledAgentTrust, classifyRecordedInstall } = await load();
+    const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
+      readRows: async () => liveAgentRow,
+      resolveAnchor: async () => anchor("https://unknown-registry.example/"),
+      classify: classifyRecordedInstall,
+      shippedImage: async () => false,
+    });
+    expect(out).toMatchObject({ state: "installed-untrusted", reason: expect.stringContaining("does not pass the trust check") });
   });
 });

@@ -20,18 +20,30 @@ import "server-only";
 //     bootstrap lever). `integrityVerified` is the recorded fact that the
 //     pipeline verified the tarball against its integrity before it wrote the
 //     record; the bytes on disk are re-verified by the loader, not here.
-// A row the pipeline did not write (a bundled image row, a legacy dispatcher
-// row) resolves no anchor and is therefore not taken as passed.
+//
+// An agent that SHIPPED with the instance has no install record from the
+// pipeline: the image's static-bundle anchor (`source.type` "bundled") and, on
+// a development checkout, the boot heal's in-tree `local` row of a package
+// synced from the development lock. It counts when the product's own judgement
+// of shipped rows binds the row to the generated image inventory (and the
+// image's recorded digest): `shippedRowImage` in
+// packages/agents/src/shipped-row.ts, injected by the caller as
+// `shippedImage` (this module does not import the agents package). Any other
+// row the pipeline did not write (a legacy dispatcher row) is not taken as
+// passed.
 
 export type InstalledAgentTrust =
-  | { state: "installed-trusted"; version: string | null; tier: "trusted-signed" | "trusted-bootstrap" }
+  | { state: "installed-trusted"; version: string | null; tier: "trusted-signed" | "trusted-bootstrap" | "shipped" }
   | { state: "installed-untrusted"; reason: string }
   | { state: "not-installed" };
 
+type InstalledRow = import("@cinatra-ai/extensions/canonical-types").InstalledExtension;
+
 type Deps = {
-  readRows: (packageName: string) => Promise<
-    Array<{ status: string; kind: string; organizationId: string | null }>
-  >;
+  readRows: (packageName: string) => Promise<InstalledRow[]>;
+  /** Whether a live row is exactly the package the instance shipped (the
+   *  shipped-row judgement); absent = no row counts as shipped (fail-closed). */
+  shippedImage: (row: InstalledRow) => Promise<boolean>;
   resolveAnchor: (packageName: string, orgId: string) => Promise<InstallTrustAnchor | null>;
   classify: (anchor: InstallTrustAnchor, packageName: string) => Promise<{
     trusted: boolean;
@@ -79,12 +91,9 @@ export async function classifyRecordedInstall(
 const defaultDeps: Deps = {
   readRows: async (packageName) => {
     const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
-    return (await readInstalledExtensionsByPackageName(packageName)).map((r) => ({
-      status: r.status,
-      kind: r.kind,
-      organizationId: r.organizationId ?? null,
-    }));
+    return readInstalledExtensionsByPackageName(packageName);
   },
+  shippedImage: async () => false,
   // The org's own row, else the workspace row (the effective install for this
   // org), else a row without an organization (exact scope NULL).
   resolveAnchor: async (packageName, orgId) => {
@@ -100,7 +109,8 @@ const defaultDeps: Deps = {
 /**
  * Whether `packageName` is installed as an agent for `orgId` (its own row, a
  * workspace row or a row without an organization) at a version whose install
- * record passes the install's trust check. Fail-closed: a read that throws is
+ * record passes the install's trust check, or as a package the instance
+ * shipped. Fail-closed: a read that throws is
  * reported as not passed, with the error as the reason.
  */
 export async function readInstalledAgentTrust(
@@ -116,24 +126,30 @@ export async function readInstalledAgentTrust(
         (r.organizationId === orgId || r.organizationId === null),
     );
     if (live.length === 0) return { state: "not-installed" };
-    if (!live.some((r) => r.kind === "agent")) {
+    const agentRows = live.filter((r) => r.kind === "agent");
+    if (agentRows.length === 0) {
       return { state: "installed-untrusted", reason: "it is installed, but not as an agent" };
     }
+    // 1. An install the pipeline recorded, judged by the install's trust check.
+    let refusal = "its install record does not show an install that passed the trust check";
     const anchor = await d.resolveAnchor(packageName, orgId);
-    if (!anchor) {
-      return {
-        state: "installed-untrusted",
-        reason: "its install record does not show an install that passed the trust check",
-      };
+    if (anchor && anchor.kind && anchor.kind !== "agent") {
+      refusal = "it is installed, but not as an agent";
+    } else if (anchor) {
+      const verdict = await d.classify(anchor, packageName);
+      if (verdict.trusted && (verdict.tier === "trusted-signed" || verdict.tier === "trusted-bootstrap")) {
+        return { state: "installed-trusted", version: anchor.version ?? null, tier: verdict.tier };
+      }
+      refusal = `its install does not pass the trust check (${verdict.reason})`;
     }
-    if (anchor.kind && anchor.kind !== "agent") {
-      return { state: "installed-untrusted", reason: "it is installed, but not as an agent" };
+    // 2. A package the instance shipped (the image, or the development checkout),
+    //    bound to the image inventory by the shipped-row judgement.
+    for (const row of agentRows) {
+      if (await d.shippedImage(row)) {
+        return { state: "installed-trusted", version: row.version ?? null, tier: "shipped" };
+      }
     }
-    const verdict = await d.classify(anchor, packageName);
-    if (!verdict.trusted || (verdict.tier !== "trusted-signed" && verdict.tier !== "trusted-bootstrap")) {
-      return { state: "installed-untrusted", reason: `its install does not pass the trust check (${verdict.reason})` };
-    }
-    return { state: "installed-trusted", version: anchor.version ?? null, tier: verdict.tier };
+    return { state: "installed-untrusted", reason: refusal };
   } catch (err) {
     return {
       state: "installed-untrusted",
