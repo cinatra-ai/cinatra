@@ -98,6 +98,12 @@ export type InstallAgentFromPackageInput = {
    * closes). Saga-external transitive dependency nodes leave it unset.
    */
   requireStorePayload?: boolean;
+  /**
+   * cinatra#6362: the sha512 SRI the caller checked for this exact version. A
+   * registry extract enforces it, so bytes that differ from the checked ones
+   * fail before anything is written. Absent: the registry's own integrity.
+   */
+  expectedIntegrity?: string;
   /** Server-derived supplied install context, distinct from store-first registry
    * saga installs. The original canonical anchor never inherits the translated
    * native template owner. Claims are metadata, not authorization inputs. */
@@ -193,6 +199,7 @@ async function acquireAgentPackagePayload(
     packageVersion?: string;
     anchorOrgId?: string | null;
     requireStorePayload?: boolean;
+    expectedIntegrity?: string;
   },
   resolvedConfig: VerdaccioConfig,
 ): Promise<Awaited<ReturnType<typeof extractAgentPackage>>> {
@@ -253,7 +260,11 @@ async function acquireAgentPackagePayload(
     );
   }
   const extracted = await extractAgentPackage(
-    { packageName: input.packageName, packageVersion: input.packageVersion },
+    {
+      packageName: input.packageName,
+      packageVersion: input.packageVersion,
+      ...(input.expectedIntegrity ? { expectedIntegrity: input.expectedIntegrity } : {}),
+    },
     resolvedConfig,
   );
   // cinatra#3828: the registry extract places an agent without the install
@@ -317,6 +328,7 @@ async function _installAgentFromPackageImpl(
       ...(input.requireStorePayload !== undefined
         ? { requireStorePayload: input.requireStorePayload }
         : {}),
+      ...(input.expectedIntegrity ? { expectedIntegrity: input.expectedIntegrity } : {}),
     },
     resolvedConfig,
   );

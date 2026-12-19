@@ -624,8 +624,10 @@ async function _installAgentPackageWithDependenciesImpl(
   // store payload was admitted by the install pipeline, and every transitive
   // node) passes the pipeline's admission when the registry is the instance's
   // own local registry, or the whole install refuses before anything mutates.
+  // The integrity that was checked is the one the fetch enforces (cinatra#6362).
+  const checkedIntegrity = new Map<string, string>();
   {
-    const { refuseUnadmittedLocalRegistryPackage } = await import("@/lib/extension-trust-config");
+    const { admitLocalRegistryPackage } = await import("@/lib/extension-trust-config");
     const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
     for (const member of plan.ordered) {
       const isRootNode = member.packageName === input.packageName;
@@ -634,14 +636,15 @@ async function _installAgentPackageWithDependenciesImpl(
         const template = await readAgentTemplateByPackageName(member.packageName);
         if (template && template.packageVersion === member.version) continue;
       }
-      const refusal = await refuseUnadmittedLocalRegistryPackage({
+      const admission = await admitLocalRegistryPackage({
         registryUrl: resolvedConfig.registryUrl,
         packageName: member.packageName,
         version: member.version,
         resolveIntegrity: async () =>
           (await resolveExtensionDistIntegrity({ packageName: member.packageName, packageVersion: member.version }, resolvedConfig)).integrity,
       });
-      if (refusal) throw new Error(`[installAgentPackageWithDependencies] ${refusal}`);
+      if ("refusal" in admission) throw new Error(`[installAgentPackageWithDependencies] ${admission.refusal}`);
+      if (admission.checkedIntegrity) checkedIntegrity.set(member.packageName, admission.checkedIntegrity);
     }
   }
 
@@ -686,6 +689,7 @@ async function _installAgentPackageWithDependenciesImpl(
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
+        ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple
         // (member.rowOwnership === the derived root tuple — the planner forces
         // it), so the input owner tier is forwarded verbatim to every
