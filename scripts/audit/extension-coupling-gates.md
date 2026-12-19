@@ -1640,6 +1640,9 @@ start input name>`).
 
 ## A pinned agent's step names only tools that something provides (cinatra#6402)
 
+(The same check also holds the second rule below: a model step declares its
+tool list, cinatra#6431.)
+
 Every tool a pinned agent's flow names is provided: by core, or by a connector
 the agent declares as a dependency. The check
 `scripts/audit/step-tools-provided-gate.mjs` reads every pinned agent on every
@@ -1647,9 +1650,10 @@ change (the pin-advance host-tool check reads only the passthrough steps of
 the pins a change moves). Findings at the pins when it landed are recorded in
 `scripts/audit/step-tools-provided-gate.recorded.json` (`findings`, each
 `{ item, issue }`, item `<package>: cinatra/oas.json <step id> <tool>`); the
-list may only shrink. It held 4 entries when the check landed; it is empty
-since core's pins of the email connector, the CRM connector and the email
-outreach agent moved to their repairs (cinatra#6406), so any entry is new growth.
+list may only shrink. It held 4 entries when the check landed; it was empty
+after core's pins of the email connector, the CRM connector and the email
+outreach agent moved to their repairs (cinatra#6406). Since cinatra#6431 it also
+records the model steps that declare no tool list (see below).
 
 - **What it reads (first stage).** Both extension locks and
   `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
@@ -1677,6 +1681,40 @@ outreach agent moved to their repairs (cinatra#6406), so any entry is new growth
 - **Next stage.** A static declaration of each connector's tool names, read at
   its pin, in place of the prefix; the `passthroughStep` declaration of a
   connector's tool.
+- **Second rule: a model step declares its tool list (cinatra#6431, first
+  stage).** A model step is a step in which a model may call tools. A model
+  step that declares no `metadata.cinatra.tools` is offered the whole toolbox at
+  run time (the bridge falls back to its default toolbox and offers it
+  unrestricted), so its prompt text alone decides which tools it uses. Every
+  model step of a pinned agent declares its list; a step that needs no tool
+  declares an empty list. The step is a finding with the pseudo-tool
+  `<no tool list>`, so its item is
+  `<package>: cinatra/oas.json <step id> <no tool list>`, on the same recorded
+  list (issue `cinatra#6431`), under the same shrink-only guard. It held 35
+  such steps of 26 pinned agents when the rule landed. A new step
+  without a list fails, naming the package and the step. A recorded step that
+  now declares its list fails with "remove it from the list" until its entry
+  is removed; an entry for a step or a pack that no longer exists fails the
+  same way.
+  - *What it reads.* In the `cinatra/oas.json` of each pinned agent, every
+    ApiNode that has a string `id` and that the run reads as a step
+    (`forEachRunStep`) and takes for a model step (`isModelBridgeApiNode`: its
+    url path ends at the bridge route); its list through the run's own reader
+    `findStepToolDeclaration`: the step is without a list when no model-bridge
+    step with that id carries the key `metadata.cinatra.tools`. Same packs, same
+    pins and same absent-pack rule as above. No word list and no per-extension
+    data.
+  - *Stated limits.* A step that is not a model step (a passthrough step, an
+    input step, an ApiNode of another route) is not read. The check asks that a
+    list is declared, not that it is right: which tools it names is the first
+    rule's question and the outward tool check's. A model step without a string
+    `id` is not read; a model step in a holder the run does not read steps from
+    is judged by the runtime invariant OAS-RUNTIME-016. A flow file other than
+    `cinatra/oas.json` and a bridge url built at run time are not read. An agent
+    that declares a pack that is not checked out is not judged by either rule.
+  - *Next stage.* The run offers a step exactly its declared tools and the
+    fallback to the whole toolbox is removed once the recorded model steps are
+    gone (cinatra#6431); the two publishing steps without a list declare theirs.
 - **An absent pack.** A pack pinned only for development that is not checked
   out is named and its recorded items are not judged; an agent that declares
   such a pack is named and not judged; a pack of the required lock that is

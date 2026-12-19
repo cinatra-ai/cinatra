@@ -9,6 +9,15 @@
  * of the pin-advance host-tool check (scripts/ci/pin-advance-host-tools.mjs),
  * which reads only the passthrough steps of the pins a change moves.
  *
+ * SECOND RULE (cinatra#6431, first stage). Every MODEL step of a pinned agent's
+ * flow declares the tools it may use (`metadata.cinatra.tools`; an empty list
+ * for a step that needs none). A model step without the list is offered the
+ * whole toolbox at run time (the bridge falls back to its default toolbox and
+ * offers it unrestricted), so the step's prompt text alone decides which tools
+ * it uses. Such a step is a finding with the pseudo-tool `<no tool list>`. It
+ * rides the same list, the same floor base guard and the same pack reading as
+ * the first rule (see "THE LIST").
+ *
  * WHAT IT READS (the stated scope of this stage). No word list and no
  * per-extension data in core: the names come from core's own registrations and
  * from the pinned packages' own declarations.
@@ -27,6 +36,19 @@
  *     policy calls it, packages/agents/src/agent-run-serde.ts): the names of
  *     `metadata.cinatra.tools` of the model-bridge steps with that id. A step
  *     whose list the reader refuses is a finding (`<unreadable>`).
+ *   - A MODEL STEP WITHOUT A LIST (second rule): an ApiNode with a string `id`
+ *     among the steps the run reads (`forEachRunStep`) that the run's own test
+ *     `isModelBridgeApiNode` takes for a model step (its url path ends at the
+ *     bridge route), whose reading by `findStepToolDeclaration` is `undeclared`
+ *     (no model-bridge step with that id carries the key
+ *     `metadata.cinatra.tools`). A declared list, an empty list too, passes
+ *     this rule. A step that is not a model step (a passthrough step, an input
+ *     step, an ApiNode of another route) is not read by it. A model step
+ *     without a string `id` is not read (it cannot be named in a list); a model
+ *     step in a holder the run does not read steps from is judged by the
+ *     runtime invariant OAS-RUNTIME-016, not here. Whether a declared list is
+ *     right is the first rule's question and the outward tool check's, not
+ *     this rule's.
  *   - A PASSTHROUGH STEP's tool: `data.tool` of every passthrough ApiNode, read
  *     by the pin-advance check's reader `collectPassthroughHostTools`. A step
  *     whose tool cannot be read (a template, a missing name, text that is no
@@ -69,7 +91,7 @@
  *     provided tool is not judged.
  *   - The inner `input.name` of the `extension_tool` passthrough tool (the
  *     pack's own declared tool) is not read; a model step without a tool list
- *     (it gets the whole toolbox) names no tool and is counted only;
+ *     names no tool and is a finding of the second rule only;
  *     `cinatra.consumes` is not read here (scripts/audit/extension-produces-deps-gate.mjs
  *     reads it); a dependency is read only where the agent itself declares it,
  *     not through the dependencies of its dependencies.
@@ -86,9 +108,10 @@
  * THE LIST. `scripts/audit/step-tools-provided-gate.recorded.json`: the
  * findings at the pins when the check landed, each `{ item, issue }`, sorted by
  * item, with the issue that removes it. An item is
- * `<package>: cinatra/oas.json <step id> <tool>`. A finding the list does not
- * hold fails; a listed item of a pack that was read and is gone fails (remove
- * it); an entry without an issue fails. On a pull request's run the list is
+ * `<package>: cinatra/oas.json <step id> <tool>`; for the second rule the tool
+ * is `<no tool list>`. A finding the list does not hold fails; a listed item of
+ * a pack that was read and is gone fails (remove it; a model step that now
+ * declares its list is gone too); an entry without an issue fails. On a pull request's run the list is
  * compared with the base's copy through the floor base guard
  * (scripts/audit/lib/floor-base-guard.mjs, own variable
  * STEP_TOOLS_PROVIDED_BASE): an item the base does not hold is growth and
@@ -122,14 +145,20 @@ const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const MCP_ROADS = new Set(["mcp", "register_ctx"]);
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
 const UNREADABLE = "<unreadable>";
+export const NO_TOOL_LIST = "<no tool list>";
 const TAG = `[${GATE}]`;
+const NO_LIST_REASON = "model step: it declares no metadata.cinatra.tools, so the run offers it the whole toolbox";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** The run's own readers of a flow's steps. Loaded where the TypeScript sources load (vitest). */
 export async function loadProduct() {
   const invariants = await import("../../packages/agents/src/validate-oas-runtime-invariants.ts");
-  return { forEachRunStep: invariants.forEachRunStep, findStepToolDeclaration: invariants.findStepToolDeclaration };
+  return {
+    forEachRunStep: invariants.forEachRunStep,
+    findStepToolDeclaration: invariants.findStepToolDeclaration,
+    isModelBridgeApiNode: invariants.isModelBridgeApiNode,
+  };
 }
 
 /** The tools core registers on its MCP server: the core rows of the roads "mcp" and "register_ctx" of the generated inventory. */
@@ -183,7 +212,12 @@ export function declaredDependencies(name, pkg) {
   });
 }
 
-/** Every tool a flow names: `{ kind: "model"|"passthrough", stepId, tool, reason? }`, distinct by kind, step and tool. */
+/**
+ * Every tool a flow names: `{ kind: "model"|"passthrough", stepId, tool, reason? }`, distinct by kind, step and tool.
+ * Also `withoutList`, the sorted ids of the model steps the run's reader finds without a declared list (second
+ * rule), and the counts: `modelSteps` (model steps with a readable or refused list), `modelStepsWithoutList`
+ * (the same ids) and `otherApiSteps` (ApiNodes that are not model steps).
+ */
 export function namedTools(product, flow) {
   const out = [];
   const seen = new Set();
@@ -194,11 +228,15 @@ export function namedTools(product, flow) {
     out.push(entry);
   };
   const ids = new Set();
+  const modelIds = new Set();
   product.forEachRunStep(flow, ({ node, id }) => {
-    if (node.component_type === "ApiNode" && id !== null) ids.add(id);
+    if (node.component_type !== "ApiNode" || id === null) return;
+    ids.add(id);
+    if (product.isModelBridgeApiNode(node)) modelIds.add(id);
   });
   let modelSteps = 0;
-  let modelStepsWithoutList = 0;
+  const withoutList = [];
+  let otherApiSteps = 0;
   for (const id of [...ids].sort()) {
     const reading = product.findStepToolDeclaration(flow, id);
     if (reading.kind === "declared") {
@@ -207,13 +245,14 @@ export function namedTools(product, flow) {
     } else if (reading.kind === "invalid") {
       modelSteps += 1;
       add({ kind: "model", stepId: id, tool: UNREADABLE, reason: `its tool list cannot be read (${reading.reason})` });
-    } else modelStepsWithoutList += 1;
+    } else if (modelIds.has(id)) withoutList.push(id);
+    else otherApiSteps += 1;
   }
   for (const call of collectPassthroughHostTools(flow)) {
     if (call.tool === null) add({ kind: "passthrough", stepId: call.nodeId, tool: UNREADABLE, reason: `its tool cannot be read (${call.unreadable})` });
     else add({ kind: "passthrough", stepId: call.nodeId, tool: call.tool });
   }
-  return { tools: out, modelSteps, modelStepsWithoutList };
+  return { tools: out, modelSteps, modelStepsWithoutList: withoutList.length, otherApiSteps, withoutList };
 }
 
 function requiredNames(root) {
@@ -279,7 +318,7 @@ export function scan(root, product) {
 
   const found = new Map();
   const notJudged = [];
-  const counts = { packsRead: packs.size, agentsRead: 0, agentsWithoutFlow: 0, modelSteps: 0, modelStepsWithoutList: 0, toolsNamed: 0 };
+  const counts = { packsRead: packs.size, agentsRead: 0, agentsWithoutFlow: 0, modelSteps: 0, modelStepsWithoutList: 0, otherApiSteps: 0, toolsNamed: 0 };
   for (const [name, p] of packs) {
     if (p.pkg?.cinatra?.kind !== "agent") continue;
     const declared = declaredDependencies(name, p.pkg);
@@ -295,10 +334,12 @@ export function scan(root, product) {
     }
     const flow = readPinnedJson(p.dir, p.sha, flowEntry, `${p.rel}/${FLOW_REL}`);
     counts.agentsRead += 1;
-    const { tools, modelSteps, modelStepsWithoutList } = namedTools(product, flow);
+    const { tools, modelSteps, modelStepsWithoutList, otherApiSteps, withoutList } = namedTools(product, flow);
     counts.modelSteps += modelSteps;
     counts.modelStepsWithoutList += modelStepsWithoutList;
+    counts.otherApiSteps += otherApiSteps;
     counts.toolsNamed += tools.length;
+    for (const id of withoutList) found.set(`${name}: ${FLOW_REL} ${id} ${NO_TOOL_LIST}`, NO_LIST_REASON);
     for (const t of tools) {
       const why = judgeTool(t, { passthrough, coreMcp, declared, connectors });
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step: ${why}`);
@@ -370,10 +411,16 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   const skip = new Set([...notRead, ...notJudged.map((n) => n.slice(0, n.indexOf(" ")))]);
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
   const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
-  if (fresh.length) {
-    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
+  const isNoList = (i) => i.endsWith(` ${NO_TOOL_LIST}`);
+  const freshTools = fresh.filter((i) => !isNoList(i));
+  const freshNoList = fresh.filter(isNoList);
+  if (freshTools.length) {
+    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...freshTools.map((i) => `  + ${i} — ${found.get(i)}`));
   }
-  if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
+  if (freshNoList.length) {
+    lines.push(`${TAG} FAIL — a model step of a pinned agent declares no tool list (add metadata.cinatra.tools to the step, an empty list for a step that needs no tool; without it the run offers the step the whole toolbox):`, ...freshNoList.map((i) => `  + ${i} — ${found.get(i)}`));
+  }
+  if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone, or whose model step now declares its tool list (remove it from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + stale.length === 0;
   const recorded = [...found.keys()].sort().filter((i) => listed.has(i));
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}`));
@@ -381,8 +428,8 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (notJudged.length) lines.push(`${TAG} not judged (an agent that declares a pack that is not checked out): ${notJudged.join("; ")}.`);
   const summary =
     `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read (${counts.agentsWithoutFlow} agent(s) without ${FLOW_REL}); ` +
-    `${counts.toolsNamed} named tool(s), ${counts.modelSteps} model step(s) with a tool list, ${counts.modelStepsWithoutList} other ApiNode step(s) (passthrough steps, and model steps without a list); ` +
-    `${found.size} tool(s) nothing provides, ${recorded.length} of them recorded.`;
+    `${counts.toolsNamed} named tool(s), ${counts.modelSteps} model step(s) with a tool list, ${counts.modelStepsWithoutList} model step(s) without one, ${counts.otherApiSteps} other ApiNode step(s) (passthrough steps and the like); ` +
+    `${found.size} finding(s) (a tool nothing provides, or a model step without a tool list), ${recorded.length} of them recorded.`;
   lines.push(ok ? `${TAG} OK — ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
   return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length }, found, notRead, notJudged };
 }

@@ -252,6 +252,98 @@ describe("the recorded list", () => {
   }, 120_000);
 });
 
+describe("a model step declares its tool list (cinatra#6431)", () => {
+  /** A model step that declares no list: no `metadata`, or a `metadata.cinatra` without `tools`. */
+  const noListStep = (id, metadata) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data: { toolbox_ids: ["cinatra-mcp"] }, ...(metadata ? { metadata } : {}) });
+  const ITEM = "@example-org/mail-agent: cinatra/oas.json plan <no tool list>";
+
+  it("a model step without a tool list fails, naming the agent and the step", async () => {
+    const r = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan"), modelStep("send", ["example_core_lookup"])]) } }));
+    expect(r.ok).toBe(false);
+    expect([...r.found.keys()]).toEqual([ITEM]);
+    expect(r.counts.modelStepsWithoutList).toBe(1);
+    expect(text(r)).toContain(`+ ${ITEM} — model step: it declares no metadata.cinatra.tools, so the run offers it the whole toolbox`);
+    expect(text(r)).toContain("a model step of a pinned agent declares no tool list");
+  }, 120_000);
+
+  it("a step whose metadata carries other keys but no `tools` fails too; a nested model step is read by the run's traversal", async () => {
+    const other = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan", { cinatra: { publishes: true } })]) } }));
+    expect([...other.found.keys()]).toEqual([ITEM]);
+    const inner = flow([noListStep("inner_plan")]);
+    inner.id = "inner_flow";
+    const outer = flow([{ component_type: "FlowNode", id: "child", name: "child", subflow: { $component_ref: "inner_flow" } }]);
+    outer.$referenced_components.inner_flow = inner;
+    const nested = await check(makeRoot({ packs: { "mail-agent": { cinatra: { kind: "agent" }, oas: outer } } }));
+    expect([...nested.found.keys()]).toEqual(["@example-org/mail-agent: cinatra/oas.json inner_plan <no tool list>"]);
+  }, 120_000);
+
+  it("a step that declares a list passes, an empty list too", async () => {
+    const r = await check(makeRoot({ packs: { "mail-agent": agent([modelStep("plan", []), modelStep("send", ["example_core_lookup"])]) } }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.modelSteps).toBe(2);
+    expect(r.counts.modelStepsWithoutList).toBe(0);
+    expect([...r.found.keys()]).toEqual([]);
+  }, 120_000);
+
+  it("a step that is not a model step is not read, whatever it declares", async () => {
+    const input = { component_type: "InputMessageNode", id: "ask", name: "ask", message: "Ready?", outputs: [{ title: "answer", type: "string" }] };
+    const other = { component_type: "ApiNode", id: "status", name: "status", url: "{{CINATRA_BASE_URL}}/api/llm-bridge/status", http_method: "GET", data: {} };
+    const r = await check(makeRoot({ packs: { "mail-agent": agent([passStep("save", "example_pass_write"), input, other]) } }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.modelSteps).toBe(0);
+    expect(r.counts.modelStepsWithoutList).toBe(0);
+    expect([...r.found.keys()]).toEqual([]);
+  }, 120_000);
+
+  it("a recorded step without a list passes and is printed with the recorded items", async () => {
+    const r = await check(makeRoot({ packs: { "mail-agent": agent([noListStep("plan")]) }, list: [{ item: ITEM, issue: "cinatra#6431" }] }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain(`= ${ITEM} — model step`);
+  }, 120_000);
+
+  it("a recorded step that now declares its list fails until it leaves the list", async () => {
+    const fixed = { "mail-agent": agent([modelStep("plan", ["example_core_lookup"])]) };
+    const r = await check(makeRoot({ packs: fixed, list: [{ item: ITEM, issue: "cinatra#6431" }] }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`whose model step now declares its tool list (remove it from scripts/audit/step-tools-provided-gate.recorded.json):\n  - ${ITEM}`);
+    const removed = await check(makeRoot({ packs: fixed }));
+    expect(removed.ok, text(removed)).toBe(true);
+  }, 120_000);
+
+  it("a recorded entry for a step, or for a pack, that no longer exists fails", async () => {
+    const packs = { "mail-agent": agent([noListStep("plan")]) };
+    const step = await check(makeRoot({ packs, list: [{ item: "@example-org/mail-agent: cinatra/oas.json old_step <no tool list>", issue: "cinatra#6431" }, { item: ITEM, issue: "cinatra#6431" }] }));
+    expect(step.ok).toBe(false);
+    expect(text(step)).toContain("  - @example-org/mail-agent: cinatra/oas.json old_step <no tool list>");
+    const pack = await check(makeRoot({ packs, list: [{ item: "@example-org/gone-agent: cinatra/oas.json plan <no tool list>", issue: "cinatra#6431" }, { item: ITEM, issue: "cinatra#6431" }] }));
+    expect(pack.ok).toBe(false);
+    expect(text(pack)).toContain("  - @example-org/gone-agent: cinatra/oas.json plan <no tool list>");
+  }, 120_000);
+
+  it("a recorded step of a pack pinned only for development that is not checked out is not judged", async () => {
+    const r = await check(makeRoot({
+      packs: { "mail-agent": agent([modelStep("plan", [])]), "dev-agent": agent([noListStep("plan")]) },
+      list: [{ item: "@example-org/dev-agent: cinatra/oas.json plan <no tool list>", issue: "cinatra#6431" }],
+      absent: ["dev-agent"],
+    }));
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("not read (not checked out, pinned only for development): @example-org/dev-agent");
+  }, 120_000);
+
+  it("on a pull request's run, a step without a list that the base does not hold fails", async () => {
+    const base = { [LIST]: { note: "base", findings: [] }, "scripts/audit/step-tools-provided-gate.mjs": "// base\n", ".gitignore": "extensions/\n" };
+    const { root, cleanup } = makeFloorRepo({ base, head: { [LIST]: { note: "head", findings: [{ item: ITEM, issue: "cinatra#6431" }] } } });
+    try {
+      makeRoot({ packs: { "mail-agent": agent([noListStep("plan")]) }, list: [{ item: ITEM, issue: "cinatra#6431" }], root });
+      const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain(`${ITEM} (the base does not hold it)`);
+    } finally {
+      cleanup();
+    }
+  }, 120_000);
+});
+
 describe("the real tree", () => {
   it(
     "every tool a pinned agent's step names is provided, or recorded with its issue (and, on a pull request's run, the list is held against the base)",
