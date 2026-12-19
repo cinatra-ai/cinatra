@@ -1638,6 +1638,53 @@ start input name>`).
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
   Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
 
+## A pinned agent's step names only tools that something provides (cinatra#6402)
+
+Every tool a pinned agent's flow names is provided: by core, or by a connector
+the agent declares as a dependency. The check
+`scripts/audit/step-tools-provided-gate.mjs` reads every pinned agent on every
+change (the pin-advance host-tool check reads only the passthrough steps of
+the pins a change moves). Findings at the pins when it landed are recorded in
+`scripts/audit/step-tools-provided-gate.recorded.json` (`findings`, each
+`{ item, issue }`, item `<package>: cinatra/oas.json <step id> <tool>`); the
+list may only shrink. It held 4 entries when the check landed.
+
+- **What it reads (first stage).** Both extension locks and
+  `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
+  of each pack whose pinned `package.json` says `cinatra.kind` "agent"; in it,
+  the tool list the run allows each model step (`findStepToolDeclaration`, the
+  run's own reader of `metadata.cinatra.tools`) and the tool of each
+  passthrough step (`data.tool`, the pin-advance check's reader); the agent's
+  `cinatra.dependencies`; each pinned connector's
+  `cinatra.mcpPrimitivePrefixes`.
+- **What provides a tool.** For a passthrough step, the route's allow-list
+  (`ALLOWED_TOOLS`, read by the pin-advance check's reader). For a model step,
+  a tool core registers on its MCP server: the core rows (no file under
+  `extensions/`) of the roads `mcp` and `register_ctx` of
+  `src/lib/authz/__generated__/inventory.json`, which its drift test holds
+  equal to the source. For either, a name under a prefix that a connector the
+  agent declares declares. No word list and no per-extension data in core.
+- **Stated limits.** A connector registers its tools in code at run time, so
+  its tool is matched by its declared name prefix only; a connector that
+  declares no prefix provides no tool here. A passthrough tool that a
+  registration declares `passthroughStep` for is accepted only under a declared
+  connector's prefix. Not read: the step's toolbox, the provider's built-in
+  tools, the inner name of `extension_tool`, `cinatra.consumes`
+  (`extension-produces-deps-gate.mjs` reads it), dependencies of dependencies,
+  flow files other than `cinatra/oas.json`, a tool name built at run time.
+- **Next stage.** A static declaration of each connector's tool names, read at
+  its pin, in place of the prefix; the `passthroughStep` declaration of a
+  connector's tool.
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named and its recorded items are not judged; an agent that declares
+  such a pack is named and not judged; a pack of the required lock that is
+  missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/step-tools-provided-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `STEP_TOOLS_PROVIDED_BASE` names another
+  base). Alone: `pnpm exec vitest run scripts/audit/__tests__/step-tools-provided-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
