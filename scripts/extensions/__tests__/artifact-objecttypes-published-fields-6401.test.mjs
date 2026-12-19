@@ -9,10 +9,12 @@ import { describe, it, expect } from "vitest";
 import { validateArtifactObjectTypeClaims } from "../artifact-objecttypes-claims.mjs";
 import {
   CLAIM_PUBLISHED_FIELDS_KEYWORD,
+  CORE_ARTIFACT_DATA_KEYS,
   publishedFieldsDeclarationProblems,
 } from "../lib/conformance-rules.mjs";
 import {
   CLAIM_PUBLISHED_FIELDS_KEYWORD as TS_KEYWORD,
+  CORE_ARTIFACT_DATA_KEYS as TS_CORE_ARTIFACT_DATA_KEYS,
   parseClaimPublishedFields,
 } from "../../../packages/objects/src/claims.ts";
 
@@ -52,11 +54,37 @@ const CASES = [
     ),
     false,
   ],
+  // A key core writes on every artifact row is never a published field.
+  ...["latestDigest", "viewerHint", "excerpt", "connectorRef", "title", "mime"].map((field) => [
+    `the core key ${field}`,
+    schema({ [field]: "text" }, { [field]: { type: "string" } }),
+    false,
+  ]),
+  // A property of every object is never a published field.
+  ...["toString", "constructor", "valueOf", "hasOwnProperty", "isPrototypeOf"].map((field) => [
+    `the object property ${field}`,
+    schema({ [field]: "text" }, { [field]: { type: "string" } }),
+    false,
+  ]),
+  // The blog post type's three fields stay allowed.
+  [
+    "the blog post type's declaration",
+    schema(
+      { wordpressPublishedUrl: "address", wordpressPublishedExternalId: "text", wordpressPublishedRevisionId: "text" },
+      {
+        wordpressPublishedUrl: { type: "string" },
+        wordpressPublishedExternalId: { type: "string" },
+        wordpressPublishedRevisionId: { type: "string" },
+      },
+    ),
+    true,
+  ],
 ];
 
 describe("the published fields declaration (cinatra#6401)", () => {
-  it("names the same keyword as the canonical parse", () => {
+  it("names the same keyword and the same core keys as the canonical parse", () => {
     expect(CLAIM_PUBLISHED_FIELDS_KEYWORD).toBe(TS_KEYWORD);
+    expect([...CORE_ARTIFACT_DATA_KEYS]).toEqual([...TS_CORE_ARTIFACT_DATA_KEYS]);
   });
 
   it.each(CASES)("%s: the check and the canonical parse agree", (_label, s, valid) => {

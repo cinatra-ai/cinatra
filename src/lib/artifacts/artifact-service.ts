@@ -16,7 +16,10 @@ import { resolveUploadArtifactType, normalizeMime } from "./upload-artifact-type
 import { tombstoneArtifact as retentionTombstone } from "./artifact-retention";
 import { listArtifactIdsForExtension } from "./semantic-assertion-store";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
-import { PUBLISHED_FIELD_VALUE_MAX_CHARS } from "@cinatra-ai/objects/claims";
+import {
+  PUBLISHED_FIELD_VALUE_MAX_CHARS,
+  publishedFieldDeclarationProblem,
+} from "@cinatra-ai/objects/claims";
 // Effective-identity service (epic #1785): the ONE resolution point for
 // artifact identity — now TYPE-DRIVEN (the type's installed namespace-defining
 // extension, else no primary). The enrichment below resolves THROUGH it and
@@ -154,8 +157,11 @@ export function connectorRefSourceUrl(data: unknown): string | null {
  * org-supplied JSONB, so each declared field is returned only when the row
  * holds it as an own key with a non-empty string of at most
  * PUBLISHED_FIELD_VALUE_MAX_CHARS characters; an `address` field only as an
- * absolute http/https URL, returned as its canonical parsed href (the
- * `connectorRefSourceUrl` check). A field is never returned under a key in
+ * absolute http/https URL without a user name or password, returned as its
+ * canonical parsed href (the `connectorRefSourceUrl` check). Every declared
+ * name and kind is checked again (`publishedFieldDeclarationProblem`): a key
+ * core writes, a property of `Object.prototype`, a name that is no flat key or
+ * an unknown kind is never read. A field is never returned under a key in
  * `reserved` (the keys the summary itself answers), so a declaration cannot
  * replace what the read reports about the row. Nothing else of the row's data
  * is read.
@@ -170,13 +176,21 @@ export function declaredPublishedFieldsOf(
   const d = data as Record<string, unknown>;
   const out: Record<string, string> = {};
   for (const { field, kind } of declared) {
+    // The same bound the manifest parse holds, again here: a type registered by
+    // code that skipped the parse gets no wider read.
+    if (publishedFieldDeclarationProblem(field, kind) !== null) continue;
     if (reserved.has(field) || !Object.hasOwn(d, field)) continue;
     const raw = d[field];
     if (typeof raw !== "string" || raw.length === 0) continue;
     if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
     if (kind === "address") {
       const href = safeHttpHref(raw);
-      if (href !== null && href.length <= PUBLISHED_FIELD_VALUE_MAX_CHARS) out[field] = href;
+      if (href === null || href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
+      // An address that carries a user name or password is left out: the
+      // reader would get a credential.
+      const parsed = new URL(href);
+      if (parsed.username !== "" || parsed.password !== "") continue;
+      out[field] = href;
     } else {
       out[field] = raw;
     }

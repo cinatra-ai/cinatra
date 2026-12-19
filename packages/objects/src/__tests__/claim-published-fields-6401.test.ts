@@ -100,6 +100,24 @@ describe("parseClaimPublishedFields", () => {
     }
   });
 
+  it("refuses a key core writes on every artifact row", () => {
+    for (const field of ["latestDigest", "viewerHint", "excerpt", "connectorRef", "title", "artifactType"]) {
+      const parsed = parseClaimPublishedFields(
+        noticeSchema({ [field]: "text" }, { [field]: { type: "string" } }),
+      );
+      expect(parsed.ok, field).toBe(false);
+    }
+  });
+
+  it("refuses a property of every object", () => {
+    for (const field of ["toString", "constructor", "valueOf", "hasOwnProperty", "propertyIsEnumerable"]) {
+      const parsed = parseClaimPublishedFields(
+        noticeSchema({ [field]: "text" }, { [field]: { type: "string" } }),
+      );
+      expect(parsed.ok, field).toBe(false);
+    }
+  });
+
   it("refuses an unknown kind", () => {
     expect(parseClaimPublishedFields(noticeSchema({ noticePostedId: "secret" })).ok).toBe(false);
   });

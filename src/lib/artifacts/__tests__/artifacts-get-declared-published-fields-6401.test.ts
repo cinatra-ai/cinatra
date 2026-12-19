@@ -281,6 +281,65 @@ describe("cinatra#6401: the artifact read returns the published fields a type de
     }
   });
 
+  it("leaves out an address that carries a user name or a password", async () => {
+    await registerType(PACK, NOTICE, noticeSchema({ noticePostedUrl: "address", noticePostedId: "text" }));
+    const { getArtifact } = await import("../artifact-service");
+    for (const noticePostedUrl of [
+      "https://editor:s3cr3t@notices.example.com/2026/12/the-lighthouse/",
+      "https://editor@notices.example.com/2026/12/the-lighthouse/",
+      "https://:s3cr3t@notices.example.com/",
+    ]) {
+      getObjectById.mockReturnValue(row(NOTICE, { noticePostedUrl, noticePostedId: "4711" }));
+      const summary = getArtifact({ artifactId: "row-1", orgId: "org1" });
+      expect(summary, noticePostedUrl).not.toHaveProperty("noticePostedUrl");
+      expect(summary).toHaveProperty("noticePostedId", "4711");
+    }
+  });
+
+  it("holds a descriptor registered without the manifest parse to the same bound", async () => {
+    // A pack's own code may register its type directly. The read checks the
+    // declared names and kinds again, so such a declaration reads no key core
+    // writes, no property of every object, no path and no unknown kind.
+    await registerType(PACK, NOTICE, noticeSchema());
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    const def = objectTypeRegistry.resolve(NOTICE)!;
+    objectTypeRegistry.register(
+      {
+        ...def,
+        publishedFields: [
+          { field: "latestDigest", kind: "text" },
+          { field: "viewerHint", kind: "text" },
+          { field: "excerpt", kind: "text" },
+          { field: "constructor", kind: "text" },
+          { field: "toString", kind: "text" },
+          { field: "notice.postedUrl", kind: "text" },
+          { field: "noticePostedUrl", kind: "secret" },
+          { field: "noticePostedId", kind: "text" },
+        ] as never,
+      },
+      PACK,
+    );
+    const { getArtifact } = await import("../artifact-service");
+    getObjectById.mockReturnValue(
+      row(NOTICE, {
+        ...NOTICE_FIELDS,
+        latestDigest: "sha256-of-the-bytes",
+        viewerHint: "mime",
+        excerpt: "the first words",
+        constructor: "x",
+        toString: "y",
+        "notice.postedUrl": "z",
+      }),
+    );
+    const summary = getArtifact({ artifactId: "row-1", orgId: "org1" }) as Record<string, unknown>;
+    for (const key of ["latestDigest", "viewerHint", "excerpt", "notice.postedUrl", "noticePostedUrl"]) {
+      expect(summary, key).not.toHaveProperty(key);
+    }
+    expect(Object.hasOwn(summary, "constructor")).toBe(false);
+    expect(Object.hasOwn(summary, "toString")).toBe(false);
+    expect(summary).toHaveProperty("noticePostedId", "4711");
+  });
+
   it("a declared field never replaces a key the read answers itself", async () => {
     // The bridge registers what the declaration states; the read still refuses
     // to let a declared field stand in for one of its own keys.

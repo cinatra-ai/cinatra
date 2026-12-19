@@ -2901,11 +2901,34 @@ const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
-// PUBLISHED_FIELD_NAME_RE and parseClaimPublishedFields (claims.ts).
+// PUBLISHED_FIELD_NAME_RE, CORE_ARTIFACT_DATA_KEYS,
+// publishedFieldDeclarationProblem and parseClaimPublishedFields (claims.ts).
 export const CLAIM_PUBLISHED_FIELDS_KEYWORD = "x-cinatra-published";
 const PUBLISHED_FIELD_KINDS = ["text", "address"];
 const PUBLISHED_FIELDS_MAX = 16;
 const PUBLISHED_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+export const CORE_ARTIFACT_DATA_KEYS = Object.freeze([
+  "artifactType",
+  "latestRepresentationRevisionId",
+  "latestDigest",
+  "mime",
+  "size",
+  "originKind",
+  "viewerHint",
+  "title",
+  "excerpt",
+  "connectorRef",
+]);
+
+function publishedFieldDeclarationProblem(field, kind) {
+  if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
+    return "must be letters and digits, start with a letter, and be at most 64 characters";
+  }
+  if (CORE_ARTIFACT_DATA_KEYS.includes(field)) return "is a key core writes on every artifact row";
+  if (field in Object.prototype) return "is a property of every object";
+  if (!PUBLISHED_FIELD_KINDS.includes(kind)) return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  return null;
+}
 
 /**
  * The problems of a claim schema's published fields declaration; empty when the
@@ -2927,12 +2950,9 @@ export function publishedFieldsDeclarationProblems(schema) {
   }
   const properties = isPlainObject(schema.properties) ? schema.properties : {};
   for (const field of names) {
-    if (!PUBLISHED_FIELD_NAME_RE.test(field)) {
-      problems.push(`${k} field '${field}' must be letters and digits, start with a letter, and be at most 64 characters`);
-      continue;
-    }
-    if (!PUBLISHED_FIELD_KINDS.includes(declared[field])) {
-      problems.push(`${k} field '${field}' must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`);
+    const problem = publishedFieldDeclarationProblem(field, declared[field]);
+    if (problem !== null) {
+      problems.push(`${k} field '${field}' ${problem}`);
       continue;
     }
     const property = Object.hasOwn(properties, field) ? properties[field] : undefined;

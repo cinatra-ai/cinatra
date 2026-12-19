@@ -361,16 +361,19 @@ export function validateObjectTypeClaimSchemaSources(input: {
 // The bound the declaration may not cross:
 //   - a field is a flat top-level key of the row's data (letters and digits,
 //     starting with a letter, at most 64 characters): no path, so no way into
-//     nested data;
+//     nested data; never a key core writes itself (CORE_ARTIFACT_DATA_KEYS) and
+//     never a property of `Object.prototype`;
 //   - a field is a key of the same schema's `properties`, declared there with
 //     `"type": "string"`, so the type's own schema states it and a write of
 //     another value is refused by the same schema;
 //   - a kind is `text` (a non-empty string) or `address` (an absolute http or
 //     https URL, returned as its canonical form);
 //   - at most PUBLISHED_FIELDS_MAX fields per type.
-// The read adds its own bound on top (artifact-service.ts): a value over
-// PUBLISHED_FIELD_VALUE_MAX_CHARS characters is left out, and a field never
-// replaces a key the read itself answers.
+// The read adds its own bound on top (artifact-service.ts): it checks every
+// registered declaration again (publishedFieldDeclarationProblem), a value over
+// PUBLISHED_FIELD_VALUE_MAX_CHARS characters is left out, an address that
+// carries a user name or password is left out, and a field never replaces a
+// key the read itself answers.
 //
 // Mirrored value-identical in scripts/extensions/lib/conformance-rules.mjs
 // (`publishedFieldsDeclarationProblems`), which the generator, the conformance
@@ -397,6 +400,50 @@ export type PublishedFieldDeclaration = {
   readonly field: string;
   readonly kind: PublishedFieldKind;
 };
+
+/**
+ * The top-level keys of an artifact row's data that CORE writes itself (the
+ * creation envelope in src/lib/artifacts/artifact-creation.ts, the revision
+ * envelope in src/lib/artifacts/artifact-revision-append.ts, the connector-ref
+ * pointer data in packages/objects/src/connector-ref.ts; the shape is
+ * `ArtifactObjectData` in packages/artifacts). No type declares one of them as
+ * a published field: they are core's record of the row, not a publish run's.
+ */
+export const CORE_ARTIFACT_DATA_KEYS = [
+  "artifactType",
+  "latestRepresentationRevisionId",
+  "latestDigest",
+  "mime",
+  "size",
+  "originKind",
+  "viewerHint",
+  "title",
+  "excerpt",
+  "connectorRef",
+] as const;
+
+/**
+ * Whether a field name and kind are within the bound (no schema needed): a flat
+ * name, not a key core writes, not a property of `Object.prototype`, a known
+ * kind. The read holds every registered declaration to this too, so a
+ * descriptor registered without `parseClaimPublishedFields` gets no wider read.
+ * Null when allowed, else the reason.
+ */
+export function publishedFieldDeclarationProblem(field: string, kind: unknown): string | null {
+  if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
+    return "must be letters and digits, start with a letter, and be at most 64 characters";
+  }
+  if ((CORE_ARTIFACT_DATA_KEYS as readonly string[]).includes(field)) {
+    return "is a key core writes on every artifact row";
+  }
+  if (field in Object.prototype) {
+    return "is a property of every object";
+  }
+  if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
+    return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  }
+  return null;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -427,12 +474,9 @@ export function parseClaimPublishedFields(
   const fields: PublishedFieldDeclaration[] = [];
   for (const field of names) {
     const kind = declared[field];
-    if (!PUBLISHED_FIELD_NAME_RE.test(field)) {
-      errors.push(`${k} field '${field}' must be letters and digits, start with a letter, and be at most 64 characters`);
-      continue;
-    }
-    if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
-      errors.push(`${k} field '${field}' must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`);
+    const problem = publishedFieldDeclarationProblem(field, kind);
+    if (problem !== null) {
+      errors.push(`${k} field '${field}' ${problem}`);
       continue;
     }
     const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
