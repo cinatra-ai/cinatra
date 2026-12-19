@@ -291,7 +291,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal } from "../review-task-actions";
+import { approveReviewTaskInternal, decisionAnswerRefusalForPause } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -2174,6 +2174,7 @@ async function handleAgentBuilderRunResume(
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
       const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      const decisionRefused = await decisionAnswerRefusalForPause({ run, taskId: run.a2aTaskId, resumeText, templateSteps: template.approvalPolicy?.steps }); if (decisionRefused !== null) return { error: `Decision answer rejected: ${decisionRefused}` }; // cinatra#6390: one declared answer, before the claim
 
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
       // cinatra#3745: the fence is bound to the gate read here (its a2a task and

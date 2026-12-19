@@ -166,7 +166,7 @@ describe("the declared form drawn for the paused step, and its answer", () => {
     expect(JSON.parse(payload.userResponse as string)).toEqual({ decision: "revise", note: "Ask for a shorter name" });
     expect(payload).not.toHaveProperty("membersText");
     // The server's check of the declared decision takes this answer.
-    expect(gateSubmit.declaredDecisionRefusal(schema, payload)).toBeNull();
+    expect(gateSubmit.declaredDecisionRefusal(schema, payload.userResponse as string)).toBeNull();
   });
 
   it("sends an approve while a problem fact is shown: whether it fits is the agent's business", async () => {
@@ -179,26 +179,27 @@ describe("the declared form drawn for the paused step, and its answer", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     const payload = onSend.mock.calls[0]![0].payload as Record<string, unknown>;
     expect(JSON.parse(payload.userResponse as string)).toEqual({ decision: "approve" });
-    expect(gateSubmit.declaredDecisionRefusal(schema, payload)).toBeNull();
+    expect(gateSubmit.declaredDecisionRefusal(schema, payload.userResponse as string)).toBeNull();
   });
 });
 
 describe("the server's check of a declared decision", () => {
   it("refuses an answer of spaces only, one that is not declared, and none, and takes exactly a declared one", () => {
     expect(typeof gateSubmit.declaredDecisionRefusal, "the server checks a declared decision").toBe("function");
-    const send = (answer: Record<string, unknown>) => ({ userResponse: JSON.stringify(answer), approved: true });
-    const refusal = (values: unknown) => gateSubmit.declaredDecisionRefusal(planReviewDeclaration(), values);
+    const send = (answer: Record<string, unknown>) => JSON.stringify(answer);
+    const refusal = (text: string | null) => gateSubmit.declaredDecisionRefusal(planReviewDeclaration(), text);
     expect(refusal(send({ decision: "approve", note: "fine" }))).toBeNull();
     expect(refusal(send({ decision: "   " }))).toBe('"decision" is not one of its declared answers');
     expect(refusal(send({ decision: "approve " }))).toBe('"decision" is not one of its declared answers');
     expect(refusal(send({ decision: "maybe" }))).toBe('"decision" is not one of its declared answers');
     expect(refusal(send({ decision: ["approve"] }))).toBe('"decision" is not one of its declared answers');
     expect(refusal(send({ note: "no decision" }))).toBe('"decision" has no answer');
-    expect(refusal({ approved: true })).toBe('"decision" has no answer');
-    expect(refusal({ approved: true, decision: "approve", userResponse: "[Approved by operator]" })).toBe('"decision" has no answer');
+    expect(refusal(null)).toBe('"decision" has no answer');
+    // The approval marker or a plain note is what the flow then receives: no decision.
+    expect(refusal("[Approved by operator]")).toBe('"decision" has no answer');
     // The answer inside an attachment envelope is the one read.
     const envelope = JSON.stringify({ text: JSON.stringify({ decision: "reject" }), attachments: [] });
-    expect(refusal({ userResponse: envelope })).toBeNull();
+    expect(refusal(envelope)).toBeNull();
     // A declared answer of spaces only is never an answer.
     const blankDeclared = planReviewDeclaration();
     blankDeclared.properties.decision.oneOf.push({ const: " ", title: "Abstain" });

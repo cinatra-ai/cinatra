@@ -1378,36 +1378,45 @@ export function buildSchemaFieldGatePayload(args: {
 // The answer of a declared decision, checked where the answer is accepted (cinatra#6390)
 // ---------------------------------------------------------------------------
 
-/**
- * Why the answer of a paused step does not answer its declared decision, or
- * null. The WayFlow continue road asks it before it claims the pause, with the
- * gate's own stored schema (`approveReviewTaskInternal`), so a refused answer
- * leaves the step asking.
- *
- * It reads, in the gate's schema, each field that declares answers
- * (`readDeclaredAnswers`), whatever screen draws the step. The answer is what the flow receives: the resume
- * text (`userResponse`, unwrapped from its attachment envelope), read as the
- * JSON object of the answered fields, or as the one field's text when the gate
- * has one field. No resume text, or one that is no such object, answers
- * nothing. Then a declared decision takes exactly one of its declared answers:
- * a value that is not a text, is blank once trimmed (also when it is
- * declared) or is not one of them is refused; a required decision with no
- * value is refused. It adds no rule of its own about the other fields: what an answer means for
- * the flow is the agent's business.
- */
-export function declaredDecisionRefusal(schema: unknown, values: unknown): string | null {
+/** The fields of a gate's schema that declare answers (`readDeclaredAnswers`), and which of them are required. */
+function declaredDecisions(schema: unknown): { reading: { fields: string[]; required: string[] }; decisions: { name: string; answers: { value: string }[] }[] } | null {
   const reading = readSchemaFieldGate(schema);
   if (reading.kind !== "fields") return null;
   const properties = reading.renderSchema.properties as Record<string, Record<string, unknown>>;
-  const required = reading.renderSchema.required as string[];
   const decisions: { name: string; answers: { value: string }[] }[] = [];
   for (const name of reading.fields) {
     const answers = readDeclaredAnswers(ownValue(properties, name) as Record<string, unknown>);
     if (answers !== null) decisions.push({ name, answers });
   }
-  if (decisions.length === 0) return null;
-  const raw = isPlainSchemaObject(values) ? ownValue(values, "userResponse") : undefined;
-  let text = typeof raw === "string" && raw.trim() !== "" ? raw : null;
+  return decisions.length === 0 ? null : { reading: { fields: reading.fields, required: reading.renderSchema.required as string[] }, decisions };
+}
+
+/** Whether a step's schema declares a decision: a field whose `oneOf` declares answers (cinatra#6390). */
+export function schemaDeclaresDecision(schema: unknown): boolean {
+  return declaredDecisions(schema) !== null;
+}
+
+/**
+ * Why the text a road sends into a paused step does not answer the step's
+ * declared decision, or null (cinatra#6390). `schema` is the gate's own stored
+ * schema; `resumeText` is the text the flow receives.
+ *
+ * It reads, in the schema, each field that declares answers
+ * (`readDeclaredAnswers`), whatever screen draws the step. The text is
+ * unwrapped from its attachment envelope and read as the JSON object of the
+ * answered fields, or as the one field's text when the gate has one field. Any
+ * other text (the approval marker, a plain note) answers nothing. Then a
+ * declared decision takes exactly one of its declared answers: a value that is
+ * not a text, is blank once trimmed (also when it is declared) or is not one
+ * of them is refused; a required decision with no value is refused. It adds no
+ * rule of its own about the other fields: what an answer means for the flow is
+ * the agent's business.
+ */
+export function declaredDecisionRefusal(schema: unknown, resumeText: string | null): string | null {
+  const declared = declaredDecisions(schema);
+  if (declared === null) return null;
+  const { reading, decisions } = declared;
+  let text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
   if (text !== null) text = tryParseWrappedUserResponse(text)?.text ?? text;
   let answer: Record<string, unknown> = {};
   if (text !== null) {
@@ -1423,7 +1432,7 @@ export function declaredDecisionRefusal(schema: unknown, values: unknown): strin
   for (const { name, answers } of decisions) {
     const value = ownValue(answer, name);
     if (value === undefined) {
-      if (required.includes(name)) return `"${name}" has no answer`;
+      if (reading.required.includes(name)) return `"${name}" has no answer`;
       continue;
     }
     if (typeof value !== "string" || value.trim() === "" || !answers.some((a) => a.value === value)) {

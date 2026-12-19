@@ -1,9 +1,11 @@
 /**
  * A declared decision is checked where the answer is accepted (cinatra#6390).
- * The WayFlow continue road reads the gate's own stored schema and renderer
- * before it claims the pause: an answer whose decision is blank once trimmed,
- * or is not one of the declared answers, or is missing, is refused, the pause
- * is not claimed and nothing reaches the flow. Exactly one declared answer
+ * For a flow whose steps declare a decision, the WayFlow continue road reads
+ * the gate's own stored schema before it claims the pause: an answer whose
+ * decision is blank once trimmed, or is not one of the declared answers, or is
+ * missing, is refused, the pause is not claimed and nothing reaches the flow.
+ * A stored record that cannot be read, or that is missing, refuses too; a flow
+ * that declares no decision has nothing to check. Exactly one declared answer
  * reaches the run as the resume text. Made-up run and gate; the declaration's
  * shape is that of a flow agent's review step.
  */
@@ -41,6 +43,7 @@ const storeMock = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
   writeHitlPrompt: vi.fn(async (_input: unknown) => undefined),
   transitionRunStatus: vi.fn(async () => undefined),
+  readRunPauseSteps: vi.fn(async () => null),
 }));
 vi.mock("../store", () => storeMock);
 const gateMock = vi.hoisted(() => ({ readDurableHitlGateForContinue: vi.fn() }));
@@ -80,6 +83,26 @@ import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
 const TASK = "wayflow-task-6390";
 
+/** The decision step's schema, as the flow declares it and the gate stores it. */
+const declaration = () => ({
+  type: "object",
+  properties: {
+    summary: { type: "string", title: "Summary", readOnly: true },
+    decision: {
+      type: "string",
+      title: "Decision",
+      oneOf: [
+        { const: "approve", title: "Approve" },
+        { const: "reject", title: "Reject" },
+        { const: " ", title: "Abstain" },
+      ],
+      "x-required": true,
+    },
+    note: { type: "string", title: "Note", "x-multiline": true },
+  },
+  required: ["decision"],
+});
+
 /** The answer's outcome: "sent", or the refusal's message. */
 async function outcome(values: unknown): Promise<string> {
   return approveReviewTaskInternal(TASK, "actor-1", values).then(
@@ -97,29 +120,17 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     storeMock.readAgentRunByTaskId.mockResolvedValue({ id: "run-6390", templateId: "tpl-6390", status: "pending_approval", a2aContextId: "ctx-6390" });
-    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tpl-6390", packageName: "@cinatra-ai/made-up-agent", sourceType: "internal" });
+    storeMock.readAgentTemplateById.mockResolvedValue({
+      id: "tpl-6390",
+      packageName: "@cinatra-ai/made-up-agent",
+      sourceType: "internal",
+      approvalPolicy: { steps: [{ nodeType: "input_message", stepNumber: 1, inputMessageSchema: declaration() }] },
+    });
     gateMock.readDurableHitlGateForContinue.mockResolvedValue({
       runId: "run-6390",
       reviewTaskId: TASK,
       xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
-      inputSchema: {
-        type: "object",
-        properties: {
-          summary: { type: "string", title: "Summary", readOnly: true },
-          decision: {
-            type: "string",
-            title: "Decision",
-            oneOf: [
-              { const: "approve", title: "Approve" },
-              { const: "reject", title: "Reject" },
-              { const: " ", title: "Abstain" },
-            ],
-            "x-required": true,
-          },
-          note: { type: "string", title: "Note", "x-multiline": true },
-        },
-        required: ["decision"],
-      },
+      inputSchema: declaration(),
       values: { summary: "Three made-up rows" },
       materializedAt: "2026-12-19T00:00:00.000Z",
     });
@@ -143,5 +154,25 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
     await approveReviewTaskInternal(TASK, "actor-1", { ...answer, approved: true, userResponse: JSON.stringify(answer) });
     expect(sendTaskMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(sentText()!)).toEqual(answer);
+  });
+
+  it("refuses when the stored record of the paused step cannot be read: nothing is claimed and nothing is sent", async () => {
+    gateMock.readDurableHitlGateForContinue.mockRejectedValue(new Error("db down"));
+    expect(await outcome({ userResponse: JSON.stringify({ decision: "approve" }) })).toMatch(/record cannot be read/);
+    expect(claimPause).not.toHaveBeenCalled();
+    expect(sendTaskMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the paused step of a flow that declares a decision has no record", async () => {
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue(null);
+    expect(await outcome({ userResponse: JSON.stringify({ decision: "approve" }) })).toMatch(/has no record/);
+    expect(sendTaskMock).not.toHaveBeenCalled();
+  });
+
+  it("has nothing to check for a flow that declares no decision, record or none", async () => {
+    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tpl-6390", packageName: "@cinatra-ai/made-up-agent", sourceType: "internal" });
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue(null);
+    expect(await outcome({ userResponse: "go on" })).toBe("sent");
+    expect(sendTaskMock).toHaveBeenCalledTimes(1);
   });
 });
