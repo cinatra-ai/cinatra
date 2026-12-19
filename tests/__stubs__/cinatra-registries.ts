@@ -100,3 +100,7 @@ export async function resolveMaxSatisfyingVersion(
 ): Promise<string | null> {
   return null;
 }
+
+// cinatra#6332 — the host registers its version admission at the import of
+// @/lib/verdaccio-config; the stub's listings do not read a registry.
+export function setRegistryVersionAdmission(_admission: unknown): void {}
