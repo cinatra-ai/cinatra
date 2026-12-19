@@ -255,11 +255,12 @@ export async function handleAgentCreationRequestPropose(
     snapshot,
   });
   if (textRefusal) return textRefusal;
-  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
-  if ("code" in allowed) return allowed;
   // cinatra#6332 — the version the row shows is the version that is published.
+  // A refusal that costs nothing runs before the limit check takes its hold.
   const versionRefusal = proposalVersionRefusal(snapshot.packageJson, input.packageVersion);
   if (versionRefusal) return versionRefusal;
+  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
+  if ("code" in allowed) return allowed;
 
   // Early collision feedback (best-effort UX — the hard block runs at publish).
   // Importing readAgentTemplates lazily avoids a circular handlers.ts dep.
@@ -443,12 +444,13 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   }
   const editTextRefusal = proposalTextRefusal({ names: [input.packageVersion], snapshot: newSnapshot });
   if (editTextRefusal) return editTextRefusal;
-  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
-  if ("code" in allowed) return allowed;
   // cinatra#6332 — the version the row shows is the version that is published.
+  // A refusal that costs nothing runs before the limit check takes its hold.
   const editedVersion = newSnapshot.packageJson.version;
   const editVersionRefusal = proposalVersionRefusal(newSnapshot.packageJson, typeof editedVersion === "string" ? editedVersion : "");
   if (editVersionRefusal) return editVersionRefusal;
+  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
+  if ("code" in allowed) return allowed;
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {

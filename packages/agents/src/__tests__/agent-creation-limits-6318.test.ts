@@ -489,4 +489,50 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
       "approve",
     ]);
   });
+
+  // cinatra#6332 — the version refusal costs nothing and runs before the limit
+  // check takes its hold, so a refused version holds no slot and no review run.
+  it("a repeated mismatched version is refused each time and leaves the limits unspent; a valid proposal then passes", async () => {
+    h.config = { maxOpenProposalsPerAuthor: 1, maxOpenProposalsPerOrganization: 1, maxReviewsPerAuthorPerWindow: 1 };
+    const mismatched = { ...proposal, packageVersion: "0.3.0" };
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const out = (await handleAgentCreationRequestPropose(
+        call("agent_creation_request_propose", mismatched, member),
+      )) as Answer;
+      expect(out.code).toBe("proposal_version_invalid");
+    }
+    const valid = (await handleAgentCreationRequestPropose(
+      call("agent_creation_request_propose", proposal, member),
+    )) as Answer;
+
+    expect(valid.code).toBeUndefined();
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("an edit with a version that is not exact is refused each time and leaves the limits unspent; a valid edit then passes", async () => {
+    h.config = { maxOpenProposalsPerAuthor: 1, maxOpenProposalsPerOrganization: 1, maxReviewsPerAuthorPerWindow: 1 };
+    const rejected = row({ id: "req-ember", status: "rejected", reviewReport: { reviewRuns: [] } });
+    h.rows = [rejected];
+    storeMock.readAgentCreationRequestById.mockReturnValue({
+      ...rejected,
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const out = (await handleAgentCreationRequestEdit(
+        call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1" }, member),
+      )) as Answer;
+      expect(out.code).toBe("proposal_version_invalid");
+    }
+    const valid = (await handleAgentCreationRequestEdit(
+      call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member),
+    )) as Answer;
+
+    expect(valid.code).toBeUndefined();
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+    expect(storeMock.editRejectedRequest).toHaveBeenCalledTimes(1);
+  });
 });
