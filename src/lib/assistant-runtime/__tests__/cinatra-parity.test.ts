@@ -23,7 +23,6 @@ let capturedStreamInput: Record<string, unknown> | null = null;
 
 // --- known context fragments the runtime concatenates ----------------------
 const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
-const CONFIRMATION_POLICY = "\n\nCONFIRMATION_POLICY";
 
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 
@@ -31,9 +30,6 @@ vi.mock("@/app/api/chat/chat-user-context", () => ({
   // The runtime wraps sections into "\n\nUser context:\n<...>"; return no
   // sections here so the wrapper is deterministic and formatting-rule only.
   buildChatUserContextSections: vi.fn(async () => []),
-}));
-vi.mock("@/app/api/chat/extension-confirmation", () => ({
-  buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
@@ -205,8 +201,10 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     // head (persona → skills → instance namespace → confirmation policy). The
     // fragments themselves are unchanged; only their order is, so a provider
     // can reuse the head across turns instead of re-billing it.
-    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf(CONFIRMATION_POLICY));
-    expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(system.indexOf("User context:"));
+    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf("User context:"));
+    // cinatra#6324: the confirm-before-build policy text is gone; the server
+    // holds an outward call instead of asking the model to ask first.
+    expect(system).not.toContain("Extension implementation confirmation policy");
   });
 
   it("assembles tools = [self-MCP, ...external, ...skill, web_search] with an empty allow-list (no filter)", async () => {
