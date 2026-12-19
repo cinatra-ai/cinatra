@@ -15,10 +15,9 @@ vi.mock("@/lib/extension-trust-config", () => trustConfig);
 const signature = vi.hoisted(() => ({ resolveSignatureVerdict: vi.fn((): boolean | undefined => undefined) }));
 vi.mock("@/lib/extension-signature", () => signature);
 
-// The module under test is new: it is loaded inside each test, so that before
-// it exists each test fails on its missing module, by name.
-// red-first-expect: installed-agent-trust
-const load = () => import("../installed-agent-trust");
+// Before the fix the module has no such export, so each test fails calling it.
+// red-first-expect: readInstalledAgentTrust is not a function
+import { classifyRecordedInstall, readInstalledAgentTrust } from "../extension-install-anchor";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
 const ORG = "org-1";
@@ -65,7 +64,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("an agent installed from the instance's own local registry, whose publish this instance recorded, passes", async () => {
-    const { readInstalledAgentTrust, classifyRecordedInstall } = await load();
     trustConfig.instanceLocalRegistry.mockResolvedValue({
       host: "registry.local.example:4873",
       scope: "@own-scope",
@@ -80,7 +78,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("an agent installed from the marketplace with a verified signature passes", async () => {
-    const { readInstalledAgentTrust, classifyRecordedInstall } = await load();
     signature.resolveSignatureVerdict.mockReturnValue(true);
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => liveAgentRow,
@@ -91,7 +88,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("a local-registry package this instance did not record publishing does not pass", async () => {
-    const { readInstalledAgentTrust, classifyRecordedInstall } = await load();
     trustConfig.instanceLocalRegistry.mockResolvedValue({
       host: "registry.local.example:4873",
       scope: "@own-scope",
@@ -106,7 +102,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("no live row: not installed (a marketplace agent that is not installed, an invented name)", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => [{ status: "archived", kind: "agent", organizationId: ORG }] as never,
       resolveAnchor: async () => null,
@@ -115,7 +110,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("a live row of another organization does not count", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => [{ status: "active", kind: "agent", organizationId: "org-2" }] as never,
       resolveAnchor: async () => null,
@@ -124,7 +118,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("a live row without an install record that passed the pipeline does not pass", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => liveAgentRow,
       resolveAnchor: async () => null,
@@ -133,7 +126,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("a package installed as another kind is not an installed agent", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => [{ status: "active", kind: "connector", organizationId: ORG }] as never,
       resolveAnchor: async () => anchor("https://marketplace.example/", { kind: "connector" }),
@@ -142,7 +134,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 
   it("a read that throws is reported as not passed (fail-closed)", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => {
         throw new Error("store down");
@@ -154,7 +145,6 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
 
 describe("an agent that shipped with the instance (cinatra#6407)", () => {
   it("a shipped row the image inventory binds counts as installed and approved", async () => {
-    const { readInstalledAgentTrust } = await load();
     const shippedImage = vi.fn(async () => true);
     const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
       readRows: async () => [shippedRow] as never,
@@ -166,7 +156,6 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
   });
 
   it("a shipped row the image inventory does not bind does not count", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
       readRows: async () => [shippedRow] as never,
       resolveAnchor: async () => null,
@@ -179,7 +168,6 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
   });
 
   it("without the shipped-row judgement no row counts as shipped (fail-closed default)", async () => {
-    const { readInstalledAgentTrust } = await load();
     const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
       readRows: async () => [shippedRow] as never,
       resolveAnchor: async () => null,
@@ -188,7 +176,6 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
   });
 
   it("a pipeline install that fails the trust check is still refused when nothing shipped", async () => {
-    const { readInstalledAgentTrust, classifyRecordedInstall } = await load();
     const out = await readInstalledAgentTrust(MARKET_AGENT, ORG, {
       readRows: async () => liveAgentRow,
       resolveAnchor: async () => anchor("https://unknown-registry.example/"),

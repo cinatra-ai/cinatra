@@ -173,13 +173,13 @@ const trustMock = vi.hoisted(() => {
     ),
   };
 });
-vi.mock("@/lib/installed-agent-trust", () => ({ readInstalledAgentTrust: trustMock.readInstalledAgentTrust }));
+vi.mock("@/lib/extension-install-anchor", () => ({ readInstalledAgentTrust: trustMock.readInstalledAgentTrust }));
 
 const shippedMock = vi.hoisted(() => ({
   shippedRowImage: vi.fn(async (): Promise<{ sourceDir: string; version: string } | null> => null),
   isShippedRowSource: vi.fn(() => true),
 }));
-vi.mock("../shipped-row", () => shippedMock);
+vi.mock("../install-from-package", () => shippedMock);
 
 const batchMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => batchMock);

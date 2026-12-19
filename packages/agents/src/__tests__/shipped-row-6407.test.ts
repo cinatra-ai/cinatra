@@ -1,4 +1,4 @@
-// cinatra#6407 — the shipped-row judgement (moved unchanged from
+// cinatra#6407 — the shipped-row judgement (lifted unchanged out of
 // readInstalledClaimManifest) asked for an AGENT: a static-bundle anchor row
 // counts only when the generated image inventory, and the digest the image
 // recorded, bind it. Made-up package names only.
@@ -16,10 +16,9 @@ const digestsMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/bundled-digests", () => digestsMock);
 
-// The module under test is new: it is loaded inside each test, so that before
-// it exists each test fails on its missing module, by name.
-// red-first-expect: shipped-row
-const load = () => import("../shipped-row");
+// Before the fix the module has no such export, so each test fails calling it.
+// red-first-expect: shippedRowImage is not a function
+import { isShippedRowSource, shippedRowImage } from "../install-from-package";
 
 function bundledRow(extra: { kind?: string; version?: string; sourceVersion?: string; digest?: string; organizationId?: string | null } = {}) {
   return {
@@ -58,7 +57,6 @@ beforeEach(() => {
 
 describe("shippedRowImage for an agent (cinatra#6407)", () => {
   it("a bundled anchor row the image inventory binds is the shipped agent", async () => {
-    const { shippedRowImage } = await load();
     expect(await shippedRowImage(bundledRow(), "agent")).toEqual({
       sourceDir: "extensions/example-vendor/shipped-helper-agent",
       version: "2.0.0",
@@ -66,7 +64,6 @@ describe("shippedRowImage for an agent (cinatra#6407)", () => {
   });
 
   it("with the digest the image recorded, it binds; with another digest, it does not", async () => {
-    const { shippedRowImage } = await load();
     digestsMock.readRecordedBundledDigests.mockReturnValue(
       new Map([[SHIPPED_AGENT, { version: "2.0.0", kind: "agent", digest: DIGEST }]]),
     );
@@ -75,24 +72,20 @@ describe("shippedRowImage for an agent (cinatra#6407)", () => {
   });
 
   it("a row whose version is not the image's is not the shipped agent", async () => {
-    const { shippedRowImage } = await load();
     expect(await shippedRowImage(bundledRow({ version: "1.9.0", sourceVersion: "1.9.0" }), "agent")).toBeNull();
   });
 
   it("a package the image does not carry is not shipped", async () => {
-    const { shippedRowImage } = await load();
     imageMock.STATIC_EXTENSION_MANIFEST = {};
     expect(await shippedRowImage(bundledRow(), "agent")).toBeNull();
   });
 
   it("an organization row or another kind is not the shipped agent", async () => {
-    const { shippedRowImage } = await load();
     expect(await shippedRowImage(bundledRow({ organizationId: "org-1" }), "agent")).toBeNull();
     expect(await shippedRowImage(bundledRow(), "artifact")).toBeNull();
   });
 
   it("a registry install row is not a shipped row", async () => {
-    const { shippedRowImage, isShippedRowSource } = await load();
     const row = {
       ...(bundledRow() as object),
       source: { type: "verdaccio", packageName: SHIPPED_AGENT, version: "2.0.0", registryUrl: "https://r.example", integrity: "sha512-x" },
