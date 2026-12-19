@@ -28,14 +28,68 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import { captureHitlPromptForContinue } from "./agent-run-hitl-prompts";
+import { captureHitlPromptForContinue, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
 import { claimPause, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
-import { transitionRunStatus } from "./store";
+import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
+import { verifyGateNodeClaim } from "@/lib/agent-run-token";
+import { choiceAnswerRefusal, readPausedStepChoice } from "./orchestrator-gate-predicate";
 
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * cinatra#5290 — why an answer does not fit the choice the paused step declares,
+ * as the text a refusal carries, or null. Shared by every road that answers a
+ * paused flow step (Continue and the resume tool). The step is read the way the
+ * pause read it (execution.ts): the steps bound to the run's source, else the
+ * template's; a flow with no step that declares a choice reads nothing more.
+ * Then the step by the pause's verified gate node, else by the step number the
+ * gate recorded. The rows are those of the gate's own message, kept in its
+ * durable values, and only when the verified node is the step's gate node (the
+ * pause's own rule); else they are not known here, and the picks are checked
+ * against the declaration only.
+ */
+export async function choiceAnswerRefusalForPause(input: {
+  run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+  taskId: string;
+  values: unknown;
+  /** The gate's durable record, when the caller has read it; read here otherwise. */
+  gate?: { values?: Record<string, unknown> } | null;
+  /** The template's steps, when the caller has read the template; read here otherwise. */
+  templateSteps?: unknown;
+}): Promise<string | null> {
+  const { run, taskId, values } = input;
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  const steps = bound
+    ? (bound.approvalPolicy as { steps?: unknown }).steps
+    : input.templateSteps !== undefined || !run.templateId
+      ? input.templateSteps
+      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+  const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
+  if (!declaresAChoice) return null;
+  const gate =
+    input.gate !== undefined
+      ? input.gate
+      : await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`).catch(() => null);
+  const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
+  const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+  const recordedStep = gate?.values?.stepNumber;
+  const choice = readPausedStepChoice(
+    steps,
+    node !== null ? { node } : { stepNumber: typeof recordedStep === "number" ? recordedStep : null },
+  );
+  if (!choice) return null;
+  const gateValues = gate?.values;
+  const rowsFrom = choice.declaration.rowsFrom;
+  const rows =
+    node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
+      ? (gateValues[rowsFrom] ?? [])
+      : undefined;
+  const refusal = choiceAnswerRefusal(choice.declaration, values, rows);
+  return refusal === null ? null : `Choice answer rejected: ${refusal}.`;
+}
 
 /** A pre-send step failed: give the lease back and throw the step's error, or
  * PauseClaimReleaseError when the release failed too. A `lost` release needs
@@ -132,6 +186,12 @@ export async function resumeWayflowUnderPauseClaim(args: {
   recheckPublishHold?: boolean;
 }): Promise<Record<string, unknown>> {
   const { run, client, resumeText, prompt, authority, readRun } = args;
+  // cinatra#5290: the resume tool answers a paused step with its text alone, so
+  // a step that declares a choice reads its picks from that text; the step's
+  // retry answer needs its own key, which this text does not carry. Refused
+  // before the claim: nothing is claimed, recorded or sent.
+  const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId: run.a2aTaskId, values: { userResponse: resumeText } });
+  if (choiceRefusal !== null) return { error: choiceRefusal };
   // claimPause refuses a generation that cannot be read.
   const claim = await claimPause({ runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number }, authority);
   if (claim.kind === "refused") {

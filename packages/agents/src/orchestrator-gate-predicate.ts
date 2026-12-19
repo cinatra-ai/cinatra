@@ -196,3 +196,110 @@ export function readPausedStepChoice(
   const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
 }
+
+// cinatra#5290: THE ANSWER OF A CHOICE IS CHECKED WHERE IT IS ACCEPTED. The
+// surface holds its send until the declared minimum is picked, but the surface
+// is only one door into the approval: every answer of a paused step that
+// declares a choice is read against the declaration again on the server. An
+// answer carries its picks as `selected` (rows of `{ id, title }`) on the
+// values, and the same picks in the resume text (`userResponse`, also inside
+// the attachment envelope's `text`); each place that carries picks is read. An
+// answer with no picks in either place, on a step whose minimum is one or more,
+// is refused like any answer below the minimum, unless it is the step's own
+// declared answer that asks for the list again (CHOICE_RETRY_ANSWER_KEY).
+
+/**
+ * The key under which the answer that asks for a step's list again carries the
+ * step's declared retry value (`retryValue` of the declaration, cinatra#6050).
+ * The answer resumes the run with exactly that value as its text; a pick is the
+ * text of a JSON object, so it cannot be mistaken for one.
+ */
+export const CHOICE_RETRY_ANSWER_KEY = "choiceRetry";
+
+/** The picks one place of an answer carries, or undefined when it carries none. */
+function picksIn(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.prototype.hasOwnProperty.call(value, "selected") ? (value as Record<string, unknown>).selected : undefined;
+}
+
+function parsedJson(text: unknown): unknown {
+  if (typeof text !== "string") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The picks of the resume text: its JSON, or the JSON of its envelope's `text`. */
+function picksInResumeText(userResponse: unknown): unknown {
+  const parsed = parsedJson(userResponse);
+  const direct = picksIn(parsed);
+  if (direct !== undefined) return direct;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  return picksIn(parsedJson((parsed as Record<string, unknown>).text));
+}
+
+/** The rows a step published, by id, when they are a list of rows with distinct ids; else null (not known). */
+function knownRows(rows: unknown): Map<string, string> | null {
+  if (!Array.isArray(rows)) return null;
+  const byId = new Map<string, string>();
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) return null;
+    const { id, title } = row as Record<string, unknown>;
+    if (typeof id !== "string" || typeof title !== "string" || byId.has(id)) return null;
+    byId.set(id, title);
+  }
+  return byId;
+}
+
+/** Is the answer the step's declared retry: its retry value under the retry key, and as the resume text? */
+function isDeclaredRetryAnswer(retryValue: unknown, values: unknown): boolean {
+  if (typeof retryValue !== "string" || retryValue === "") return false;
+  if (values === null || typeof values !== "object" || Array.isArray(values)) return false;
+  const answer = values as Record<string, unknown>;
+  return answer[CHOICE_RETRY_ANSWER_KEY] === retryValue && answer.userResponse === retryValue;
+}
+
+/**
+ * Why an answer does not fit the choice its step declares, or null when it fits.
+ * Refused: no picks at all below a minimum of one or more (except the step's
+ * declared retry answer), picks that are not a list of `{ id, title }` rows, the
+ * same row twice, fewer picks than the declared minimum, more than one pick for
+ * a single choice, and, when the step's rows are known, a pick that is not one
+ * of them or that names a row under another title.
+ */
+export function choiceAnswerRefusal(
+  declaration: Pick<CompiledChoiceDeclaration, "selection" | "minSelected"> & { retryValue?: unknown },
+  values: unknown,
+  rows?: unknown,
+): string | null {
+  const userResponse =
+    values !== null && typeof values === "object" && !Array.isArray(values)
+      ? (values as Record<string, unknown>).userResponse
+      : undefined;
+  const places = [picksIn(values), picksInResumeText(userResponse)];
+  if (places.every((picks) => picks === undefined)) {
+    if (declaration.minSelected < 1 || isDeclaredRetryAnswer(declaration.retryValue, values)) return null;
+    return `0 picked, the step asks for at least ${declaration.minSelected}`;
+  }
+  const published = knownRows(rows);
+  for (const picks of places) {
+    if (picks === undefined) continue;
+    if (!Array.isArray(picks)) return "the picks are not a list";
+    const ids = new Set<string>();
+    for (const pick of picks) {
+      if (pick === null || typeof pick !== "object" || Array.isArray(pick)) return "a pick is not a row";
+      const { id, title } = pick as Record<string, unknown>;
+      if (typeof id !== "string" || typeof title !== "string") return "a pick is not a row";
+      if (ids.has(id)) return "a row is picked twice";
+      ids.add(id);
+      if (published !== null && published.get(id) !== title) return "a pick is not one of the step's rows";
+    }
+    if (picks.length < declaration.minSelected) {
+      return `${picks.length} picked, the step asks for at least ${declaration.minSelected}`;
+    }
+    if (declaration.selection === "one" && picks.length > 1) return "more than one picked for a single choice";
+  }
+  return null;
+}
