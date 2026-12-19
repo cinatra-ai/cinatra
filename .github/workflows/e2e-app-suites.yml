@@ -285,6 +285,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         # Run against a production build, not `pnpm dev`: Turbopack dev compiles
         # each route cold on first hit, which is exactly why render-smoke timed
@@ -298,6 +303,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         # next.config sets output: "standalone", so run server.js exactly like the
@@ -531,6 +542,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         timeout-minutes: 20
         env:
@@ -540,6 +556,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         run: |
@@ -826,6 +848,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         timeout-minutes: 20
         env:
@@ -835,6 +862,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Fail if the derived port is already in use
         # Nothing on this runner is inspected or stopped. If anything answers
