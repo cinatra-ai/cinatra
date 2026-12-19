@@ -27,7 +27,12 @@ import {
 } from "./llm-provider-policy";
 import type { LlmProvider } from "./llm-provider-policy";
 import { validateOasFlowStructural } from "./oas-compiler";
-import { checkOptionalSteps, scanOasForRuntimeInvariantFindings, type OptionalStepToolReadings } from "./validate-oas-runtime-invariants";
+import {
+  checkOptionalSteps,
+  scanOasForRuntimeInvariantFindings,
+  scanOasForArtifactParityFindings,
+  type OptionalStepToolReadings,
+} from "./validate-oas-runtime-invariants";
 
 const LEGACY_FIELDS = ["componentType"] as const;
 const LEGACY_CINATRA_FIELDS = [
@@ -933,4 +938,107 @@ export function validateOasAgentJson(
   }
 
   return errors;
+}
+
+// ---------------------------------------------------------------------------
+// The fixed rule check (cinatra#6323): ONE function for the host's lint scan
+// tool (`/api/oas-lint/scan-all`, the tool the lint policy agent's scan step
+// calls) and for the agent creation review, which runs that step in-process.
+// ---------------------------------------------------------------------------
+
+/** The rule families the fixed rule check runs, in the order it runs them. */
+export const LINT_POLICY_RULES_RUN = [
+  "literal_secrets_in_oas",
+  "untrusted_external_url",
+  "agent_id_missing_on_llm_bridge",
+  "llm_metadata_drift",
+  "start_node_inputs_without_required",
+  // OAS-RUNTIME-001 … (blockers): the mount invariants the publish gate checks.
+  "oas_runtime_invariants",
+  "package_version_drift",
+  "required_license_missing",
+  // cinatra#924 — advisory artifact-parity family (OAS-RUNTIME-009..012).
+  // WARNING-only; never hard-gates a publish (the scanner emits no blockers).
+  "artifact_produces_materialization",
+] as const;
+
+/** The `cinatra` block of a sibling package.json, or null. */
+function packageCinatraBlock(
+  packageJson: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const cinatra = packageJson?.cinatra;
+  return cinatra && typeof cinatra === "object" ? (cinatra as Record<string, unknown>) : null;
+}
+
+/**
+ * Tolerant read of `cinatra.produces` extension ids from a sibling package.json
+ * (mirrors `readAgentProducesFromPackageManifest`). Absent/malformed ⇒ null (the
+ * produces-coverage check is then skipped; the other parity checks still run).
+ */
+function readProducesExtensions(packageJson: Record<string, unknown> | null): string[] | null {
+  const produces = packageCinatraBlock(packageJson)?.produces;
+  if (!Array.isArray(produces)) return null;
+  return produces
+    .map((r) =>
+      r && typeof r === "object" &&
+      typeof (r as { extension?: unknown }).extension === "string"
+        ? (r as { extension: string }).extension
+        : null,
+    )
+    .filter((e): e is string => typeof e === "string" && e.length > 0);
+}
+
+/**
+ * The OWNER of each declared object type id, read from the sibling package.json's
+ * own `cinatra.produces` entries (cinatra#3597): each entry pairs the providing
+ * `extension` with the `objectTypeId` it provides, so a type whose id namespace
+ * is not its package name is measured against the package that really owns it.
+ * A type the manifest does not pair stays unknown, and the scan then reads the
+ * id as it always has.
+ */
+function readDeclaredTypeOwners(packageJson: Record<string, unknown> | null): Map<string, string> {
+  const owners = new Map<string, string>();
+  const produces = packageCinatraBlock(packageJson)?.produces;
+  if (!Array.isArray(produces)) return owners;
+  for (const entry of produces) {
+    if (!entry || typeof entry !== "object") continue;
+    const extension = (entry as { extension?: unknown }).extension;
+    const objectTypeId = (entry as { objectTypeId?: unknown }).objectTypeId;
+    if (typeof extension !== "string" || extension.length === 0) continue;
+    if (typeof objectTypeId !== "string" || objectTypeId.length === 0) continue;
+    owners.set(objectTypeId, extension);
+  }
+  return owners;
+}
+
+/**
+ * Run the fixed rule check over an OAS Flow body and its optional sibling
+ * package.json: the policy scanners, the runtime invariants (blockers), the
+ * package scanners when a package.json is given, and the advisory
+ * artifact-parity scanner (warnings only). Pure; the caller stamps the source.
+ */
+export function runLintPolicyScan(
+  oas: Record<string, unknown>,
+  packageJson: Record<string, unknown> | null,
+): ReviewFinding[] {
+  const findings: ReviewFinding[] = [
+    ...scanOasForLiteralSecrets(oas),
+    ...scanOasForUntrustedUrls(oas),
+    ...scanOasForLlmBridgeWiring(oas),
+    ...scanOasForLlmMetadata(oas),
+    ...scanOasForStartNodeInputsWithoutRequired(oas),
+    ...scanOasForRuntimeInvariantFindings(oas),
+  ];
+  if (packageJson) {
+    findings.push(...scanOasForPackageVersionSync(oas, packageJson));
+    findings.push(...scanAgentForRequiredLicense(packageJson));
+  }
+  const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
+  findings.push(
+    ...scanOasForArtifactParityFindings(oas, {
+      produces: readProducesExtensions(packageJson),
+      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
+    }),
+  );
+  return findings;
 }

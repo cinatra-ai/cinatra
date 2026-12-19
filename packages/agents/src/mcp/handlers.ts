@@ -104,13 +104,13 @@ import { markUsesPublishReleaseItself, mcpRequestContextStorage } from "@cinatra
 import {
   validateOasAgentJson,
   type ReviewFinding,
-  detectCredentialPattern,
+  detectCredentialPattern, runLintPolicyScan, LINT_POLICY_RULES_RUN,
 } from "../validate-agent-json";
 import { readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 // agent_source_review's pure deterministic review and triviality predicate,
 // moved unchanged out of this file (file-size ratchet; cinatra#4264 A1b).
 import { runDeterministicReview, isTrivialOas } from "./agent-source-review-checks";
-export { runDeterministicReview };
+export { runDeterministicReview, runLintPolicyScan, LINT_POLICY_RULES_RUN };
 import { compileOasAgentJson, injectCinatraLlmIntoApiNodes, normalizeOasJsonForExport } from "../oas-compiler";
 import type { OasCinatraLlm } from "../llm-provider-policy";
 // agent_creation_review primitive (replaces the
