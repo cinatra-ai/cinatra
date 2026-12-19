@@ -207,3 +207,70 @@ describe("the operator-supplied road is an activation origin of the same standin
     expect(offHost.reason).toMatch(/not a trusted activation host/);
   });
 });
+
+// cinatra#6316 — maintainer decision: the install pipeline accepts packages from
+// the instance's OWN local registry without a signature (only its admins put
+// packages there); marketplace packages keep the signature rule; every other
+// registry stays refused.
+describe("classifyExtensionTrust — the instance's own local registry (cinatra#6316)", () => {
+  const LOCAL = { host: "verdaccio.local:4873", scope: "@acme-instance", publishedByThisInstance: true };
+  const local = (over: Partial<TrustInput> = {}): TrustInput =>
+    base({
+      packageName: "@acme-instance/writer",
+      registryUrl: "http://verdaccio.local:4873",
+      allowMarketplaceBootstrapTrust: false,
+      instanceLocalRegistry: LOCAL,
+      ...over,
+    });
+
+  it("admits a package of the instance's own scope from its local registry, unsigned, as trusted-bootstrap", () => {
+    const v = classifyExtensionTrust(local());
+    expect(v.trusted).toBe(true);
+    expect(v.tier).toBe("trusted-bootstrap");
+    expect(v.reason).toMatch(/own local registry/);
+  });
+
+  it("still refuses an unsigned marketplace package", () => {
+    const v = classifyExtensionTrust(local({ packageName: "@acme/widget", registryUrl: REGISTRY }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/signature required/);
+  });
+
+  it("refuses a package from any other registry", () => {
+    const v = classifyExtensionTrust(local({ registryUrl: "https://elsewhere.example.com" }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
+  it("refuses a local package whose bytes this instance did not publish (review r1, note a)", () => {
+    // Any account can publish to the shipped registry, under any scope: only the
+    // instance's own publish record admits the unsigned bytes.
+    const v = classifyExtensionTrust(local({ instanceLocalRegistry: { ...LOCAL, publishedByThisInstance: false } }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
+  it("refuses another scope served by the local registry (a proxied public package)", () => {
+    const v = classifyExtensionTrust(local({ packageName: "@someone-else/writer" }));
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/not a trusted activation host/);
+  });
+
+  it("refuses without a local registry, and when a signature does not verify", () => {
+    expect(classifyExtensionTrust(local({ instanceLocalRegistry: null })).trusted).toBe(false);
+    const bad = classifyExtensionTrust(local({ signatureVerified: false }));
+    expect(bad.trusted).toBe(false);
+    expect(bad.reason).toMatch(/did not verify/);
+  });
+
+  it("a local registry on the marketplace host keeps the marketplace's signature rule", () => {
+    const v = classifyExtensionTrust(
+      local({
+        registryUrl: REGISTRY,
+        instanceLocalRegistry: { host: "registry.cinatra.ai", scope: "@acme-instance", publishedByThisInstance: true },
+      }),
+    );
+    expect(v.trusted).toBe(false);
+    expect(v.reason).toMatch(/signature required/);
+  });
+});

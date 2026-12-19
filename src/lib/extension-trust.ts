@@ -100,6 +100,20 @@ export type TrustInput = {
    * privileged capability). Omitted → `false` (fail-closed).
    */
   operatorSuppliedOrigin?: boolean;
+  /**
+   * The instance's OWN local registry (cinatra#6316): its host, the instance's
+   * own package scope, and whether THIS instance recorded publishing exactly
+   * the resolved bytes (name, version, sha512 SRI). A package resolved from that
+   * host, under that scope, whose bytes this instance itself published, answers
+   * the ORIGIN factor without a signature and reaches `trusted-bootstrap`. The
+   * publish record is what makes the admission independent of who else can
+   * publish to the registry (any account can on the shipped one) and of a
+   * public registry it proxies; the scope keeps other names out as well. A host
+   * that is also a trusted activation host (the marketplace) never takes this
+   * road: marketplace packages keep the signature rule. Omitted / null → no
+   * local registry (fail-closed).
+   */
+  instanceLocalRegistry?: { host: string; scope: string; publishedByThisInstance?: boolean } | null;
 };
 
 export type TrustVerdict = {
@@ -121,8 +135,9 @@ function registryHostOf(registryUrl: string | null | undefined): string | null {
 const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", trusted: false, reason });
 
 /**
- * Classify an extension's in-process import trust tier. VENDOR-AGNOSTIC — never
- * reads package scope. Fail-closed: any missing/failed factor → `untrusted`. A
+ * Classify an extension's in-process import trust tier. VENDOR-AGNOSTIC — reads
+ * no vendor's scope; the only scope it compares is the instance's OWN, on the
+ * instance's own local registry (`instanceLocalRegistry`). Fail-closed: any missing/failed factor → `untrusted`. A
  * `persistedTrustDecision === false` is an explicit revocation that overrides
  * everything (incl. a valid signature).
  *
@@ -130,11 +145,13 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   persistedTrustDecision === false                 → untrusted (revoked — wins)
  *   !integrityVerified                               → untrusted
  *   persistedTrustDecision !== true                  → untrusted (before host/sig)
- *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin
+ *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin && !instanceLocal
  *                                                    → untrusted (config-driven; local host absent → denied)
  *   signatureVerified === false                      → untrusted (tampered / wrong key)
  *   signatureVerified === true                       → trusted-signed
  *   else && operatorSuppliedOrigin                   → trusted-bootstrap (the supplied road's own standing)
+ *   else && the instance's own registry + own scope + bytes it published
+ *                                                    → trusted-bootstrap (cinatra#6316; never a trusted activation host)
  *   else && allowMarketplaceBootstrapTrust           → trusted-bootstrap (Window-1 parity)
  *   else                                             → untrusted ('signature required')
  */
@@ -161,7 +178,17 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // shortcut past any OTHER factor below.
   const host = registryHostOf(input.registryUrl);
   const operatorSupplied = input.operatorSuppliedOrigin === true;
-  if (!operatorSupplied && (!host || !allow.includes(host))) {
+  const local = input.instanceLocalRegistry ?? null;
+  const instanceLocal =
+    !operatorSupplied &&
+    local !== null &&
+    local.publishedByThisInstance === true &&
+    host !== null &&
+    !allow.includes(host) &&
+    host === local.host.toLowerCase() &&
+    /^@[^/]+$/.test(local.scope) &&
+    input.packageName.startsWith(`${local.scope}/`);
+  if (!operatorSupplied && !instanceLocal && (!host || !allow.includes(host))) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
     );
@@ -196,6 +223,14 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // from a trusted activation host with verified integrity + a persisted decision
   // may import in-process as `trusted-bootstrap` — but it does NOT receive
   // privileged host capabilities (the caller's capability split enforces that).
+  if (instanceLocal) {
+    return {
+      tier: "trusted-bootstrap",
+      trusted: true,
+      reason:
+        "the instance's own local registry, its own scope, bytes this instance published (integrity + persisted decision; unsigned — no privileged capability)",
+    };
+  }
   if (input.allowMarketplaceBootstrapTrust) {
     return {
       tier: "trusted-bootstrap",
