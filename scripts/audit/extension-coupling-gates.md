@@ -1652,8 +1652,9 @@ the pins a change moves). Findings at the pins when it landed are recorded in
 `{ item, issue }`, item `<package>: cinatra/oas.json <step id> <tool>`); the
 list may only shrink. It held 4 entries when the check landed; it was empty
 after core's pins of the email connector, the CRM connector and the email
-outreach agent moved to their repairs (cinatra#6406). Since cinatra#6431 it also
-records the model steps that declare no tool list (see below).
+outreach agent moved to their repairs (cinatra#6406), so any entry is new
+growth. The model steps that declare no tool list (see below) are recorded on a
+list of their own.
 
 - **What it reads (first stage).** Both extension locks and
   `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
@@ -1687,12 +1688,14 @@ records the model steps that declare no tool list (see below).
   run time (the bridge falls back to its default toolbox and offers it
   unrestricted), so its prompt text alone decides which tools it uses. Every
   model step of a pinned agent declares its list; a step that needs no tool
-  declares an empty list. The step is a finding with the pseudo-tool
-  `<no tool list>`, so its item is
-  `<package>: cinatra/oas.json <step id> <no tool list>`, on the same recorded
-  list (issue `cinatra#6431`), under the same shrink-only guard. It held 35
-  such steps of 26 pinned agents when the rule landed. A new step
-  without a list fails, naming the package and the step. A recorded step that
+  declares an empty list. The steps without a list at the pins are recorded in
+  `scripts/audit/step-tools-no-list.recorded.json` (`findings`, each
+  `{ item, issue }`, item `<package>: cinatra/oas.json <step id>`, issue
+  `cinatra#6431`); the list may only shrink, through the floor base guard with
+  its own variable `MODEL_STEP_TOOL_LIST_BASE` (on the change that introduces
+  the file the base does not hold it, and it is not compared). It held 35 such
+  steps of 26 pinned agents when the rule landed. A new step without a list
+  fails, naming the package and the step. A recorded step that
   now declares its list fails with "remove it from the list" until its entry
   is removed; an entry for a step or a pack that no longer exists fails the
   same way.

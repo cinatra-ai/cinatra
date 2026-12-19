@@ -14,9 +14,8 @@
  * for a step that needs none). A model step without the list is offered the
  * whole toolbox at run time (the bridge falls back to its default toolbox and
  * offers it unrestricted), so the step's prompt text alone decides which tools
- * it uses. Such a step is a finding with the pseudo-tool `<no tool list>`. It
- * rides the same list, the same floor base guard and the same pack reading as
- * the first rule (see "THE LIST").
+ * it uses. Such a step is a finding of the second rule. It reads the same
+ * packs as the first rule and keeps its own recorded list (see "THE LIST").
  *
  * WHAT IT READS (the stated scope of this stage). No word list and no
  * per-extension data in core: the names come from core's own registrations and
@@ -108,14 +107,23 @@
  * THE LIST. `scripts/audit/step-tools-provided-gate.recorded.json`: the
  * findings at the pins when the check landed, each `{ item, issue }`, sorted by
  * item, with the issue that removes it. An item is
- * `<package>: cinatra/oas.json <step id> <tool>`; for the second rule the tool
- * is `<no tool list>`. A finding the list does not hold fails; a listed item of
- * a pack that was read and is gone fails (remove it; a model step that now
- * declares its list is gone too); an entry without an issue fails. On a pull request's run the list is
+ * `<package>: cinatra/oas.json <step id> <tool>`. A finding the list does not
+ * hold fails; a listed item of a pack that was read and is gone fails (remove
+ * it); an entry without an issue fails. On a pull request's run the list is
  * compared with the base's copy through the floor base guard
  * (scripts/audit/lib/floor-base-guard.mjs, own variable
  * STEP_TOOLS_PROVIDED_BASE): an item the base does not hold is growth and
  * fails. The list may only shrink.
+ *
+ * THE SECOND LIST. `scripts/audit/step-tools-no-list.recorded.json` (second
+ * rule): the model steps without a list at the pins when the rule landed, each
+ * `{ item, issue }`, sorted by item. An item is `<package>: cinatra/oas.json <step id>`.
+ * A model step without a list that the list does not hold fails; a listed step
+ * of a pack that was read that now declares its list, or is gone, fails (remove
+ * it from the list); an entry without an issue fails. Same pack rules and same
+ * floor base guard, own variable MODEL_STEP_TOOL_LIST_BASE. On the pull request
+ * that introduces the file the base does not hold it and it is not compared; on
+ * every later run the list may only shrink.
  *
  * WHERE IT RUNS. The check imports core's TypeScript source, so it runs in the
  * root vitest suite (`pnpm test:root`) through its test of record
@@ -145,9 +153,11 @@ const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const MCP_ROADS = new Set(["mcp", "register_ctx"]);
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
 const UNREADABLE = "<unreadable>";
-export const NO_TOOL_LIST = "<no tool list>";
+export const NO_LIST_REL = "scripts/audit/step-tools-no-list.recorded.json";
+export const NO_LIST_BASE_VAR = "MODEL_STEP_TOOL_LIST_BASE";
+const NO_LIST_GATE = "model-step-tool-list";
 const TAG = `[${GATE}]`;
-const NO_LIST_REASON = "model step: it declares no metadata.cinatra.tools, so the run offers it the whole toolbox";
+const NO_LIST_REASON = "model step declares no metadata.cinatra.tools, so the run offers it the whole toolbox";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -290,8 +300,9 @@ export function judgeTool({ kind, tool, reason }, { passthrough, coreMcp, declar
 }
 
 /**
- * Scan the pinned packs. Returns `{ found, notRead, notJudged, counts }`;
- * `found` maps each item (`<package>: cinatra/oas.json <step> <tool>`) to its reason.
+ * Scan the pinned packs. Returns `{ found, noList, notRead, notJudged, counts }`;
+ * `found` maps each item (`<package>: cinatra/oas.json <step> <tool>`) to its reason,
+ * `noList` each model step without a list (`<package>: cinatra/oas.json <step>`).
  */
 export function scan(root, product) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
@@ -317,6 +328,7 @@ export function scan(root, product) {
   for (const [name, p] of packs) if (p.pkg?.cinatra?.kind === "connector") connectors.set(name, declaredPrefixes(name, p.pkg));
 
   const found = new Map();
+  const noList = new Map();
   const notJudged = [];
   const counts = { packsRead: packs.size, agentsRead: 0, agentsWithoutFlow: 0, modelSteps: 0, modelStepsWithoutList: 0, otherApiSteps: 0, toolsNamed: 0 };
   for (const [name, p] of packs) {
@@ -339,13 +351,13 @@ export function scan(root, product) {
     counts.modelStepsWithoutList += modelStepsWithoutList;
     counts.otherApiSteps += otherApiSteps;
     counts.toolsNamed += tools.length;
-    for (const id of withoutList) found.set(`${name}: ${FLOW_REL} ${id} ${NO_TOOL_LIST}`, NO_LIST_REASON);
+    for (const id of withoutList) noList.set(`${name}: ${FLOW_REL} ${id}`, NO_LIST_REASON);
     for (const t of tools) {
       const why = judgeTool(t, { passthrough, coreMcp, declared, connectors });
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step: ${why}`);
     }
   }
-  return { found, notRead: notRead.sort(), notJudged: notJudged.sort(), counts };
+  return { found, noList, notRead: notRead.sort(), notJudged: notJudged.sort(), counts };
 }
 
 /** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */
@@ -384,21 +396,28 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   } catch (e) {
     return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
   }
+  let noListed;
+  try {
+    noListed = parseList(readFileSync(join(repoRoot, NO_LIST_REL), "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — ${NO_LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
+  }
   try {
     scanned = scan(repoRoot, product ?? (await loadProduct()));
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
-  const { found, notRead, notJudged, counts } = scanned;
+  const { found, noList, notRead, notJudged, counts } = scanned;
   let ok = true;
 
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
   let guardOk = guard.ok;
+  const notOnBaseAt = (ref) => (path) => {
+    const read = readFileAtBase(repoRoot, ref, path);
+    return !read.ok && read.reason.includes("is not on the base");
+  };
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
-    const notOnBase = (path) => {
-      const read = readFileAtBase(repoRoot, guard.ref, path);
-      return !read.ok && read.reason.includes("is not on the base");
-    };
+    const notOnBase = notOnBaseAt(guard.ref);
     if (notOnBase(GATE_REL) && notOnBase(LIST_REL)) {
       guardOk = true;
       lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${LIST_REL} (the change that introduces the check); the list is not compared on this run.`);
@@ -407,29 +426,46 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   ok &&= guardOk;
 
-  const listed = new Set(list.items);
+  const noListGuard = compareFloorWithBase({ gate: NO_LIST_GATE, envVar: NO_LIST_BASE_VAR, floorPath: NO_LIST_REL, headFloor: noListed, parse: parseList, grown: listGrowth, repoRoot, env });
+  let noListGuardOk = noListGuard.ok;
+  if (!noListGuard.ok && noListGuard.status === "unreadable" && noListGuard.ref && notOnBaseAt(noListGuard.ref)(NO_LIST_REL)) {
+    noListGuardOk = true;
+    lines.push(`${TAG} floor base guard: the base "${noListGuard.ref}" does not hold ${NO_LIST_REL} (the change that introduces the second rule); that list is not compared on this run.`);
+  }
+  if (noListGuard.ok || !noListGuardOk) lines.push(...noListGuard.lines);
+  ok &&= noListGuardOk;
+
   const skip = new Set([...notRead, ...notJudged.map((n) => n.slice(0, n.indexOf(" ")))]);
+  const listed = new Set(list.items);
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
   const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
-  const isNoList = (i) => i.endsWith(` ${NO_TOOL_LIST}`);
-  const freshTools = fresh.filter((i) => !isNoList(i));
-  const freshNoList = fresh.filter(isNoList);
-  if (freshTools.length) {
-    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...freshTools.map((i) => `  + ${i} — ${found.get(i)}`));
+  if (fresh.length) {
+    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
   }
-  if (freshNoList.length) {
-    lines.push(`${TAG} FAIL — a model step of a pinned agent declares no tool list (add metadata.cinatra.tools to the step, an empty list for a step that needs no tool; without it the run offers the step the whole toolbox):`, ...freshNoList.map((i) => `  + ${i} — ${found.get(i)}`));
-  }
-  if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone, or whose model step now declares its tool list (remove it from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
+  if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
   ok &&= fresh.length + stale.length === 0;
   const recorded = [...found.keys()].sort().filter((i) => listed.has(i));
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}`));
+
+  const noListedSet = new Set(noListed.items);
+  const freshNoList = [...noList.keys()].sort().filter((i) => !noListedSet.has(i));
+  const staleNoList = noListed.items.filter((i) => !noList.has(i) && !skip.has(packOf(i)));
+  if (freshNoList.length) {
+    lines.push(`${TAG} FAIL — a model step of a pinned agent declares no tool list (add metadata.cinatra.tools to the step, an empty list for a step that needs no tool; without it the run offers the step the whole toolbox):`, ...freshNoList.map((i) => `  + ${i} — ${noList.get(i)}`));
+  }
+  if (staleNoList.length) {
+    lines.push(`${TAG} FAIL — recorded model steps that now declare their tool list, or are gone (remove it from ${NO_LIST_REL}):`, ...staleNoList.map((i) => `  - ${i}`));
+  }
+  ok &&= freshNoList.length + staleNoList.length === 0;
+  const recordedNoList = [...noList.keys()].sort().filter((i) => noListedSet.has(i));
+  if (recordedNoList.length) lines.push(`${TAG} recorded model steps without a tool list (each with its issue in ${NO_LIST_REL}):`, ...recordedNoList.map((i) => `  = ${i}`));
+
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   if (notJudged.length) lines.push(`${TAG} not judged (an agent that declares a pack that is not checked out): ${notJudged.join("; ")}.`);
   const summary =
     `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read (${counts.agentsWithoutFlow} agent(s) without ${FLOW_REL}); ` +
     `${counts.toolsNamed} named tool(s), ${counts.modelSteps} model step(s) with a tool list, ${counts.modelStepsWithoutList} model step(s) without one, ${counts.otherApiSteps} other ApiNode step(s) (passthrough steps and the like); ` +
-    `${found.size} finding(s) (a tool nothing provides, or a model step without a tool list), ${recorded.length} of them recorded.`;
+    `${found.size} tool(s) nothing provides, ${recorded.length} of them recorded; ${noList.size} model step(s) without a tool list, ${recordedNoList.length} of them recorded.`;
   lines.push(ok ? `${TAG} OK — ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
-  return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length }, found, notRead, notJudged };
+  return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length, noList: noList.size, noListRecorded: recordedNoList.length }, found, noList, notRead, notJudged };
 }
