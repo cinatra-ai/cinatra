@@ -126,6 +126,7 @@ import {
   handleAgentCreationRequestRetryPublish,
   refuseSkillMdInAgentPackage,
   installPublishedAgentThroughPipeline,
+  agentDependencyRefusalOf,
 } from "./agent-creation-request-handlers";
 // Hard pre-enqueue preflight at the agent_source_write / write_files boundary.
 // Refuses writes when the creation pin is active and required catalog skills
@@ -4297,6 +4298,9 @@ async function handleAgentBuilderGitPublish(
         // catch used to fall through to the origin write below, stamping this
         // publisher onto the FOREIGN row the sync had just refused.
         if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
+        // cinatra#6407 — an agent dependency that is not installed: the tool's error, not a console warning.
+        const agentDependencyRefusal = agentDependencyRefusalOf(syncErr);
+        if (agentDependencyRefusal) return agentDependencyRefusal;
         console.warn("[agent_source_publish] DB template sync failed:", syncErr);
       }
 
