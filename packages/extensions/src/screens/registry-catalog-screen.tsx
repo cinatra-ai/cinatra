@@ -58,7 +58,7 @@ import { listRecentInstallBatches } from "@/lib/extension-install-batch-ops";
 // cached read model + the pure chip-state derivation.
 import { deriveExtensionCompatState } from "@/lib/extension-compat-badge";
 import { readInstalledUpdateReadouts } from "@/lib/extension-update-read-model-store";
-import { deriveInstalledUpdateChipState } from "./installed-update-chip";
+import { deriveInstalledUpdateChipState, registryComparableVersion } from "./installed-update-chip";
 import type { InstalledUpdateReadout } from "@cinatra-ai/registries/src/update-read-model";
 // Register the built-in per-connector readiness probes (side effect) — the
 // SAME import the /connectors grid + setup routes carry (connector-setup-badge
@@ -346,7 +346,7 @@ export async function RegistryCatalogScreen({
     const readout = updateReadoutByName.get(row.packageName) ?? null;
     const latestVersion = readout?.entry?.latestVersion ?? null;
     const state = deriveInstalledUpdateChipState({
-      installedVersion: row.rawVersion,
+      installedVersion: registryComparableVersion(row),
       latestVersion,
       latestCompat: deriveExtensionCompatState(readout?.entry?.latestSdkAbiRange),
       stale: readout?.stale ?? true,
