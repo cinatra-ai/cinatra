@@ -199,7 +199,7 @@ describe("cinatra#6401: the artifact read returns the published fields a type de
   it("returns only the fields the type declares, never another key of the row", async () => {
     await registerType(PACK, NOTICE, noticeSchema({ noticePostedId: "text" }));
     const { getArtifact } = await import("../artifact-service");
-    getObjectById.mockReturnValue(row(NOTICE, { ...NOTICE_FIELDS, secretToken: "s3cr3t" }));
+    getObjectById.mockReturnValue(row(NOTICE, { ...NOTICE_FIELDS, secretToken: "not-a-published-value" }));
     const summary = getArtifact({ artifactId: "row-1", orgId: "org1" });
     expect(summary).toHaveProperty("noticePostedId", "4711");
     expect(summary).not.toHaveProperty("noticePostedUrl");
@@ -284,11 +284,22 @@ describe("cinatra#6401: the artifact read returns the published fields a type de
   it("leaves out an address that carries a user name or a password", async () => {
     await registerType(PACK, NOTICE, noticeSchema({ noticePostedUrl: "address", noticePostedId: "text" }));
     const { getArtifact } = await import("../artifact-service");
-    for (const noticePostedUrl of [
-      "https://editor:s3cr3t@notices.example.com/2026/12/the-lighthouse/",
-      "https://editor@notices.example.com/2026/12/the-lighthouse/",
-      "https://:s3cr3t@notices.example.com/",
-    ]) {
+    // The addresses are built here, so the source holds no address with a
+    // credential in it: a user name and a password, a bare user name, a bare
+    // password.
+    const withUserInfo = (username: string, password: string) => {
+      const u = new URL("https://notices.example.com/2026/12/the-lighthouse/");
+      u.username = username;
+      u.password = password;
+      return u.href;
+    };
+    const credentialAddresses = [
+      withUserInfo("editor", "placeholder-pw"),
+      withUserInfo("editor", ""),
+      withUserInfo("", "placeholder-pw"),
+    ];
+    for (const noticePostedUrl of credentialAddresses) {
+      expect(new URL(noticePostedUrl).username + new URL(noticePostedUrl).password).not.toBe("");
       getObjectById.mockReturnValue(row(NOTICE, { noticePostedUrl, noticePostedId: "4711" }));
       const summary = getArtifact({ artifactId: "row-1", orgId: "org1" });
       expect(summary, noticePostedUrl).not.toHaveProperty("noticePostedUrl");
