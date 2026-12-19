@@ -1406,10 +1406,6 @@
     "src/app/api/nango/connections/save/__tests__/route.test.ts": {
       "@cinatra-ai/nango-connector": 1
     },
-    "src/app/api/oas-lint/scan-all/__tests__/route.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 1,
-      "@cinatra-ai/blog-post-artifact": 3
-    },
     "src/app/artifacts/[id]/__tests__/artifact-page-review-markers-3092.test.tsx": {
       "@cinatra-ai/dashboard-artifact": 3
     },
