@@ -50,7 +50,20 @@ const reviewMock = vi.hoisted(() => ({ handleAgentCreationReview: vi.fn() }));
 vi.mock("../agent-creation-review", () => reviewMock);
 const builderMock = vi.hoisted(() => ({ createAgentBuilderPrimitiveHandlers: vi.fn(() => ({})) }));
 vi.mock("../mcp/handlers", () => builderMock);
-vi.mock("../store", () => ({ readAgentTemplates: vi.fn(async () => ({ items: [] })) }));
+// cinatra#6332 — the package-name check of a build and of an approval; a read
+// that is not set up here refuses, as a failed read does.
+const templateRead = vi.hoisted(() => ({
+  readAgentTemplateByPackageName: vi.fn(async (): Promise<null> => {
+    throw new Error("not read in this test");
+  }),
+}));
+vi.mock("../store", () => ({ readAgentTemplates: vi.fn(async () => ({ items: [] })), ...templateRead }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
+// The approval reads whether the recorded version is in the registry.
+vi.mock("../verdaccio/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../verdaccio/client")>()),
+  isVersionPublished: vi.fn(async () => true),
+}));
 // The approval path reads the publish destination first; it is configured here.
 vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
   resolvePublishDestination: vi.fn(async () => ({ token: "registry-token" })),
@@ -421,10 +434,20 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
       reviewReport: { ok: true, blockers: [], warnings: [], reviewRuns: [recent] },
       snapshotHash: "hash-of-snapshot",
       packageName: "@quarry/sable",
+      // cinatra#6332 — the version its build published, so the approval installs it.
+      publishResult: {
+        stage: "proposal",
+        snapshotHash: "hash-of-snapshot",
+        packageName: "@quarry/sable",
+        packageVersion: "0.1.0",
+        integrity: "sha512-c2FibGUtYnl0ZXM=",
+        origin: { destinationId: null, scope: "@quarry", registryUrl: "http://registry.quarry.test" },
+      },
       proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
     });
     h.rows = [waiting, row({ authorId: "user-heron", reviewReport: { reviewRuns: [recent] } })];
     storeMock.readAgentCreationRequestById.mockReturnValue(waiting);
+    templateRead.readAgentTemplateByPackageName.mockResolvedValueOnce(null);
     storeMock.decideAgentCreationRequestCas
       .mockImplementationOnce(() => ({ ...waiting, status: "rejected", decidedBy: "user-heron" }))
       .mockImplementationOnce(() => {

@@ -70,11 +70,72 @@ export type ExtractedAgentPackage = {
 };
 
 type RegistryPackument = {
-  versions?: Record<string, { deprecated?: string }>;
+  versions?: Record<string, { deprecated?: string; dist?: { integrity?: unknown } }>;
   "dist-tags"?: Record<string, string>;
   /** Full-metadata publish times, keyed by version. */
   time?: Record<string, string>;
 };
+
+// ---------------------------------------------------------------------------
+// cinatra#6332 — which versions a registry LISTING shows and a version
+// RESOLUTION (a range, or a package named without a version) may take.
+//
+// The host registers one admission (`setRegistryVersionAdmission`): for a
+// registry it answers null (every version) or a predicate over one version.
+// The host's answer for its own local registry admits a version of the
+// instance's own scope only when the instance recorded publishing exactly
+// those bytes (the trust record its installers check), so an agent proposal
+// that is not approved yet, or was rejected, is never listed, swept to a
+// catalog, or picked by a range. Everything that lists or resolves over the
+// registry goes through `admittedVersionsOf` below. Without a registration
+// (this package alone, a test) every version is admitted, as before.
+// ---------------------------------------------------------------------------
+export type RegistryVersionAdmission = (version: {
+  packageName: string;
+  version: string;
+  integrity: string | null;
+}) => Promise<boolean>;
+let registryVersionAdmission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null = null;
+
+/** Register (or clear, with null) the host's version admission. */
+export function setRegistryVersionAdmission(
+  admission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null,
+): void {
+  registryVersionAdmission = admission;
+}
+
+/** The versions of `packument` a listing may show and a resolution may take. */
+async function admittedVersionsOf(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+): Promise<string[]> {
+  const versions = Object.keys(packument.versions ?? {});
+  const admits = registryVersionAdmission ? await registryVersionAdmission(config.registryUrl) : null;
+  if (!admits) return versions;
+  const admitted: string[] = [];
+  for (const version of versions) {
+    const integrity = packument.versions?.[version]?.dist?.integrity;
+    if (await admits({ packageName, version, integrity: typeof integrity === "string" ? integrity : null })) {
+      admitted.push(version);
+    }
+  }
+  return admitted;
+}
+
+/** The version a package named without one resolves to: `latest` when it is
+ *  admitted, else the highest admitted version; undefined when none is. */
+async function admittedDefaultVersion(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+): Promise<string | undefined> {
+  const keys = await admittedVersionsOf(packageName, packument, config);
+  const latest = packument["dist-tags"]?.latest;
+  if (latest && keys.includes(latest)) return latest;
+  const semverSorted = keys.filter((v) => semver.valid(v)).sort(semver.rcompare);
+  return semverSorted[0] ?? keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+}
 
 function ensureTrailingSlash(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
@@ -960,14 +1021,8 @@ export async function getPublishedExtensionSummary(
     }
     resolvedVersion = input.packageVersion;
   } else {
-    const keys = Object.keys(versions);
-    const semverSorted = keys
-      .filter((v) => semver.valid(v))
-      .sort(semver.rcompare);
-    resolvedVersion =
-      packument["dist-tags"]?.latest ??
-      semverSorted[0] ??
-      keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+    // cinatra#6332 — `latest` when it is admitted, else the highest admitted.
+    resolvedVersion = await admittedDefaultVersion(input.packageName, packument, resolvedConfig);
   }
   const manifest = resolvedVersion ? (versions[resolvedVersion] as Record<string, unknown> | undefined) : undefined;
   // Workflow kind is included in detection.
@@ -1003,7 +1058,8 @@ export async function resolveMaxSatisfyingVersion(
     input.packageName,
     pacoteOptions(resolvedConfig, { fullMetadata: false }),
   )) as RegistryPackument;
-  const versions = Object.keys(packument.versions ?? {});
+  // cinatra#6332 — only admitted versions: a range never lands on an unapproved proposal.
+  const versions = await admittedVersionsOf(input.packageName, packument, resolvedConfig);
   return semver.maxSatisfying(versions, input.range, { includePrerelease: false });
 }
 
@@ -1245,6 +1301,8 @@ async function listExtensionPackagesWithin(
         unhydrated += 1;
         continue;
       }
+      // cinatra#6332 — a package with no admitted version is not listed.
+      if (result.value.summary.resolvedVersion === null) continue;
       const summary = toPackageSummary(
         result.value.packageName,
         result.value.summary,
@@ -1393,8 +1451,14 @@ export async function listAgentPackages(
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 20;
 
+  // cinatra#6332 — each package at its admitted default version; a package
+  // with none is not listed.
   const results = await Promise.allSettled(
-    packageNames.map((packageName) => getAgentPackage({ packageName }, resolvedConfig)),
+    packageNames.map(async (packageName) => {
+      const { resolvedVersion } = await getPublishedExtensionSummary({ packageName }, resolvedConfig);
+      if (!resolvedVersion) throw new Error(`${packageName} has no listed version`);
+      return getAgentPackage({ packageName, packageVersion: resolvedVersion }, resolvedConfig);
+    }),
   );
   const items = results.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : [],
