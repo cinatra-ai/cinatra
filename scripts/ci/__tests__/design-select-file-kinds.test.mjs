@@ -179,7 +179,99 @@ describe("cinatra#6443: workspace package source is judged by the import graph",
   });
 });
 
+// Conditional exports (the review of #6445): the graph cannot know which
+// condition an edge runs under, so it follows every target any condition or
+// fallback can load, and an export form it does not understand selects every
+// family.
+const CONDITIONAL = {
+  ...REPO,
+  "src/app/design-fixtures/beta/page.tsx": `
+    const { Card } = require("@cinatra-ai/cond/card");
+    import { Deep } from "@cinatra-ai/cond/deep";
+    import { Fallback } from "@cinatra-ai/cond/fallback";
+    export default function Page() { return <><Card /><Deep /><Fallback /></>; }
+  `,
+  "packages/cond/package.json": JSON.stringify({
+    name: "@cinatra-ai/cond",
+    exports: {
+      "./card": { import: "./src/card.mjs", require: "./src/card.cjs" },
+      "./deep": {
+        types: "./src/deep.d.ts",
+        node: { import: "./src/deep-node.mjs", default: "./src/deep-node.cjs" },
+        "react-server": "./src/deep-server.mjs",
+        browser: "./src/deep-browser.mjs",
+      },
+      "./fallback": ["./src/fallback-a.mjs", "./src/fallback-b.mjs"],
+      "./odd": null,
+      "./types-only": { types: "./src/only.d.ts" },
+    },
+  }),
+  "packages/cond/src/card.mjs": "export const Card = () => null;",
+  "packages/cond/src/card.cjs": "module.exports = { Card: () => null };",
+  "packages/cond/src/deep.d.ts": "export declare const Deep: () => null;",
+  "packages/cond/src/deep-node.mjs": "export const Deep = () => null;",
+  "packages/cond/src/deep-node.cjs": "module.exports = { Deep: () => null };",
+  "packages/cond/src/deep-server.mjs": "export const Deep = () => null;",
+  "packages/cond/src/deep-browser.mjs": "export const Deep = () => null;",
+  "packages/cond/src/fallback-a.mjs": "export const Fallback = () => null;",
+  "packages/cond/src/fallback-b.mjs": "export const Fallback = () => null;",
+  "packages/cond/src/only.d.ts": "export declare const Only: number;",
+};
+
+describe("cinatra#6443: a conditional export is followed to every file it can load", () => {
+  it("selects the screens of a require() target changed alone", () => {
+    const result = select(["packages/cond/src/card.cjs"], CONDITIONAL);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("packages/cond/src/card.cjs");
+    expect(select(["packages/cond/src/card.mjs"], CONDITIONAL).mode).toBe("all");
+  });
+
+  it("follows nested conditions and any condition name, but not a types declaration", () => {
+    for (const file of [
+      "packages/cond/src/deep-node.mjs",
+      "packages/cond/src/deep-node.cjs",
+      "packages/cond/src/deep-server.mjs",
+      "packages/cond/src/deep-browser.mjs",
+    ]) {
+      expect(select([file], CONDITIONAL).mode, file).toBe("all");
+    }
+    expect(select(["packages/cond/src/deep.d.ts"], CONDITIONAL).mode).toBe("none");
+  });
+
+  it("follows every entry of an array fallback", () => {
+    for (const file of ["packages/cond/src/fallback-a.mjs", "packages/cond/src/fallback-b.mjs"]) {
+      expect(select([file], CONDITIONAL).mode, file).toBe("all");
+    }
+  });
+
+  it("selects every family for an export form it does not understand", () => {
+    for (const subpath of ["odd", "types-only"]) {
+      const repo = {
+        ...CONDITIONAL,
+        "src/app/design-fixtures/alpha/page.tsx": `import { X } from "@cinatra-ai/cond/${subpath}";\nexport default X;`,
+      };
+      const result = select(["docs/a.md"], repo);
+      expect(result.mode, subpath).toBe("all");
+      expect(result.summary, subpath).toMatch(/could not be resolved/);
+    }
+    const mixed = {
+      ...CONDITIONAL,
+      "packages/cond/package.json": JSON.stringify({
+        name: "@cinatra-ai/cond",
+        exports: { "./card": "./src/card.mjs", import: "./src/card.mjs" },
+      }),
+    };
+    expect(select(["docs/a.md"], mixed).mode).toBe("all");
+  });
+});
+
 describe("cinatra#6443: what the comparison job runs selects every family", () => {
+  it("selects every family for the schema the comparison's provisioning reads at run time", () => {
+    const result = select(["tests/e2e/rbac/fixtures/public-schema.sql"]);
+    expect(result.mode).toBe("all");
+    expect(result.summary).toContain("tests/e2e/rbac/fixtures/public-schema.sql");
+  });
+
   it("selects every family for a script the comparison job runs and for a module it imports", () => {
     for (const file of [
       "scripts/next-build.mjs",

@@ -130,6 +130,9 @@ export const COMPARISON_TOOLING = [
   "scripts/design/check-conformance-testids.mjs",
 ];
 const COMPARISON_ACTION = ".github/actions/clone-extensions/";
+// The data file scripts/apply-public-schema.mjs reads at run time to provision
+// the comparison's database.
+const COMPARISON_DATA = "tests/e2e/rbac/fixtures/public-schema.sql";
 
 // Aliases are READ from tsconfig.json, never assumed. "@/" is src/, but the
 // workspace aliases matter too: packages/*/src modules import "@/..." back
@@ -209,8 +212,16 @@ export function aliasesFor(io) {
 // resolves it there too: through the `exports` map when the package has one,
 // else through `main` and the package directory. Treating it as external hid
 // every module behind it from every family.
+//
+// A conditional export loads a different file under each condition (`import`,
+// `require`, `node`, `browser`, `react-server`, ...), and the graph does not
+// know which condition an edge runs under. So it follows EVERY target any
+// condition or fallback can load: nested conditions and array fallbacks
+// included, only `types` left out (a declaration file never executes). A form
+// it does not understand (a null, a number, a map mixing subpaths and
+// conditions, a condition object naming only `types`) is unresolved, and an
+// unresolved import selects every family.
 const WORKSPACE_DIR = "packages";
-const CONDITION_ORDER = ["import", "default", "require", "node", "browser"];
 
 /** The workspace packages: {byName: Map(name -> {dir, manifest}), failed: string|null}. */
 export function readWorkspacePackages(io) {
@@ -237,36 +248,49 @@ export function workspacePackagesFor(io) {
   return workspaceCache.get(io);
 }
 
-/** The target string of one `exports` value: a string, a condition object or a list. */
-const exportTarget = (value) => {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map(exportTarget).find((target) => target) ?? null;
-  if (value && typeof value === "object") {
-    const keys = [...CONDITION_ORDER.filter((key) => key in value), ...Object.keys(value)];
-    for (const key of keys) {
-      const target = exportTarget(value[key]);
-      if (target) return target;
-    }
+/**
+ * EVERY target string one `exports` value can load: a string, a list of
+ * fallbacks or a condition object (nested), `types` left out. Null for a form
+ * this reader does not understand, or one that loads nothing.
+ */
+export function exportTargets(value) {
+  if (typeof value === "string") return [value];
+  const parts = Array.isArray(value)
+    ? value
+    : value !== null && typeof value === "object"
+      ? Object.entries(value)
+          .filter(([key]) => key !== "types")
+          .map(([, inner]) => inner)
+      : null;
+  if (parts === null || parts.length === 0) return null;
+  const targets = [];
+  for (const part of parts) {
+    const inner = exportTargets(part);
+    if (inner === null) return null;
+    targets.push(...inner);
   }
-  return null;
-};
+  return targets;
+}
 
-/** The repo-relative base a workspace package import names, or null when the package does not export it. */
-function workspaceBase(pkg, subpath) {
+/** The repo-relative bases a workspace package import can load, or null when it does not export it. */
+function workspaceBases(pkg, subpath) {
   const { dir, manifest } = pkg;
   const { exports } = manifest;
-  let target;
+  let targets;
   if (exports !== undefined) {
-    const map =
-      typeof exports === "string" || Array.isArray(exports) || Object.keys(exports ?? {}).every((key) => !key.startsWith("."))
-        ? { ".": exports }
-        : exports;
-    target = Object.hasOwn(map, subpath) ? exportTarget(map[subpath]) : null;
+    let map = exports;
+    if (typeof exports === "string" || Array.isArray(exports)) map = { ".": exports };
+    else if (exports !== null && typeof exports === "object") {
+      const dotted = Object.keys(exports).filter((key) => key.startsWith("."));
+      if (dotted.length === 0) map = { ".": exports };
+      else if (dotted.length !== Object.keys(exports).length) return null;
+    } else return null;
+    targets = Object.hasOwn(map, subpath) ? exportTargets(map[subpath]) : null;
   } else {
-    target = subpath === "." ? (typeof manifest.main === "string" ? manifest.main : "index") : subpath;
+    targets = [subpath === "." ? (typeof manifest.main === "string" ? manifest.main : "index") : subpath];
   }
-  if (typeof target !== "string") return null;
-  return `${dir}/${target.replace(/^\.\//, "")}`;
+  if (targets === null) return null;
+  return [...new Set(targets)].map((target) => `${dir}/${target.replace(/^\.\//, "")}`);
 }
 
 const RESOLVE_EXTENSIONS = [
@@ -362,7 +386,7 @@ export const WIDENING_RULES = [
     // suite, never skipped by it; a module they import widens through the
     // `tooling` reach the walk returns.
     why: "the comparison job runs this file to build, seed or boot what it compares",
-    applies: (p) => COMPARISON_TOOLING.includes(p) || p.startsWith(COMPARISON_ACTION),
+    applies: (p) => COMPARISON_TOOLING.includes(p) || p === COMPARISON_DATA || p.startsWith(COMPARISON_ACTION),
   },
   {
     id: "selector",
@@ -541,6 +565,7 @@ export function resolveSpecifier(
   const clean = specifier.split("?")[0];
   if (clean === "") return { kind: "external" };
   let base = null;
+  let bases = null;
   if (clean.startsWith(".")) base = joinRelative(fromFile, clean);
   else if (aliases.exact.has(clean)) base = aliases.exact.get(clean);
   else {
@@ -552,13 +577,18 @@ export function resolveSpecifier(
     const scoped = /^(@[^/]+\/[^/]+)(\/.+)?$/.exec(clean);
     const pkg = scoped ? workspaces.byName.get(scoped[1]) : undefined;
     if (pkg) {
-      base = workspaceBase(pkg, scoped[2] ? `.${scoped[2]}` : ".");
-      if (base === null) return { kind: "unresolved" };
+      bases = workspaceBases(pkg, scoped[2] ? `.${scoped[2]}` : ".");
+      if (bases === null) return { kind: "unresolved" };
     }
   }
-  if (base === null) return { kind: "external" };
-  const file = resolveCandidate(base, io);
-  return file ? { kind: "file", file } : { kind: "unresolved" };
+  if (bases === null) {
+    if (base === null) return { kind: "external" };
+    bases = [base];
+  }
+  // Every target must resolve: one that does not is an edge gone nowhere known.
+  const files = bases.map((candidate) => resolveCandidate(candidate, io));
+  if (files.some((file) => file === null)) return { kind: "unresolved" };
+  return { kind: "file", file: files[0], files };
 }
 
 /** The route page (and the layouts above it) a /design-fixtures route renders. */
@@ -639,7 +669,7 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
       if (source == null) continue;
       for (const { specifier, inCode } of importSpecifiers(source)) {
         const resolved = resolveSpecifier(specifier, file, { io, aliases, workspaces });
-        if (resolved.kind === "file") queue.push(resolved.file);
+        if (resolved.kind === "file") queue.push(...resolved.files);
         else if (resolved.kind === "unresolved" && inCode && !isPlaceholder(specifier)) {
           unresolved.push({ from: file, specifier });
         }
