@@ -21,7 +21,9 @@
 //      tree-wide, each with the reason its reading is the whole tree;
 //   3. the four gates the `main` ruleset requires carry NO such guard: their
 //      reading is the whole tree and they must run on every push.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -464,5 +466,170 @@ describe("build-image.yml concurrency: main builds do not cancel each other", ()
     const main = group("refs/heads/main", SHA_A);
     expect(main).not.toBe(group("refs/pull/1/merge"));
     expect(main).not.toBe(group("refs/tags/vOTHER"));
+  });
+});
+
+// The publish job of build-image.yml (maintainer decision of 2026-12-19). Builds
+// of merge commits to main now run side by side, so an older commit's publish can
+// become ready after a newer one's. Two things keep `:latest` and `:main` from
+// going back to older code: the publishes of one ref never run at once, and a
+// commit that is no longer the head of main publishes only its immutable
+// `:<sha>` tag. The step is run for real against a throwaway origin, and the
+// metadata step's tag lines are evaluated for both answers.
+describe("build-image.yml publish job: only the head of main moves the moving tags", () => {
+  const PUBLISH = "publish-nonrelease-image";
+  const STEP = "head-of-main";
+  const workflow = parseYaml(read("build-image.yml"));
+  const job = workflow.jobs[PUBLISH];
+  const steps = job?.steps ?? [];
+  const indexOfStep = (predicate) => steps.findIndex(predicate);
+  const decide = steps.find((step) => step.id === STEP);
+  const meta = steps.find((step) => step.id === "meta");
+  const push = steps.find((step) => String(step.uses ?? "").startsWith("docker/build-push-action@"));
+
+  it("has a non-cancelling concurrency group of its own, per ref", () => {
+    expect(job, `${PUBLISH} is missing`).toBeTruthy();
+    expect(job.concurrency, "the publish job has no job-level concurrency").toBeTruthy();
+    expect(job.concurrency["cancel-in-progress"]).toBe(false);
+    expect(job.concurrency.group).toContain("github.ref");
+    expect(job.concurrency.group).not.toBe(workflow.concurrency.group);
+  });
+
+  it("decides before the metadata step and before the push, and the push uses the metadata tags", () => {
+    expect(decide, "no step with id head-of-main").toBeTruthy();
+    expect(meta, "no metadata step").toBeTruthy();
+    expect(push, "no build-push-action step").toBeTruthy();
+    expect(push.with.push).toBe(true);
+    expect(push.with.tags).toBe("${{ steps.meta.outputs.tags }}");
+    const at = indexOfStep((step) => step.id === STEP);
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(indexOfStep((step) => step.id === "meta"));
+    expect(indexOfStep((step) => step.id === "meta")).toBeLessThan(steps.indexOf(push));
+  });
+
+  describe("the head-of-main step, run against a throwaway origin", () => {
+    const git = (cwd, ...args) => {
+      const out = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      });
+      expect(out.status, `git ${args.join(" ")}: ${out.stderr}`).toBe(0);
+      return out.stdout.trim();
+    };
+
+    /** An origin whose main holds OLDER then NEWER, and a clone of it. */
+    const fixture = () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "head-of-main-"));
+      const origin = path.join(root, "origin.git");
+      const work = path.join(root, "work");
+      git(root, "init", "-q", "--bare", "-b", "main", origin);
+      git(root, "init", "-q", "-b", "main", work);
+      git(work, "commit", "-q", "--allow-empty", "-m", "older");
+      const older = git(work, "rev-parse", "HEAD");
+      git(work, "commit", "-q", "--allow-empty", "-m", "newer");
+      const newer = git(work, "rev-parse", "HEAD");
+      git(work, "remote", "add", "origin", origin);
+      git(work, "push", "-q", "origin", "main");
+      return { root, work, older, newer };
+    };
+
+    const run = ({ work, root }, { sha, ref }) => {
+      const output = path.join(root, "output");
+      const summary = path.join(root, "summary");
+      fs.writeFileSync(output, "");
+      fs.writeFileSync(summary, "");
+      const result = spawnSync("bash", ["-c", decide.run], {
+        cwd: work,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_SYSTEM: "/dev/null",
+          GITHUB_SHA: sha,
+          GITHUB_REF: ref,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+      });
+      return {
+        status: result.status,
+        moving: /^moving=(.*)$/m.exec(fs.readFileSync(output, "utf8"))?.[1],
+        summary: fs.readFileSync(summary, "utf8"),
+        log: result.stdout,
+      };
+    };
+
+    it("moves the tags for the commit that is the head of main", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.newer, ref: "refs/heads/main" });
+      expect(result.status).toBe(0);
+      expect(result.moving).toBe("true");
+    });
+
+    it("keeps the moving tags for a commit that is no longer the head, and says so in the log and the summary", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.older, ref: "refs/heads/main" });
+      expect(result.status).toBe(0);
+      expect(result.moving).toBe("false");
+      expect(result.log).toContain("no longer the head of main");
+      expect(result.summary).toContain(f.older);
+      expect(result.summary).toContain(f.newer);
+    });
+
+    it("keeps the moving tags when the head of main cannot be read", () => {
+      const f = fixture();
+      git(f.work, "remote", "set-url", "origin", path.join(f.root, "does-not-exist.git"));
+      const result = run(f, { sha: f.newer, ref: "refs/heads/main" });
+      expect(result.status).toBe(0);
+      expect(result.moving).toBe("false");
+    });
+
+    it("leaves a manual run on another branch as it was", () => {
+      const f = fixture();
+      const result = run(f, { sha: f.older, ref: "refs/heads/some-feature" });
+      expect(result.status).toBe(0);
+      expect(result.moving).toBe("true");
+    });
+  });
+
+  describe("the tag list of the metadata step", () => {
+    const lines = String(meta?.with?.tags ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const enabled = (moving) =>
+      lines.filter((line) => {
+        const m = /(?:^|,)enable=(.*)$/.exec(line);
+        if (!m) return true;
+        const expression = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/.exec(m[1]);
+        expect(expression, `enable= of "${line}" is not one expression`).toBeTruthy();
+        const source = expression[1].replace(/steps\.head-of-main\./g, 'steps["head-of-main"].');
+        return new Function("steps", "github", "format", `return (${source});`)(
+          { "head-of-main": { outputs: { moving: String(moving) } } },
+          { ref: "refs/heads/main", event: { repository: { default_branch: "main" } } },
+          (template, ...args) => String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)])),
+        );
+      });
+    const kinds = (list) => list.map((line) => line.replace(/,enable=.*$/, ""));
+
+    it("holds the sha tag with no condition, so every publish keeps it", () => {
+      const sha = lines.find((line) => line.startsWith("type=sha"));
+      expect(sha, "no sha tag").toBeTruthy();
+      expect(sha).not.toContain("enable=");
+    });
+
+    it("drops the two moving tags for a stale commit, and keeps them for the head", () => {
+      const moving = (list) =>
+        list.filter((line) => line.startsWith("type=ref,event=branch") || line.includes("value=latest"));
+      expect(moving(lines), "the branch tag and the latest tag are both listed").toHaveLength(2);
+      expect(moving(enabled(false))).toEqual([]);
+      expect(kinds(moving(enabled(true)))).toEqual(["type=ref,event=branch", "type=raw,value=latest"]);
+    });
+
+    it("leaves nothing else that could move a tag on a push to main", () => {
+      // pr, tag and semver lines produce no tag for a push to a branch; the
+      // remaining line is the sha tag.
+      expect(kinds(enabled(false)).sort()).toEqual(
+        ["type=ref,event=pr", "type=ref,event=tag", "type=semver,pattern={{version}}", "type=sha,format=long,prefix="].sort(),
+      );
+    });
   });
 });

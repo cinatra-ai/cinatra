@@ -94,6 +94,10 @@ permissions:
 # one queues, so a third merge would still drop the second merge's build. A group
 # per commit has nothing to replace. The only runs that share it are runs at the
 # same commit (a push and a manual run), and those queue one behind the other.
+# Builds of several merge commits now run side by side, so the one job that
+# writes the moving image tags, `publish-nonrelease-image`, orders itself: its
+# own non-cancelling concurrency group, and `:latest` / `:main` only for the
+# commit that is still the head of main.
 concurrency:
   group: image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -4605,6 +4609,18 @@ jobs:
     if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
+    # Two publishes of one ref never run at once, and a running one is never
+    # cancelled. Builds of merge commits to main run side by side (see the
+    # workflow's own concurrency block), so an older commit's publish can become
+    # ready after a newer one's. This group serialises them, and the "Decide
+    # whether this commit may move the moving tags" step below keeps an older
+    # commit from moving `:latest` and `:main`. GitHub keeps at most one PENDING
+    # run per group: a publish waiting behind a running one is replaced when a
+    # newer one queues. That is deliberate: the newer commit's publish sets the
+    # moving tags, and the replaced commit is not the head of main any more.
+    concurrency:
+      group: publish-nonrelease-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -4648,18 +4664,53 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Moves `:latest` and `:main` only for the commit that is the head of main
+      # at this moment. Builds of merge commits run side by side, so this commit's
+      # build may finish after a newer commit's; pushing the moving tags then
+      # would put older code back under them (the Docker Hub mirror keys off
+      # `:latest`). A commit that is no longer the head publishes only its
+      # immutable `:<sha>` tag. The publishes of one ref are serial (job-level
+      # concurrency above), so the one case left is a newer commit landing
+      # between this check and the push: that commit's own publish runs next and
+      # sets the moving tags. A head that cannot be read counts as not the head
+      # (the moving tags stay as they are until the next merge). A manual run on
+      # another branch is not a main publish and keeps its tags as before.
+      - name: Decide whether this commit may move the moving tags
+        id: head-of-main
+        shell: bash
+        run: |
+          set -euo pipefail
+          moving=true
+          note="not a push to main: the tags are those of the metadata step"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            head=""
+            if ! head="$(git ls-remote origin refs/heads/main | cut -f1)" || [ -z "$head" ]; then
+              moving=false
+              note="the head of main could not be read: pushing only the :$GITHUB_SHA tag"
+              echo "::warning::$note"
+            elif [ "$head" = "$GITHUB_SHA" ]; then
+              note="$GITHUB_SHA is the head of main: moving :latest and :main"
+            else
+              moving=false
+              note="$GITHUB_SHA is no longer the head of main ($head): pushing only the :$GITHUB_SHA tag; :latest and :main stay as they are"
+            fi
+          fi
+          echo "$note"
+          echo "moving=$moving" >> "$GITHUB_OUTPUT"
+          echo "$note" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=branch
+            type=ref,event=branch,enable=${{ steps.head-of-main.outputs.moving == 'true' }}
             type=ref,event=pr
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=sha,format=long,prefix=
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ steps.head-of-main.outputs.moving == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       # A cache miss can rebuild this image (for example, producer and consumer
       # ran on different hosts). Keep hosted-runner headroom even on that path.
