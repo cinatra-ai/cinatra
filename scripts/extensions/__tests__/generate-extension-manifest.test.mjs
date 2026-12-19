@@ -1719,6 +1719,31 @@ describe("the agents that review a new agent are generated from their own declar
   });
 });
 
+describe("the kinds a reviewer agent reviews reach the bindings file (cinatra#6305)", () => {
+  it("writes the declared kinds of a reviewer and nothing for one that declares none", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    const emitted = generator.emitAgentBindings([], {}, {}, [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["artifact", "skill"] },
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true },
+    ]);
+    expect(emitted).toContain(
+      "export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n" +
+        '  { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["artifact", "skill"] },\n' +
+        '  { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true },\n' +
+        "];\n",
+    );
+  });
+
+  it("types kinds as an optional list of the three kinds", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    expect(generator.emitAgentBindings([], {}, {}, [])).toContain(
+      '  readonly skipOneStepFlow: boolean;\n  readonly kinds?: ReadonlyArray<"agent" | "artifact" | "skill">;\n};\n',
+    );
+  });
+});
+
 describe("artifact kind labels — bounded declared type migration (#3527)", () => {
   const records = [
     { packageName: "@cinatra-ai/linkedin-artifacts", kind: "artifact", displayName: "  LinkedIn post  ", artifactObjectTypes: [{ type: "@cinatra-ai/linkedin:post-draft", claim: "dedicated" }] },

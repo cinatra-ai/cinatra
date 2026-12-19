@@ -3348,7 +3348,9 @@ export function emitAgentBindings(
     .map(
       (r) =>
         `  { lane: ${JSON.stringify(r.lane)}, packageName: ${JSON.stringify(r.packageName)}, ` +
-        `skipOneStepFlow: ${r.skipOneStepFlow === true} },\n`,
+        `skipOneStepFlow: ${r.skipOneStepFlow === true}` +
+        (Array.isArray(r.kinds) ? `, kinds: [${r.kinds.map((k) => JSON.stringify(k)).join(", ")}]` : "") +
+        ` },\n`,
     )
     .join("");
   return (
@@ -3401,11 +3403,14 @@ export function emitAgentBindings(
     `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
     `// its lane id and whether it is skipped for a one-step flow, sorted by\n` +
     `// lane. Validated fail-closed at generation (one declarer per lane, agent\n` +
-    `// packages only). Read through packages/agents/src/agent-roles.ts.\n` +
+    `// packages only). \`kinds\` (cinatra#6305) is present only when the agent\n` +
+    `// declares the kinds of new package it reviews; absent means "agent" only.\n` +
+    `// Read through packages/agents/src/agent-roles.ts.\n` +
     `export type GeneratedNewAgentReviewer = {\n` +
     `  readonly lane: string;\n` +
     `  readonly packageName: string;\n` +
     `  readonly skipOneStepFlow: boolean;\n` +
+    `  readonly kinds?: ReadonlyArray<"agent" | "artifact" | "skill">;\n` +
     `};\n\n` +
     `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
     `${newAgentReviewerLines}` +

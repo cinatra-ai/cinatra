@@ -87,11 +87,14 @@ export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {
 // PRESENT agent package that declares `cinatra.newAgentReview`, with
 // its lane id and whether it is skipped for a one-step flow, sorted by
 // lane. Validated fail-closed at generation (one declarer per lane, agent
-// packages only). Read through packages/agents/src/agent-roles.ts.
+// packages only). `kinds` (cinatra#6305) is present only when the agent
+// declares the kinds of new package it reviews; absent means "agent" only.
+// Read through packages/agents/src/agent-roles.ts.
 export type GeneratedNewAgentReviewer = {
   readonly lane: string;
   readonly packageName: string;
   readonly skipOneStepFlow: boolean;
+  readonly kinds?: ReadonlyArray<"agent" | "artifact" | "skill">;
 };
 
 export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [

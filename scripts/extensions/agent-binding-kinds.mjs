@@ -294,15 +294,24 @@ export function mergeRoleDeclarations(declarations) {
 // declaring agent, at most 64 characters. A lane id is not a package name.
 export const NEW_AGENT_REVIEW_LANE_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
+// The kinds of a newly created package a reviewer agent may review
+// (cinatra#6305), in their canonical order. A declaration without `kinds`
+// reviews new agents only, as every declaration did before kinds existed.
+export const CREATION_REVIEW_KINDS = Object.freeze(["agent", "artifact", "skill"]);
+
 /**
  * Validate + merge `cinatra.newAgentReview` declarations (cinatra#5378): an
  * agent package states that it takes part in the review of a newly created
- * agent, in the form `{ lane: <lane id>, skipOneStepFlow?: <boolean> }`.
+ * package, in the form
+ * `{ lane: <lane id>, skipOneStepFlow?: <boolean>, kinds?: <kind[]> }`.
+ * `kinds` (cinatra#6305) names the kinds of new package it reviews, a
+ * non-empty list of CREATION_REVIEW_KINDS without repeats; absent means
+ * "agent" only (the meaning before kinds existed).
  * Input: array of { packageName, kind, newAgentReview } (raw). Output:
- * `{ reviewers: [{ lane, packageName, skipOneStepFlow }] (sorted by lane),
- * errors }`. Only a `kind:"agent"` package may declare it, unknown keys are
- * refused, and a lane declared by two packages is an ERROR (each lane has one
- * declarer).
+ * `{ reviewers: [{ lane, packageName, skipOneStepFlow, kinds? }] (sorted by
+ * lane), errors }`; `kinds` is present only when declared, in canonical order.
+ * Only a `kind:"agent"` package may declare it, unknown keys are refused, and
+ * a lane declared by two packages is an ERROR (each lane has one declarer).
  */
 export function mergeNewAgentReviewDeclarations(declarations) {
   const errors = [];
@@ -317,10 +326,10 @@ export function mergeNewAgentReviewDeclarations(declarations) {
       continue;
     }
     if (!isPlainObject(newAgentReview)) {
-      errors.push(`${where}: must be an object { lane, skipOneStepFlow? }`);
+      errors.push(`${where}: must be an object { lane, skipOneStepFlow?, kinds? }`);
       continue;
     }
-    const { lane, skipOneStepFlow, ...rest } = newAgentReview;
+    const { lane, skipOneStepFlow, kinds, ...rest } = newAgentReview;
     const unknownKeys = Object.keys(rest);
     if (unknownKeys.length > 0) {
       errors.push(`${where}: unknown key(s) ${unknownKeys.join(", ")}`);
@@ -336,6 +345,13 @@ export function mergeNewAgentReviewDeclarations(declarations) {
       errors.push(`${where}: skipOneStepFlow must be a boolean when present`);
       continue;
     }
+    if (kinds !== undefined) {
+      const kindsError = newAgentReviewKindsError(kinds);
+      if (kindsError) {
+        errors.push(`${where}: ${kindsError}`);
+        continue;
+      }
+    }
     const prev = byLane.get(lane);
     if (prev && prev.packageName !== packageName) {
       errors.push(
@@ -343,10 +359,31 @@ export function mergeNewAgentReviewDeclarations(declarations) {
       );
       continue;
     }
-    byLane.set(lane, { lane, packageName, skipOneStepFlow: skipOneStepFlow === true });
+    const reviewer = { lane, packageName, skipOneStepFlow: skipOneStepFlow === true };
+    if (kinds !== undefined) {
+      reviewer.kinds = CREATION_REVIEW_KINDS.filter((k) => kinds.includes(k));
+    }
+    byLane.set(lane, reviewer);
   }
   const reviewers = [...byLane.values()].sort((a, b) => a.lane.localeCompare(b.lane));
   return { reviewers, errors };
+}
+
+// The reason a declared `kinds` value is refused, or null when it is valid.
+function newAgentReviewKindsError(kinds) {
+  const allowed = CREATION_REVIEW_KINDS.map((k) => JSON.stringify(k)).join(", ");
+  if (!Array.isArray(kinds) || kinds.length === 0) {
+    return `kinds must be a non-empty array of ${allowed} when present (got ${JSON.stringify(kinds)})`;
+  }
+  const seen = new Set();
+  for (const k of kinds) {
+    if (typeof k !== "string" || !CREATION_REVIEW_KINDS.includes(k)) {
+      return `kinds names ${JSON.stringify(k)}, which is not one of ${allowed}`;
+    }
+    if (seen.has(k)) return `kinds names ${JSON.stringify(k)} more than once`;
+    seen.add(k);
+  }
+  return null;
 }
 
 /**
