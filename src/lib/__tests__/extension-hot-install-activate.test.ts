@@ -17,6 +17,8 @@ import { isStoreDirInUse } from "@/lib/extension-install-pipeline-deps";
 import { applyExtensionMigrationsFromStore } from "@/lib/extension-migration-host";
 
 const REGISTRY = "https://registry.cinatra.ai";
+// The access declaration a connector ships (cinatra#5421: the install runs the manifest rules, which ask for it).
+const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
 
 // ===========================================================================
 // 1. ANCHOR accept/refuse (DI-unit, no DB)
@@ -434,6 +436,8 @@ async function buildTarball(marker: string, digestSuffix: string): Promise<Buffe
     }),
   );
   await writeFile(path.join(src, "register.mjs"), REGISTER_MJS(marker) + `\n// digest:${digestSuffix}\n`);
+  await mkdir(path.join(src, "cinatra"), { recursive: true });
+  await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
   const out = path.join(workDir, `fixture-${marker}.tgz`);
   await tar.c({ gzip: true, cwd: path.join(workDir, `src-${marker}`), file: out }, ["package"]);
   return readFile(out);
@@ -683,6 +687,8 @@ export function destroy(ctx) {
         }),
       );
       await writeFile(path.join(src, "register.mjs"), SETTINGS_FIXTURE(marker) + `\n// digest:${digestSuffix}\n`);
+      await mkdir(path.join(src, "cinatra"), { recursive: true });
+      await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
       const tgz = path.join(workDir, `fixture-settings-${marker}.tgz`);
       await tar.c({ gzip: true, cwd: path.join(workDir, `src-settings-${marker}`), file: tgz }, ["package"]);
       const bytes = await readFile(tgz);
@@ -801,6 +807,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       }),
     );
     await writeFile(path.join(src, "register.mjs"), NEW_REGISTER_THROWS);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, "fixture-newreg-throws.tgz");
     await tar.c({ gzip: true, cwd: path.join(workDir, "src-newreg-throws"), file: tgz }, ["package"]);
     const bytes = await readFile(tgz);
@@ -866,6 +874,8 @@ export function register(ctx) {
       }),
     );
     await writeFile(path.join(src, "register.mjs"), BAD_REGISTER);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, "fixture-badreg.tgz");
     await tar.c({ gzip: true, cwd: path.join(workDir, "src-badreg"), file: tgz }, ["package"]);
     const bytes = await readFile(tgz);
@@ -975,6 +985,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       }),
     );
     await writeFile(path.join(src, "register.mjs"), registerSrc + `\n// digest:${digestSuffix}\n`);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const tgz = path.join(workDir, `fixture-designb-${marker}-${digestSuffix}.tgz`);
     // Fixed times: the same content gives the same bytes, so the same digest.
     await tar.c({ gzip: true, portable: true, mtime: new Date(0), cwd: path.join(workDir, `src-designb-${marker}-${digestSuffix}`), file: tgz }, ["package"]);

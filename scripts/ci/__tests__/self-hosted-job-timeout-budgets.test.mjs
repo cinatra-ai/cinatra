@@ -56,11 +56,14 @@ const SELF_HOSTED_BUDGETS = {
     "package-unit-suites": 28,
     "hosted-mcp-wire-gate": 26,
     "devperf-invariants": 27,
-    "perpetual-core": 55,
+    "perpetual-core-gates": 35, // 20 + 10 (the steps beside the root suite shards: 4.7 at worst, doubled, cinatra#3477) + 5
+    "perpetual-core-root-suite-1": 43, // 20 + 18 (60% of the 30 root suite: half the files, room for an uneven split, cinatra#3477) + 5
+    "perpetual-core-root-suite-2": 43, // as shard 1
     "perpetual-extension-suites": 27,
     "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
     "presence-degraded-root-suite-2": 45, // as shard 1
-    "presence-degraded-agents-suite": 67, // 20 + 34 agents suite (17 doubled) + 2 listed files + 6 package suites (3 doubled, cinatra#5310) + 5
+    "presence-degraded-agents-suite": 61, // 20 + 34 agents suite (17 doubled) + 2 listed files + 5
+    "presence-degraded-packages-suite": 35, // 20 + 8 package suites (7.1 at worst, cinatra#5310, own job since cinatra#3477) + 2 listed files + 5
   },
   // Sized 2026-09-27, after a loaded pool ended runs of these jobs at their
   // old budgets (15, 10 and 10 minutes), many of them still in their setup

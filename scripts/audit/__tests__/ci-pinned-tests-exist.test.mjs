@@ -20,6 +20,8 @@ import {
   argvUntilRedirect,
   splitShellSegments,
   invokesRootSuite,
+  rootSuiteShardOf,
+  rootSuiteShardSetComplete,
   rootSuiteScriptRunsVitest,
   jobIsLiterallyDisabled,
   isLiterallyFalse,
@@ -713,6 +715,39 @@ describe("audit-suite → runner coverage", () => {
       [],
     );
     expect(findRootSuiteInvocations(join(afterCd, ".github", "workflows"))).toEqual([]);
+  });
+
+  it("credits the root suite run in shards only as a COMPLETE set in one file (cinatra#3477)", () => {
+    expect(typeof rootSuiteShardOf, "the gate exports rootSuiteShardOf").toBe("function");
+    expect(typeof rootSuiteShardSetComplete, "the gate exports rootSuiteShardSetComplete").toBe("function");
+    expect(rootSuiteShardOf("pnpm test:root --shard=1/2")).toEqual({ index: 1, count: 2 });
+    expect(rootSuiteShardOf("CI=1 pnpm run test:root --shard=2/2")).toEqual({ index: 2, count: 2 });
+    // not a shard of the wholesale run
+    expect(rootSuiteShardOf("pnpm test:root")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard=3/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard=0/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root -- scripts/audit --shard=1/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard 1/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm exec vitest run --shard=1/2")).toBe(null);
+    expect(rootSuiteShardOf("echo pnpm test:root --shard=1/2")).toBe(null);
+    // a shard is never the whole run by itself
+    expect(invokesRootSuite("pnpm test:root --shard=1/2")).toBe(false);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 2, count: 2 }])).toBe(true);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 1, count: 2 }])).toBe(false);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 2, count: 3 }])).toBe(false);
+    const job = (i, n) => `  s${i}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test:root --shard=${i}/${n}\n`;
+    const fx = (body) => {
+      const root = fixtureRepo(`on:\n  pull_request:\njobs:\n${body}`, []);
+      writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "test:root": "vitest run --config vitest.config.ts --no-coverage" } }));
+      return root;
+    };
+    const both = fx(job(1, 2) + job(2, 2));
+    expect(findRootSuiteInvocations(join(both, ".github", "workflows"))).toEqual(["build-image.yml"]);
+    expect(rootSuiteIsEnforced(join(both, ".github", "workflows"), both)).toBe(true);
+    for (const partial of [fx(job(1, 2)), fx(job(1, 2) + job(2, 3))]) {
+      expect(findRootSuiteInvocations(join(partial, ".github", "workflows"))).toEqual([]);
+      expect(rootSuiteIsEnforced(join(partial, ".github", "workflows"), partial)).toBe(false);
+    }
   });
 
   it("the LIVE repo: every audit suite has a runner, the root suite is invoked, and no exclusion is stale", () => {

@@ -285,6 +285,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         # Run against a production build, not `pnpm dev`: Turbopack dev compiles
         # each route cold on first hit, which is exactly why render-smoke timed
@@ -298,6 +303,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         # next.config sets output: "standalone", so run server.js exactly like the
@@ -384,7 +395,12 @@ jobs:
     # build-image docs-only green-STUB so a docs-only PR reports green.
     if: ${{ needs.detect.outputs.skip_notifications != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    timeout-minutes: 45
+    # The longest successful setup (19.9 min), the 13-minute shell timeout around
+    # the suite plus its 60s kill-after, and 5 minutes for the uploads, rounded up
+    # to the next 5 minutes (2026-12-18 measurement of main and pull request
+    # runs). The shell timeout stays below the cap so a hung suite still exits
+    # and the uploads run.
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:18
@@ -526,6 +542,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         timeout-minutes: 20
         env:
@@ -535,6 +556,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         run: |
@@ -614,12 +641,13 @@ jobs:
     # merge_group and manual run. A docs-only or draft pull request skips it.
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
-    # The measured worst setup phase on a loaded pool (20 minutes), the
-    # production build's own 20-minute cap, 5 minutes for the server to answer,
-    # 5 minutes for the flow runtime image and its start, the 32-minute shell
-    # timeout around the suite (its own globalTimeout is 30 minutes,
-    # tests/e2e/config/extensions-upload.config.ts) and a 3-minute margin.
-    timeout-minutes: 85
+    # The longest successful setup (19.1 min; 2026-12-18 measurement of main and
+    # pull request runs), the 32-minute shell timeout around the suite (its own
+    # globalTimeout is 30 minutes, tests/e2e/config/extensions-upload.config.ts)
+    # plus its 60s kill-after, and 5 minutes for the uploads, rounded up to the
+    # next 5 minutes. The shell timeout stays below the cap so a hung suite still
+    # exits and the uploads run.
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18
@@ -814,6 +842,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         timeout-minutes: 20
         env:
@@ -823,6 +856,12 @@ jobs:
           # containers hung the runner until the job cap).
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Fail if the derived port is already in use
         # Nothing on this runner is inspected or stopped. If anything answers

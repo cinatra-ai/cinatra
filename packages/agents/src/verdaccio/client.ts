@@ -330,6 +330,8 @@ export type PublishAgentPackageResult = {
   registryUrl: string;
   published: boolean;
   alreadyPublished: boolean;
+  /** cinatra#6316: the sha512 SRI of the tarball this call published (absent when nothing was published). */
+  integrity?: string;
 };
 
 type RegistryPackument = {
@@ -1019,7 +1021,7 @@ export async function publishAgentPackageFromGitDir(
       body: JSON.stringify(publishBody),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
@@ -1200,7 +1202,7 @@ export async function publishExtensionPackageFromDir(
       body: JSON.stringify(publishBody),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);

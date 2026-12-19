@@ -58,8 +58,33 @@ import "server-only";
 //
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
-// uses (scripts/extensions/lib/connector-connection-fields.mjs). The check in a
-// connector's own repository does not read them yet.
+// uses (scripts/extensions/lib/connector-connection-fields.mjs): the check's
+// `checkManifest` (below) runs it as rule `manifest.connector-connection-fields`,
+// as does the check in a connector's own repository.
+//
+// THE MANIFEST RULES (cinatra#5421): the rules of the conformance check that
+// read the manifest and the files it names run here too, by the check's own
+// code: `checkManifest` (the `manifest.*` rules per kind: the SDK ABI range,
+// an artifact's allowed keys and its `ui` block, a connector's access
+// declaration and webhooks, an agent's definition file and assistant
+// declaration, the chat views, the LLM provider block and the logo; and the
+// connector border rules of its manifest, `border.connector-declares-produces`
+// and `border.connector-claims-artifact`), `checkManifestShape` (dependencies,
+// requested host ports, server entry, first-party dependencies, setup form,
+// artifact descriptor) and `extensionKindFindings`. They read package.json,
+// cinatra/config.json, cinatra/oas.json and the files the manifest names, over
+// the store dir. Where a rule asks what the package publishes, the check asks
+// npm (`npm pack --dry-run --ignore-scripts`) as in CI, and falls back to the
+// `files` list when npm cannot run. The values the rules compare with come from
+// the SDK constants the check reads (`manifestRuleValues`). An advisory finding
+// does not refuse, and neither do the eleven rules of
+// MANIFEST_RULES_NOT_AT_INSTALL (below, each with its reason: shipping, the
+// build road's exports, an access declaration without a scope, the LLM
+// provider list). NOT AT INSTALL (other parts of the check, a next stage): the
+// import rules (`imports.*`), the host ports a server entry uses (`ctx.*`), the
+// published file list (`packlist.*`), the text rules (`hygiene.*`,
+// `fs-ban.*`, `env-ban.*`), the connector border's source rule and the host
+// peer import rule.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -88,6 +113,9 @@ import {
   agentFilesShippedFromTree,
   checkAgentKindRoles,
   checkKindRoles,
+  checkManifest,
+  checkManifestShape,
+  extensionKindFindings,
   checkMoreRoleRules,
   isAgentPack,
   loadTypeScriptParser,
@@ -98,15 +126,59 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../scripts/extensions/lib/conformance-rules.mjs";
+import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
+import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
-  connectorConnectionDeclarationOf,
-  connectorConnectionProblems,
-} from "../../scripts/extensions/lib/connector-connection-fields.mjs";
+  ARTIFACT_ALLOWED_CINATRA_KEYS,
+  ARTIFACT_UI_ABI_VERSION,
+  ARTIFACT_UI_REGISTRY_ITEM_TYPES,
+  ARTIFACT_UI_RESERVED_SLOTS,
+  ARTIFACT_UI_SLOTS,
+} from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { CHAT_VIEWS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/chat-views-contract";
+import { HOST_PORT_NAMES } from "@cinatra-ai/sdk-extensions/host-context";
+import {
+  LLM_CAPABILITIES,
+  LLM_PROVIDER_ABI_VERSION,
+  LLM_PROVIDERS,
+  LLM_SKILL_DELIVERY_TRANSPORTS,
+  MCP_APPROVAL_MODES,
+  NATIVE_MCP_STATUSES,
+} from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
-/** The rule id of a wrong field about a connector's tools or connection (cinatra#5317). */
-const CONNECTOR_CONNECTION_FIELDS_RULE = "manifest.connector-connection-fields";
+/**
+ * The values the manifest rules read (cinatra#5421), in the shape
+ * `loadLiveRules` (scripts/extensions/lib/conformance-rules.mjs) returns. The
+ * check reads these constants from the text of the SDK files; the application
+ * does not ship those files, so the install takes the same constants from the
+ * SDK itself. A test compares the two readings field by field.
+ */
+export function manifestRuleValues() {
+  const abi = /^(\d+)\.(\d+)\.(\d+)/.exec(SDK_EXTENSIONS_ABI_VERSION);
+  return {
+    hostPortNames: new Set<string>(HOST_PORT_NAMES),
+    artifactAllowedCinatraKeys: new Set<string>(ARTIFACT_ALLOWED_CINATRA_KEYS),
+    connectorAccessConfigFormatVersion: CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION,
+    artifactUiSlots: new Set<string>(ARTIFACT_UI_SLOTS),
+    artifactUiReservedSlots: new Set<string>(ARTIFACT_UI_RESERVED_SLOTS),
+    artifactUiAbiVersion: ARTIFACT_UI_ABI_VERSION,
+    artifactUiRegistryItemTypes: new Set<string>(ARTIFACT_UI_REGISTRY_ITEM_TYPES),
+    artifactUiSdkAbiRange: abi ? `^${abi[1]}.${abi[2]}.${abi[3]}` : null,
+    sdkAbiVersion: SDK_EXTENSIONS_ABI_VERSION as string,
+    hostDesignPrimitivesModule: HOST_DESIGN_PRIMITIVES_MODULE,
+    hostDashboardCompositionModule: HOST_DASHBOARD_COMPOSITION_MODULE,
+    chatViewsAbiVersion: CHAT_VIEWS_ABI_VERSION,
+    llmProviderAbiVersion: LLM_PROVIDER_ABI_VERSION as number,
+    llmProviders: new Set<string>(LLM_PROVIDERS),
+    llmCapabilities: [...LLM_CAPABILITIES] as string[],
+    nativeMcpStatuses: new Set<string>(NATIVE_MCP_STATUSES),
+    mcpApprovalModes: new Set<string>(MCP_APPROVAL_MODES),
+    llmSkillDeliveryTransports: new Set<string>(LLM_SKILL_DELIVERY_TRANSPORTS),
+  };
+}
 
 /** Refusal raised when a package breaks a kind role rule. */
 export class KindRoleRuleError extends Error {
@@ -172,7 +244,10 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
   return [
     ...checkKindRoles(judged, published),
-    ...connectorConnectionProblems(connectorConnectionDeclarationOf(kind, block), pkg?.name).map((detail) => ({ rule: CONNECTOR_CONNECTION_FIELDS_RULE, file: "package.json", detail })),
+    // cinatra#5421: the manifest rules of the conformance check, the same code
+    // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
+    // store dir. An advisory finding of the check does not refuse.
+    ...manifestFindings(storeDir, judged, files),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
@@ -182,6 +257,61 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))).filter((f) => !declared.has(f.file)),
   ];
 }
+
+/**
+ * The blocking findings of the conformance check's manifest rules for the
+ * package at `storeDir`, read as the product treats it (`judged`). `files` are
+ * its regular files; as in CI, a `node_modules` folder is left out.
+ */
+function manifestFindings(storeDir: string, judged: Record<string, unknown>, files: string[]): KindRoleFinding[] {
+  const rules = manifestRuleValues();
+  const regular = files.filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
+  const found: Array<KindRoleFinding & { severity?: string }> = [
+    ...checkManifest(storeDir, judged, rules),
+    ...checkManifestShape(judged, regular, rules),
+    ...(judged.cinatra && typeof judged.cinatra === "object" ? extensionKindFindings(judged) : []),
+  ];
+  return found
+    .filter((f) => f.severity !== "advisory" && !MANIFEST_RULES_NOT_AT_INSTALL.has(f.rule))
+    .map(({ rule, file, detail, item }) => ({ rule, file, detail, ...(item ? { item } : {}) }));
+}
+
+/**
+ * The manifest rules of the check that do not refuse an install (cinatra#5421).
+ * Each asks a question an installed package answers otherwise:
+ * - whether a file the manifest names ships in the package tarball (the
+ *   `files` list, npm's file list). An installed package holds what it ships:
+ *   the store dir is the unpacked tarball, or every file a repository or an
+ *   archive gave. A named file that is not there stands as its own finding
+ *   (`*-unresolved`, `manifest.agent-missing-oas`).
+ * - whether an artifact publishes its display through its own `exports` (the
+ *   packaging rule of cinatra#3025): the build road imports a pinned artifact's
+ *   display by that name. An artifact installed while the app runs reaches its
+ *   display through the client bundle it declares, without that import (core's
+ *   own proof, src/lib/__tests__/made-up-extension-border-proof.test.ts,
+ *   `artifact.renderer-resolution`).
+ * - whether a connector's access declaration names exactly one of `default`
+ *   and `only`. The product reads a declaration without a scope as
+ *   `default: "admin"` (packages/sdk-extensions/src/access-config.ts), and its
+ *   own access gate at install refuses a declaration with both.
+ * - whether an LLM provider block names one of the three providers the SDK
+ *   lists. The product admits a provider an extension names (cinatra#5057, the
+ *   same proof: its made-up connector declares its own provider). Next stage:
+ *   the check reads the product's rule.
+ */
+const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
+  "manifest.logo-out-of-scope",
+  "manifest.artifact-ui-entry-out-of-scope",
+  "manifest.artifact-ui-registry-item-entry-out-of-scope",
+  "manifest.chat-views-entry-out-of-scope",
+  "manifest.agent-oas-unpublished",
+  "manifest.agent-assistant-config-unpublished",
+  "manifest.artifact-ui-exports-invalid",
+  "manifest.artifact-ui-exports-missing",
+  "manifest.artifact-ui-entry-not-exported",
+  "manifest.llm-provider-provider",
+  "manifest.connector-access-config-scope-xor",
+]);
 
 /**
  * The files of a package that its declared tool modules and renderer components

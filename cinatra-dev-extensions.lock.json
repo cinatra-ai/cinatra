@@ -235,7 +235,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "9d709b01c28d05d892f4591f711098b6df5b7d69"
+      "resolvedSha": "fc7698a6487735261b1fd72b26aba31163a8a54d"
     },
     {
       "packageName": "@cinatra-ai/github-connector",

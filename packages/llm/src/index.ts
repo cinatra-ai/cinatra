@@ -200,7 +200,7 @@ export {
 // SkillDeliveryAdapter centralizes provider-specific skill delivery.
 export {
   selectSkillDeliveryAdapter,
-  OpenAiShellSkillDelivery,
+  HostedShellSkillDelivery,
   AnthropicContainerSkillDelivery,
   type SkillDeliveryAdapter,
   type SkillDeliveryResult,
@@ -1056,6 +1056,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     provider: input.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Byte-identical when no cue (passthrough): preserve resolved.system exactly.
   const system = exec.systemCue
@@ -1151,13 +1152,14 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   let personalContext = "";
 
   if (!isEmptyInjectedSkillSet(input.injectedSkills)) {
-    // The transport the provider's connector declares, else core's provider ->
-    // mechanism map (cinatra#5112). An INLINE provider SHORT-CIRCUITS
+    // The transport the provider's connector declares, else inline (or the
+    // container entry core still keeps, cinatra#5117) (cinatra#5112). An INLINE provider SHORT-CIRCUITS
     // here: core performs the budgeted one-hop reference expansion itself and
     // never consults a delivery adapter or a connector surface, so a router
     // skill's reference files are reachable on an inline provider exactly as
     // they are through tool-mount / container delivery.
-    if (isInlineSkillMechanism(input.provider, declaredSkillDeliveryTransport(input.provider))) {
+    const transportDeclaration = declaredSkillDeliveryTransport(input.provider);
+    if (isInlineSkillMechanism(input.provider, transportDeclaration)) {
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
       });
@@ -1173,7 +1175,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       // Resolve the adapter only when there IS something catalog-backed to
       // deliver — a delta-only set never touches the provider seam.
       if (catalogSkillIds.length > 0) {
-        const delivery = selectSkillDeliveryAdapter(input.provider);
+        const delivery = selectSkillDeliveryAdapter(input.provider, transportDeclaration);
         const result = await delivery.deliver({
           skillIds: catalogSkillIds,
           selectionMode: input.skillSelectionMode,
@@ -1254,6 +1256,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     provider: input.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Execution-capability injection — exactly once, alongside (independent of)
   // MCP + skill injection. S1 is byte-identical at the provider boundary (the
@@ -1470,6 +1473,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Usage is emitted by the metering proxy (cinatra#2578); the frame carries the
   // skill attribution the transport seam cannot see.
@@ -1607,6 +1611,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   const { messages: _smuggledMessages, ...restNoMessages } = rest as typeof rest & {
     messages?: unknown;

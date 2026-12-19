@@ -26,6 +26,8 @@ import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 const PKG = "@cinatra-ai/install-e2e-fixture"; // any vendor — scope confers ZERO trust
 const VERSION = "1.0.0";
 const REGISTRY = "https://registry.cinatra.ai"; // a trusted activation host (publicRegistryUrl)
+// The access declaration a connector ships (cinatra#5421: the install runs the manifest rules, which ask for it).
+const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
 const REGISTER_MJS = `export function register(ctx) { ctx.logger.info("install-e2e fixture registered"); }\n`;
 
 type InstallState = {
@@ -51,6 +53,8 @@ beforeAll(async () => {
     }),
   );
   await writeFile(path.join(src, "register.mjs"), REGISTER_MJS);
+  await mkdir(path.join(src, "cinatra"), { recursive: true });
+  await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
   const out = path.join(workDir, "fixture.tgz");
   await tar.c({ gzip: true, cwd: path.join(workDir, "src"), file: out }, ["package"]);
   tarballBytes = await readFile(out);
@@ -225,6 +229,8 @@ describe("dev install E2E — dependency edges + forward gate (#180)", () => {
       }),
     );
     await writeFile(path.join(src, "register.mjs"), REGISTER_MJS);
+    await mkdir(path.join(src, "cinatra"), { recursive: true });
+    await writeFile(path.join(src, "cinatra", "config.json"), ACCESS_DECLARATION);
     const out = path.join(workDir, "depful.tgz");
     await tar.c({ gzip: true, cwd: path.join(workDir, "src-depful"), file: out }, ["package"]);
     const bytes = await readFile(out);
