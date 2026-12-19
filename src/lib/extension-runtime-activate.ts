@@ -46,7 +46,7 @@ import {
   type ExtensionModule,
   type PackageStoreRecord,
 } from "@cinatra-ai/sdk-extensions";
-import type { ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
@@ -1356,7 +1356,7 @@ export async function runHostExtensionInstallAndActivate(
   packageName: string,
   orgId: string | null,
   passedVersion?: string,
-  anchor?: { ownerLevel?: string },
+  anchor?: ExtensionActivateAnchor,
 ): Promise<ExtensionActivateResult> {
   // Resolve the canonical row to learn the source + version. The dispatcher
   // created it platform-scoped (organization_id IS NULL); the caller passes the
@@ -1407,7 +1407,10 @@ export async function runHostExtensionInstallAndActivate(
   // provenance the dispatcher recorded honestly, takes the new branch.
   const { isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
   if (isSuppliedDigestSource(row.source)) {
-    return runSuppliedInstallAndActivate(row, packageName, orgId, passedVersion);
+    // cinatra#5567: an upload that replaces the installed version names its own
+    // bytes; only a row that was itself supplied is ever replaced this way.
+    const source = anchor?.suppliedSource ?? row.source;
+    return runSuppliedInstallAndActivate({ ...row, source }, packageName, orgId, passedVersion);
   }
   if (!row.source || row.source.type !== "verdaccio") {
     // github / local / proposed sources WITHOUT a content digest, and bundled rows,

@@ -42,7 +42,11 @@ import {
   readArchivedManifestsFromStore,
 } from "../runtime-discovery-host";
 import { listInstalledExtensions } from "../canonical-store";
-import type { ExtensionKind, InstalledExtension } from "../canonical-types";
+import {
+  isSuppliedDigestSource,
+  type ExtensionKind,
+  type InstalledExtension,
+} from "../canonical-types";
 import { applyInstallRowPrecedence } from "../static-bundle-anchor";
 import { sourceVersion } from "../lifecycle-ui";
 import { isRegistryUnreachable } from "./registry-failure-class";
@@ -143,13 +147,14 @@ export function vendorFor(
   });
 }
 
-/** Raw installed semver from canonical source provenance (registry installs). */
+/** Raw installed semver from canonical source provenance. An uploaded package has
+ *  no version in its source; its row carries the one that was installed. */
 export function rawInstalledVersion(ext: InstalledExtension | null): string | null {
   if (!ext) return null;
   if (ext.source.type === "verdaccio" || ext.source.type === "bundled") {
     return ext.source.version;
   }
-  return null;
+  return isSuppliedDigestSource(ext.source) ? (ext.version ?? null) : null;
 }
 
 // Minimal structural shapes of the per-kind native descriptors the reader

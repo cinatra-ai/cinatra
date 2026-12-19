@@ -55,6 +55,11 @@ export default defineConfig({
         root,
         "packages/registries/src/version-compare.ts",
       ),
+      // The same for the update read model (the marketplace sweep's deps import it).
+      "@cinatra-ai/registries/src/update-read-model": path.join(
+        root,
+        "packages/registries/src/update-read-model.ts",
+      ),
       "@cinatra-ai/registries": path.join(root, "packages/registries/src/index.ts"),
       // `@modelcontextprotocol/server` is the published npm package (exact
       // `2.0.0`; cinatra#2218 L1 retired the vendored copy). Its dist

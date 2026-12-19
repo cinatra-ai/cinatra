@@ -84,6 +84,18 @@ function isConnectorShapedSlug(slug: string): boolean {
   return CONNECTOR_PREFIX_RE.test(slug) && !OTHER_KIND_SUFFIX_RE.test(slug);
 }
 
+/**
+ * True if `slug` cannot name an agent of ANY vendor (cinatra#6332): a slug a
+ * workspace package reserves, the shape of a connector name, or the suffix of
+ * another kind (`-artifact(s)`, `-skill`, `-workflow`; the workspace globs pick
+ * up `extensions/<vendor>/<slug>-connector` and `-workflow` directories). Read
+ * from the same shapes as the checks above, never from a list of extensions.
+ */
+export function isSlugOfAnotherKind(slug: string): boolean {
+  if (RESERVED_WORKSPACE_PACKAGE_SLUGS.has(slug) || isConnectorShapedSlug(slug)) return true;
+  return OTHER_KIND_SUFFIX_RE.test(slug) && !slug.endsWith("-agent");
+}
+
 const CANONICAL_AGENT_NAME_RE = /^@cinatra-ai\/([a-z0-9][a-z0-9-]*)$/;
 
 /**
