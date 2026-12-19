@@ -64,22 +64,14 @@ export type {
   LlmBatchV2Surface,
 } from "./types";
 
-// Attachment capability registry (pure).
-export {
-  CAPABILITY_RULES,
-  resolveAttachmentCapability,
-  extensionForIngestibleMime,
-  filenameExtensionMatchesMime,
-} from "./attachments/capability-registry";
-export type {
-  LlmProviderId,
-  AttachmentNativeKind,
-  CapabilityRule,
-  CapabilityDecision,
-} from "./attachments/capability-registry";
+// Attachment resolution (pure): the decision reads the rules a provider's
+// adapter states; the file-name extension helpers infer an extension from a
+// file's media type.
 export {
   resolveAttachments,
   manifestToModelText,
+  extensionForIngestibleMime,
+  filenameExtensionMatchesMime,
 } from "./attachments/resolve-attachments";
 export type {
   ResolvedAttachmentPart,
