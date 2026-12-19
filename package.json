@@ -440,7 +440,6 @@
     "@tanstack/react-query": "^5.101.0",
     "@trpc/server": "^11.17.0",
     "better-auth": "^1.6.23",
-    "bpmn-moddle": "10.0.0",
     "bullmq": "^5.80.1",
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",

@@ -391,10 +391,6 @@ const nextConfig: NextConfig = {
     // resolve it at runtime via pnpm's virtual store (.pnpm/) instead of Turbopack
     // trying (and failing) to bundle it from the transpiled @cinatra-ai/a2a source.
     "@a2a-js/sdk",
-    // bpmn-moddle + its moddle / moddle-xml deps are ESM-only XML parsers used
-    // server-side at workflow-extension install time (and the BPMN CI gate).
-    // Keep external; never bundle into the client/edge graph.
-    "bpmn-moddle",
     "moddle",
     "moddle-xml",
     // typescript is the parser behind the runtime-extension host-peer
