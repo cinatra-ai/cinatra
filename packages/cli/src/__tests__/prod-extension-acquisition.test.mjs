@@ -147,6 +147,28 @@ describe("readRequiredExtensionsLock", () => {
     expect(() => readRequiredExtensionsLock(p)).toThrow(re);
   });
 
+  it("accepts an entry that names its archive host, and one that names none", () => {
+    const dir = scratch();
+    const p = writeLock(dir, lockDoc({ archiveHost: "mirror.example.test" }));
+    expect(readRequiredExtensionsLock(p).packages[0].archiveHost).toBe("mirror.example.test");
+    const dir2 = scratch();
+    expect(readRequiredExtensionsLock(writeLock(dir2, lockDoc())).packages[0].archiveHost).toBeUndefined();
+  });
+
+  it.each([
+    "https://mirror.example.test",
+    "mirror.example.test/path",
+    "user@mirror.example.test",
+    "Mirror.Example.Test",
+    "mirror example",
+    "",
+    "-bad.example.test",
+    42,
+  ])("rejects a bad archiveHost (%j)", (value) => {
+    const dir = scratch();
+    expect(() => readRequiredExtensionsLock(writeLock(dir, lockDoc({ archiveHost: value })))).toThrow(/archiveHost/);
+  });
+
   it("rejects duplicates and empty package lists", () => {
     const dir = scratch();
     const doc = lockDoc();
@@ -398,12 +420,12 @@ function fetchFor(gzBuffer, { status = 200 } = {}) {
   });
 }
 
-async function workspaceWithLock(gzBuffer) {
+async function workspaceWithLock(gzBuffer, entryOverrides = {}) {
   const root = scratch("acq-ws-");
   writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
   const tarBuffer = await gunzipBounded(gzBuffer);
   const { records } = await inspectTarball(tarBuffer, { tar });
-  writeLock(root, lockDoc({ treeSha256: foldTreeHash(records) }));
+  writeLock(root, lockDoc({ treeSha256: foldTreeHash(records), ...entryOverrides }));
   return root;
 }
 
@@ -439,6 +461,38 @@ describe("acquireProdRequiredExtensions", () => {
     expect(r.results).toEqual([
       expect.objectContaining({ action: "downloaded", pkgName: "@scope/sample-connector" }),
     ]);
+  });
+
+  it("requests the archive from the host the lock entry names", async () => {
+    // Only the mirror serves the archive: any other host answers 404, so a
+    // request that ignores the lock entry's archiveHost makes the run reject.
+    const gz = await goodArchive();
+    const root = await workspaceWithLock(gz, { archiveHost: "mirror.example.test:8443" });
+    const mirrorUrl = `https://mirror.example.test:8443/scope-org/sample-connector/tar.gz/${SHA_A}`;
+    const urls = [];
+    const fetchImpl = async (url, ...rest) => {
+      urls.push(String(url));
+      return fetchFor(gz, { status: String(url) === mirrorUrl ? 200 : 404 })(url, ...rest);
+    };
+    await expect(
+      acquireProdRequiredExtensions({ repoRoot: root, fetchImpl, sleepImpl: async () => {}, log: () => {} }),
+    ).resolves.toMatchObject({ results: [{ action: "downloaded" }] });
+    expect(urls).toEqual([mirrorUrl]);
+  });
+
+  it("requests the archive from the default host when the lock entry names none", async () => {
+    const gz = await goodArchive();
+    const root = await workspaceWithLock(gz);
+    const urls = [];
+    await acquireProdRequiredExtensions({
+      repoRoot: root,
+      fetchImpl: async (url, ...rest) => {
+        urls.push(String(url));
+        return fetchFor(gz)(url, ...rest);
+      },
+      log: () => {},
+    });
+    expect(urls).toEqual([URL_X]);
   });
 
   it("downloads, verifies, and installs; re-run verifies in place", async () => {
