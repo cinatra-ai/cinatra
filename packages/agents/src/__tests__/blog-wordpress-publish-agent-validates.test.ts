@@ -14,17 +14,22 @@
  * The pack ships NO screen of its own (cinatra#3650, #4313, #4150): the run
  * parks on the host's review of the pinned revision (gather_review_target ->
  * review_post, marked cinatra.artifactReview) before the words are read, and
- * the publish node is the declared publishing step (publishes: true +
- * publishRows), so the host's publish card is the one stop in front of the
- * outward call. The post's record is read after the review (read_post_record,
+ * TWO nodes are declared publishing steps (publishes: true + publishRows), so
+ * the host's publish card is the stop in front of each outward call
+ * (cinatra#6394): create_draft creates the post as a DRAFT (the state the
+ * application's former WordPress publishing created a post in) behind the
+ * first card, and publish makes that draft public behind the second card, the
+ * person's separate, explicit decision. A flow check behind create_draft
+ * (draft_check_wrap, draft_check, draft_branch) lets only a confirmed draft go
+ * on to the second card. The post's record is read after the review (read_post_record,
  * from the start input); flow steps (a template, a jq extract and a branch)
  * check the review's answer, and only an approval goes on to the host's own
  * content read of the approved revision (artifact_content_read); every other
  * answer fails the run through the host's run_refuse. The page's
  * title is answered as plain text by a template and a jq extract behind that
  * read. The pack runs no tool module of its own. The HTML of the page is written by a model step that
- * follows a skill (write_post_html, cinatra#4893): the card shows the title and
- * the HTML, and the publish step sends that HTML unchanged.
+ * follows a skill (write_post_html, cinatra#4893): the first card shows the title
+ * and the HTML, and the create_draft step sends that HTML unchanged.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -54,6 +59,12 @@ const skill = [
   (oas as { $referenced_components: Record<string, { data?: { system?: string } }> })
     .$referenced_components["publish"].data?.system ?? "",
 ].join("\n\n");
+// The first publishing step's instruction: it creates the post as a draft
+// (cinatra#6394), so the facts about the title, the HTML and the status sent
+// are read from here and the facts about making the draft public from `skill`.
+const draftSkill =
+  (oas as { $referenced_components: Record<string, { data?: { system?: string } }> })
+    .$referenced_components["create_draft"].data?.system ?? "";
 const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
 
 // The runtime surfaces whatever data edge feeds a step's input, so a test that
@@ -113,29 +124,40 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     expect(llm.capabilityRequired).toBeUndefined();
   });
 
-  it("Pin 4: no pack screen (no hitlScreens) + toolboxes OMITTED; the publish node is the publishing step", () => {
+  it("Pin 4: no pack screen (no hitlScreens) + toolboxes OMITTED; two publishing steps: create_draft, then publish", () => {
     const meta = (oas.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
     expect(meta.hitlScreens).toBeUndefined();
     expect(meta.toolboxes).toBeUndefined();
     const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
-    const publishMeta = (components.publish.metadata as Record<string, unknown>).cinatra as Record<
-      string,
-      unknown
-    >;
-    expect(publishMeta.publishes).toBe(true);
-    // The card shows the title and the HTML that goes out. The approved words
-    // are not a second row: the publish step takes only the HTML, so the
+    const cinatraOf = (id: string): Record<string, unknown> =>
+      ((components[id].metadata ?? {}) as Record<string, unknown>).cinatra as Record<string, unknown> ?? {};
+    // Exactly two steps are declared publishing steps, so the host stops the
+    // run on exactly two publish cards: the first in front of the draft's
+    // creation, the second in front of the step that makes the draft public.
+    expect(
+      Object.keys(components)
+        .filter((id) => cinatraOf(id).publishes === true)
+        .sort(),
+    ).toEqual(["create_draft", "publish"]);
+    // The first card shows the title and the HTML that goes out. The approved
+    // words are not a second row: the draft step takes only the HTML, so the
     // approval record carries the body once.
-    expect(publishMeta.publishRows).toEqual([
+    expect(cinatraOf("create_draft").publishRows).toEqual([
       { label: "Title", input: "postTitle" },
       { label: "Post HTML", input: "postHtml" },
     ]);
-    // The write-back is NOT a publishing step: one publish card per run.
-    const writeMeta = (components.write_address.metadata as Record<string, unknown>).cinatra as Record<
-      string,
-      unknown
-    >;
-    expect(writeMeta.publishes).toBe(false);
+    // The second card shows the draft that already exists (its title, its id
+    // and its address on the site) and what declining it leaves behind. It
+    // carries no body: the draft already holds the HTML the first card showed.
+    expect(cinatraOf("publish").publishRows).toEqual([
+      { label: "Title", input: "postTitle" },
+      { label: "Draft id on the site", input: "draftPostId" },
+      { label: "Draft address", input: "draftAddress" },
+      { label: "If you do not publish", input: "declineNote" },
+    ]);
+    // Neither the write-back nor the HTML step is a publishing step.
+    expect(cinatraOf("write_address").publishes).toBe(false);
+    expect(cinatraOf("write_post_html").publishes).toBe(false);
   });
 
   it("Pin 4b: the host review of the pinned revision comes before anything is read for publishing", () => {
@@ -209,7 +231,17 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "read_post_text->post_title_wrap",
       "post_title_wrap->post_title",
       "post_title->write_post_html",
-      "write_post_html->publish",
+      "write_post_html->create_draft",
+      "create_draft->draft_check_wrap",
+      "draft_check_wrap->draft_check",
+      "draft_check->draft_branch",
+      "draft_branch[draft]->publish",
+      "draft_branch[default]->refuse_draft_not_created",
+      "refuse_draft_not_created->draft_not_created",
+      "draft_not_created->end",
+      "draft_branch[unconfirmed]->refuse_draft_unconfirmed",
+      "refuse_draft_unconfirmed->draft_unconfirmed",
+      "draft_unconfirmed->end",
       "publish->write_address",
       "write_address->end",
     ]);
@@ -236,7 +268,7 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     ]);
     // The flow runs no pack tool at all: no step is an extension_tool call; the
     // host calls are the two record reads, the content read, the write-back and
-    // the five refusals.
+    // the seven refusals (five behind the review, two behind the draft's creation).
     const toolsOfSteps = Object.values(components)
       .map((c) => (c.data as { tool?: string } | undefined)?.tool)
       .filter((t): t is string => typeof t === "string")
@@ -247,6 +279,8 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "artifacts_get",
       "artifacts_get",
       "objects_update",
+      "run_refuse",
+      "run_refuse",
       "run_refuse",
       "run_refuse",
       "run_refuse",
@@ -308,31 +342,49 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "review_answer_check.recordTitle->recordTitle",
     ]);
     expect(edgesInto("post_title")).toEqual(["post_title_wrap.output->text"]);
-    // The publish step takes the approved artifact and revision and the
-    // truncation flag from the read step, the title from the title step, the
-    // HTML from the HTML step and the site from the start input: one edge for
-    // each input, from exactly that source, and no other edge into the step
-    // (not the words a second time). The runtime surfaces whatever feeds an
-    // input, so the title and the HTML on the card and in the site write are
-    // the ones named here.
-    expect(edgesInto("publish")).toEqual([
+    // The draft step takes the truncation flag from the read step, the title
+    // from the title step, the HTML from the HTML step and the site from the
+    // start input: one edge for each input, from exactly that source, and no
+    // other edge into the step (not the words a second time). The runtime
+    // surfaces whatever feeds an input, so the title and the HTML on the first
+    // card and in the site write are the ones named here.
+    expect(edgesInto("create_draft")).toEqual([
       "post_title.title->postTitle",
-      "read_post_text.artifactId->postArtifactId",
-      "read_post_text.representationRevisionId->postRepresentationRevisionId",
       "read_post_text.truncated->truncated",
       "start.instanceId->instanceId",
       "write_post_html.postHtml->postHtml",
     ]);
-    expect(titlesOf(stepOf("publish").inputs)).toEqual([
+    expect(titlesOf(stepOf("create_draft").inputs)).toEqual([
       "instanceId",
-      "postArtifactId",
       "postHtml",
-      "postRepresentationRevisionId",
       "postTitle",
       "truncated",
     ]);
-    // The HTML the person sees on the card is the HTML the publish step sends:
-    // it is written from the approved words (and from nothing else).
+    // The publish step takes the approved artifact and revision from the read
+    // step, the title from the title step, the draft's id and address from the
+    // draft step, the line about a decline from the draft check and the site
+    // from the start input: one edge for each input, from exactly that source.
+    // It takes no HTML and no words: the draft already holds the HTML.
+    expect(edgesInto("publish")).toEqual([
+      "create_draft.draftAddress->draftAddress",
+      "create_draft.draftPostId->draftPostId",
+      "draft_check.declineNote->declineNote",
+      "post_title.title->postTitle",
+      "read_post_text.artifactId->postArtifactId",
+      "read_post_text.representationRevisionId->postRepresentationRevisionId",
+      "start.instanceId->instanceId",
+    ]);
+    expect(titlesOf(stepOf("publish").inputs)).toEqual([
+      "declineNote",
+      "draftAddress",
+      "draftPostId",
+      "instanceId",
+      "postArtifactId",
+      "postRepresentationRevisionId",
+      "postTitle",
+    ]);
+    // The HTML the person sees on the first card is the HTML the draft step
+    // sends: it is written from the approved words (and from nothing else).
     expect(edgesInto("write_post_html")).toEqual(["read_post_text.text->postText"]);
     // The write-back writes onto the approved artifact, the run's own receipt
     // ends the flow, and the review's start revision feeds only the review.
@@ -420,6 +472,132 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     ).toEqual(["approved"]);
   });
 
+  it("Pin 4e: only a post the site confirmed as a draft goes on to the second card; every other answer ends the run with a message", () => {
+    // The check reads the status and the id the draft step reported and the
+    // branch sends only `draft` on. Both other answers fail the run through the
+    // host's run_refuse with their own sentence, then end on their own message
+    // node, with no second card and no step that touches the site in between.
+    const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    expect(edgesInto("draft_check_wrap")).toEqual([
+      "create_draft.draftPostId->draftPostId",
+      "create_draft.draftStatus->draftStatus",
+    ]);
+    expect(edgesInto("draft_check")).toEqual(["draft_check_wrap.output->text"]);
+    expect(titlesOf(components.draft_check.outputs)).toEqual([
+      "declineNote",
+      "idShown",
+      "statusShown",
+      "verdict",
+    ]);
+    expect(edgesInto("draft_branch")).toEqual(["draft_check.verdict->verdict"]);
+    const branch = components.draft_branch;
+    expect(branch.component_type).toBe("BranchingNode");
+    expect(branch.mapping).toEqual({ draft: "draft", unconfirmed: "unconfirmed" });
+    const control = oas.control_flow_connections as Array<{
+      from_node: { $component_ref: string };
+      from_branch?: string | null;
+      to_node: { $component_ref: string };
+    }>;
+    const successorsOf = (id: string) =>
+      control.filter((e) => e.from_node.$component_ref === id).map((e) => e.to_node.$component_ref);
+    const refusals = control
+      .filter((e) => e.from_node.$component_ref === "draft_branch" && e.from_branch !== "draft")
+      .map((e) => e.to_node.$component_ref)
+      .sort();
+    expect(refusals).toEqual(["refuse_draft_not_created", "refuse_draft_unconfirmed"]);
+    for (const id of refusals) {
+      const refuse = components[id];
+      expect(refuse.component_type).toBe("ApiNode");
+      const refuseData = refuse.data as { tool?: string; input?: { sentence?: unknown } };
+      expect(refuseData.tool).toBe("run_refuse");
+      expect(typeof refuseData.input?.sentence).toBe("string");
+      expect((refuseData.input?.sentence as string).length).toBeGreaterThan(0);
+      const message = id.slice("refuse_".length);
+      expect(successorsOf(id)).toEqual([message]);
+      expect(components[message].component_type).toBe("OutputMessageNode");
+      expect(successorsOf(message)).toEqual(["end"]);
+    }
+    expect(edgesInto("refuse_draft_not_created")).toEqual(["start.cinatra_run_id->cinatra_run_id"]);
+    // The refusal for a post the site did not confirm names its status and id,
+    // and says the post may already be visible.
+    expect(edgesInto("refuse_draft_unconfirmed")).toEqual([
+      "draft_check.idShown->idShown",
+      "draft_check.statusShown->statusShown",
+      "start.cinatra_run_id->cinatra_run_id",
+    ]);
+    const unconfirmed = (components.refuse_draft_unconfirmed.data as { input: { sentence: string } }).input
+      .sentence;
+    expect(unconfirmed).toContain("{{ statusShown }}");
+    expect(unconfirmed).toContain("{{ idShown }}");
+    expect(unconfirmed).toContain("may already be visible");
+    // Nothing but the draft branch leads into the publish step.
+    expect(
+      control
+        .filter((e) => e.to_node.$component_ref === "publish")
+        .map((e) => `${e.from_node.$component_ref}[${e.from_branch}]`),
+    ).toEqual(["draft_branch[draft]"]);
+  });
+
+  it("Pin 4f (cinatra#6394): the draft is created before the person's publish decision, and the public step sits behind it", () => {
+    const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const control = oas.control_flow_connections as Array<{
+      from_node: { $component_ref: string };
+      to_node: { $component_ref: string };
+    }>;
+    // Every path of the flow from its start to the public step passes through
+    // the draft step: with create_draft removed, publish cannot be reached.
+    const reachable = (without: string, from: string): Set<string> => {
+      const seen = new Set<string>();
+      const stack = [from];
+      while (stack.length > 0) {
+        const id = stack.pop() as string;
+        if (id === without || seen.has(id)) continue;
+        seen.add(id);
+        for (const e of control) if (e.from_node.$component_ref === id) stack.push(e.to_node.$component_ref);
+      }
+      return seen;
+    };
+    expect(reachable("create_draft", "start").has("publish")).toBe(false);
+    expect(reachable("none", "start").has("publish")).toBe(true);
+    // The draft step is entered from the HTML step only; the write-back follows
+    // the public step and nothing else.
+    expect(
+      control.filter((e) => e.to_node.$component_ref === "create_draft").map((e) => e.from_node.$component_ref),
+    ).toEqual(["write_post_html"]);
+    expect(
+      control.filter((e) => e.to_node.$component_ref === "write_address").map((e) => e.from_node.$component_ref),
+    ).toEqual(["publish"]);
+    // Both steps are publishing steps, so the host holds the run in front of
+    // each until the person decides on its own card: without the second
+    // decision the run stops with the draft on the site and nothing public.
+    const publishes = (id: string) =>
+      ((components[id].metadata as Record<string, unknown>).cinatra as Record<string, unknown>).publishes;
+    expect(publishes("create_draft")).toBe(true);
+    expect(publishes("publish")).toBe(true);
+    // The draft step creates the post in the draft state and sends no status
+    // that makes it public.
+    expect(draftSkill).toContain("AS A DRAFT");
+    expect(draftSkill).toContain("A draft is not public.");
+    expect(draftSkill).toContain("and the status `draft`>");
+    expect(draftSkill).toContain("Always send the status `draft` explicitly");
+    expect(draftSkill).toContain("Never send `publish`, `future`, `private` or `pending`, and never a publish date.");
+    expect(draftSkill).toContain("You never make the post public yourself.");
+    // The public step acts on the draft that exists: it takes the draft's id
+    // and no HTML, updates that post with the one status that publishes it,
+    // creates no post, and runs only after the second decision.
+    expect(titlesOf(stepOf("publish").inputs)).toContain("draftPostId");
+    expect(titlesOf(stepOf("publish").inputs)).not.toContain("postHtml");
+    expect(skill).toContain("Without that decision you never run and the post stays a draft.");
+    expect(skill).toContain("you run only after the person chose Publish there");
+    expect(skill).toContain("Choose the ability that updates an EXISTING post by its id AND can make it PUBLICLY VISIBLE");
+    expect(skill).toContain("An ability that creates a new post does NOT satisfy this step.");
+    expect(skill).toContain("Send no other argument: no title, no body, no excerpt, no date.");
+    expect(skill).toContain("you never create a new post");
+    // A decline of the second card leaves the post a draft: the failure
+    // envelope says the post stays a draft on the site.
+    expect(skill).toContain("(the post stays a draft on the site)");
+  });
+
   it("Pin 5: single ApiNode targeting templated /api/llm-bridge, agent_id, no skill_source_path", () => {
     const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const publish = components.publish as Record<string, unknown>;
@@ -432,6 +610,16 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     // declares a list is offered those and nothing else.
     const publishMeta = (publish.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
     expect(publishMeta.tools).toEqual(["wordpress_site_tools_list", "wordpress_site_tool_write"]);
+    // The draft step is the same kind of node with the same identity and the
+    // same ceiling.
+    const draft = components.create_draft as Record<string, unknown>;
+    expect(draft.component_type).toBe("ApiNode");
+    expect(draft.url).toBe("{{CINATRA_BASE_URL}}/api/llm-bridge");
+    const draftData = draft.data as Record<string, unknown>;
+    expect(draftData.agent_id).toBe("blog-wordpress-publish-agent");
+    expect(draftData.skill_source_path).toBeUndefined();
+    const draftMeta = (draft.metadata as Record<string, unknown>).cinatra as Record<string, unknown>;
+    expect(draftMeta.tools).toEqual(["wordpress_site_tools_list", "wordpress_site_tool_write"]);
   });
 
   // THE HTML STEP FOLLOWS THE SKILL THE PACK DECLARES (cinatra#4893). The bridge
@@ -456,6 +644,7 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     // explicit skill path (that would skip the declared edge).
     expect(data.agent_id).toBe(path.basename(agentDir));
     expect(data.agent_id).toBe((stepOf("publish").data as Record<string, unknown>).agent_id);
+    expect(data.agent_id).toBe((stepOf("create_draft").data as Record<string, unknown>).agent_id);
     expect(Object.hasOwn(data, "skill_source_path")).toBe(false);
     // No tool ceiling on the step (a ceiling removes the skill tool), and no
     // toolbox: the skill is the only thing the model is offered.
@@ -569,39 +758,46 @@ describe("blog-wordpress-publish-agent — inline instruction contract", () => {
     expect(skill).not.toMatch(/post\.wordpressDrafts/);
   });
 
-  it("publishes through the site's own catalogue, and only a publicly published page", () => {
-    expect(skill).toContain("wordpress_site_tools_list");
-    expect(skill).toContain("wordpress_site_tool_write");
-    expect(skill).not.toContain("wordpress_site_tool_call");
+  it("reaches the site through the site's own catalogue; the draft step creates only a draft, the public step makes only that draft public", () => {
+    for (const text of [skill, draftSkill]) {
+      expect(text).toContain("wordpress_site_tools_list");
+      expect(text).toContain("wordpress_site_tool_write");
+      expect(text).not.toContain("wordpress_site_tool_call");
+    }
     expect(skill).toContain("PUBLICLY VISIBLE");
     // Nothing reaches the site before the person's decision on the host's
     // publish card, so a decline has nothing to remove and the delete-on-reject
     // call is gone.
     expect(skill).toContain("you run only after the person chose Publish there");
+    expect(draftSkill).toContain("you run only after the person chose Publish there");
     expect(skill).not.toContain("blog_post_publish_wordpress_delete");
-    // The body is the HTML the skill step wrote, sent unchanged.
-    expect(skill).toContain("`postHtml: string` — THE BODY YOU PUBLISH");
-    expect(skill).toContain("you convert nothing yourself");
-    expect(skill).toContain("When `postHtml` is empty, there is no body the person saw");
+    expect(draftSkill).not.toContain("blog_post_publish_wordpress_delete");
+    // The body is the HTML the skill step wrote, sent unchanged, by the draft step.
+    expect(draftSkill).toContain("`postHtml: string` — THE BODY");
+    expect(draftSkill).toContain("you convert nothing yourself");
+    expect(draftSkill).toContain("When `postHtml` is empty, there is no body the person saw");
+    // The public step is given no body: the draft already holds it.
+    expect(skill).toContain("You do NOT send the title or the body again");
   });
 
   it("takes the page's title only from the title the publish card shows, never from the artifact's current state", () => {
-    expect(skill).toContain("The page's title is `postTitle`, exactly as given");
-    expect(skill).toContain("never take one from a section heading inside `postHtml`");
-    // No title on the card: nothing is published.
-    expect(skill).toContain("An empty `postTitle` means there is no title the person saw");
-    // The publish step is handed no record of the artifact at all, only the
-    // title and the HTML the card shows (not the words a second time).
-    expect(titlesOf(stepOf("publish").inputs)).toEqual([
+    expect(draftSkill).toContain("The post's title is `postTitle`, exactly as given");
+    expect(draftSkill).toContain("never take one from a section heading inside `postHtml`");
+    // No title on the card: nothing is created.
+    expect(draftSkill).toContain("An empty `postTitle` means there is no title the person saw");
+    // The draft step is handed no record of the artifact at all, only the
+    // title and the HTML the first card shows (not the words a second time).
+    expect(titlesOf(stepOf("create_draft").inputs)).toEqual([
       "instanceId",
-      "postArtifactId",
       "postHtml",
-      "postRepresentationRevisionId",
       "postTitle",
       "truncated",
     ]);
-    // The title that goes out is the one the card shows: the one edge into the
+    // The title that goes out is the one the cards show: the one edge into each
     // title input comes from the title step's output.
+    expect(edgesInto("create_draft").filter((e) => e.endsWith("->postTitle"))).toEqual([
+      "post_title.title->postTitle",
+    ]);
     expect(edgesInto("publish").filter((e) => e.endsWith("->postTitle"))).toEqual([
       "post_title.title->postTitle",
     ]);
@@ -615,6 +811,26 @@ describe("blog-wordpress-publish-agent — inline instruction contract", () => {
   it("declares no field renderer: a run never stops on a pack screen", () => {
     const cinatra = (pkg.cinatra ?? {}) as Record<string, unknown>;
     expect(cinatra.fieldRenderers).toBeUndefined();
+  });
+
+  it("the draft step's envelopes carry exactly its declared output keys, and the failure envelope is empty", () => {
+    const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const declared = (components.create_draft.outputs as Array<{ title: string }>).map((o) => o.title).sort();
+    expect(declared).toEqual(["draftAddress", "draftPostId", "draftStatus", "summary"]);
+    const created = /```json\n([\s\S]*?)\n```/.exec(draftSkill.slice(draftSkill.indexOf("The created envelope")));
+    expect(created, "the recipe spells out its created envelope").toBeTruthy();
+    expect(Object.keys(JSON.parse(created![1]) as Record<string, unknown>).sort()).toEqual(declared);
+    const failed = /```json\n([\s\S]*?)\n```/.exec(
+      draftSkill.slice(draftSkill.indexOf("The failure envelope, when no post was created")),
+    );
+    expect(failed, "the recipe spells out its failure envelope").toBeTruthy();
+    const envelope = JSON.parse(failed![1]) as Record<string, unknown>;
+    expect(Object.keys(envelope).sort()).toEqual(declared);
+    // A failed creation reports no status, no id and no address, so the check
+    // behind it can never take it for a draft.
+    expect(envelope.draftStatus).toBe("");
+    expect(envelope.draftPostId).toBe("");
+    expect(envelope.draftAddress).toBe("");
   });
 
   it("the failure envelope carries exactly the declared output keys, approved, and the empty patch", () => {
