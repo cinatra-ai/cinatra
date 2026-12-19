@@ -38,7 +38,59 @@ export type AgentHitlScreenGate = {
   currentValues: Record<string, unknown>;
   /** The setup-loop field identity, or `null` for a mid-run gate. */
   fieldName: string | null;
+  /**
+   * The step's published surface (cinatra#5649), by surface id, as the run
+   * stream carries it (`a2uiSurfaces`): present only when the cookie door read
+   * one off the run's log. UNTRUSTED frames; the surface mount reads them.
+   */
+  a2uiSurfaces?: Readonly<Record<string, unknown>>;
+  /**
+   * The run log entry that created that surface (cinatra#5649): the same on
+   * every read of the same creation, new for a surface created again.
+   */
+  a2uiSurfaceCreation?: string;
 };
+
+/** Whether two frames read from the run's log are the same frame. */
+function sameFrame(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * THE SURFACE'S FRAMES STAY THE SAME OBJECTS WHILE THE SURFACE IS THE SAME
+ * (cinatra#5649). The card reads its state again on a new wire ref, a focus or
+ * after a send, and each read hands over new frame objects. The surface mount
+ * starts a surface again, without the person's picks, when its first frame is a
+ * new object. So a read of the SAME creation keeps the earlier frames: the
+ * earlier list itself when the new read holds the same frames, the earlier
+ * frames followed by the new ones when the new read only appends. A read of
+ * another creation, another step, or frames that do not continue the earlier
+ * ones takes the new frames, and the surface starts again.
+ */
+export function keepGateSurfaceFrames(
+  previous: AgentHitlScreenState | null,
+  next: AgentHitlScreenState,
+): AgentHitlScreenState {
+  if (next.state !== "asking" || previous === null || previous.state !== "asking") return next;
+  const was = previous.gate;
+  const now = next.gate;
+  if (
+    now.a2uiSurfaces === undefined ||
+    was.a2uiSurfaces === undefined ||
+    now.a2uiSurfaceCreation === undefined ||
+    now.a2uiSurfaceCreation !== was.a2uiSurfaceCreation
+  ) {
+    return next;
+  }
+  const ids = Object.keys(now.a2uiSurfaces);
+  if (ids.length !== 1 || Object.keys(was.a2uiSurfaces).join() !== ids[0]) return next;
+  const before = was.a2uiSurfaces[ids[0]];
+  const after = now.a2uiSurfaces[ids[0]];
+  if (!Array.isArray(before) || !Array.isArray(after) || after.length < before.length) return next;
+  if (!before.every((frame, i) => sameFrame(frame, after[i]))) return next;
+  const frames = after.length === before.length ? before : [...before, ...after.slice(before.length)];
+  return { ...next, gate: { ...now, a2uiSurfaces: { [ids[0]]: frames } } };
+}
 
 /**
  * What this run's HITL screen is, including "there is none".

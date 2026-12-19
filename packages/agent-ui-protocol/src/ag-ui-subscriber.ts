@@ -3,7 +3,12 @@ import "server-only";
 import { readRecentRunEventsReverse, readRunEvents } from "@cinatra-ai/a2a";
 
 import type { AgUiEvent } from "./events";
-import { A2UI_FRAME_MAX_BYTES, readA2UiFrame, type A2UiFrame } from "./a2ui-messages";
+import {
+  A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
+  readA2UiFrame,
+  type A2UiFrame,
+} from "./a2ui-messages";
 
 /**
  * Does this INTERRUPT declare a typed lifecycle interaction (cinatra#2568)?
@@ -181,6 +186,61 @@ export async function* subscribeToAgUiEventsWithId(
   }
 }
 
+/**
+ * One A2UI entry of the run's log as the frame a reader receives: the
+ * published message without its channel discriminator, read by readA2UiFrame.
+ * Null for a frame that is not an object, carries no single known kind, or
+ * names no surface of this run; the message is passed on unjudged. The run
+ * stream (`subscribeToRunStreamWithId`) and the paused step's surface read
+ * (`readRunGateSurfaceFrames`) both take their frames from here.
+ */
+function runLogA2UiFrame(payload: Record<string, unknown>, runId: string): A2UiFrame | null {
+  const { channel: _a2uiChannel, ...published } = payload;
+  void _a2uiChannel;
+  return readA2UiFrame(published, runId);
+}
+
+/**
+ * THE PAUSED STEP'S PUBLISHED SURFACE, as a snapshot (cinatra#5649): the frames
+ * of the surface `a2uiGateSurfaceId(runId, reviewTaskId)` from its newest
+ * `createSurface` on, in log order, exactly as the run stream hands them to a
+ * screen that holds the stream. Null when the run log holds no such surface in
+ * its recent entries, when that surface was deleted after it was created, or
+ * when the run ended after it (a reader ends every surface of the run at the
+ * terminal). A bounded reverse read; no subscription.
+ *
+ * `creation` is the log entry id of that `createSurface`: two reads of the same
+ * creation name the same entry, and a surface created again under the same id
+ * names a new one, even when its frames are the same.
+ */
+export type RunGateSurfaceRead = { creation: string; frames: A2UiFrame[] };
+
+export async function readRunGateSurfaceFrames(
+  runId: string,
+  reviewTaskId: string,
+): Promise<RunGateSurfaceRead | null> {
+  const surfaceId = a2uiGateSurfaceId(runId, reviewTaskId);
+  const entries = await readRecentRunEventsReverse(runId, 300, {
+    maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
+  });
+  const newestFirst: A2UiFrame[] = [];
+  for (const { id, event: payload } of entries) {
+    const channel = (payload as { channel?: string }).channel;
+    if (channel === "ag-ui") {
+      const t = (payload as { type?: string }).type;
+      if (t === "RUN_FINISHED" || t === "RUN_ERROR") return null;
+      continue;
+    }
+    if (channel !== "a2ui") continue;
+    const frame = runLogA2UiFrame(payload, runId);
+    if (!frame || frame.surfaceId !== surfaceId) continue;
+    if (frame.kind === "deleteSurface") return null;
+    newestFirst.push(frame);
+    if (frame.kind === "createSurface") return { creation: id, frames: newestFirst.reverse() };
+  }
+  return null;
+}
+
 /** The run stream's options: those of the AG-UI subscriber it reads, each one honoured. */
 export type RunStreamSubscribeOptions = Pick<
   AgUiSubscribeOptions,
@@ -222,12 +282,7 @@ async function* readRunStream(
     // same run (e.g. when both producers emit during a single run).
     const channel = (payload as { channel?: string }).channel;
     if (channel === "a2ui" && withA2Ui) {
-      const { channel: _a2uiChannel, ...published } = payload;
-      void _a2uiChannel;
-      // A frame that is not an object, carries no single known kind, or names
-      // no surface of this run is dropped and the stream goes on. The message
-      // is passed on unjudged (see readA2UiFrame).
-      const frame = readA2UiFrame(published, runId);
+      const frame = runLogA2UiFrame(payload, runId);
       if (!frame) {
         console.warn("[ag-ui-subscriber] dropped a2ui frame %s for run %s", id, runId);
         continue;

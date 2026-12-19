@@ -113,25 +113,43 @@ function plainObject(value: unknown): Record<string, unknown> | null {
  * table, a review of an output) is not, and the gate keeps its own screen.
  */
 export function isA2UiChoiceSurface(frames: unknown): boolean {
-  if (!Array.isArray(frames)) return false;
+  return readA2UiChoiceSurface(frames) === "complete";
+}
+
+/**
+ * How far the frames of a gate's surface are a choice surface (cinatra#5649),
+ * by the one check `isA2UiChoiceSurface` accepts a surface with: "complete"
+ * when it accepts them; "refused" when no later frame can make them one (a
+ * frame without a message, a component of another kind, components that are
+ * not a list), so the surface is another step's or cannot be shown; else
+ * "incomplete": a choice surface whose frames are still being published (the
+ * adapter publishes create, components and data model one after another), or
+ * no frames at all.
+ */
+export type A2UiChoiceSurfaceReading = "complete" | "incomplete" | "refused";
+
+export function readA2UiChoiceSurface(frames: unknown): A2UiChoiceSurfaceReading {
+  if (!Array.isArray(frames)) return "refused";
   let data: Record<string, unknown> | null = null;
   let components = 0;
   for (const frame of frames) {
     const message = plainObject(plainObject(frame)?.message);
-    if (message === null) return false;
+    if (message === null) return "refused";
     const update = plainObject(message.updateComponents);
     if (update !== null) {
-      if (!Array.isArray(update.components)) return false;
+      if (!Array.isArray(update.components)) return "refused";
       for (const c of update.components) {
         const kind = plainObject(c)?.component;
-        if (typeof kind !== "string" || !CHOICE_SURFACE_COMPONENTS.has(kind)) return false;
+        if (typeof kind !== "string" || !CHOICE_SURFACE_COMPONENTS.has(kind)) return "refused";
         components += 1;
       }
     }
     const model = plainObject(message.updateDataModel);
     if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
   }
-  return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows);
+  return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows)
+    ? "complete"
+    : "incomplete";
 }
 
 /** The list step anchors of the artifact review spec (section I) a choice surface draws. */
