@@ -68,6 +68,9 @@ export type NewAgentReviewer = {
  * list (CREATION_REVIEW_KINDS in scripts/extensions/agent-binding-kinds.mjs). */
 export type CreationReviewKind = "agent" | "artifact" | "skill";
 
+/** Every CreationReviewKind, in the generator's canonical order. */
+export const CREATION_REVIEW_KINDS: ReadonlyArray<CreationReviewKind> = ["agent", "artifact", "skill"];
+
 /** A reviewer agent with the kinds of new package it reviews (cinatra#6305). */
 export type CreationReviewer = NewAgentReviewer & {
   kinds: CreationReviewKind[];

@@ -106,6 +106,9 @@ const CODE_AFTER_APPROVAL_BY_BLOCKER: Record<string, string> = {
   publish_settings_unusable: "publish_settings",
 };
 
+/** The decide primitive's codes for an approval its review report refuses. */
+const REVIEW_REFUSAL_CODES: ReadonlySet<string> = new Set(["review_blocked", "review_report_missing"]);
+
 /**
  * Classifier for the decide and retry-publish primitives' failures
  * (cinatra#6177). With a `request` in the answer the approval IS recorded, so
@@ -115,6 +118,11 @@ const CODE_AFTER_APPROVAL_BY_BLOCKER: Record<string, string> = {
 export function classifyAgentPublishPrimitiveError(failure: AgentPublishPrimitiveError): Refusal {
   const { error, code, request } = failure;
   const codeAfterApproval = code ? CODE_AFTER_APPROVAL_BY_BLOCKER[code] : undefined;
+  // cinatra#6302 — the review report refuses the approval; nothing is decided.
+  // The primitive's message names the blockers, so it is kept as it is.
+  if (!request && code && REVIEW_REFUSAL_CODES.has(code)) {
+    return { ok: false, kind: "refused", code, message: error };
+  }
   if (!request) {
     return code && codeAfterApproval
       ? {

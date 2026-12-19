@@ -352,7 +352,8 @@ jobs:
             tests/test_context_subflow_injection.py \
             tests/test_bridge_declared_failure_no_retry.py \
             tests/test_waiting_run_survives_restart.py \
-            tests/test_answer_without_conversation_refused.py
+            tests/test_answer_without_conversation_refused.py \
+            tests/test_close_out_of_order_keeps_other_agents.py
 
       - name: Runtime logs
         if: always()
