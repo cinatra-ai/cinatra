@@ -27,7 +27,7 @@ import {
 } from "./llm-provider-policy";
 import type { LlmProvider } from "./llm-provider-policy";
 import { validateOasFlowStructural } from "./oas-compiler";
-import { scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
+import { checkOptionalSteps, scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
 
 const LEGACY_FIELDS = ["componentType"] as const;
 const LEGACY_CINATRA_FIELDS = [
@@ -763,9 +763,20 @@ function formatFindingAsError(f: ReviewFinding): string {
   return `${f.code} at ${loc}: ${f.message}`;
 }
 
-export function validateOasAgentJson(parsed: Record<string, unknown>): string[] {
+/**
+ * `outwardToolNames`: core's outward tool set, which the optional-step rules
+ * read (cinatra#6415); callers pass `await readOutwardToolNamesFor(parsed)`.
+ * Without it, a step declared optional that names any tool is refused.
+ */
+export function validateOasAgentJson(
+  parsed: Record<string, unknown>,
+  options: { outwardToolNames?: ReadonlySet<string> } = {},
+): string[] {
   const errors: string[] = [];
   errors.push(...validateOasFlowStructural(parsed));
+  // cinatra#6415: the compile's refusals of an optional-step declaration.
+  const optionalSteps = checkOptionalSteps(parsed, options.outwardToolNames);
+  if (!optionalSteps.ok) errors.push(optionalSteps.error);
 
   // Legacy field rejection.
   for (const f of LEGACY_FIELDS) {

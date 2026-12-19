@@ -91,6 +91,7 @@ import {
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
+import { checkOptionalSteps, readOutwardToolNamesFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
 
 // ---------------------------------------------------------------------------
 // OAS Flow compiler
@@ -1360,6 +1361,10 @@ export type CompiledAgentOasStep = {
   // pause can be signed with; a pause signed with this node is placed on this
   // step (placePauseByNode). Absent: the pause is placed by position.
   pauseNode?: string;
+  // cinatra#6415: ONLY on a root step whose node declares `metadata.cinatra.optional`
+  // (checked by checkOptionalSteps): the failures it tolerates and the defaults the
+  // following steps receive. Absent leaves the step byte-identical.
+  optional?: CompiledOptionalStep;
 };
 
 export type CompiledAgentOas = {
@@ -1732,6 +1737,8 @@ export function collectPublishingSteps(
     if (Array.isArray(node.subflows)) {
       for (const s of node.subflows) if (inline(s)) children.push([undefined, s]);
     }
+    // cinatra#6415: the runtime library's catch node holds the wrapped step under `flow`.
+    if (node.component_type === "PluginCatchExceptionNode" && inline(node.flow)) children.push([undefined, node.flow]);
     return children;
   };
   const reservedIdError = (key: string | undefined, node: Record<string, unknown>): string | null => {
@@ -2189,6 +2196,11 @@ export async function compileOasAgentJson(opts: {
   const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };
+  }
+  // cinatra#6415: a step its agent declared optional; every misuse refuses the compile.
+  const optionalSteps = checkOptionalSteps(parsed, await readOutwardToolNamesFor(parsed));
+  if (!optionalSteps.ok) {
+    return { ok: false, error: optionalSteps.error };
   }
   // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
   // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
@@ -2713,6 +2725,11 @@ export async function compileOasAgentJson(opts: {
     // with `as never` — that would silence the exhaustiveness check.
     const _exhaustive: never = handledCompType;
     throw new Error(`unreachable: unhandled component_type "${String(_exhaustive)}"`);
+  });
+
+  expandedEntries.forEach(({ id }, idx) => {
+    const optional = optionalSteps.steps.get(id);
+    if (optional) agentSteps[idx]!.optional = optional;
   });
 
   const steps: CompiledAgentOasStep[] = startNodeStep
