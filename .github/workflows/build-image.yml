@@ -1768,10 +1768,13 @@ jobs:
   # before a fifth recurrence lands. Runs the gate script PLUS its companion
   # parser tests so a regression in either the source pattern or the gate
   # itself is caught.
-  perpetual-core:
-    name: Perpetual core invariants (loops, ratchets, unit tiers)
+  perpetual-core-gates:
+    name: Perpetual core invariants, gates and pinned unit tiers
     needs: detect
-    # REQUIRED status check on `main`. Run even when `detect` FAILED, so the
+    # One of the three jobs behind the REQUIRED context `Perpetual core
+    # invariants (loops, ratchets, unit tiers)`, the `perpetual-core` fan-in
+    # below (cinatra#3477: the root unit suite moved to two parallel shards).
+    # Run even when `detect` FAILED, so the
     # guard step below reports a definitive job FAILURE instead of a SKIP —
     # GitHub counts a skipped required check as satisfied, so a failed `detect`
     # merely *skipping* this job would NOT block a merge (same hole the `build`
@@ -1813,7 +1816,10 @@ jobs:
     # 2026-09-26: the setup phase measured 20 minutes on the shared six-runner box (Node setup 12),
     # so every self-hosted budget carries that setup figure; this job's root suite (15 measured)
     # gets a loaded-pool allowance of twice that, since the pool cancelled it at 37 without a verdict.
-    timeout-minutes: 55
+    # cinatra#3477: 35 = the setup phase (20) + 10 for the steps that stay here once
+    # the root unit suite moved to its two shards (they measured 4.7 at worst over
+    # the 16 most recent main runs, doubled for a loaded pool) + the margin (5).
+    timeout-minutes: 35
     steps:
       # Hard-fail (definitive RED, never a non-failing "skip") when detect did
       # not pass. No-ops on the success path; its failure short-circuits every
@@ -2491,20 +2497,12 @@ jobs:
           src/lib/__tests__/register-objects-provider.test.ts
           --no-coverage
 
-      # Wholesale root Vitest suite — the gate of record for the root
-      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
-      # packages/cli, packages/sdk-extensions). Runs the
-      # STABILIZED set: every file is fixed or carved out in vitest.config.ts
-      # `test.exclude` (node:test files, the DB-integration tier, and the
-      # documented quarantines). This closes the
-      # ungated-root-suite gap below: a NEW src/**/__tests__ file is now
-      # exercised by default — no per-file pin needed — and a new failure
-      # turns this job red.
-      - name: Root Vitest suite (wholesale — gate of record)
-        run: pnpm test:root
+      # The wholesale root Vitest suite (`pnpm test:root`, the gate of record
+      # for the root include) runs in the two `perpetual-core-root-suite-<n>`
+      # shard jobs below (cinatra#3477), beside this job instead of after it.
 
       # Live Runtime Extension Installer. The per-file pins below are now
-      # REDUNDANT belt-and-suspenders: the wholesale `test:root` step above runs
+      # REDUNDANT belt-and-suspenders: the wholesale `test:root` shards run
       # the full root include, so new src/lib tests are gated by default. The
       # explicit pins are retained as a defense-in-depth signal
       # (and to keep a fast, named failure surface for these critical files).
@@ -2866,6 +2864,128 @@ jobs:
           src/__tests__/run-window-panel-single-importer.invariant.test.ts
           src/__tests__/run-window-request-builder.invariant.test.ts
 
+  perpetual-core-root-suite-1:
+    name: Perpetual core invariants, root unit suite shard 1 of 2
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # 43 = the setup phase (20) + 18 for this shard (60% of the 30 the whole root
+    # suite is allowed under a loaded pool: a shard runs half of its files, and the
+    # split is by file, not by time) + the margin (5).
+    timeout-minutes: 43
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this shard rather than passing it silently."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Wholesale root Vitest suite — the gate of record for the root
+      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
+      # packages/cli, packages/sdk-extensions), every file fixed or carved out in
+      # its `test.exclude`. A NEW src/**/__tests__ file is exercised by default.
+      # vitest's `--shard=<i>/2`: the same command and config in both shards, so
+      # every file of the suite runs in exactly one of them.
+      - name: Root Vitest suite, shard 1 of 2 (wholesale — gate of record)
+        run: pnpm test:root --shard=1/2
+
+  perpetual-core-root-suite-2:
+    name: Perpetual core invariants, root unit suite shard 2 of 2
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # 43 = the setup phase (20) + 18 for this shard (60% of the 30 the whole root
+    # suite is allowed under a loaded pool: a shard runs half of its files, and the
+    # split is by file, not by time) + the margin (5).
+    timeout-minutes: 43
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this shard rather than passing it silently."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Wholesale root Vitest suite — the gate of record for the root
+      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
+      # packages/cli, packages/sdk-extensions), every file fixed or carved out in
+      # its `test.exclude`. A NEW src/**/__tests__ file is exercised by default.
+      # vitest's `--shard=<i>/2`: the same command and config in both shards, so
+      # every file of the suite runs in exactly one of them.
+      - name: Root Vitest suite, shard 2 of 2 (wholesale — gate of record)
+        run: pnpm test:root --shard=2/2
+
+  # FAN-IN, and the REQUIRED context: `Perpetual core invariants (loops,
+  # ratchets, unit tiers)` is the name `main` requires, as before cinatra#3477
+  # split its root unit suite into two shards beside the gates job. It fails
+  # unless the gates job and BOTH shards succeeded; `!cancelled()` makes a
+  # failed prerequisite a definitive RED rather than a skip GitHub would count
+  # as satisfied; docs-only/draft PRs (detect skip) skip it as before.
+  perpetual-core:
+    name: Perpetual core invariants (loops, ratchets, unit tiers)
+    needs: [detect, perpetual-core-gates, perpetual-core-root-suite-1, perpetual-core-root-suite-2]
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Guard — the gates job and both root unit suite shards must have succeeded
+        run: |
+          fail=0
+          for pair in "detect=${{ needs.detect.result }}" "perpetual-core-gates=${{ needs['perpetual-core-gates'].result }}" "shard-1=${{ needs['perpetual-core-root-suite-1'].result }}" "shard-2=${{ needs['perpetual-core-root-suite-2'].result }}"; do
+            case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+          done
+          if [ "$fail" != 0 ]; then
+            exit 1
+          fi
+          echo "gates job and both root unit suite shards green"
+
   # RBAC browser e2e — builds the app and boots the production (standalone)
   # server against a Postgres + Redis service container, runs Playwright. The
   # unit-level resolver matrix (src/lib/authz/__tests__/resolver-matrix.test.ts)
@@ -2997,7 +3117,7 @@ jobs:
   # steps-browser — the step tests in a real browser (cinatra#3750).
   #
   # The step tests under tests/e2e/steps/ run every case against a page double
-  # in the root unit tier (the "Root Vitest suite" step of perpetual-core). With
+  # in the root unit tier (the "Root Vitest suite" shards of perpetual-core). With
   # E2E_STEPS_UNIT_BROWSER=1 the same cases also drive a real browser over the
   # same fixture pages, which is what keeps the double honest. No other job sets
   # that switch, so without this one a change to how a step behaves in a browser
@@ -3346,6 +3466,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
         # Run the suite against a production build, not `pnpm dev`. Turbopack
@@ -3380,6 +3505,12 @@ jobs:
           # maps to experimental.cpus in next.config.ts.
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && needs.detect.outputs.skip_runtime != 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
@@ -4269,6 +4400,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Login to Docker Hub (pulls)
         if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -4357,6 +4493,12 @@ jobs:
             CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
           cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,mode=max' || format('type=local,dest={0},mode=max', env.LOCAL_BUILDX_CACHE_DIR) }}
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       # Boot the image WITHOUT private extensions cloned (the checkout above
       # has no extensions/ tree at all): fresh Postgres + Redis on an isolated
@@ -4569,6 +4711,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       # Identical build arguments preserve cache compatibility. A missing cache
       # still performs a real build and is covered by the memory provision above.
       - name: Push image
@@ -4582,6 +4729,12 @@ jobs:
             CI=true
             CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
   # ---------------------------------------------------------------------------
   # upgrade-proof — the release recurrence barrier for the prod schema-sync
@@ -5116,31 +5269,12 @@ jobs:
             echo "::warning::CI build swap setup failed — removing any partial swapfile and proceeding without extra swap (today's behavior)"
             sudo rm -f "$SWAPFILE" || true
           fi
-          # Compressed swap in memory (zswap) in front of the swap file
-          # (cinatra#6011). This build needs 18.6 GiB of anonymous memory
-          # (measured without swap) under a cap of 13.6 GiB, so about 5 GiB
-          # never fit, and green runs swap 6 to 10 GiB through the runner's one
-          # disk. That this disk traffic hangs the runner is the likely cause,
-          # not a proven one. The hosted kernel (7.0 azure) has zswap built in
-          # and off. The pool is charged to the build's own memory cgroup, so
-          # the cap stays as it is and the runner keeps its reserve. The
-          # shrinker is turned off: it would write pages back to the disk early.
-          # Best effort: without zswap, or with a write refused, the build runs
-          # as before.
-          ZSWAP=/sys/module/zswap/parameters
-          if [ -e "$ZSWAP/enabled" ]; then
-            sudo modprobe zstd || true
-            echo zstd | sudo tee "$ZSWAP/compressor" || true
-            echo 35 | sudo tee "$ZSWAP/max_pool_percent" || true
-            echo N | sudo tee "$ZSWAP/shrinker_enabled" || true
-            echo Y | sudo tee "$ZSWAP/enabled" || true
-            grep -H . "$ZSWAP"/* || true
-          else
-            echo "::notice::zswap is not in this kernel; the build swaps to the file only"
-          fi
-          echo "swap and pressure before the build:"
-          grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true
           exit 0
+
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
 
       # Same inert env placeholders as the Dockerfile build stage; CI=true is
       # implicit on Actions runners, so next.config skips the in-build tsc
@@ -5165,13 +5299,10 @@ jobs:
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
 
       - name: Swap and pressure after the build
-        # Pages of 4 KiB since boot: zswpout went into zswap, pswpout went to
-        # the disk (zswpwb of them written back out of zswap). The pressure
-        # totals are microseconds. The "peak swap" of the cap line above counts
-        # the pages in zswap too, so it does not fall (cinatra#6011).
         if: ${{ always() && runner.environment == 'github-hosted' }}
-        run: |
-          grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
   # cinatra#5058 stage 3: core's unit suites in the pruned tree, one job per
   # suite, in parallel with "Presence-degraded build" (which keeps the prune
@@ -5336,12 +5467,12 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
-    # 67 = the measured worst setup phase (20) + 34 for the packages/agents unit
+    # 61 = the measured worst setup phase (20) + 34 for the packages/agents unit
     # suite (its step in "Typecheck and unit tests" measured 16m43s at worst,
-    # rounded up to 17, doubled the same way) + 2 for its listed files + 6 for
-    # the workspace package suites (the worst test phase of "Workspace package
-    # unit suites", 2m55s, rounded up to 3, doubled) + the margin (5).
-    timeout-minutes: 67
+    # rounded up to 17, doubled the same way) + 2 for its listed files + the
+    # margin (5). The workspace package suites run in their own job below
+    # (cinatra#3477), beside this one instead of after it.
+    timeout-minutes: 61
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5383,6 +5514,50 @@ jobs:
 
       - name: Agents unit suite with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite agents
+
+  # cinatra#5310: the unit suites of the workspace packages with only the
+  # required extensions present. Its own job since cinatra#3477, beside the
+  # agents unit suite instead of after it, in a tree pruned the same way.
+  presence-degraded-packages-suite:
+    name: Presence-degraded package unit suites (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 35 = the measured worst setup phase (20) + 8 for the package suites (their
+    # step measured 7.1 at worst in the agents job over the 16 most recent main
+    # runs, rounded up) + 2 for their listed files + the margin (5).
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
 
       # cinatra#5310: the unit suites of the workspace packages named in
       # scripts/ci/required-only-packages-suite.list.json (a package joins by a

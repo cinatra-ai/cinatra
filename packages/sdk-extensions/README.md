@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.11.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.12.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -115,6 +115,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   optional `mediaInput` member of the adapter (the media types and URL hosts
   a provider accepts as media input), added without a version raise
   (cinatra#5113).
+- **`2.12.0`** — added the optional connector manifest field
+  `cinatra.connectionKeys`: a list of unique non-empty strings, the keys under
+  which the host stores the connector's connections. A host of this ABI checks
+  the value at install and in the conformance check; it does not read it yet
+  (cinatra#5317).
 
 ### ABI-evolution policy
 

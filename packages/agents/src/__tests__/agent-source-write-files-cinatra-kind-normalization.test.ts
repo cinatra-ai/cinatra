@@ -129,7 +129,7 @@ afterEach(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
-function buildRequest(input: { packageSlug: string; packageJson: string; skillMd: string }) {
+function buildRequest(input: { packageSlug: string; packageJson: string; skillMd?: string }) {
   return {
     primitiveName: "agent_source_write_files",
     input,
@@ -160,7 +160,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     )) as { written?: boolean };
     expect(result.written).toBe(true);
@@ -179,7 +178,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           version: "0.1.0",
           cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1" },
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -198,7 +196,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           version: "0.1.0",
           cinatra: { kind: "skill" },
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -216,7 +213,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           version: "0.1.0",
           cinatra: { kind: "agent", apiVersion: "cinatra.ai/v0" },
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -234,7 +230,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           version: "0.1.0",
           cinatra: { kind: "agent", agentDependencies: { "@cinatra/foo": "^0.1.0" } },
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -254,7 +249,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           version: "0.1.0",
           cinatra: "agent", // malformed: a string, not an object
         }),
-        skillMd: "---\nname: x\n---\nClean skill.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -267,7 +261,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify(["not", "an", "object"]),
-        skillMd: "---\nname: x\n---\nClean.",
       }),
     )) as { error?: string };
     expect(result.error).toBeDefined();
@@ -286,7 +279,6 @@ describe("agent_source_write_files — cinatra block normalization", () => {
           private: false,
           publishConfig: { registry: "http://127.0.0.1:4873" },
         }),
-        skillMd: "---\nname: x\n---\nClean.",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);

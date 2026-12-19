@@ -331,4 +331,33 @@ describe("the disposable-dir guard is one rule, shared by every refusal seam", (
     expect(gcd).toEqual([]);
     expect((err as Error).message).toMatch(/kept because it is the live install's/i);
   });
-})
+});
+
+// cinatra#6316 — the pipeline's own probe of the instance's local registry: an
+// own-scope version whose bytes this instance did not record publishing is
+// refused before anything is written; the recorded one installs unsigned.
+// red-first-pin: an unrecorded own-scope version from the local registry is refused before anything is written
+// red-first-expect: refused before anything was committed
+describe("install pipeline: the instance's own local registry (cinatra#6316)", () => {
+  const LOCAL = "http://verdaccio.local:4873";
+  const OWN = "@acme-instance/writer-agent";
+  const local = (publishedByThisInstance: boolean) => ({
+    resolveIntegrity: async () => ({ integrity: INTEGRITY, registryUrl: LOCAL }),
+    instanceLocalRegistry: async () => ({ host: "verdaccio.local:4873", scope: "@acme-instance", publishedByThisInstance }),
+    verifyActivatableBeforeFinalize: async () => ({ supersedes: false, ok: true }),
+  });
+
+  it("an unrecorded own-scope version from the local registry is refused before anything is written", async () => {
+    const { deps, durable } = harness(local(false));
+    await expect(installExtensionFromRegistry({ packageName: OWN, version: VER, orgId: "org-1" }, deps)).rejects.toThrow(
+      /refused before anything was committed/i,
+    );
+    expect(nothingWritten(durable)).toEqual([]);
+  });
+
+  it("the version this instance recorded publishing installs from the local registry, unsigned", async () => {
+    const { deps, durable } = harness(local(true));
+    await installExtensionFromRegistry({ packageName: OWN, version: VER, orgId: "org-1" }, deps);
+    expect(durable.finalizeInstallOp).toHaveLength(1);
+  });
+});

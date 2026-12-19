@@ -42,7 +42,7 @@ import type { ExtensionSource, InstalledExtension } from "./canonical-types";
 
 /** Concrete-version guard. The MCP / action update surfaces always dispatch a
  *  registry-RESOLVED concrete version, but defend the canonical write here so a
- *  moving dist-tag (`latest`) or an add-from-chat placeholder can NEVER be flipped
+ *  moving dist-tag (`latest`) or a proposal placeholder can NEVER be flipped
  *  onto the source-of-truth row (it would fail `validateExtensionSource` anyway,
  *  but refuse early with a clear reason). */
 const NON_CONCRETE_VERSIONS = new Set(["", "latest", "HEAD", "pending-resolution", "0.0.0"]);

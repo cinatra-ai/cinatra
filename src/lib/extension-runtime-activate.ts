@@ -1413,7 +1413,7 @@ export async function runHostExtensionInstallAndActivate(
     return runSuppliedInstallAndActivate({ ...row, source }, packageName, orgId, passedVersion);
   }
   if (!row.source || row.source.type !== "verdaccio") {
-    // github / local / add-from-chat WITHOUT a content digest, and bundled rows,
+    // github / local / proposed sources WITHOUT a content digest, and bundled rows,
     // are not real-integrity-pipeline sources.
     // finalized:undefined (NOT false) — the dispatcher must NOT roll back a row
     // for a non-verdaccio source it cannot drive through this pipeline (the

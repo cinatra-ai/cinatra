@@ -533,6 +533,35 @@ export function invokesRootSuite(seg, script = ROOT_SUITE_SCRIPT) {
   return false;
 }
 
+// One SHARD of the wholesale root suite (cinatra#3477): `pnpm test:root
+// --shard=<i>/<n>`, the bare invocation `invokesRootSuite` accepts with exactly
+// one forwarded argument, vitest's `--shard=<i>/<n>` as its last token. Returns
+// `{ index, count }`, or null for anything else. A single shard runs only part
+// of the suite, so it is credited only as part of a COMPLETE set (see
+// `rootSuiteShardSetComplete`): every index 1..n of one count n, in one file.
+// Stated limit: the `--shard <i>/<n>` spelling (two tokens) is not read; it is
+// a false RED, fixed by writing the step in the `=` form.
+export function rootSuiteShardOf(seg, script = ROOT_SUITE_SCRIPT) {
+  const trimmed = stripShellComment(seg).trim();
+  const toks = trimmed.split(/\s+/).filter(Boolean);
+  const m = /^--shard=(\d+)\/(\d+)$/.exec(toks[toks.length - 1] ?? "");
+  if (!m) return null;
+  const index = Number(m[1]);
+  const count = Number(m[2]);
+  if (index < 1 || count < 1 || index > count) return null;
+  return invokesRootSuite(toks.slice(0, -1).join(" "), script) ? { index, count } : null;
+}
+
+// Do these shards cover the whole suite: for some count n, every index 1..n?
+export function rootSuiteShardSetComplete(shards) {
+  const byCount = new Map();
+  for (const { index, count } of shards) {
+    if (!byCount.has(count)) byCount.set(count, new Set());
+    byCount.get(count).add(index);
+  }
+  return [...byCount].some(([count, seen]) => seen.size === count);
+}
+
 // Is a vitest argv a WHOLESALE run of `expectedConfig` — every file the config
 // discovers, none filtered away? Shared by the root-suite check (direction 2)
 // and the package-suite check (direction 3) so the two can never disagree about
@@ -1675,6 +1704,8 @@ export function findRootSuiteInvocations(workflowDir = WORKFLOW_DIR) {
   const hits = [];
   for (const file of files) {
     const yamlText = readFileSync(join(workflowDir, file), "utf8");
+    // Shards of the suite seen in this file; a complete set counts as a run.
+    const shards = [];
     for (const { body, fold, baseCwd } of extractRunBlocks(yamlText)) {
       let normalized = body.replace(/\\[ \t]*\n/g, " ");
       if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
@@ -1699,8 +1730,10 @@ export function findRootSuiteInvocations(workflowDir = WORKFLOW_DIR) {
           found = true;
           break;
         }
+        const shard = cwd === "" ? rootSuiteShardOf(seg) : null;
+        if (shard) shards.push(shard);
       }
-      if (found) {
+      if (found || rootSuiteShardSetComplete(shards)) {
         hits.push(file);
         break;
       }
@@ -2485,8 +2518,16 @@ export function invocationCannotProveExecution(seg) {
 // that one step, so it asks the stronger question.
 export function rootSuiteIsEnforced(workflowDir = WORKFLOW_DIR, repoRoot = REPO_ROOT) {
   if (!rootSuiteScriptRunsVitest(repoRoot)) return false;
-  for (const { seg, cwd } of enforcingRunnerSegments(workflowDir)) {
-    if (cwd === "" && invokesRootSuite(seg)) return true;
+  // A complete set of enforcing shards in ONE workflow file counts as the run.
+  const shardsByFile = new Map();
+  for (const { file, seg, cwd } of enforcingRunnerSegments(workflowDir)) {
+    if (cwd !== "") continue;
+    if (invokesRootSuite(seg)) return true;
+    const shard = rootSuiteShardOf(seg);
+    if (!shard) continue;
+    if (!shardsByFile.has(file)) shardsByFile.set(file, []);
+    shardsByFile.get(file).push(shard);
+    if (rootSuiteShardSetComplete(shardsByFile.get(file))) return true;
   }
   return false;
 }
