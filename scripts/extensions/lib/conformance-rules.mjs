@@ -686,10 +686,83 @@ export const RULE_DAYS = Object.freeze({
     "manifest.server-entry-unresolved",
   ],
   "2026-12-18": [
+    "manifest.connector-connection-fields",
     "manifest.llm-provider-skill-delivery-transport",
     "readme.section-contract",
   ],
 });
+
+// ---------------------------------------------------------------------------
+// The fields a connector declares about its tools and its connection
+// (cinatra#5317), and the ONE rule that judges them. What each field means is
+// stated in ./connector-connection-fields.mjs, the module the generator, the
+// install road and the runtime package store import; `checkManifest` (below)
+// judges them as rule manifest.connector-connection-fields, so the check in a
+// connector's own repository (../conformance-gate.mjs) and the install road
+// refuse the same value with the same sentence.
+// ---------------------------------------------------------------------------
+
+/** The fields, in the order they are read and reported. */
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys"]);
+
+// The scoped shape the connector handler requires of a connector's own package
+// name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * The fields of one `cinatra` block that are present, values as written, or
+ * `undefined` when the package is no connector or declares none of them.
+ * @param {unknown} kind the kind the product treats the package as
+ * @param {unknown} cin the `cinatra` block
+ * @returns {Record<string, unknown> | undefined}
+ */
+export function connectorConnectionDeclarationOf(kind, cin) {
+  if (kind !== "connector" || cin === null || typeof cin !== "object" || Array.isArray(cin)) return undefined;
+  const block = /** @type {Record<string, unknown>} */ (cin);
+  const declared = CONNECTOR_CONNECTION_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(block, field));
+  return declared.length === 0 ? undefined : Object.fromEntries(declared.map((field) => [field, block[field]]));
+}
+
+/**
+ * The problems of a declaration (`connectorConnectionDeclarationOf`), one full
+ * sentence each; empty when it is sound or absent.
+ * @param {Record<string, unknown> | undefined} declaration
+ * @param {unknown} ownName the package's own name
+ * @returns {string[]}
+ */
+export function connectorConnectionProblems(declaration, ownName) {
+  if (declaration === undefined) return [];
+  /** @param {string} field */
+  const has = (field) => Object.prototype.hasOwnProperty.call(declaration, field);
+  /** @type {string[]} */
+  const problems = [];
+  if (has("mcpPrimitivePrefixes")) {
+    const prefixes = declaration.mcpPrimitivePrefixes;
+    if (!Array.isArray(prefixes) || !prefixes.every((p) => typeof p === "string" && p.length > 0)) {
+      problems.push(`cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is ${JSON.stringify(prefixes)}.`);
+    }
+  }
+  if (has("consumesConnectionFrom")) {
+    const from = declaration.consumesConnectionFrom;
+    if (typeof from !== "string" || !SCOPED_PACKAGE_NAME_RE.test(from)) {
+      problems.push(`cinatra.consumesConnectionFrom must be the full package name of a connector, such as "@example/mail-connector"; it is ${JSON.stringify(from)}.`);
+    } else if (from === ownName) {
+      problems.push(`cinatra.consumesConnectionFrom must name another connector; ${JSON.stringify(from)} is this package itself.`);
+    }
+  }
+  if (has("connectionConfigurationOnly") && typeof declaration.connectionConfigurationOnly !== "boolean") {
+    problems.push(`cinatra.connectionConfigurationOnly must be true or false; it is ${JSON.stringify(declaration.connectionConfigurationOnly)}.`);
+  }
+  if (has("connectionKeys")) {
+    const keys = declaration.connectionKeys;
+    if (!Array.isArray(keys) || !keys.every((k) => typeof k === "string" && k.length > 0)) {
+      problems.push(`cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ${JSON.stringify(keys)}.`);
+    } else if (new Set(keys).size !== keys.length) {
+      problems.push(`cinatra.connectionKeys must name each key once; it is ${JSON.stringify(keys)}.`);
+    }
+  }
+  return problems;
+}
 
 // ---------------------------------------------------------------------------
 // Kind role rules (cinatra#3828, first step): what only one kind of extension
@@ -3114,6 +3187,12 @@ export function checkManifest(pkgDir, pkg, rules) {
   } else if (kind === "connector") {
     findings.push(...checkConnectorAccessConfig(pkgDir, rules));
     findings.push(...checkWebhooksDeclaration(pkg));
+    // The fields a connector declares about its tools and its connection
+    // (cinatra#5317): the one rule the manifest generator and the install road
+    // use, with the same sentence.
+    for (const detail of connectorConnectionProblems(connectorConnectionDeclarationOf(kind, cinatra), pkg.name)) {
+      findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     findings.push(...checkConnectorManifestBorder(pkgDir, pkg));
