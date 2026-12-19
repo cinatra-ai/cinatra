@@ -8,7 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./actor-context": "./src/actor-context.ts",
-    "./attachment-capability": "./src/attachments/capability-registry.ts",
+    "./attachment-capability": "./src/attachments/resolve-attachments.ts",
     "./scripted-test-provider": "./src/scripted-test-provider.ts",
     "./structured-json": "./src/structured-json.ts",
     "./usage-metering": "./src/usage-metering.ts"

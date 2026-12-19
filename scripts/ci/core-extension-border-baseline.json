@@ -972,11 +972,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/llm/src/attachments/capability-registry.ts::anthropic, gemini, openai (union type)",
-      "reason": "standing debt: a closed set of LLM providers for media input; cinatra#5113 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/llm/src/index.ts::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
