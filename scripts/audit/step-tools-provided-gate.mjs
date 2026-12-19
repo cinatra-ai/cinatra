@@ -1,0 +1,388 @@
+/**
+ * Step tools check (cinatra#6402, first stage; epic cinatra#5056).
+ *
+ * THE RULE. Every tool a pinned agent's flow names is provided: by core, or by
+ * a connector the agent declares as a dependency. A step that names a tool
+ * nothing provides fails at run time without a word: core removed a tool that a
+ * pinned agent's send step still named, no check failed, and no mail went out.
+ * This check runs over ALL pinned agents on every change. It is the complement
+ * of the pin-advance host-tool check (scripts/ci/pin-advance-host-tools.mjs),
+ * which reads only the passthrough steps of the pins a change moves.
+ *
+ * WHAT IT READS (the stated scope of this stage). No word list and no
+ * per-extension data in core: the names come from core's own registrations and
+ * from the pinned packages' own declarations.
+ *   - The pinned packs: both extension locks and `cinatra.devExtensions`, each
+ *     pack at its lock's commit, through the shared reading of the pinned packs
+ *     (`pinnedPacks`, `packCheckout`, `packFiles`, `readPinnedJson`,
+ *     scripts/audit/lib/assert-extensions-cloned.mjs). Only git objects at the
+ *     pinned commit are read.
+ *   - An AGENT is a pack whose pinned `package.json` says `cinatra.kind`
+ *     "agent". Its flow is `cinatra/oas.json` at the pinned commit. Other flow
+ *     files of a pack (`cinatra/<other>.json`) are not read.
+ *   - A MODEL STEP's tools: for every ApiNode id of the flow (the run's own
+ *     traversal, `forEachRunStep`), the list the run allows that step, read by
+ *     the run's own reader `findStepToolDeclaration`
+ *     (packages/agents/src/validate-oas-runtime-invariants.ts; the run's tool
+ *     policy calls it, packages/agents/src/agent-run-serde.ts): the names of
+ *     `metadata.cinatra.tools` of the model-bridge steps with that id. A step
+ *     whose list the reader refuses is a finding (`<unreadable>`).
+ *   - A PASSTHROUGH STEP's tool: `data.tool` of every passthrough ApiNode, read
+ *     by the pin-advance check's reader `collectPassthroughHostTools`. A step
+ *     whose tool cannot be read (a template, a missing name, text that is no
+ *     JSON object) is a finding (`<unreadable>`).
+ *   - The agent's DECLARED DEPENDENCIES: the `packageName` of each entry of
+ *     `cinatra.dependencies` in its pinned `package.json`.
+ *
+ * WHAT PROVIDES A TOOL.
+ *   - For a passthrough step: the passthrough route's allow-list of this tree
+ *     (`ALLOWED_TOOLS` in src/app/api/agents/passthrough/route.ts and every set
+ *     it spreads), read by the pin-advance check's `readPassthroughAllowlist`.
+ *   - For a model step: a tool core registers on its MCP server, read from the
+ *     generated authorization inventory src/lib/authz/__generated__/inventory.json:
+ *     its rows of the roads "mcp" and "register_ctx" whose registering file is
+ *     core's (not under `extensions/`). The inventory's drift test
+ *     (src/lib/authz/__tests__/drift-gate.test.ts) holds the file equal to the
+ *     registrations in the source, so a tool core stops registering leaves it.
+ *     Rows of a pack are never read here.
+ *   - For either step: a tool of a CONNECTOR THE AGENT DECLARES. A connector
+ *     registers its tools in code at run time; the one static declaration of
+ *     them a connector carries is `cinatra.mcpPrimitivePrefixes` of its pinned
+ *     `package.json` (cinatra#5317), the starts of the names of the tools it
+ *     owns, read by the shared rule (`connectorConnectionDeclarationOf`,
+ *     `connectorConnectionProblems`, scripts/extensions/lib/connector-connection-fields.mjs).
+ *     A tool is provided when its name starts with a prefix that a pinned
+ *     connector the agent declares declares.
+ *
+ * STATED LIMITS (this stage).
+ *   - A connector's tool is matched by its declared NAME PREFIX only, not by
+ *     the tool's own name: a connector that declares no prefixes provides no
+ *     tool here, and a name under a declared prefix that the connector does not
+ *     register passes. Next stage: a static declaration of each connector's
+ *     tool names, read at its pin.
+ *   - For a passthrough step, a tool outside the allow-list that the route
+ *     serves because its registration declares `passthroughStep` is accepted
+ *     only under a declared connector's prefix; the registration's
+ *     `passthroughStep` itself is not read.
+ *   - The step's toolbox (`data.toolbox_ids`, `metadata.cinatra.toolboxes`) is
+ *     not read, nor the provider's built-in tools; whether the run authorizes a
+ *     provided tool is not judged.
+ *   - The inner `input.name` of the `extension_tool` passthrough tool (the
+ *     pack's own declared tool) is not read; a model step without a tool list
+ *     (it gets the whole toolbox) names no tool and is counted only;
+ *     `cinatra.consumes` is not read here (scripts/audit/extension-produces-deps-gate.mjs
+ *     reads it); a dependency is read only where the agent itself declares it,
+ *     not through the dependencies of its dependencies.
+ *   - Deliberate disguise is outside the rule: a tool name built at run time
+ *     is not seen.
+ *
+ * AN ABSENT PACK. A pack pinned only for development that is not checked out
+ * is not read and is named on the run; its recorded items are neither new nor
+ * gone. An agent that declares such a pack is not judged either (the
+ * connector's declaration cannot be read), and is named. A pack of the
+ * required lock that is not checked out is a scanner error. So the same list
+ * holds for the full pinned set and for the required set alone.
+ *
+ * THE LIST. `scripts/audit/step-tools-provided-gate.recorded.json`: the
+ * findings at the pins when the check landed, each `{ item, issue }`, sorted by
+ * item, with the issue that removes it. An item is
+ * `<package>: cinatra/oas.json <step id> <tool>`. A finding the list does not
+ * hold fails; a listed item of a pack that was read and is gone fails (remove
+ * it); an entry without an issue fails. On a pull request's run the list is
+ * compared with the base's copy through the floor base guard
+ * (scripts/audit/lib/floor-base-guard.mjs, own variable
+ * STEP_TOOLS_PROVIDED_BASE): an item the base does not hold is growth and
+ * fails. The list may only shrink.
+ *
+ * WHERE IT RUNS. The check imports core's TypeScript source, so it runs in the
+ * root vitest suite (`pnpm test:root`) through its test of record
+ * scripts/audit/__tests__/step-tools-provided-gate.test.mjs, and on its own
+ * with `pnpm exec vitest run scripts/audit/__tests__/step-tools-provided-gate.test.mjs`.
+ * Rules and the list: scripts/audit/extension-coupling-gates.md.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "../extensions/lib/connector-connection-fields.mjs";
+import { collectPassthroughHostTools, readPassthroughAllowlist } from "../ci/pin-advance-host-tools.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
+
+export const GATE = "step-tools-provided";
+export const ISSUE = "cinatra#6402";
+export const GATE_REL = "scripts/audit/step-tools-provided-gate.mjs";
+export const LIST_REL = "scripts/audit/step-tools-provided-gate.recorded.json";
+export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
+export const BASE_VAR = "STEP_TOOLS_PROVIDED_BASE";
+export const FLOW_REL = "cinatra/oas.json";
+export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
+const MCP_ROADS = new Set(["mcp", "register_ctx"]);
+const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/;
+const UNREADABLE = "<unreadable>";
+const TAG = `[${GATE}]`;
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** The run's own readers of a flow's steps. Loaded where the TypeScript sources load (vitest). */
+export async function loadProduct() {
+  const invariants = await import("../../packages/agents/src/validate-oas-runtime-invariants.ts");
+  return { forEachRunStep: invariants.forEachRunStep, findStepToolDeclaration: invariants.findStepToolDeclaration };
+}
+
+/** The tools core registers on its MCP server: the core rows of the roads "mcp" and "register_ctx" of the generated inventory. */
+export function readCoreMcpTools(root) {
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(join(root, INVENTORY_REL), "utf8"));
+  } catch (e) {
+    throw new ScannerError(`cannot read ${INVENTORY_REL}: ${e?.message ?? e}`);
+  }
+  if (!isPlainObject(raw) || !Array.isArray(raw.primitives)) throw new ScannerError(`${INVENTORY_REL} carries no primitives array`);
+  const names = new Set();
+  for (const row of raw.primitives) {
+    if (!isPlainObject(row) || typeof row.primitiveName !== "string" || typeof row.file !== "string" || typeof row.road !== "string") {
+      throw new ScannerError(`${INVENTORY_REL} holds a row without a primitiveName, file and road: ${JSON.stringify(row)}`);
+    }
+    if (MCP_ROADS.has(row.road) && !row.file.startsWith("extensions/")) names.add(row.primitiveName);
+  }
+  if (names.size === 0) throw new ScannerError(`${INVENTORY_REL} records no tool that core registers on its MCP server; refusing to pass vacuously`);
+  return names;
+}
+
+/** The passthrough allow-list of the tree at `root`, through the pin-advance check's reader. */
+function readPassthroughTools(root) {
+  try {
+    return readPassthroughAllowlist(root);
+  } catch (e) {
+    throw new ScannerError(`cannot read the passthrough allow-list: ${e?.message ?? e}`);
+  }
+}
+
+/** The prefixes a connector manifest declares: a list, or null when it declares none. Throws on a declaration the shared rule refuses. */
+export function declaredPrefixes(name, pkg) {
+  const declaration = connectorConnectionDeclarationOf("connector", pkg?.cinatra);
+  const problems = connectorConnectionProblems(declaration, name);
+  if (problems.length) throw new ScannerError(`the connector ${name} declares fields the shared rule refuses: ${problems.join(" ")}`);
+  if (!declaration || !Object.prototype.hasOwnProperty.call(declaration, "mcpPrimitivePrefixes")) return null;
+  return [...declaration.mcpPrimitivePrefixes];
+}
+
+/** The package names an agent declares in `cinatra.dependencies`. Throws on an entry without a package name. */
+export function declaredDependencies(name, pkg) {
+  const deps = pkg?.cinatra?.dependencies;
+  if (deps === undefined) return [];
+  if (!Array.isArray(deps)) throw new ScannerError(`${name}: cinatra.dependencies is not a list`);
+  return deps.map((d) => {
+    if (!isPlainObject(d) || typeof d.packageName !== "string" || d.packageName === "") {
+      throw new ScannerError(`${name}: an entry of cinatra.dependencies names no packageName: ${JSON.stringify(d)}`);
+    }
+    return d.packageName;
+  });
+}
+
+/** Every tool a flow names: `{ kind: "model"|"passthrough", stepId, tool, reason? }`, distinct by kind, step and tool. */
+export function namedTools(product, flow) {
+  const out = [];
+  const seen = new Set();
+  const add = (entry) => {
+    const key = `${entry.kind}\u0000${entry.stepId}\u0000${entry.tool}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(entry);
+  };
+  const ids = new Set();
+  product.forEachRunStep(flow, ({ node, id }) => {
+    if (node.component_type === "ApiNode" && id !== null) ids.add(id);
+  });
+  let modelSteps = 0;
+  let modelStepsWithoutList = 0;
+  for (const id of [...ids].sort()) {
+    const reading = product.findStepToolDeclaration(flow, id);
+    if (reading.kind === "declared") {
+      modelSteps += 1;
+      for (const tool of reading.tools) add({ kind: "model", stepId: id, tool });
+    } else if (reading.kind === "invalid") {
+      modelSteps += 1;
+      add({ kind: "model", stepId: id, tool: UNREADABLE, reason: `its tool list cannot be read (${reading.reason})` });
+    } else modelStepsWithoutList += 1;
+  }
+  for (const call of collectPassthroughHostTools(flow)) {
+    if (call.tool === null) add({ kind: "passthrough", stepId: call.nodeId, tool: UNREADABLE, reason: `its tool cannot be read (${call.unreadable})` });
+    else add({ kind: "passthrough", stepId: call.nodeId, tool: call.tool });
+  }
+  return { tools: out, modelSteps, modelStepsWithoutList };
+}
+
+function requiredNames(root) {
+  try {
+    const lock = JSON.parse(readFileSync(join(root, REQUIRED_LOCK), "utf8"));
+    return new Set((lock?.packages ?? []).map((p) => p?.packageName));
+  } catch (e) {
+    throw new ScannerError(`cannot read ${REQUIRED_LOCK}: ${e?.message ?? e}`);
+  }
+}
+
+const startsWithAny = (tool, prefixes) => prefixes.some((p) => tool.startsWith(p));
+
+/**
+ * Judge one named tool. Returns null when it is provided, else the reason.
+ * `connectors` maps every read connector to its declared prefixes (or null).
+ */
+export function judgeTool({ kind, tool, reason }, { passthrough, coreMcp, declared, connectors }) {
+  if (tool === UNREADABLE) return reason;
+  const declaredConnectors = declared.filter((d) => connectors.has(d));
+  if (declaredConnectors.some((d) => startsWithAny(tool, connectors.get(d) ?? []))) return null;
+  if (kind === "passthrough" && passthrough.has(tool)) return null;
+  if (kind === "model" && coreMcp.has(tool)) return null;
+  const core = kind === "passthrough" ? "the passthrough allow-list does not carry it" : "core does not register it on its MCP server";
+  // Only what the check reads: a declared prefix of a connector the agent does not declare matches the name. Who
+  // registers the tool is not read (a connector registers in code), so the line names the prefix, not a provider.
+  const matching = [...new Set([...connectors].flatMap(([, prefixes]) => (prefixes ?? []).filter((p) => tool.startsWith(p))))].sort();
+  if (matching.length) {
+    const which = matching.map((p) => `\`${p}\``).join(", ");
+    return `${core}; a connector that declares the prefix ${which} is not declared by the agent`;
+  }
+  const silent = declaredConnectors.filter((d) => connectors.get(d) === null);
+  const why = silent.length ? ` (${silent.join(", ")} declare${silent.length > 1 ? "" : "s"} no cinatra.mcpPrimitivePrefixes)` : "";
+  return `${core}, and no connector the agent declares claims it by a declared prefix${why}`;
+}
+
+/**
+ * Scan the pinned packs. Returns `{ found, notRead, notJudged, counts }`;
+ * `found` maps each item (`<package>: cinatra/oas.json <step> <tool>`) to its reason.
+ */
+export function scan(root, product) {
+  if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
+  const passthrough = readPassthroughTools(root);
+  const coreMcp = readCoreMcpTools(root);
+  const required = requiredNames(root);
+  const pinned = pinnedPacks(root);
+  const pinnedNames = new Set(pinned.map((p) => p.name));
+  const packs = new Map();
+  const notRead = [];
+  for (const { name, sha } of pinned) {
+    if (!existsSync(join(root, "extensions", name.slice(1)))) {
+      if (required.has(name)) throw new ScannerError(`the pack ${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
+      notRead.push(name);
+      continue;
+    }
+    const { dir, rel } = packCheckout(root, name, sha);
+    const entries = new Map(packFiles(dir, sha, rel).map((e) => [e.rel, e]));
+    const pkg = readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`);
+    packs.set(name, { sha, dir, rel, entries, pkg });
+  }
+  const connectors = new Map();
+  for (const [name, p] of packs) if (p.pkg?.cinatra?.kind === "connector") connectors.set(name, declaredPrefixes(name, p.pkg));
+
+  const found = new Map();
+  const notJudged = [];
+  const counts = { packsRead: packs.size, agentsRead: 0, agentsWithoutFlow: 0, modelSteps: 0, modelStepsWithoutList: 0, toolsNamed: 0 };
+  for (const [name, p] of packs) {
+    if (p.pkg?.cinatra?.kind !== "agent") continue;
+    const declared = declaredDependencies(name, p.pkg);
+    const absent = declared.filter((d) => pinnedNames.has(d) && !packs.has(d));
+    if (absent.length) {
+      notJudged.push(`${name} (declares ${absent.join(", ")}, not checked out)`);
+      continue;
+    }
+    const flowEntry = p.entries.get(FLOW_REL);
+    if (!flowEntry) {
+      counts.agentsWithoutFlow += 1;
+      continue;
+    }
+    const flow = readPinnedJson(p.dir, p.sha, flowEntry, `${p.rel}/${FLOW_REL}`);
+    counts.agentsRead += 1;
+    const { tools, modelSteps, modelStepsWithoutList } = namedTools(product, flow);
+    counts.modelSteps += modelSteps;
+    counts.modelStepsWithoutList += modelStepsWithoutList;
+    counts.toolsNamed += tools.length;
+    for (const t of tools) {
+      const why = judgeTool(t, { passthrough, coreMcp, declared, connectors });
+      if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step: ${why}`);
+    }
+  }
+  return { found, notRead: notRead.sort(), notJudged: notJudged.sort(), counts };
+}
+
+/** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */
+export function parseList(text) {
+  const raw = JSON.parse(text);
+  if (!isPlainObject(raw) || !Array.isArray(raw.findings)) throw new Error("the list has no array \"findings\"");
+  const items = [];
+  for (const f of raw.findings) {
+    if (!isPlainObject(f) || typeof f.item !== "string" || f.item === "") throw new Error(`an entry names no item: ${JSON.stringify(f)}`);
+    if (typeof f.issue !== "string" || !ISSUE_RE.test(f.issue)) throw new Error(`the entry "${f.item}" names no issue (such as "cinatra#123")`);
+    items.push(f.item);
+  }
+  if (new Set(items).size !== items.length) throw new Error("the list names an item twice");
+  if (items.some((i, n) => n > 0 && items[n - 1] > i)) throw new Error("the list is not sorted by item");
+  return { items };
+}
+
+/** Growth of the head list against the base list: an item the base does not hold. */
+export function listGrowth(base, head) {
+  const was = new Set(base?.items ?? []);
+  return head.items.filter((i) => !was.has(i)).map((i) => `${i} (the base does not hold it)`);
+}
+
+const packOf = (item) => item.slice(0, item.indexOf(": "));
+
+/**
+ * Run the check. `product` defaults to the run's own readers. Returns
+ * `{ ok, lines, counts, found, notRead, notJudged }`; never throws for a finding.
+ */
+export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product } = {}) {
+  const lines = [];
+  let list;
+  let scanned;
+  try {
+    list = parseList(readFileSync(join(repoRoot, LIST_REL), "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
+  }
+  try {
+    scanned = scan(repoRoot, product ?? (await loadProduct()));
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
+  }
+  const { found, notRead, notJudged, counts } = scanned;
+  let ok = true;
+
+  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: listGrowth, repoRoot, env });
+  let guardOk = guard.ok;
+  if (!guard.ok && guard.status === "unreadable" && guard.ref) {
+    const notOnBase = (path) => {
+      const read = readFileAtBase(repoRoot, guard.ref, path);
+      return !read.ok && read.reason.includes("is not on the base");
+    };
+    if (notOnBase(GATE_REL) && notOnBase(LIST_REL)) {
+      guardOk = true;
+      lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither ${GATE_REL} nor ${LIST_REL} (the change that introduces the check); the list is not compared on this run.`);
+    }
+  }
+  if (guard.ok || !guardOk) lines.push(...guard.lines);
+  ok &&= guardOk;
+
+  const listed = new Set(list.items);
+  const skip = new Set([...notRead, ...notJudged.map((n) => n.slice(0, n.indexOf(" ")))]);
+  const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));
+  const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
+  if (fresh.length) {
+    lines.push(`${TAG} FAIL — a pinned agent's step names a tool that nothing provides (core, or a connector the agent declares as a dependency):`, ...fresh.map((i) => `  + ${i} — ${found.get(i)}`));
+  }
+  if (stale.length) lines.push(`${TAG} FAIL — recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));
+  ok &&= fresh.length + stale.length === 0;
+  const recorded = [...found.keys()].sort().filter((i) => listed.has(i));
+  if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}`));
+  if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
+  if (notJudged.length) lines.push(`${TAG} not judged (an agent that declares a pack that is not checked out): ${notJudged.join("; ")}.`);
+  const summary =
+    `${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read (${counts.agentsWithoutFlow} agent(s) without ${FLOW_REL}); ` +
+    `${counts.toolsNamed} named tool(s), ${counts.modelSteps} model step(s) with a tool list, ${counts.modelStepsWithoutList} other ApiNode step(s) (passthrough steps, and model steps without a list); ` +
+    `${found.size} tool(s) nothing provides, ${recorded.length} of them recorded.`;
+  lines.push(ok ? `${TAG} OK — ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
+  return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length }, found, notRead, notJudged };
+}
