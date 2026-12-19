@@ -11,13 +11,18 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/optional-step-declaration-6415.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
-import { checkOptionalSteps, declaresOptionalStep, readOutwardToolNamesFor } from "../validate-oas-runtime-invariants";
+import {
+  checkOptionalSteps,
+  declaresOptionalStep,
+  readOptionalStepToolReadingsFor,
+  type OptionalStepToolReadings,
+} from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson } from "../validate-agent-json";
 import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 
@@ -36,7 +41,7 @@ function apiNode(id: string, cinatra?: Record<string, unknown>, extra: Node = {}
     id,
     name: id,
     url: `https://example.invalid/${id}`,
-    http_method: "POST",
+    http_method: "GET",
     data: {},
     outputs: [{ title: id === "read_site" ? "cues" : `${id}_out`, type: "string" }],
     ...(cinatra === undefined ? {} : { metadata: { cinatra } }),
@@ -140,10 +145,27 @@ async function compileError(doc: Doc): Promise<string> {
   if (res.ok) throw new Error("unreachable");
   return res.error;
 }
+// Core's real readings (the outward set and the inventory's classifications), loaded as the compile loads them.
+let READINGS: OptionalStepToolReadings;
+beforeAll(async () => {
+  // A reader that is missing (before this change) fails each test on its own, not the whole file.
+  try {
+    READINGS = (await readOptionalStepToolReadingsFor(flowWithOptional()))!;
+  } catch {
+    // each test that needs READINGS fails
+  }
+});
 const check = (doc: Doc) => {
-  const res = checkOptionalSteps(doc, OUTWARD_EFFECT_TOOL_NAMES);
+  const res = checkOptionalSteps(doc, READINGS);
   return res.ok ? "ok" : res.error;
 };
+/** A model step with the given tool list (undefined: no `tools` key). */
+const modelStep = (id: string, tools?: unknown): Node =>
+  apiNode(id, { riskClass: "read_only", ...(tools === undefined ? {} : { tools }) }, { url: BRIDGE, http_method: "POST" });
+const passthroughStep = (id: string, tool?: unknown): Node =>
+  apiNode(id, { riskClass: "read_only" }, { url: PASSTHROUGH, http_method: "POST", data: tool === undefined ? {} : { tool } });
+const optionalAround = (inner: Node[], cinatra: Record<string, unknown> = {}) =>
+  flowNodeAround(inner, { riskClass: "read_only", optional: DECL, ...cinatra });
 
 describe("cinatra#6415 — a valid declaration compiles and is carried on the compiled step", () => {
   it("a root FlowNode step carries tolerates, defaults and reason; the other steps carry nothing", async () => {
@@ -169,7 +191,7 @@ describe("cinatra#6415 — a valid declaration compiles and is carried on the co
   it("a flow with no declaration compiles as before and never reads the outward set", async () => {
     const doc = buildFlow({ middle: [apiNode("read_site"), apiNode("use_cues")] });
     expect(declaresOptionalStep(doc)).toBe(false);
-    expect(await readOutwardToolNamesFor(doc)).toBeUndefined();
+    expect(await readOptionalStepToolReadingsFor(doc)).toBeUndefined();
     const value = await compiled(doc);
     expect(JSON.stringify(value.approvalPolicy.steps)).not.toContain("optional");
   });
@@ -216,10 +238,12 @@ describe("cinatra#6415 — OPTIONAL_MISPLACED", () => {
     const doc = buildFlow({ middle: [apiNode("a")], extraRefs: { loose: apiNode("loose", { riskClass: "read_only", optional: DECL }) } });
     expect(await compileError(doc)).toMatch(/^OPTIONAL_MISPLACED: node "loose" .*no flow lists it/);
   });
-  it("on a node that is not an ApiNode, AgentNode or FlowNode", async () => {
+  it("on a node that is not an ApiNode or a FlowNode, an AgentNode included", async () => {
     const doc = buildFlow({ middle: [apiNode("a")] });
     ((doc.$referenced_components as Record<string, Node>).end as Node).metadata = { cinatra: { optional: DECL } };
-    expect(check(doc)).toMatch(/^OPTIONAL_MISPLACED: node "end" .*only an ApiNode, AgentNode or FlowNode/);
+    expect(check(doc)).toMatch(/^OPTIONAL_MISPLACED: node "end" .*only an ApiNode or a FlowNode/);
+    const agent: Node = { component_type: "AgentNode", id: "read_site", name: "read_site", agent: { $component_ref: "x" }, outputs: [{ title: "cues", type: "string" }], metadata: { cinatra: { riskClass: "read_only", optional: DECL } } };
+    expect(check(flowWithOptional(DECL, {}, agent))).toMatch(/^OPTIONAL_MISPLACED: node "read_site" .*child agent cannot be read/);
   });
 });
 
@@ -234,37 +258,63 @@ describe("cinatra#6415 — OPTIONAL_PUBLISHES", () => {
   });
 });
 
-describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY", () => {
+describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be proven to only read)", () => {
   it("the node does not declare riskClass read_only", async () => {
     expect(await compileError(flowWithOptional(DECL, { riskClass: "write" }))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" .*riskClass "read_only"/);
     const bare = apiNode("read_site", { optional: DECL });
     expect(await compileError(flowWithOptional(DECL, {}, bare))).toMatch(/^OPTIONAL_NOT_READ_ONLY/);
   });
   it("a node inside it declares another risk class", async () => {
-    const doc = flowNodeAround([apiNode("save", { riskClass: "write" })], { riskClass: "read_only", optional: DECL });
-    expect(await compileError(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" inside node "site_flow"/);
+    expect(await compileError(optionalAround([apiNode("save", { riskClass: "write" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" inside node "site_flow"/);
   });
-  it("a model step inside it lists a tool of core's outward set", async () => {
-    const model = apiNode("think", { riskClass: "read_only", tools: ["web_search", OUTWARD] }, { url: BRIDGE });
-    const doc = flowNodeAround([model], { riskClass: "read_only", optional: DECL });
-    expect(await compileError(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that acts outward/);
-    // A tool outside the set is fine.
-    (model.metadata as { cinatra: { tools: string[] } }).cinatra.tools = ["web_search"];
-    await compiled(doc);
+  it("a model step without a tool list: at the step itself and inside an optional FlowNode", async () => {
+    const own = modelStep("read_site");
+    (own.metadata as { cinatra: Record<string, unknown> }).cinatra.optional = DECL;
+    expect(await compileError(flowWithOptional(DECL, {}, own))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" is a model step that declares no valid tool list/);
+    expect(await compileError(optionalAround([modelStep("think")]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" is a model step that declares no valid tool list/);
   });
-  it("a passthrough step inside it calls an outward tool or writes", async () => {
-    const send = apiNode("send", { riskClass: "read_only" }, { url: PASSTHROUGH, data: { tool: OUTWARD } });
-    expect(await compileError(flowNodeAround([send], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send"/);
-    const save = apiNode("save", { riskClass: "read_only" }, { url: PASSTHROUGH, data: { tool: "objects_save" } });
-    expect(await compileError(flowNodeAround([save], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" .*passthrough step that writes/);
-    const read = apiNode("read", { riskClass: "read_only" }, { url: PASSTHROUGH, data: { tool: "artifact_content_read" } });
-    await compiled(flowNodeAround([read], { riskClass: "read_only", optional: DECL }));
+  it("a model step with an invalid tool list is refused; an empty list is accepted", () => {
+    expect(check(optionalAround([modelStep("think", ["Not A Name"])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*no valid tool list/);
+    expect(check(optionalAround([modelStep("think", "objects_get")]))).toMatch(/no valid tool list/);
+    expect(check(optionalAround([modelStep("think", [])]))).toBe("ok");
   });
-  it("without core's outward set, a step that names a tool is refused (fail closed)", () => {
-    const read = apiNode("read", { riskClass: "read_only" }, { url: PASSTHROUGH, data: { tool: "artifact_content_read" } });
-    const doc = flowNodeAround([read], { riskClass: "read_only", optional: DECL });
+  it("a model step's tools: outward, a write by name, a non-read or unclassified action are refused; a read is accepted", async () => {
+    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that acts outward/);
+    for (const tool of ["objects_save", "dashboards_create", "made_up_connector_post", "made_up_connector_lookup"]) {
+      expect(check(optionalAround([modelStep("think", [tool])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*does not classify as a read/);
+    }
+    await compiled(optionalAround([modelStep("think", ["objects_get"])]));
+  });
+  it("a passthrough step: outward, writes, other actions, an unreadable or missing tool are refused; a read is accepted", async () => {
+    expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*acts outward/);
+    for (const tool of ["objects_save", "trigger_config_set", "dashboards_create", "artifact_image_generate", "extension_tool", "run_refuse", "{{ tool }}"]) {
+      expect(check(optionalAround([passthroughStep("call", tool)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "call" .*not classify as a read/);
+    }
+    expect(check(optionalAround([passthroughStep("call")]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "call" .*tool cannot be read/);
+    await compiled(optionalAround([passthroughStep("read", "artifact_content_read")]));
+  });
+  it("any other call that is not a GET is refused", () => {
+    expect(check(optionalAround([apiNode("post", { riskClass: "read_only" }, { http_method: "POST" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "post" .*method other than GET/);
+    expect(check(optionalAround([apiNode("templated", { riskClass: "read_only" }, { http_method: "{{ m }}" })]))).toMatch(/method other than GET/);
+    expect(check(optionalAround([apiNode("get", { riskClass: "read_only" })]))).toBe("ok");
+  });
+  it("an agent or tool step inside it cannot be read from this flow", () => {
+    const agent: Node = { component_type: "AgentNode", id: "child", name: "child", agent: { $component_ref: "child_agent" } };
+    const doc = optionalAround([agent]);
+    (doc.$referenced_components as Record<string, Node>).child_agent = { component_type: "A2AAgent", id: "child_agent", name: "child_agent", agent_url: "https://example.invalid" };
+    expect(check(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "child" .*agent or a tool step/);
+    const tool: Node = { component_type: "ToolNode", id: "tool", name: "tool", tool: { component_type: "ServerTool", id: "t", name: "t" } };
+    expect(check(optionalAround([tool]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "tool" .*agent or a tool step/);
+  });
+  it("a subflow written as a bare id is read too", () => {
+    const doc = optionalAround([passthroughStep("save", "objects_save")]);
+    ((doc.$referenced_components as Record<string, Node>).site_flow as Node).subflow = "child_flow";
+    expect(check(doc)).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "save" inside node "site_flow"/);
+  });
+  it("without core's tool readings, a step that holds a call is refused", () => {
+    const doc = optionalAround([passthroughStep("read", "artifact_content_read")]);
     const without = checkOptionalSteps(doc, undefined);
-    expect(without.ok ? "ok" : without.error).toMatch(/^OPTIONAL_NOT_READ_ONLY: .*outward tool set was not given/);
+    expect(without.ok ? "ok" : without.error).toMatch(/^OPTIONAL_NOT_READ_ONLY: .*tool readings were not given/);
     expect(check(doc)).toBe("ok");
   });
 });
@@ -272,19 +322,31 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY", () => {
 describe("cinatra#6415 — OPTIONAL_WAITS", () => {
   it("an input message inside it", () => {
     const ask: Node = { component_type: "InputMessageNode", id: "ask", name: "ask", outputs: [{ title: "answer", type: "string" }] };
-    expect(check(flowNodeAround([ask], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_WAITS: node "ask" inside node "site_flow" asks a person/);
+    expect(check(optionalAround([ask]))).toMatch(/^OPTIONAL_WAITS: node "ask" inside node "site_flow" asks a person/);
   });
-  it("an agent step that asks for approval or hands its questions to a child", () => {
-    for (const cinatra of [{ requiresApproval: true }, { hitlOwnedBy: "childAgent" }]) {
-      const agent: Node = { component_type: "AgentNode", id: "child", name: "child", agent: { $component_ref: "x" }, metadata: { cinatra: { riskClass: "read_only", ...cinatra } } };
-      expect(check(flowNodeAround([agent], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_WAITS: node "child"/);
+  it("a root FlowNode that asks for approval, or declares gate steps", async () => {
+    expect(await compileError(optionalAround([apiNode("read", { riskClass: "read_only" })], { requiresApproval: true }))).toMatch(/^OPTIONAL_WAITS: node "site_flow" asks a person for approval/);
+    expect(check(optionalAround([apiNode("read", { riskClass: "read_only" })], { gateSteps: [{ name: "Review" }] }))).toMatch(/^OPTIONAL_WAITS: node "site_flow"/);
+  });
+  it("an agent step whose values, as the compile merges them, ask a person: its own or its backing agent's", () => {
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ requiresApproval: true }, {}],
+      [{ hitlOwnedBy: "childAgent" }, {}],
+      [{}, { requiresApproval: true }],
+      [{}, { hitlOwnedBy: "childAgent" }],
+    ];
+    for (const [own, backing] of cases) {
+      const agent: Node = { component_type: "AgentNode", id: "child", name: "child", agent: { $component_ref: "child_agent" }, metadata: { cinatra: own } };
+      const doc = optionalAround([agent]);
+      (doc.$referenced_components as Record<string, Node>).child_agent = { component_type: "A2AAgent", id: "child_agent", name: "child_agent", metadata: { cinatra: backing } };
+      expect(check(doc)).toMatch(/^OPTIONAL_WAITS: node "child" inside node "site_flow" asks a person for approval or hands its questions/);
     }
   });
   it("a context step or a trigger wait inside it", () => {
     const ctx: Node = { component_type: "FlowNode", id: "ctx", name: "ctx", subflow: { $component_ref: "nowhere" }, metadata: { cinatra: { purpose: "author-placed-context-resolution-for-slot1" } } };
-    expect(check(flowNodeAround([ctx], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_WAITS: node "ctx" .*context step/);
+    expect(check(optionalAround([ctx]))).toMatch(/^OPTIONAL_WAITS: node "ctx" .*context step/);
     const wait: Node = { component_type: "TriggerWaitNode", id: "wait", name: "wait", outputs: [] };
-    expect(check(flowNodeAround([wait], { riskClass: "read_only", optional: DECL }))).toMatch(/^OPTIONAL_WAITS: node "wait" .*trigger/);
+    expect(check(optionalAround([wait]))).toMatch(/^OPTIONAL_WAITS: node "wait" .*trigger/);
   });
 });
 
@@ -316,7 +378,7 @@ describe("cinatra#6415 — OPTIONAL_DEFAULTS", () => {
 
 describe("cinatra#6415 — the rule check of a proposed agent reports the same refusals", () => {
   it("validateOasAgentJson carries the compile's code; a valid declaration adds nothing", () => {
-    const outward = { outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES };
+    const outward = { toolReadings: READINGS };
     expect(validateOasAgentJson(flowWithOptional({ tolerates: ["could_not_run"], defaults: {} }), outward).join("\n")).toContain("OPTIONAL_DEFAULTS: node \"read_site\"");
     expect(validateOasAgentJson(flowWithOptional(DECL, { riskClass: "write" }), outward).join("\n")).toContain("OPTIONAL_NOT_READ_ONLY");
     expect(validateOasAgentJson(flowWithOptional(DECL), outward).filter((e) => e.startsWith("OPTIONAL_"))).toEqual([]);

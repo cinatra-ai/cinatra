@@ -91,7 +91,7 @@ import {
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
-import { checkOptionalSteps, readOutwardToolNamesFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
+import { checkOptionalSteps, readOptionalStepToolReadingsFor, type CompiledOptionalStep } from "./validate-oas-runtime-invariants";
 
 // ---------------------------------------------------------------------------
 // OAS Flow compiler
@@ -760,7 +760,7 @@ function deriveInputMappingTemplateVar(args: {
 // a2uiSurfaceIdOverride is CONSUMED here, never re-emitted downstream.
 // ---------------------------------------------------------------------------
 
-function mergeParentLeafCinatra(
+export function mergeParentLeafCinatra(
   parentCinatra: Record<string, unknown> | undefined,
   leafCinatra: Record<string, unknown> | undefined,
 ) {
@@ -2198,7 +2198,7 @@ export async function compileOasAgentJson(opts: {
     return { ok: false, error: publishRoutes.error };
   }
   // cinatra#6415: a step its agent declared optional; every misuse refuses the compile.
-  const optionalSteps = checkOptionalSteps(parsed, await readOutwardToolNamesFor(parsed));
+  const optionalSteps = checkOptionalSteps(parsed, await readOptionalStepToolReadingsFor(parsed));
   if (!optionalSteps.ok) {
     return { ok: false, error: optionalSteps.error };
   }

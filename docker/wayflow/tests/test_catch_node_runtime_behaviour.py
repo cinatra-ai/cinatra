@@ -162,6 +162,27 @@ def test_the_refused_call_of_a_stopped_run_is_caught_like_any_failure(monkeypatc
     assert len(calls) == 3  # the library's own tries; the 403 is not final for it
 
 
+def test_except_on_catches_only_the_named_exception_class(monkeypatch):
+    """The construct stage 2 needs: a catch node that names exception classes in
+    `except_on` (no catch-all) lets every other class through. Both a 500 answer
+    and the stopped run's 403 reach the step as a plain RuntimeError, so stage 2
+    has to raise its own classes for the failures a declaration tolerates."""
+    _network(monkeypatch, lambda request: httpx.Response(403, json=STOPPED_RUN_ANSWER))
+    inner = Flow.from_steps([_model_step(StringProperty(name="cues"))], name="inner")
+    catch = CatchExceptionStep(flow=inner, except_on={"ValueError": "tolerated"}, name="optional_step")
+    after = OutputMessageStep(message_template="after:{{value}}", name="after")
+    flow = Flow(
+        begin_step=catch,
+        steps={"optional_step": catch, "after": after},
+        control_flow_edges=[ControlFlowEdge(catch, after), ControlFlowEdge(catch, after, source_branch="tolerated"), ControlFlowEdge(after, None)],
+        data_flow_edges=[DataFlowEdge(catch, "cues", after, "value")],
+    )
+    flow = AgentSpecLoader().load_json(AgentSpecExporter().to_json(flow))
+    with pytest.raises(Exception) as caught:
+        flow.start_conversation().execute()
+    assert "run_source_mismatch" in str(caught.value)
+
+
 def test_a_cancelled_task_is_not_caught():
     async def scenario() -> None:
         entered = asyncio.Event()
@@ -228,5 +249,9 @@ def test_after_a_caught_failure_an_output_gets_its_default_or_its_types_empty_va
     status = flow.start_conversation().execute()
     assert isinstance(status, FinishedStatus)
     assert status.output_values["exception_name"] == "RuntimeError"
-    # A value of any type gets null, which the outputs then leave out.
-    assert status.output_values.get("value_out") == expected
+    if expected is None:
+        # A value of any type gets null, which the outputs leave out; the next step reads null.
+        assert "value_out" not in status.output_values
+        assert status.output_values["output_message"] == "after:None"
+    else:
+        assert status.output_values["value_out"] == expected
