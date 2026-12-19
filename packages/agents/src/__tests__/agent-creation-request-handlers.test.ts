@@ -211,7 +211,8 @@ const SAMPLE_INPUT = {
   packageVersion: "0.1.0",
   oas: { agentspec_version: "26.1.0", component_type: "Flow" },
   packageJson: { name: "@test/test-agent", version: "0.1.0" },
-  skillMd: "# test\n",
+  // cinatra#6316: an agent package carries no SKILL.md.
+  skillMd: null,
 };
 
 describe("agent_creation_request handlers", () => {

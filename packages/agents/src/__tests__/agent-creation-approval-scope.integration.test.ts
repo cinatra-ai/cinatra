@@ -355,7 +355,8 @@ async function proposeThenApprove(proposedScope: string) {
       packageVersion: "0.1.0",
       oas: smallestAgent(slug),
       packageJson: { name: packageName, version: "0.1.0", license: "MIT", description: slug },
-      skillMd: `# ${slug}\n`,
+      // cinatra#6316: an agent package carries no SKILL.md.
+      skillMd: null,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any,
   });
@@ -464,7 +465,7 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
         packageVersion: "0.1.0",
         oas: { agentspec_version: "26.1.0", component_type: "Flow", name: squattedSlug },
         packageJson: { name: `${PROPOSED_SCOPE}/${squattedSlug}`, version: "0.1.0" },
-        skillMd: `# ${squattedSlug}\n`,
+        skillMd: null,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
     });

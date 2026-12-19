@@ -119,6 +119,7 @@ import {
   handleAgentCreationRequestGet,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestRetryPublish,
+  refuseSkillMdInAgentPackage,
 } from "./agent-creation-request-handlers";
 // Hard pre-enqueue preflight at the agent_source_write / write_files boundary.
 // Refuses writes when the creation pin is active and required catalog skills
@@ -3125,7 +3126,7 @@ async function handleAgentBuilderGitWriteFiles(
 
   if (!packageSlug || typeof packageSlug !== "string") return { error: "packageSlug is required." };
   if (!packageJson || typeof packageJson !== "string") return { error: "packageJson is required (JSON string)." };
-  if (!skillMd || typeof skillMd !== "string") return { error: "skillMd is required (Markdown string)." };
+  if (skillMd !== undefined && typeof skillMd !== "string") return { error: "skillMd must be a Markdown string." };
 
   // SDK-P5: resolve the declarative kind this write materializes. Defaults to
   // "agent" (the historical, unchanged chat-authoring path). A caller-supplied
@@ -3147,6 +3148,10 @@ async function handleAgentBuilderGitWriteFiles(
     }
     expectedKind = requestedKind;
   }
+  // cinatra#6316 — an agent package carries no SKILL.md; another kind needs one.
+  const writesSkillMd = expectedKind !== "agent";
+  const skillMdRefusal = refuseSkillMdInAgentPackage(skillMd, writesSkillMd);
+  if (skillMdRefusal) return skillMdRefusal;
 
   if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
     return { error: "packageSlug must not contain path separators or '..'." };
@@ -3172,7 +3177,8 @@ async function handleAgentBuilderGitWriteFiles(
   // earliest credential gate at the top of the write path.
   {
     const inMemBlockers: ReviewFinding[] = [];
-    for (const [relPath, content] of [["package.json", packageJson], [`skills/${packageSlug}/SKILL.md`, skillMd]]) {
+    const skillScan: [string, string][] = writesSkillMd && skillMd ? [[`skills/${packageSlug}/SKILL.md`, skillMd]] : [];
+    for (const [relPath, content] of [["package.json", packageJson] as [string, string], ...skillScan]) {
       const lines = content.split("\n");
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -3292,10 +3298,11 @@ async function handleAgentBuilderGitWriteFiles(
     await mkdir(agentRoot, { recursive: true });
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
-    await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
-
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    await writeFile(skillMdPath, skillMd, "utf8");
+    if (writesSkillMd && skillMd) {
+      await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
+      await writeFile(skillMdPath, skillMd, "utf8");
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
@@ -3307,7 +3314,7 @@ async function handleAgentBuilderGitWriteFiles(
     written: true,
     paths: {
       packageJson: relative(process.cwd(), packageJsonPath),
-      skillMd: relative(process.cwd(), skillMdPath),
+      ...(writesSkillMd ? { skillMd: relative(process.cwd(), skillMdPath) } : {}),
     },
     // surface the rescope so the chat assistant can correct
     // future writes and explain the change to the user. Omitted when the
