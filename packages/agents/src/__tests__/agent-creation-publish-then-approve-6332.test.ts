@@ -118,7 +118,11 @@ vi.mock("@cinatra-ai/extensions/destination-resolver", async (importOriginal) =>
   ...(await importOriginal<typeof import("@cinatra-ai/extensions/destination-resolver")>()),
   resolvePublishDestination: vi.fn(async () => registryConfig()),
 }));
-vi.mock("@/lib/verdaccio-config", () => ({
+// The REAL module (this package's tests alias the specifier to a stub): it
+// registers the listings' version admission when it is imported (cinatra#6332).
+// Its loaders answer the instance's config.
+vi.mock("@/lib/verdaccio-config", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/verdaccio-config")>("../../../../src/lib/verdaccio-config")),
   loadVerdaccioConfigForServer: vi.fn(async () => registryConfig()),
   loadVerdaccioConfigForReads: vi.fn(async () => registryConfig()),
 }));
@@ -185,7 +189,14 @@ import {
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
 import { admitLocalRegistryPackage } from "@/lib/extension-trust-config";
-import { getPublishedExtensionSummary } from "@cinatra-ai/registries";
+import {
+  getPublishedExtensionSummary,
+  listAgentPackages,
+  listExtensionPackages,
+  resolveMaxSatisfyingVersion,
+} from "@cinatra-ai/registries";
+import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/src/update-read-model";
+import { buildMarketplaceSyncDeps } from "@/lib/marketplace-sync-deps";
 
 // ---------------------------------------------------------------------------
 // The local registry, served in this process.
@@ -194,6 +205,7 @@ type Packument = { name: string; versions: Record<string, Record<string, unknown
 const registry = {
   server: null as Server | null,
   packages: new Map<string, Packument>(),
+  tarballs: new Map<string, string>(),
   hangPublishOf: new Set<string>(),
   failPublishOf: new Set<string>(),
   puts: [] as string[],
@@ -228,7 +240,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
     return answer(res, 201, { ok: true });
   }
   if (req.method === "PUT") {
-    const body = JSON.parse(await bodyOf(req)) as Packument;
+    const body = JSON.parse(await bodyOf(req)) as Packument & { _attachments?: Record<string, { data: string }> };
     registry.puts.push(pathname);
     if (registry.hangPublishOf.has(pathname)) return; // never answers
     if (registry.failPublishOf.has(pathname)) return answer(res, 503, { error: "registry is busy" });
@@ -238,8 +250,18 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
       pkg.versions[version] = manifest;
     }
     Object.assign(pkg["dist-tags"], body["dist-tags"]);
+    for (const [file, attachment] of Object.entries(body._attachments ?? {})) registry.tarballs.set(file, attachment.data);
     registry.packages.set(pathname, pkg);
     return answer(res, 201, { ok: true });
+  }
+  if (pathname === "-/all") {
+    return answer(res, 200, Object.fromEntries([...registry.packages.keys()].map((name) => [name, { name }])));
+  }
+  if (pathname.endsWith(".tgz")) {
+    const data = registry.tarballs.get(pathname.split("/-/").at(-1)!);
+    if (!data) return answer(res, 404, { error: "no such tarball" });
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    return res.end(Buffer.from(data, "base64"));
   }
   const pkg = registry.packages.get(pathname);
   if (!pkg) return answer(res, 404, { error: "no such package available" });
@@ -314,6 +336,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     state.metadata.clear();
     state.token = "fixture-token";
     registry.packages.clear();
+    registry.tarballs.clear();
     registry.hangPublishOf.clear();
     registry.failPublishOf.clear();
     registry.puts = [];
@@ -397,17 +420,15 @@ describe("agent creation: built in a private folder, published under `proposed`,
   });
 
   it("`latest` does not move for a proposal; the approval moves it, and the update read follows", async () => {
-    registry.packages.set("@fixture-ns/lantern-notes-agent", {
-      name: "@fixture-ns/lantern-notes-agent",
-      versions: { "0.1.0": { name: "@fixture-ns/lantern-notes-agent", version: "0.1.0" } },
-      "dist-tags": { latest: "0.1.0" },
-    });
+    const approved = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    await decide(rowOf(approved), "approve", admin);
     const updateRead = async () =>
       (await getPublishedExtensionSummary({ packageName: "@fixture-ns/lantern-notes-agent" }, registryConfig())).resolvedVersion;
 
     const out = await propose(proposal("lantern-notes-agent", "0.2.0"), author);
 
     expect(packument("@fixture-ns/lantern-notes-agent")?.["dist-tags"]).toEqual({ latest: "0.1.0", proposed: "0.2.0" });
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
     expect(await updateRead()).toBe("0.1.0");
 
     await decide(rowOf(out), "approve", admin);
@@ -518,7 +539,60 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(registry.puts).toEqual([]);
   });
 
+  it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
+    vi.stubEnv("MARKETPLACE_SYNC_WORKER_TOKEN", "fixture-sync-token");
+    try {
+      await propose(proposal("pending-notes-agent", "0.1.0"), author);
+      const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
+      await decide(rowOf(rejected), "reject", admin);
+      const approved = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+      await decide(rowOf(approved), "approve", admin);
+      expect([...registry.packages.keys()].sort()).toEqual([
+        "@fixture-ns/lantern-notes-agent", "@fixture-ns/pending-notes-agent", "@fixture-ns/rejected-notes-agent",
+      ]);
+
+      // The registry list tool and the administration page (listAgentPackages).
+      const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
+      expect(agents.map((a) => a.packageName)).toEqual(["@fixture-ns/lantern-notes-agent"]);
+      // The administration page's catalog and the Extensions page (listExtensionPackages).
+      const extensions = await listExtensionPackages({ limit: 500 }, registryConfig());
+      expect(extensions.map((e) => [e.packageName, e.packageVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+      // The marketplace catalog sweep.
+      const sweep = await buildMarketplaceSyncDeps({ updateReadModelStore: new InMemoryExtensionUpdateReadModelStore() });
+      expect(await sweep!.verdaccioPackageNames()).toEqual(["@fixture-ns/lantern-notes-agent"]);
+      await expect(sweep!.getPackageSource("@fixture-ns/pending-notes-agent")).rejects.toThrow(/no resolvable version/);
+      // An install by name or by range.
+      expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/pending-notes-agent", range: "*" }, registryConfig())).toBeNull();
+      expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a package with a newer proposed version lists and resolves its approved version only", async () => {
+    const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    await decide(rowOf(first), "approve", admin);
+    await propose(proposal("lantern-notes-agent", "0.2.0"), { ...author, userId: "user-ember" });
+    expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")?.versions ?? {})).toEqual(["0.1.0", "0.2.0"]);
+
+    const listed = await listExtensionPackages({ limit: 500 }, registryConfig());
+    expect(listed.map((e) => e.packageVersion)).toEqual(["0.1.0"]);
+    const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
+    expect(agents.map((a) => a.packageVersion)).toEqual(["0.1.0"]);
+    expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "^0.1.0 || ^0.2.0" }, registryConfig())).toBe("0.1.0");
+  });
+
+  it("a name check that cannot read gives the member a neutral refusal", async () => {
+    templateStore.readAgentTemplateByPackageName.mockRejectedValueOnce(new Error("relation agent_templates: connection reset by 10.9.8.7"));
+
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(out.structuredContent?.buildError?.code).toBe("proposal_name_taken");
+    expect(out.structuredContent?.buildError?.error).not.toMatch(/relation|10\.9\.8\.7/);
+  });
+
   it("a build past its time limit is stopped and releases the queue for the next member", async () => {
+    const foldersBefore = await proposalFolders();
     const limit = proposalBuildLimits.buildMs;
     proposalBuildLimits.buildMs = 1_500;
     registry.hangPublishOf.add("@fixture-ns/stuck-notes-agent");
@@ -534,5 +608,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(next.structuredContent?.buildError).toBeUndefined();
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")?.versions ?? {})).toEqual(["0.1.0"]);
     await vi.waitFor(() => expect(rowOf(stuck).publishResult).toBeNull());
+    await vi.waitFor(async () => expect(await proposalFolders()).toEqual(foldersBefore));
   }, 30_000);
 });

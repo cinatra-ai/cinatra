@@ -749,7 +749,7 @@ async function approveAndPublishCreationRequest(input: {
   }
   if (pkg) {
     const taken = await packageNameTakenRefusal(pkg.packageName);
-    if (taken) return taken;
+    if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
   }
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
@@ -1140,17 +1140,22 @@ function publishProposalPackage(input: {
   orgId: string;
 }): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
   const stop = new AbortController();
+  const folder: { dir?: string } = {};
+  const removeFolder = () => (folder.dir ? rm(folder.dir, { recursive: true, force: true }).catch(() => undefined) : undefined);
   const run = proposalBuildQueue.then(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<BuildRefusal>((resolve) => {
       timer = setTimeout(() => {
+        // The stop aborts the registry requests; the in-process compile cannot
+        // be interrupted, so the abandoned build runs on to its next abort
+        // point. Its folder goes now, and again when that build settles.
         stop.abort();
+        void removeFolder();
         resolve({ error: "The package build took too long and was stopped.", code: "proposal_build_timeout" });
       }, proposalBuildLimits.buildMs);
     });
-    return Promise.race([buildProposalPackage({ ...input, signal: stop.signal }), limit]).finally(() =>
-      clearTimeout(timer),
-    );
+    const build = buildProposalPackage({ ...input, signal: stop.signal, folder }).finally(removeFolder);
+    return Promise.race([build, limit]).finally(() => clearTimeout(timer));
   });
   proposalBuildQueue = run.catch(() => undefined);
   return run;
@@ -1170,6 +1175,8 @@ async function buildProposalPackage(input: {
   actor: ActorEnvelope;
   orgId: string;
   signal: AbortSignal;
+  /** Where the build's folder is named, so a stop can remove it. */
+  folder: { dir?: string };
 }): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
   const { request, orgId, signal } = input;
   // A proposal whose creation review found a blocker of its fixed rule check
@@ -1235,6 +1242,7 @@ async function buildProposalPackage(input: {
     registryUrl: config.registryUrl,
   };
   const dir = await mkdtemp(join(tmpdir(), "cinatra-proposal-"));
+  input.folder.dir = dir;
   const scrub = (text: string) => text.split(dir).join("<package>");
   try {
     await chmod(dir, 0o700);
@@ -1310,7 +1318,7 @@ async function buildProposalPackage(input: {
 
 /** A name an agent template or a live installed package already holds is
  *  refused before a proposal build and before an approval. */
-async function packageNameTakenRefusal(packageName: string): Promise<{ error: string } | null> {
+async function packageNameTakenRefusal(packageName: string): Promise<{ error: string; adminDetail?: string } | null> {
   try {
     const { readAgentTemplateByPackageName } = await import("../store");
     const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
@@ -1320,7 +1328,10 @@ async function packageNameTakenRefusal(packageName: string): Promise<{ error: st
     if (!installed && !(await readAgentTemplateByPackageName(packageName))) return null;
     return { error: `package-name collision: '${packageName}' is already used by an installed package or agent_template.` };
   } catch (err) {
-    return { error: `package-name collision check failed: ${err instanceof Error ? err.message : String(err)}` };
+    // The read's own text stays in the server log and with an administrator.
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(`[agent_creation_request] package-name collision check for ${packageName} failed:`, detail);
+    return { error: "package-name collision check failed, so the package was not published.", adminDetail: detail };
   }
 }
 
@@ -1419,7 +1430,10 @@ async function installProposalPackage(input: {
 
 /** A row approved by the one-step approval of before cinatra#6332, whose
  *  version that approval published and recorded for the trust check, but
- *  whose install failed: its retry installs that recorded version. */
+ *  whose install failed: its retry installs that recorded version. The record
+ *  binds name and version, not this row's snapshot: where two rows share slug
+ *  and version, it installs the bytes an administrator approved for either of
+ *  them (both were approved). */
 async function previouslyRecordedPackage(row: AgentCreationRequestRow): Promise<ProposalPackage | null> {
   const packageName = `@${resolveInstanceVendorSegment()}/${row.packageSlug}`;
   const version = (row.proposalSnapshot.packageJson as { version?: unknown }).version;

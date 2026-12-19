@@ -105,6 +105,9 @@ export { resolveMaxSatisfyingVersion } from "./verdaccio/client";
 
 // Kind-agnostic packument summary for lifecycle dispatch.
 export { getPublishedExtensionSummary } from "./verdaccio/client";
+// cinatra#6332 — the host's admission of the versions a listing shows and a resolution takes.
+export { setRegistryVersionAdmission } from "./verdaccio/client";
+export type { RegistryVersionAdmission } from "./verdaccio/client";
 export type { PublishedExtensionSummary } from "./verdaccio/client";
 
 // Kind-agnostic + multi-scope catalog lister so vendored bundles
