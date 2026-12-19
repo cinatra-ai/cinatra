@@ -1584,7 +1584,7 @@ class ExtensionRegistryImpl {
   //
   // Carve-outs preserved: restore/re-install (archived row re-activated; for a
   // store-routed kind the idempotent pipeline re-fires against the finalized
-  // digest); add-from-chat (proposal-only, never reaches this dispatch);
+  // digest); a proposed, not yet resolved source (proposal-only, never reaches this dispatch);
   // handler-owned github/local skill installs (resolved INSIDE the handler from
   // the ref source — no canonical row, no pipeline: the "handler-owned" road in
   // syncCanonicalManifestInstall). A ref DECLARING supplied provenance with a
