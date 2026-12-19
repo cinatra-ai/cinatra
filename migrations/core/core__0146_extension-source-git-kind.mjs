@@ -23,7 +23,9 @@
 //
 // DOWN. Reversible for the rows this migration wrote: a `git` row whose host is
 // `github.com` goes back to `github` and loses `host`. A `git` row with any other
-// host was never a `github` row and is left as it is.
+// host was never a `github` row and is left as it is. A `git` row on `github.com`
+// that was installed AFTER up() cannot be told from a row up() wrote, so down()
+// reverts it too.
 //
 // SEQ 0146: 0145 is the highest sequence on main (2026-12-19).
 

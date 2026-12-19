@@ -125,7 +125,7 @@ const githubRef = (packageName: string): PackageRef =>
     packageName,
     version: "1.0.0",
     provenance: {
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       ref: "v1.0.0",
       resolvedSha: SHA,

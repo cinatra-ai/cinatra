@@ -205,7 +205,11 @@ export function classifyExtensionSource(
       return labelFor("unknown");
     }
     case "git":
-      return gitLabel(source.host);
+      // A git row records its host (validators refuse one without). A row that
+      // lost it is read as an unknown source, never as "from undefined".
+      return typeof source.host === "string" && source.host.length > 0
+        ? gitLabel(source.host)
+        : labelFor("unknown");
     case "local":
       return labelFor("local-build");
     case "bundled":

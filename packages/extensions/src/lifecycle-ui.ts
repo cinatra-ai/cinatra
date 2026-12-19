@@ -87,7 +87,7 @@ function sourceBadge(source: InstalledExtension["source"]): LifecycleBadgeDescri
       return { key: "source", label: "Verdaccio", variant: "outline" };
     case "git":
       // The label is the host the row records (cinatra#5070): core holds no host name.
-      return { key: "source", label: source.host, variant: "outline" };
+      return { key: "source", label: source.host || "git", variant: "outline" };
     case "local":
       return { key: "source", label: "Local", variant: "outline" };
     case "bundled":

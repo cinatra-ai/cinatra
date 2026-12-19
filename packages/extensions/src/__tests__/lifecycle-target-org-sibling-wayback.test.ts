@@ -734,7 +734,7 @@ describe("the org-sibling arm refuses to widen anything else", () => {
         marketplace({
           status: "archived",
           source: {
-            type: "github",
+            type: "git", host: "git.example.test",
             repo: "acme/thing",
             ref: "main",
             resolvedSha: "0".repeat(40),

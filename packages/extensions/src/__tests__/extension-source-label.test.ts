@@ -88,6 +88,14 @@ describe("classifyExtensionSource — per source class", () => {
     expect(at("other.example.test:8443")).toBe("from other.example.test:8443");
   });
 
+  it("a git row that lost its host reads as an unknown source, never as \"from undefined\"", () => {
+    const hostless = { type: "git", repo: "acme/thing", ref: "v1", resolvedSha: "abc" } as unknown as ExtensionSource;
+    const label = classifyExtensionSource(row(hostless), IDENTITIES);
+    expect(label.kind).toBe("unknown");
+    expect(label.label).not.toContain("undefined");
+    expect(label.tooltip).not.toContain("undefined");
+  });
+
   it("a row still carrying the retired github kind is a first-class unknown, never a wrong claim", () => {
     const retired = { type: "github", repo: "acme/thing", ref: "v1", resolvedSha: "abc" } as unknown as ExtensionSource;
     expect(classifyExtensionSource(row(retired), IDENTITIES).kind).toBe("unknown");
