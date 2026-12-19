@@ -149,7 +149,7 @@ import {
   resolveHeldComponent,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
-import { mergeParentLeafCinatra } from "./oas-compiler";
+import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
@@ -2847,9 +2847,16 @@ function outputsOf(node: Obj, scopes: readonly Obj[]): Map<string, Obj> {
   return out;
 }
 
-function validates(schema: Obj, value: unknown): boolean {
+/** The output's schema as the product reads it: the descriptor, with the agentspec nesting (`json_schema.items`, `json_schema.properties`) lifted by the compiler's own reader. */
+function outputSchemaOf(descriptor: Obj): Obj {
+  const schema: Obj = { ...descriptor };
+  delete schema.json_schema;
+  return { ...schema, ...readPropertyNesting(descriptor) };
+}
+
+function validates(descriptor: Obj, value: unknown): boolean {
   try {
-    return new Validator(schema as never, "2020-12", false).validate(value).valid;
+    return new Validator(outputSchemaOf(descriptor) as never, "2020-12", false).validate(value).valid;
   } catch {
     return false;
   }
@@ -2939,8 +2946,9 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       }
       continue;
     }
+    // The method in any letter case, as the creation review reads it and the HTTP client sends it.
     const method = typeof comp.http_method === "string" ? comp.http_method.toUpperCase() : null;
-    if (method !== "GET" && method !== "HEAD") {
+    if (method !== "GET") {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call with a method other than GET; an optional step only reads`;
     }
   }

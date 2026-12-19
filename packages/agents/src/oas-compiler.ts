@@ -760,6 +760,33 @@ function deriveInputMappingTemplateVar(args: {
 // a2uiSurfaceIdOverride is CONSUMED here, never re-emitted downstream.
 // ---------------------------------------------------------------------------
 
+/**
+ * The agentspec nesting of a property's sub-shape, read in one place: `items` at
+ * the top level or under `json_schema.items`; for an object, `properties` (and
+ * `required`) at the top level or under `json_schema`. The compiled input and
+ * output schemas and the optional-step defaults check (cinatra#6415) read it here.
+ */
+export function readPropertyNesting(prop: {
+  type?: unknown;
+  items?: unknown;
+  properties?: unknown;
+  required?: unknown;
+  json_schema?: { items?: unknown; properties?: unknown; required?: unknown };
+}): { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } {
+  const out: { items?: unknown; properties?: Record<string, unknown>; required?: unknown[] } = {};
+  const items = prop.items ?? prop.json_schema?.items;
+  if (items) out.items = items;
+  const subProperties = prop.properties ?? prop.json_schema?.properties;
+  const subRequired = prop.required ?? prop.json_schema?.required;
+  // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
+  // as `properties` would produce a schema whose sub-fields are index keys.
+  if (prop.type === "object" && subProperties && typeof subProperties === "object" && !Array.isArray(subProperties)) {
+    out.properties = subProperties as Record<string, unknown>;
+    if (Array.isArray(subRequired)) out.required = subRequired;
+  }
+  return out;
+}
+
 export function mergeParentLeafCinatra(
   parentCinatra: Record<string, unknown> | undefined,
   leafCinatra: Record<string, unknown> | undefined,
@@ -2793,7 +2820,8 @@ export async function compileOasAgentJson(opts: {
     // `400 array schema missing items` (observed live in the autonomous
     // chat campaign — Apollo prospecting silently dispatched with empty
     // inputParams and stuck in pending_approval).
-    const items = prop.items ?? prop.json_schema?.items;
+    const nesting = readPropertyNesting(prop);
+    const items = nesting.items;
     // title is the field identifier (camelCase); inputTitles maps it to a human-readable label.
     const displayTitle = startInputTitles[title] ?? title;
     const propShape: Record<string, unknown> = { type, title: displayTitle };
@@ -2807,18 +2835,10 @@ export async function compileOasAgentJson(opts: {
     // sub-fields to build and degrades to ONE free-text box that happily
     // accepts a bare string (cinatra#2484). Lifting the properties is what lets
     // the schema-field renderer build real sub-fields and emit a real object.
-    const subProperties = prop.properties ?? prop.json_schema?.properties;
-    const subRequired = prop.required ?? prop.json_schema?.required;
-    // `!Array.isArray` matters: `typeof [] === "object"`, and lifting an array
-    // as `properties` would produce a schema whose sub-fields are index keys.
-    if (
-      type === "object" &&
-      subProperties &&
-      typeof subProperties === "object" &&
-      !Array.isArray(subProperties)
-    ) {
-      propShape.properties = subProperties;
-      if (Array.isArray(subRequired)) propShape.required = subRequired;
+    // (readPropertyNesting lifts them only for an object, and never an array as `properties`.)
+    if (nesting.properties) {
+      propShape.properties = nesting.properties;
+      if (nesting.required) propShape.required = nesting.required;
     }
     // PRESENTATION HINTS authored on the input's own `json_schema` ride through
     // verbatim. `x-…` is the extension hint namespace: every consumer that does
@@ -2881,7 +2901,7 @@ export async function compileOasAgentJson(opts: {
       const { title, type, format, description } = prop;
       // Same fallback as startInputs above — outputs follow the same
       // agentspec convention (`json_schema.items` or top-level `items`).
-      const items = prop.items ?? prop.json_schema?.items;
+      const items = readPropertyNesting(prop).items;
       const shape: Record<string, unknown> = { type, title };
       if (format) shape.format = format;
       if (description) shape.description = description;

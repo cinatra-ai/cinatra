@@ -296,6 +296,9 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
   it("any other call that is not a GET is refused", () => {
     expect(check(optionalAround([apiNode("post", { riskClass: "read_only" }, { http_method: "POST" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "post" .*method other than GET/);
     expect(check(optionalAround([apiNode("templated", { riskClass: "read_only" }, { http_method: "{{ m }}" })]))).toMatch(/method other than GET/);
+    expect(check(optionalAround([apiNode("head", { riskClass: "read_only" }, { http_method: "HEAD" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "head" .*method other than GET/);
+    // The method in any letter case, as the creation review reads it and the HTTP client sends it.
+    expect(check(optionalAround([apiNode("lower", { riskClass: "read_only" }, { http_method: "get" })]))).toBe("ok");
     expect(check(optionalAround([apiNode("get", { riskClass: "read_only" })]))).toBe("ok");
   });
   it("an agent or tool step inside it cannot be read from this flow", () => {
@@ -370,6 +373,20 @@ describe("cinatra#6415 — OPTIONAL_DEFAULTS", () => {
   });
   it("a default that does not validate against its output's schema", async () => {
     expect(await compileError(flowWithOptional({ tolerates: ["could_not_run"], defaults: { cues: 3 } }))).toMatch(/^OPTIONAL_DEFAULTS: .*does not validate/);
+  });
+  it("a default is judged against the output's nested schema as the product reads it (json_schema.items / properties)", () => {
+    const withOutput = (output: Node, value: unknown) =>
+      flowWithOptional({ tolerates: ["could_not_run"], defaults: { cues: value } }, {}, apiNode("read_site", { riskClass: "read_only", optional: { tolerates: ["could_not_run"], defaults: { cues: value } } }, { outputs: [output] }));
+    const list = { title: "cues", type: "array", json_schema: { items: { type: "string" } } };
+    expect(check(withOutput(list, [1]))).toMatch(/^OPTIONAL_DEFAULTS: node "read_site" .*does not validate/);
+    expect(check(withOutput(list, ["blue"]))).toBe("ok");
+    const record = { title: "cues", type: "object", json_schema: { properties: { colour: { type: "string" } }, required: ["colour"] } };
+    expect(check(withOutput(record, { colour: 3 }))).toMatch(/^OPTIONAL_DEFAULTS: .*does not validate/);
+    expect(check(withOutput(record, {}))).toMatch(/^OPTIONAL_DEFAULTS: .*does not validate/);
+    expect(check(withOutput(record, { colour: "blue" }))).toBe("ok");
+    // Top-level items, and an output with no nested schema, as before.
+    expect(check(withOutput({ title: "cues", type: "array", items: { type: "integer" } }, ["x"]))).toMatch(/does not validate/);
+    expect(check(withOutput({ title: "cues", type: "array" }, [1, "x"]))).toBe("ok");
   });
   it("a FlowNode without outputs of its own takes its child flow's outputs", async () => {
     await compiled(flowNodeAround([apiNode("read", { riskClass: "read_only" })], { riskClass: "read_only", optional: { tolerates: ["could_not_run"], defaults: { cues: "" } } }));
