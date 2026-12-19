@@ -2,7 +2,8 @@
   "note": "Core test files that read the required-only signal (requiredOnlyTree() of scripts/ci/required-only-root-suite.mjs) to drop cases when only the required extensions are present (cinatra#5525), each with the issue that removes the reading. A required-only run records every file that reads it; a recorded file not listed here fails, and a listed file that ran and did not read it fails as stale. `machinery`: tests of the required-only machinery itself that read the signal to do their work, each with a reason (no issue). Each listed file must be one the root suite runs. requiredOnlyTree() is the only road to the signal: a required-only run does not set the public name CINATRA_REQUIRED_ONLY_SUITE, so a test that reads it directly sees the full tree (cinatra#5618).",
   "signalReaders": {
     "scripts/audit/__tests__/connector-artifact-road-gate.test.mjs": "cinatra#5323",
-    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323"
+    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323",
+    "scripts/config/__tests__/generate-build-config.test.mjs": "cinatra#5323"
   },
   "machinery": {
     "scripts/ci/__tests__/required-only-root-suite.test.mjs": "its full-tree proof of skippedInBothTrees skips itself in the required-only run",
