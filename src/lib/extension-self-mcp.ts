@@ -164,6 +164,24 @@ async function resolveCallerBoundIdentity(
 }
 
 /**
+ * The current planned owner and outward declaration of a host primitive, bound
+ * to the caller of the current request frame as `callHostPrimitive` binds it
+ * (cinatra#6324: the resume of a held outward call checks them against the
+ * park). `null` when no primitive has the name or its identity does not resolve
+ * for this caller.
+ */
+export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
+  dispatchTarget: NonNullable<PlannedPrimitive["dispatchTarget"]>;
+  declaredOutward: PlannedPrimitive["declaredOutward"];
+} | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  if (!captured) return null;
+  const identity = await resolveCallerBoundIdentity(captured.planned);
+  if (!identity?.dispatchTarget) return null;
+  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+}
+
+/**
  * Test/back-compat helper — drop the memoised map so the next call rebuilds it.
  * Production invalidation flows through the control-plane generation above (a
  * lifecycle transition bumps it; this cache compares + rebuilds), so production

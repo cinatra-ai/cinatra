@@ -920,9 +920,6 @@
     "packages/extensions/src/__tests__/actions-system-protection.test.ts": {
       "@cinatra-ai/nango-connector": 1
     },
-    "packages/extensions/src/__tests__/add-from-chat.test.ts": {
-      "@cinatra-ai/security-reviewer-agent": 2
-    },
     "packages/extensions/src/__tests__/agent-context-slots-reader.test.ts": {
       "@cinatra-ai/marketing-icp-artifact": 4,
       "@cinatra-ai/marketing-strategy-artifact": 1,
