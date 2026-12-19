@@ -111,7 +111,7 @@ function repositoryPrepared() {
     kind: "agent",
     packageName: PACK,
     version: PACK_VERSION,
-    provenance: { type: "github", contentDigest: "a".repeat(64) },
+    provenance: { type: "git", host: "git.example.test", contentDigest: "a".repeat(64) },
     validatorRan: true,
     packageJson: fixture.packageJson,
   };

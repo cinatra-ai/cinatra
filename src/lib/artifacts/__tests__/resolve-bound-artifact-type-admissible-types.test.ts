@@ -1021,7 +1021,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     for (const source of [
       { type: "verdaccio", activeDigest: digestOf(rec1), integrity: "dispatcher-install", contentHash: "h" },
       { type: "verdaccio", activeDigest: digestOf(rec1), integrity: "sha512-t3" },
-      { type: "github", activeDigest: digestOf(rec1), ...PIPELINE },
+      { type: "git", host: "git.example.test", activeDigest: digestOf(rec1), ...PIPELINE },
     ]) {
       t3Store.rows = { [LI_INSTALL]: linkedinRow(null, { source }) };
       await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);

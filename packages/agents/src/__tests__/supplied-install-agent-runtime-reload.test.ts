@@ -180,7 +180,7 @@ beforeEach(() => {
     kind: "agent",
     packageName: PACK,
     version: PACK_VERSION,
-    provenance: { type: "github", contentDigest: "a".repeat(64) },
+    provenance: { type: "git", host: "git.example.test", contentDigest: "a".repeat(64) },
     validatorRan: true,
   } as never);
   road.installSuppliedCandidate.mockResolvedValue(undefined as never);

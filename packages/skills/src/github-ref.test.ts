@@ -158,18 +158,21 @@ describe("parseGitHubRepositoryReference (host validation)", () => {
 describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => {
   it("takes a repository page and names no ref", () => {
     expect(parseGitHubArchiveLink("https://github.com/acme/thing")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
       archive: "repository",
     });
     expect(parseGitHubArchiveLink("https://github.com/acme/thing.git")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
       archive: "repository",
     });
     expect(parseGitHubArchiveLink("acme/thing")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
@@ -179,6 +182,7 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
 
   it("takes a branch page, including a branch name with slashes", () => {
     expect(parseGitHubArchiveLink("https://github.com/acme/thing/tree/main")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "main",
@@ -186,11 +190,12 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
     });
     expect(
       parseGitHubArchiveLink("https://github.com/acme/thing/tree/feature/nested-name"),
-    ).toEqual({ owner: "acme", repo: "thing", ref: "feature/nested-name", archive: "repository" });
+    ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "feature/nested-name", archive: "repository" });
   });
 
   it("takes a release page and remembers that the ref is a TAG", () => {
     expect(parseGitHubArchiveLink("https://github.com/acme/thing/releases/tag/sample-release-tag")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "sample-release-tag",
@@ -205,17 +210,19 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
     // the parse instead of being collapsed to the bare name.
     expect(
       parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/heads/main.zip"),
-    ).toEqual({ owner: "acme", repo: "thing", ref: "refs/heads/main", archive: "repository" });
+    ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "refs/heads/main", archive: "repository" });
     expect(
       parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/tags/sample-release-tag.zip"),
-    ).toEqual({ owner: "acme", repo: "thing", ref: "refs/tags/sample-release-tag", archive: "release" });
+    ).toEqual({ host: "github.com", owner: "acme", repo: "thing", ref: "refs/tags/sample-release-tag", archive: "release" });
     expect(parseGitHubArchiveLink("https://github.com/acme/thing/archive/main.zip")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: "main",
       archive: "repository",
     });
     expect(parseGitHubArchiveLink("https://codeload.github.com/acme/thing/zip/HEAD")).toEqual({
+      host: "github.com",
       owner: "acme",
       repo: "thing",
       ref: null,
@@ -236,6 +243,18 @@ describe("parseGitHubArchiveLink (the link says which archive to fetch)", () => 
     expect(
       parseGitHubArchiveLink("https://github.com/acme/thing/archive/refs/heads.zip"),
     ).toBeNull();
+  });
+
+  it("names the host it parsed, the site's own name for each of its front doors (cinatra#5070)", () => {
+    for (const link of [
+      "https://github.com/acme/thing",
+      "https://www.github.com/acme/thing/tree/main",
+      "https://codeload.github.com/acme/thing/zip/HEAD",
+      "git@github.com:acme/thing.git",
+      "acme/thing",
+    ]) {
+      expect(parseGitHubArchiveLink(link)?.host, link).toBe("github.com");
+    }
   });
 
   it("refuses a link outside the repository host", () => {

@@ -121,7 +121,7 @@ function emitDurableRestoreFailure(
 // needs is on it — INCLUDING the provenance writer, because provenance is the
 // one thing the two roads must record DIFFERENTLY: a registry install records
 // verdaccio provenance with the registry's sha512 SRI, a supplied install
-// records local/github provenance with the content digest. Making the writer
+// records local/git provenance with the content digest. Making the writer
 // part of the acquisition is what keeps a supplied install from having to be
 // dressed as a registry one in order to reach the gates.
 // ---------------------------------------------------------------------------
@@ -303,7 +303,7 @@ export type SuppliedPackageSnapshot = {
    */
   tarball: Uint8Array;
   /**
-   * Honest provenance for the canonical row — `local` or `github`, carrying the
+   * Honest provenance for the canonical row — `local` or `git`, carrying the
    * content digest. This is what gets RECORDED; it is never rewritten into a
    * registry shape.
    */
@@ -394,7 +394,7 @@ export async function installExtensionFromSuppliedSnapshot(
   if (!isSuppliedPackageProvenance(provenance)) {
     throw new Error(
       `[install-pipeline] ${input.packageName}: a supplied install requires complete provenance ` +
-        `(local or github) carrying a well-formed content digest — refusing before any fetch or write.`,
+        `(local or git) carrying a well-formed content digest — refusing before any fetch or write.`,
     );
   }
 

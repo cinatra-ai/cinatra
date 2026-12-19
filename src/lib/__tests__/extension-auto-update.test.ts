@@ -615,7 +615,7 @@ describe("pre-dispatch TOCTOU recheck (state-drift)", () => {
       // Kind changed.
       [[makeRow({ kind: "agent" })], "kind changed"],
       // Source switched off verdaccio.
-      [[makeRow({ source: { type: "github" } })], "source switched"],
+      [[makeRow({ source: { type: "git" } })], "source switched"],
       // Version moved FORWARD (manual advance beyond the cached target).
       [[makeRow({ source: { type: "verdaccio", version: "3.0.0" } })], "1.0.0 -> 3.0.0"],
       // Version moved BACKWARD.

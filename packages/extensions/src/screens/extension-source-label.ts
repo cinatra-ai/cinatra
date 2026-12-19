@@ -31,7 +31,7 @@ import type { InstalledExtension } from "../canonical-types";
 export type ExtensionSourceLabelKind =
   | "marketplace"
   | "instance"
-  | "github"
+  | "git"
   | "local-build"
   | "bundled"
   | "unknown";
@@ -68,7 +68,7 @@ export interface ConfiguredRegistryIdentities {
 // ambiguous "Unknown" (mirrors the 04404f42 "Compatibility unknown" precedent).
 // The final wording is settled by the paired design spec (AC7); these are the
 // grounded defaults.
-const LABELS: Record<ExtensionSourceLabelKind, { label: string; tooltip: string }> = {
+const LABELS: Record<Exclude<ExtensionSourceLabelKind, "git">, { label: string; tooltip: string }> = {
   marketplace: {
     label: "from marketplace",
     tooltip:
@@ -78,12 +78,6 @@ const LABELS: Record<ExtensionSourceLabelKind, { label: string; tooltip: string 
   instance: {
     label: "from your instance",
     tooltip: "Published to this instance's own local registry.",
-  },
-  github: {
-    label: "from GitHub",
-    tooltip:
-      "Installed directly from a GitHub source — neither the marketplace nor this " +
-      "instance's own registry.",
   },
   "local-build": {
     label: "in-tree build",
@@ -101,8 +95,22 @@ const LABELS: Record<ExtensionSourceLabelKind, { label: string; tooltip: string 
   },
 };
 
-function labelFor(kind: ExtensionSourceLabelKind): ExtensionSourceLabel {
+function labelFor(kind: Exclude<ExtensionSourceLabelKind, "git">): ExtensionSourceLabel {
   return { kind, label: LABELS[kind].label, tooltip: LABELS[kind].tooltip };
+}
+
+/**
+ * The label of a git source is computed from the host the row records
+ * (cinatra#5070): core holds no host name of its own to show.
+ */
+function gitLabel(host: string): ExtensionSourceLabel {
+  return {
+    kind: "git",
+    label: `from ${host}`,
+    tooltip:
+      `Installed directly from a git repository on ${host} — neither the marketplace nor this ` +
+      "instance's own registry.",
+  };
 }
 
 /**
@@ -196,8 +204,8 @@ export function classifyExtensionSource(
       if (matchesInstance) return labelFor("instance");
       return labelFor("unknown");
     }
-    case "github":
-      return labelFor("github");
+    case "git":
+      return gitLabel(source.host);
     case "local":
       return labelFor("local-build");
     case "bundled":

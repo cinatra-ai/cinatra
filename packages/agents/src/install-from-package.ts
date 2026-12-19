@@ -1078,8 +1078,8 @@ async function makeInstalledArtifactClaimLookup(
         row.source.contentDigest !== provenance.contentDigest) return false;
     return row.source.type === "local" && provenance.type === "local"
       ? row.source.path === provenance.path
-      : row.source.type === "github" && provenance.type === "github" &&
-        row.source.repo === provenance.repo && row.source.ref === provenance.ref && row.source.resolvedSha === provenance.resolvedSha;
+      : row.source.type === "git" && provenance.type === "git" &&
+        row.source.host === provenance.host && row.source.repo === provenance.repo && row.source.ref === provenance.ref && row.source.resolvedSha === provenance.resolvedSha;
   });
   if (rootMatches.length !== 1) return async () => null;
   const root = rootMatches[0];

@@ -300,7 +300,7 @@ describe("casShouldWrite — write-time compare-and-set predicate", () => {
     expect(casShouldWrite({ status: "active", source: vsource({ integrity: "sha512-NEW" }) }, verified)).toBe(false);
   });
   it("false when the source is no longer verdaccio", () => {
-    expect(casShouldWrite({ status: "active", source: { type: "github" } }, verified)).toBe(false);
+    expect(casShouldWrite({ status: "active", source: { type: "git" } }, verified)).toBe(false);
   });
 
   it("closureHash CAS: exact match OK, null→real upgrade OK, real→null + real→different BLOCKED", () => {

@@ -33,7 +33,7 @@ const localProvenance = {
   contentDigest: DIGEST,
 };
 const githubProvenance = {
-  type: "github" as const,
+  type: "git" as const, host: "git.example.test",
   repo: "owner/repo",
   ref: "v1.0.0",
   resolvedSha: "b".repeat(40),

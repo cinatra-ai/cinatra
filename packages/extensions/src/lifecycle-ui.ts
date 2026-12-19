@@ -71,7 +71,7 @@ export function lifecycleBadgesFor(ext: InstalledExtension): LifecycleBadgeDescr
     });
   }
 
-  badges.push(sourceBadge(ext.source.type));
+  badges.push(sourceBadge(ext.source));
 
   const version = sourceVersion(ext);
   if (version) {
@@ -81,12 +81,13 @@ export function lifecycleBadgesFor(ext: InstalledExtension): LifecycleBadgeDescr
   return badges;
 }
 
-function sourceBadge(type: ExtensionSourceType): LifecycleBadgeDescriptor {
-  switch (type) {
+function sourceBadge(source: InstalledExtension["source"]): LifecycleBadgeDescriptor {
+  switch (source.type) {
     case "verdaccio":
       return { key: "source", label: "Verdaccio", variant: "outline" };
-    case "github":
-      return { key: "source", label: "GitHub", variant: "outline" };
+    case "git":
+      // The label is the host the row records (cinatra#5070): core holds no host name.
+      return { key: "source", label: source.host, variant: "outline" };
     case "local":
       return { key: "source", label: "Local", variant: "outline" };
     case "bundled":
@@ -115,7 +116,7 @@ export function sourceVersion(ext: InstalledExtension): string | null {
     }
     return `v${ext.source.version}`;
   }
-  if (ext.source.type === "github") return ext.source.ref;
+  if (ext.source.type === "git") return ext.source.ref;
   // A local source is always a dev / in-tree build — render "dev / <short-sha>"
   // rather than the bare 7-char hash so it reads as a dev version, not a tag.
   if (ext.source.type === "local") {
@@ -263,7 +264,7 @@ export function matchesLifecycleFilter(
       ext.packageName,
       ext.source.type,
       ext.source.type === "verdaccio" ? ext.source.version : "",
-      ext.source.type === "github" ? `${ext.source.repo} ${ext.source.ref}` : "",
+      ext.source.type === "git" ? `${ext.source.host} ${ext.source.repo} ${ext.source.ref}` : "",
       ext.source.type === "local" ? ext.source.path : "",
       ext.source.type === "bundled" ? ext.source.version : "",
     ]

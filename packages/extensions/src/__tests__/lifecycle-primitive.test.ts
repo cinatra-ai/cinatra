@@ -520,10 +520,22 @@ describe("sourceSwitchExtension", () => {
     });
     const out = await sourceSwitchExtension(
       "ext-3",
-      { type: "github", repo: "owner/repo", ref: "v1", resolvedSha: "abc123" },
+      { type: "git", host: "git.example.test", repo: "owner/repo", ref: "v1", resolvedSha: "abc123" },
       OPTS,
     );
-    expect(out.source.type).toBe("github");
+    expect(out.source.type).toBe("git");
+  });
+
+  it("rejects a git source-switch that names no host, and the retired github kind (cinatra#5070)", async () => {
+    vi.mocked(store.readInstalledExtensionById).mockResolvedValue(activeRow);
+    for (const source of [
+      { type: "git", repo: "owner/repo", ref: "v1", resolvedSha: "abc123" },
+      { type: "github", repo: "owner/repo", ref: "v1", resolvedSha: "abc123" },
+    ]) {
+      await expect(sourceSwitchExtension("ext-2", source as never, OPTS)).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+      });
+    }
   });
 
   it("rejects a source-switch with incomplete provenance", async () => {
@@ -531,7 +543,7 @@ describe("sourceSwitchExtension", () => {
     await expect(
       sourceSwitchExtension(
         "ext-2",
-        { type: "github", repo: "owner/repo", ref: "", resolvedSha: "" } as never,
+        { type: "git", host: "git.example.test", repo: "owner/repo", ref: "", resolvedSha: "" } as never,
         OPTS,
       ),
     ).rejects.toMatchObject({ code: "INVALID_INPUT" });

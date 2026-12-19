@@ -151,7 +151,7 @@ describe("criterion 20 — the row records where the package actually came from"
       "skill",
       ref({
         provenance: {
-          type: "github",
+          type: "git", host: "git.example.test",
           repo: "owner/repo",
           ref: "v1.0.0",
           resolvedSha: SHA,
@@ -163,7 +163,7 @@ describe("criterion 20 — the row records where the package actually came from"
 
     const written = installExtensionManifest.mock.calls[0]![0];
     expect(written.source).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       resolvedSha: SHA,
       contentDigest: DIGEST,
@@ -258,11 +258,11 @@ describe("the carve-out is decided by DECLARED provenance, not by the package NA
 // cinatra#3693: the supplied package's resolved version is independent of its
 // local/github provenance and the install target's audience/row ownership.
 describe("resolved supplied versions", () => {
-  it.each(["local", "github"] as const)("retains the resolved %s agent version", async (type) => {
+  it.each(["local", "git"] as const)("retains the resolved %s agent version", async (type) => {
     extensionRegistry.register(makeHandler("agent"));
     const provenance = type === "local"
       ? { type, path: "snapshots/agent.tgz", contentDigest: DIGEST }
-      : { type, repo: "acme/agent", ref: "v0.2.0", resolvedSha: SHA, contentDigest: DIGEST };
+      : { type, host: "git.example.test", repo: "acme/agent", ref: "v0.2.0", resolvedSha: SHA, contentDigest: DIGEST };
     await extensionRegistry.install("agent", ref({ version: "0.2.0", provenance }), actor);
 
     const written = installExtensionManifest.mock.calls[0]![0];

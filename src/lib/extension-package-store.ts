@@ -1160,7 +1160,7 @@ export async function computeSuppliedContentDigestForStoreDir(storeDir: string):
 // THE SUPPLIED SNAPSHOT (cinatra#3204 D1)
 //
 // A supplied canonical row NAMES the immutable snapshot its bytes came from —
-// `local.path`, or the staged snapshot a `github` row was fetched into. This
+// `local.path`, or the staged snapshot a `git` row was fetched into. This
 // module is the ONE reader of that name, so there is exactly one answer to
 // "where are a supplied install's bytes?".
 //
@@ -1219,12 +1219,12 @@ export function resolveSuppliedSnapshotRoot(): string {
 /** The snapshot location a supplied source names. */
 type SuppliedSnapshotSource =
   | { type: "local"; path: string }
-  | { type: "github"; path?: string; repo: string; resolvedSha: string };
+  | { type: "git"; path?: string; repo: string; resolvedSha: string };
 
 /**
  * Read a supplied row's immutable snapshot.
  *
- * A `github` row's `path` is optional in the canonical shape, so a github row
+ * A `git` row's `path` is optional in the canonical shape, so a git row
  * that names no staged snapshot is refused BY NAME rather than guessed at: this
  * leg delivers the pipeline entry and the provenance, and the repository intake
  * that stages such a snapshot is the next leg. Refusing loudly is the honest
@@ -1234,8 +1234,8 @@ export async function readSuppliedSnapshot(source: SuppliedSnapshotSource): Prom
   const named = source.type === "local" ? source.path : source.path;
   if (!named || named.length === 0) {
     throw new Error(
-      source.type === "github"
-        ? `the github source for ${source.repo}@${source.resolvedSha} names no staged snapshot — repository intake stages one; nothing to install from`
+      source.type === "git"
+        ? `the git source for ${source.repo}@${source.resolvedSha} names no staged snapshot — repository intake stages one; nothing to install from`
         : "the local source names no snapshot path — nothing to install from",
     );
   }
