@@ -437,10 +437,16 @@ export async function rememberWayflowGateTask(
  * gates interleave. Mirrors `getOrAddWayflowGateIndex` but on a separate list
  * (`cinatra:wayflow:renderer-gates:<runId>`); also keeps the all-gate list +
  * reverse-map current via `rememberWayflowGateTask`.
+ *
+ * cinatra#6050: a gate may be visited again, and each visit is a new task. With
+ * `gateNode` (the node the runtime signed for this pause, when it names one step
+ * of the flow) every visit keeps the place of the first one, so the gates after
+ * it keep theirs. A task already in the list keeps its place in any case.
  */
 export async function getOrAddWayflowRendererGateIndex(
   runId: string,
   taskId: string,
+  gateNode?: string,
 ): Promise<number> {
   await rememberWayflowGateTask(runId, taskId);
   const key = `cinatra:wayflow:renderer-gates:${runId}`;
@@ -448,9 +454,11 @@ export async function getOrAddWayflowRendererGateIndex(
   const list = (await r.lrange(key, 0, -1)) as string[];
   const existing = list.indexOf(taskId);
   if (existing !== -1) return existing;
-  await r.rpush(key, taskId);
+  const entry = gateNode === undefined ? taskId : `gate-node:${gateNode}`;
+  const visited = gateNode === undefined ? -1 : list.indexOf(entry);
+  if (visited === -1) await r.rpush(key, entry);
   await r.expire(key, GATE_SEQUENCE_TTL_S);
-  return list.length; // new renderer-gate index = old list length
+  return visited === -1 ? list.length : visited; // new renderer-gate index = old list length
 }
 
 /**
