@@ -124,9 +124,9 @@ describe("filter/search", () => {
   });
 
   it("free-text search matches package name + provenance", () => {
-    const gh = ext({ source: { type: "git", host: "code.example.test", repo: "cinatra-ai/foo", ref: "v1", resolvedSha: "abc" } });
+    const gh = ext({ source: { type: "git", host: "code.example.test", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } });
     expect(matchesLifecycleFilter(gh, { search: "code.example.test" })).toBe(true);
-    expect(matchesLifecycleFilter(gh, { search: "cinatra-ai/foo" })).toBe(true);
+    expect(matchesLifecycleFilter(gh, { search: "acme/foo" })).toBe(true);
     expect(matchesLifecycleFilter(gh, { search: "nonsense" })).toBe(false);
   });
 });
