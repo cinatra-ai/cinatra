@@ -1493,8 +1493,19 @@ export async function decisionAnswerRefusalForPause(input: {
   try {
     gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   } catch {
-    return "the paused step's record cannot be read, so its decision cannot be checked";
+    return "the paused step's record cannot be read, so its decision cannot be checked; stop the run and start it again";
   }
-  if (gate === null) return "the paused step has no record, so its decision cannot be checked";
+  if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
   return declaredDecisionRefusal(gate.inputSchema, resumeText);
+}
+
+/** The resume tool's answer when the text it sends does not answer the paused step's declared decision (cinatra#6390), else null. */
+export async function resumeToolDecisionRefusal(
+  run: { id: string; orgId: string | null; templateId?: string | null },
+  taskId: string,
+  templateSteps: unknown,
+  resumeText: string,
+): Promise<{ error: string } | null> {
+  const refused = await decisionAnswerRefusalForPause({ run, taskId, resumeText, templateSteps });
+  return refused === null ? null : { error: `Decision answer rejected: ${refused}` };
 }
