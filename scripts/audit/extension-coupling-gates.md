@@ -1638,6 +1638,63 @@ start input name>`).
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_SURFACE_BASE` names another base).
   Alone: `pnpm exec vitest run scripts/audit/__tests__/input-step-surface-gate.test.mjs`.
 
+## Every tool registration states whether it acts outward (cinatra#6423)
+
+During an agent run the host holds a tool call for a person's recorded decision
+when the tool's name is in core's own set or its registration states that it
+acts outward. The SDK contract gives a registration three states:
+`outward: {}` (or a subject or binding) acts outward, `outward: "none"` does
+not, and no field states nothing. A tool that states nothing is not held. The
+check `scripts/audit/tools-state-outward-gate.mjs` fails for every tool
+registration of a pinned extension that states nothing; its test of record
+`src/lib/__tests__/extension-tools-state-outward.test.ts` reads the
+registrations. Findings at the pins when it landed are recorded in
+`scripts/audit/tools-state-outward-gate.recorded.json` (`unstated`, each
+`{ item, issue }`, item `<package>: <tool>`; `core`, the count of core's
+registrations that state nothing); the list may only shrink. It held 11 tools
+of three connectors and a core count of 189 when the check landed.
+
+- **What it reads (first stage).** The host's own registration, booted
+  in-process as the tool-name border test and the outward census test boot it:
+  the boot wiring of `src/instrumentation.node.ts`, then
+  `loadStaticBundleExtensions`; every `ctx.mcp.registerTool` registration in
+  the host registry (`listExtensionMcpTools`), owned by the package the host
+  recorded; every `registerTool(name, config, ...)` call of each connector MCP
+  module of the generated manifest (`GENERATED_CONNECTOR_MCP_MODULES`), owned
+  by the package whose manifest record has that module's folder. Each
+  registration's statement is read by the host's one reader of the field,
+  `readOutwardStatement` (`packages/mcp-server/src/capability-plan.ts`). A tool
+  on both roads is one item and states nothing when one registration states
+  nothing. Core's tools: the host's MCP registration pass
+  (`registerAllCapabilities`) against a recording server; a registration whose
+  name no extension road registered is core's, and only their count is
+  recorded. No word list and no per-extension data in core. A static reading
+  of the extensions' files is not used: the pinned connectors register their
+  tools in a loop over a handler map and spread the statement from a constant
+  chosen by the tool's name.
+- **Stated limits.** The check reads the statement, never what the tool does:
+  a tool that states `"none"` and acts outward passes. That is a deliberate
+  false statement; the review of the connector covers it. Not read: the tools
+  of an extension version other than the pinned one, of external MCP toolboxes
+  and of published agents; the reserved built-ins the runtime server registers
+  after the pass; the primitive handler maps
+  (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no registration. A
+  name that core and an extension both register is judged as the extension's.
+- **Next stages.** Stage 2: core's registrations and the generated
+  authorization inventory carry the statement, and core's name set
+  (`OUTWARD_EFFECT_TOOL_NAMES`) shrinks as they state it. Stage 3: the
+  publishing-step check of cinatra#6422 reads the connectors' statements.
+- **An absent pack.** A pack pinned only for development that is not on disk
+  (the tree pruned to the required extensions) is not read and is named; its
+  recorded items are not judged. A pack of the required lock that is not on
+  disk fails the check.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record, which boots the host and so needs the suite's module graph.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `TOOLS_STATE_OUTWARD_BASE` names another
+  base).
+  Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/extension-tools-state-outward.test.ts`.
+
 ## A pinned agent's step names only tools that something provides (cinatra#6402)
 
 Every tool a pinned agent's flow names is provided: by core, or by a connector
