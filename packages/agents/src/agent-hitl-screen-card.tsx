@@ -1481,6 +1481,7 @@ export function AgentHitlScreenCard({
           surface={gateSurface}
           gate={gate}
           submitting={submitting}
+          presentation={hitlFieldPresentationFor(host)}
           onSend={(send) => submit(send.payload, undefined)}
         />
       );
@@ -1677,7 +1678,8 @@ function surfaceCreationKey(frames: unknown): string {
 }
 
 /**
- * The step's surface, drawn in the run card's field region: the blocked state
+ * The step's surface, drawn in the host's field region (the run card's unless
+ * the host passes its own treatment): the blocked state
  * when the step is gone, the line for a view that cannot be drawn after a
  * refused answer, else the surface, disabled while the answer is being sent.
  * The renderer is a new instance for each step and for each creation of the
@@ -1691,10 +1693,13 @@ export function GateSurfaceMount({
   blocked = null,
   readPendingAttachments,
   onSend,
+  presentation = hitlFieldPresentationFor("run_card"),
 }: {
   surface: GateSurface;
   gate: GateSurfaceGate;
   submitting: boolean;
+  /** The host's field treatment (cinatra#6267): a conversation card passes its own; default the run card's. */
+  presentation?: HitlFieldPresentation;
   blocked?: Parameters<typeof ReviewGateBlocked>[0]["reason"] | null;
   /** The screen's pending attachments, read when the action is pressed; none when absent. */
   readPendingAttachments?: () => ReadonlyArray<LlmAttachmentRef>;
@@ -1702,7 +1707,6 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
-  const presentation = hitlFieldPresentationFor("run_card");
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

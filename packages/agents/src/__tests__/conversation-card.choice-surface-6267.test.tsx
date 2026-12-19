@@ -169,8 +169,14 @@ describe("the chat card draws a paused step's choice surface (cinatra#6267)", ()
     expect(surfaceRegions()).toHaveLength(1);
     expect(card()!.contains(surfaceRegions()[0]!)).toBe(true);
     expect(card()!.textContent).toContain("Which quills?");
+    // The conversation's field treatment, as the card's other fields take it (cinatra#6267).
+    expect(surfaceRegions()[0]!.getAttribute("data-field-presentation")).toBe("subordinate");
+    expect(surfaceRegions()[0]!.className).toContain("lifecycle-fields-subordinate");
+    expect(surfaceRegions()[0]!.className).not.toContain("soft-panel");
     const cardContinues = Array.from(card()!.querySelectorAll("button")).filter((b) => /^Continu/.test(b.textContent?.trim() ?? ""));
     expect(cardContinues).toHaveLength(1);
+    const allContinues = Array.from(document.querySelectorAll("button")).filter((b) => /^Continu/.test(b.textContent?.trim() ?? ""));
+    expect(allContinues).toHaveLength(1);
 
     const label = Array.from(card()!.querySelectorAll("label")).find((l) => l.textContent === "Quill one")!;
     fireEvent.click(document.getElementById(label.htmlFor)!);
