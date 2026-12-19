@@ -56,6 +56,10 @@ const hasDb =
 const INSTANCE_VENDOR = "uat2597-instance";
 const PROPOSED_SCOPE = "@uat2597";
 
+// cinatra#6302 — an approval reads the request's review report; these
+// requests are created with a report that holds no blocker.
+const CLEAN_REVIEW_REPORT = { ok: true, blockers: [], warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
+
 const ORG_ID = `org-2597-${randomUUID().slice(0, 8)}`;
 const TEAM_ID = `team-2597-${randomUUID().slice(0, 8)}`;
 const ADMIN_ID = `admin-2597-${randomUUID().slice(0, 8)}`;
@@ -360,6 +364,7 @@ async function proposeThenApprove(proposedScope: string) {
       skillMd: null,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any,
+    reviewReport: CLEAN_REVIEW_REPORT,
   });
 
   const { handleAgentCreationRequestDecide } = await import(
@@ -469,6 +474,7 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
         skillMd: null,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
       } as any,
+      reviewReport: CLEAN_REVIEW_REPORT,
     });
 
     const { handleAgentCreationRequestDecide } = await import(

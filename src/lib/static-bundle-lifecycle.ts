@@ -54,8 +54,9 @@ import "server-only";
 // `@/lib/bundled-fleet` (fail-soft: anything but a marker that says `dev` reads
 // as `required`, so a deployment can never be widened by an unreadable file):
 //   - `required` — the road EVERY real deployment takes — seeds exactly the set
-//     above and nothing else: bundled serverEntry + bundled required-in-prod,
-//     plus their transitive required closure. Unchanged, byte for byte.
+//     above and nothing else: bundled serverEntry + bundled required-in-prod +
+//     every bundled connector (cinatra#5317: core learns of a connector only
+//     from its install record), plus their transitive required closure.
 //   - `dev` — a preview / proof instance, built with the development fleet —
 //     ALSO anchors every other record of the image's own manifest, of every
 //     kind, so the instance's catalogue knows the packs the instance ships; and
@@ -74,6 +75,7 @@ import "server-only";
 
 import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
+import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
 import {
   STATIC_EXTENSION_RECORDS,
@@ -162,6 +164,12 @@ export type StaticBundleLifecycleResult = {
    */
   accessDeclarationFailed: string[];
   /**
+   * Connector packages whose declared connection fields (cinatra#5317) could not
+   * be stamped on the install record — logged loudly; the anchor is unaffected
+   * and the record keeps its previous value.
+   */
+  connectionDeclarationFailed: string[];
+  /**
    * Bundled AGENT packages for which the chat-resolvable `agent_templates` row
    * was created at boot (dev-fleet images only; empty on every required-fleet
    * image, which is every real deployment).
@@ -194,6 +202,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     failed: [],
     refreshFailed: [],
     accessDeclarationFailed: [],
+    connectionDeclarationFailed: [],
     seededAgentTemplates: [],
     agentTemplateFailed: [],
   };
@@ -285,12 +294,51 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     }
   };
 
+  // THE DECLARED CONNECTION FIELDS at boot registration (cinatra#5317, step 1):
+  // what a built-in connector's own manifest declares about its tools and its
+  // connection (the generated map, the SAME bytes the image ships) is stamped on
+  // its install record, as the access declaration is above. Written only when it
+  // drifted from the row (no per-boot write churn); a failure is loud and never
+  // an anchor or boot blocker (the row keeps its previous value).
+  const ensureConnectionDeclarationStamped = async (
+    rec: (typeof STATIC_EXTENSION_RECORDS)[number],
+    rowId: string,
+    current: Record<string, unknown> | null | undefined,
+  ): Promise<void> => {
+    if (rec.kind !== "connector") return;
+    try {
+      const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generated } = await import(
+        "@/lib/generated/extensions.server"
+      );
+      const declared = Object.hasOwn(generated, rec.packageName) ? generated[rec.packageName] : null;
+      // Compared by value: Postgres hands jsonb keys back in its own order.
+      if (sameJsonValue(current ?? null, declared ?? null)) return;
+      const { recordExtensionConnectorConnectionDeclaration } = await import(
+        "@cinatra-ai/extensions/lifecycle-primitive"
+      );
+      await recordExtensionConnectorConnectionDeclaration(rowId, declared, {
+        actor: { source: "static-bundle-lifecycle" },
+        reason: "declared connection fields @ boot registration (cinatra#5317)",
+      });
+    } catch (err) {
+      result.connectionDeclarationFailed.push(rec.packageName);
+      console.error(
+        `[static-bundle-lifecycle] could not stamp the declared connection fields of ` +
+          `${rec.packageName} — the install record keeps its previous value:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  };
+
   // Base seed set: bundled serverEntry packages + bundled required-in-prod
-  // packages (unchanged from PR #204).
+  // packages (unchanged from PR #204) + EVERY bundled connector (cinatra#5317,
+  // step 1: core learns of a connector only from its install record, so each
+  // built-in connector gets its record at boot, on the production set too).
   const baseSeed = STATIC_EXTENSION_RECORDS.filter(
     (r) =>
       (typeof r.serverEntry === "string" && r.serverEntry.length > 0) ||
-      isPackageRequiredInProd(r.packageName),
+      isPackageRequiredInProd(r.packageName) ||
+      r.kind === "connector",
   );
   // Transitive REQUIRED-closure seeding: a record is ALSO anchored when it is a
   // required (non-peer, non-optional) dependency — transitively — of any
@@ -308,8 +356,8 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
 
   // A DEV-FLEET image anchors its WHOLE manifest — every record of every kind
   // the image actually carries — so a preview instance's catalogue knows the
-  // packs it ships. A required-fleet image keeps today's set exactly: the base
-  // seed plus its transitive required closure, computed by the unchanged walk.
+  // packs it ships. A required-fleet image anchors the base seed (every bundled
+  // connector included, cinatra#5317) plus its transitive required closure.
   const anchorNames =
     fleet === BUNDLED_FLEET_DEV
       ? new Set(STATIC_EXTENSION_RECORDS.map((r) => r.packageName))
@@ -362,6 +410,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         // Keep the cached access declaration current on every live anchor
         // (drift-gated write — see ensureDeclarationCached).
         await ensureDeclarationCached(rec, anchored.id, anchored.accessDeclaration);
+        await ensureConnectionDeclarationStamped(rec, anchored.id, anchored.connectorConnectionDeclaration);
         const versionDrift = src.version !== version;
         const digestDrift = digest !== undefined && src.digest !== digest;
         if (!versionDrift && !digestDrift) continue;
@@ -410,6 +459,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
           reason: "static-bundle anchor adoption (existing platform row)",
         });
         await ensureDeclarationCached(rec, platformRow.id, platformRow.accessDeclaration);
+        await ensureConnectionDeclarationStamped(rec, platformRow.id, platformRow.connectorConnectionDeclaration);
         const live = platformRow.status === "active" || platformRow.status === "locked";
         if (live) liveAnchored.add(rec.packageName);
         (live ? result.seededLive : result.seededArchived).push(rec.packageName);
@@ -454,6 +504,7 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
         actorOpts,
       );
       await ensureDeclarationCached(rec, seededId, null);
+      await ensureConnectionDeclarationStamped(rec, seededId, null);
       if (!legacyRetired) liveAnchored.add(rec.packageName);
       (legacyRetired ? result.seededArchived : result.seededLive).push(rec.packageName);
     } catch (err) {
@@ -593,4 +644,195 @@ export async function ensureStaticBundleLifecycleAnchors(): Promise<StaticBundle
     );
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// The installed-connector view (cinatra#5317, step 1)
+//
+// Core learns of a connector only from what is installed, on every installation
+// type and road. Readers that need an answer at once (a synchronous check, a
+// list on every request) will read this view instead of a list in core: the live
+// (`active` | `locked`) installed_extension rows of kind `connector`, each with
+// the connection fields its own manifest declares (the
+// `connector_connection_declaration` column, stamped at install finalize, at the
+// boot registration above and at dev setup). It lives in this module, next to
+// the boot registration that gives every built-in connector its record.
+//
+//   - Loaded at boot by the static-bundle loader, after the anchors above.
+//   - Refreshed in this process on every install-record write — install,
+//     uninstall, archive, restore, provenance switch, metadata stamp — through
+//     the lifecycle primitive's change signal (`onInstalledExtensionChanged`).
+//   - Another process does not see that signal: a reader that misses a package
+//     reads it through from the database (`readInstalledConnector`).
+//
+// NO READER USES THE VIEW YET (step 3 moves them); the hand list stays their
+// source, so behaviour is unchanged.
+// ---------------------------------------------------------------------------
+
+/** Two JSON values are equal by value, whatever the order of their object keys. */
+export function sameJsonValue(a: unknown, b: unknown): boolean {
+  const canonical = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canonical)
+      : v !== null && typeof v === "object"
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]))
+        : v;
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/** One live install record of a connector, as the view holds it. */
+export type InstalledConnectorEntry = {
+  rowId: string;
+  packageName: string;
+  version: string;
+  status: "active" | "locked";
+  ownerLevel: string;
+  organizationId: string | null;
+  isDefault: boolean;
+  /** The fields the connector's own manifest declares; `null` = declares none, or not stamped yet. */
+  connectionDeclaration: Record<string, unknown> | null;
+};
+
+type ViewState = {
+  byPackage: Map<string, InstalledConnectorEntry[]>;
+  loaded: boolean;
+  /** The tail of the reload queue (see `enqueue`). */
+  queue: Promise<void>;
+  unsubscribe: (() => void) | null;
+};
+
+const VIEW_KEY = Symbol.for("cinatra.installed-connector-view");
+type GlobalWithView = typeof globalThis & { [VIEW_KEY]?: ViewState };
+
+function state(): ViewState {
+  const g = globalThis as GlobalWithView;
+  g[VIEW_KEY] ??= { byPackage: new Map(), loaded: false, queue: Promise.resolve(), unsubscribe: null };
+  return g[VIEW_KEY];
+}
+
+/** The view's entry of one live connector row; `null` for any other row. */
+export function toInstalledConnectorEntry(row: InstalledExtension): InstalledConnectorEntry | null {
+  if (row.kind !== "connector") return null;
+  if (row.status !== "active" && row.status !== "locked") return null;
+  return {
+    rowId: row.id,
+    packageName: row.packageName,
+    version: row.version ?? "0.0.0",
+    status: row.status,
+    ownerLevel: row.ownerLevel,
+    organizationId: row.organizationId,
+    isDefault: row.isDefault ?? true,
+    connectionDeclaration: row.connectorConnectionDeclaration ?? null,
+  };
+}
+
+function group(rows: readonly InstalledExtension[]): Map<string, InstalledConnectorEntry[]> {
+  const byPackage = new Map<string, InstalledConnectorEntry[]>();
+  for (const row of rows) {
+    const entry = toInstalledConnectorEntry(row);
+    if (!entry) continue;
+    const bucket = byPackage.get(entry.packageName);
+    if (bucket) bucket.push(entry);
+    else byPackage.set(entry.packageName, [entry]);
+  }
+  return byPackage;
+}
+
+async function readAllConnectorRows(): Promise<InstalledExtension[]> {
+  const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+  return listInstalledExtensions({ kind: "connector" });
+}
+
+async function readPackageRows(packageName: string): Promise<InstalledExtension[]> {
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  return readInstalledExtensionsByPackageName(packageName);
+}
+
+/**
+ * Every reload of the view runs in ONE queue, in the order it was asked for, so
+ * an older read can never land after a newer one (two overlapping reloads of the
+ * same package, or a package reload overlapping a full one).
+ */
+function enqueue(run: () => Promise<void>): Promise<void> {
+  const s = state();
+  const next = s.queue.then(run, run);
+  s.queue = next.catch(() => undefined);
+  return next;
+}
+
+function reloadAll(): Promise<void> {
+  return enqueue(async () => {
+    const s = state();
+    s.byPackage = group(await readAllConnectorRows());
+    s.loaded = true;
+  });
+}
+
+function reloadPackage(packageName: string): Promise<void> {
+  return enqueue(async () => {
+    const entries = group(await readPackageRows(packageName)).get(packageName) ?? [];
+    const s = state();
+    if (entries.length > 0) s.byPackage.set(packageName, entries);
+    else s.byPackage.delete(packageName);
+  });
+}
+
+async function listen(): Promise<void> {
+  if (state().unsubscribe) return;
+  const { onInstalledExtensionChanged } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  if (state().unsubscribe) return;
+  state().unsubscribe = onInstalledExtensionChanged(({ packageName }) => {
+    const refresh = packageName === null ? reloadAll() : reloadPackage(packageName);
+    refresh.catch((err) =>
+      console.warn(
+        `[installed-connector-view] refresh after a change of ${packageName ?? "an install record"} failed; ` +
+          "the next change or a read-through corrects it:",
+        err instanceof Error ? err.message : err,
+      ),
+    );
+  });
+}
+
+/**
+ * Load the view from the install records and start listening to their changes.
+ * Called at boot; safe to call again (it reloads). Throws when the records cannot
+ * be read — the caller logs it, and readers then read through.
+ */
+export async function loadInstalledConnectorView(): Promise<void> {
+  await listen();
+  await reloadAll();
+}
+
+/** Whether the view has been loaded in this process. */
+export function isInstalledConnectorViewLoaded(): boolean {
+  return state().loaded;
+}
+
+/** Every live connector install record of the view (a copy). */
+export function listInstalledConnectors(): InstalledConnectorEntry[] {
+  return [...state().byPackage.values()].flat().map((e) => ({ ...e }));
+}
+
+/** The live install records of one connector package from the view (a copy); `[]` when the view holds none. */
+export function getInstalledConnector(packageName: string): InstalledConnectorEntry[] {
+  return (state().byPackage.get(packageName) ?? []).map((e) => ({ ...e }));
+}
+
+/**
+ * The live install records of one connector package, read through from the
+ * database when the view holds none (another process may have installed it).
+ * A found package joins the view.
+ */
+export async function readInstalledConnector(packageName: string): Promise<InstalledConnectorEntry[]> {
+  const held = getInstalledConnector(packageName);
+  if (held.length > 0) return held;
+  await reloadPackage(packageName);
+  return getInstalledConnector(packageName);
+}
+
+/** Test seam: forget the view and stop listening. */
+export function __resetInstalledConnectorViewForTests(): void {
+  const s = state();
+  s.unsubscribe?.();
+  (globalThis as GlobalWithView)[VIEW_KEY] = undefined;
 }
