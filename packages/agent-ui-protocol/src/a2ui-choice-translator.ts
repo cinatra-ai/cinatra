@@ -301,7 +301,9 @@ export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPa
 // their names, kinds, labels, descriptions, requiredness and start values, in
 // the order the generic form draws them (FormStep). This file reads no schema.
 // From that list it builds one form surface: per field a TextField (short
-// text or long text) or a CheckBox, and one submit button. It enforces
+// text or long text), a CheckBox, a label over a text (a read-only fact) or a
+// ChoicePicker of one pick (the form's one decision, cinatra#6390), and one
+// submit button. It enforces
 // only the surface reader's rules: every id, drawn text and data string within
 // the reader's bounds, every check answerable, every start value one its input
 // holds. A list outside them gives no surface, and the step keeps the generic
@@ -330,7 +332,14 @@ const FORM_ID_MAX = 128;
 /** The message of a required field's check. */
 const FORM_REQUIRED_TEXT = "Required";
 
-const FORM_KINDS: readonly string[] = ["shortText", "longText", "boolean"];
+const FORM_KINDS: readonly string[] = ["shortText", "longText", "boolean", "fact", "decision"];
+/** The fewest answers a decision offers, and the most (the reader's bound of a picker's options). */
+const FORM_MIN_ANSWERS = 2;
+const FORM_MAX_ANSWERS = 200;
+/** The context key of the submit under which the decision at `index` comes back (its one pick). */
+export const formPickKey = (index: number): string => `pick-${index}`;
+/** Data-model place of the decision's minimum: one answer (the surface reader's A2UI_MIN_SELECTED_PATH). */
+const FORM_MIN_SELECTED_PATH = "/minSelected";
 
 /**
  * One field of a step's form, as the host decided it.
@@ -349,11 +358,36 @@ export type FormStepField = {
   seed: string | boolean | null;
 };
 
-/** A step's form: its heading and description (null: none drawn) and its fields in the order they are drawn. */
+/**
+ * A read-only fact: its label over the text `seed`, which the person reads and
+ * does not change (the read-only facts of the lifecycle cards). It is never
+ * required and never answered.
+ */
+export type FormStepFact = Omit<FormStepField, "kind" | "seed"> & { kind: "fact"; seed: string };
+
+/** One answer of a decision: the value it sends and the label the person reads. */
+export type FormStepAnswerOption = { value: string; label: string };
+
+/**
+ * The form's decision: exactly one of its declared answers (`options`, in
+ * order), drawn as one row per answer. It is always required and nothing is
+ * chosen in advance. An answer whose value is blank once trimmed is no answer:
+ * a decision that declares one gives no form.
+ */
+export type FormStepDecision = Omit<FormStepField, "kind" | "seed"> & {
+  kind: "decision";
+  seed: null;
+  options: readonly FormStepAnswerOption[];
+};
+
+/** One entry of a step's form, in the order it is drawn: a field, a fact or the decision. */
+export type FormStepEntry = FormStepField | FormStepFact | FormStepDecision;
+
+/** A step's form: its heading and description (null: none drawn) and its entries in the order they are drawn. */
 export type FormStep = {
   heading: string | null;
   description: string | null;
-  fields: readonly FormStepField[];
+  fields: readonly FormStepEntry[];
 };
 
 /**
@@ -380,8 +414,41 @@ function holdsUnshownCharacter(s: string, long: boolean): boolean {
   return false;
 }
 
-/** The value a field's input starts with (a text, or a boolean for a yes/no field), or null when its seed is not one its input holds. */
-function startValue(field: FormStepField): string | boolean | null {
+/**
+ * Whether a value is one exact answer of a decision: a text that is not blank
+ * once trimmed and is one of its declared answers. The same rule decides
+ * which answers a decision may declare, so a value of spaces only is never an
+ * answer, also not when it is declared.
+ */
+export function isDecisionAnswer(options: readonly FormStepAnswerOption[], value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && options.some((o) => o.value === value);
+}
+
+/** Whether a decision's answers can be drawn and answered: two to the bound, distinct values within the id bound and not blank, labels within the text bound and not blank. */
+function answersHold(options: unknown): options is readonly FormStepAnswerOption[] {
+  if (!Array.isArray(options) || options.length < FORM_MIN_ANSWERS || options.length > FORM_MAX_ANSWERS) return false;
+  const values = new Set<string>();
+  for (const o of options as unknown[]) {
+    if (o === null || typeof o !== "object") return false;
+    const { value, label } = o as Record<string, unknown>;
+    if (!isTextWithin(value, FORM_ID_MAX) || value.trim() === "" || values.has(value)) return false;
+    if (!isTextWithin(label, FORM_TEXT_MAX) || label.trim() === "" || holdsUnshownCharacter(label, false)) return false;
+    values.add(value);
+  }
+  return true;
+}
+
+/**
+ * The value a field's input starts with (a text, or a boolean for a yes/no
+ * field; the text of a fact; no pick for the decision), or null when its seed
+ * is not one its input holds.
+ */
+function startValue(field: FormStepEntry): string | boolean | string[] | null {
+  if (field.kind === "fact") {
+    const text: unknown = field.seed;
+    return field.required === false && isTextWithin(text, FORM_TEXT_MAX) && !holdsUnshownCharacter(text, true) ? text : null;
+  }
+  if (field.kind === "decision") return field.required === true && field.seed === null && answersHold(field.options) ? [] : null;
   const seed = field.seed;
   if (field.kind === "boolean") return typeof seed === "boolean" ? seed : null;
   if (seed === null) return "";
@@ -394,16 +461,21 @@ function startValue(field: FormStepField): string | boolean | null {
  * reader would not read the step's surface whole: a heading, description,
  * label or data string above the text bound; no field, or more than
  * FORM_MAX_FIELDS; a name that repeats; an unknown kind; a seed its input does
- * not hold. A required text field has one check, `required`, which every
- * value within the text bound but the empty one answers.
+ * not hold; facts alone; more than one decision; a decision whose answers
+ * cannot be drawn and answered (`answersHold`). A required text field has one
+ * check, `required`, which every value within the text bound but the empty one
+ * answers.
  */
-function formStartValues(step: FormStep): (string | boolean)[] | null {
+function formStartValues(step: FormStep): (string | boolean | string[])[] | null {
   if (!isOptionalText(step.heading) || !isOptionalText(step.description)) return null;
   const fields = step.fields;
   if (!Array.isArray(fields) || fields.length === 0 || fields.length > FORM_MAX_FIELDS) return null;
+  const entries = fields as readonly FormStepEntry[];
+  // A form of facts alone asks nothing; a form asks at most one decision.
+  if (entries.every((f) => f.kind === "fact") || entries.filter((f) => f.kind === "decision").length > 1) return null;
   const names = new Set<string>();
-  const out: (string | boolean)[] = [];
-  for (const field of fields as readonly FormStepField[]) {
+  const out: (string | boolean | string[])[] = [];
+  for (const field of entries) {
     if (!isTextWithin(field.name, FORM_TEXT_MAX) || names.has(field.name)) return null;
     names.add(field.name);
     if (!FORM_KINDS.includes(field.kind) || typeof field.required !== "boolean") return null;
@@ -416,8 +488,8 @@ function formStartValues(step: FormStep): (string | boolean)[] | null {
 }
 
 /** The checks of an input: `required` on a required text field, none otherwise. */
-function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
-  if (field.kind === "boolean" || !field.required) return [];
+function formChecks(field: FormStepEntry, path: string): A2UiCheckRule[] {
+  if ((field.kind !== "shortText" && field.kind !== "longText") || !field.required) return [];
   return [{ condition: { call: "required", args: { value: { path } } }, message: FORM_REQUIRED_TEXT }];
 }
 
@@ -428,10 +500,13 @@ function formChecks(field: FormStepField, path: string): A2UiCheckRule[] {
  * the id bound. The heading and description, when given, head the form. Per
  * field, in order: a TextField (short text or long text) or a CheckBox
  * with its label, starting with its seed, and its description below it as a
- * caption. One primary Button submits; its context carries the field names
- * (FORM_NAMES_KEY); the inputs' values come back as the action's fields
- * (formValuePath). The test of this file reads every surface it builds with
- * the surface reader.
+ * caption; a fact as its label (a caption) over its text (a body text), and
+ * nothing for a fact with no text; the decision as its label over a
+ * ChoicePicker of one pick, nothing picked. One primary Button submits; its
+ * context carries the field names (FORM_NAMES_KEY) and the decision's pick
+ * (formPickKey); the inputs' values come back as the action's fields
+ * (formValuePath). The submit is held until the decision has its one pick.
+ * The test of this file reads every surface it builds with the surface reader.
  */
 export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2UiMessage[] | null {
   if (!isTextWithin(surfaceId, FORM_ID_MAX)) return null;
@@ -448,10 +523,34 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
     components.push({ id: "form-description", component: "Text", text: step.description, variant: "body" });
     rootChildren.push("form-description");
   }
+  const picks: Record<string, { path: string }> = {};
   fields.forEach((field, i) => {
     const id = `field-${i}`;
     const path = formValuePath(i);
-    if (field.kind === "boolean") {
+    if (field.kind === "fact") {
+      // Its label over its text, with no input (the read-only facts of the lifecycle cards).
+      if (field.seed.trim() === "") return;
+      components.push({ id, component: "Text", text: field.label, variant: "caption" });
+      components.push({ id: `${id}-value`, component: "Text", text: field.seed, variant: "body" });
+      rootChildren.push(id, `${id}-value`);
+      return;
+    }
+    if (field.kind === "decision") {
+      // Its label above one row per answer, nothing chosen: the picker's own
+      // label names the group for assistive technology only.
+      components.push({ id: `${id}-label`, component: "Text", text: field.label, variant: "body" });
+      rootChildren.push(`${id}-label`);
+      const picker: ChoicePickerComponent = {
+        id,
+        component: "ChoicePicker",
+        variant: "mutuallyExclusive",
+        label: field.label,
+        options: field.options.map((o) => ({ label: o.label, value: o.value })),
+        value: { path },
+      };
+      components.push(picker);
+      picks[formPickKey(i)] = { path };
+    } else if (field.kind === "boolean") {
       const box: CheckBoxComponent = { id, component: "CheckBox", label: field.label, value: { path } };
       components.push(box);
     } else {
@@ -468,10 +567,13 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
   components.push(
     ...actionButton("submit-btn", { name: FORM_SUBMIT_EVENT, label: FORM_SUBMIT_LABEL }, "primary", {
       [FORM_NAMES_KEY]: { path: FORM_NAMES_PATH },
+      ...picks,
     }),
   );
   rootChildren.push("submit-btn");
-  const dataModel = { names: fields.map((f) => f.name), values };
+  // The decision takes exactly one answer: the submit holds until it has its pick.
+  const decides = Object.keys(picks).length > 0;
+  const dataModel = { names: fields.map((f) => f.name), values, ...(decides ? { [FORM_MIN_SELECTED_PATH.slice(1)]: 1 } : {}) };
   return [
     { version: VERSION, createSurface: { surfaceId, catalogId: A2UI_DEFAULT_CATALOG_ID, sendDataModel: true } },
     {
@@ -488,8 +590,12 @@ export function translateFormStepToA2Ui(surfaceId: string, step: FormStep): A2Ui
  * of a required field (the empty text, and also one that is blank once
  * trimmed).
  */
-function formValueProblem(field: FormStepField, raw: unknown): string | null {
+function formValueProblem(field: FormStepField | FormStepDecision, raw: unknown): string | null {
   const what = `the value of "${field.label}"`;
+  if (field.kind === "decision") {
+    if (!Array.isArray(raw) || raw.length !== 1) return `${what} is not exactly one answer`;
+    return isDecisionAnswer(field.options, raw[0]) ? null : `${what} is not one of its answers`;
+  }
   if (field.kind === "boolean") return typeof raw === "boolean" ? null : `${what} is not a yes or no`;
   if (typeof raw !== "string") return `${what} is not a text`;
   if (raw.length > FORM_TEXT_MAX) return `${what} is longer than ${FORM_TEXT_MAX} characters`;
@@ -502,13 +608,15 @@ export type FormStepAnswerRead = { ok: true; answer: Record<string, unknown> } |
 /**
  * The answer of a form surface's submit, read with the step's fields the
  * surface was built from: each answered field under its name (a text as typed,
- * a checkbox as a boolean); a text blank once trimmed is left out. `action` is
- * a resolved action of the surface (the surface reader's `resolveA2UiAction`).
+ * a checkbox as a boolean, the decision as its one answer); a text blank once
+ * trimmed is left out; a fact is read, never answered. `action` is a resolved
+ * action of the surface (the surface reader's `resolveA2UiAction`).
  *
  * It refuses, with its reason: fields that give no form; another action; other
- * field names; a value for a path the form does not bind, a value given twice
- * or one missing; a value of a kind its input does not hold; a blank value of
- * a required field.
+ * field names; a value for a path the form does not bind (a fact's and the
+ * decision's included), a value given twice or one missing; a context key the
+ * form does not send; a value of a kind its input does not hold; a blank value
+ * of a required field; a decision that is not exactly one of its answers.
  */
 export function readFormStepAnswer(
   step: FormStep,
@@ -522,20 +630,28 @@ export function readFormStepAnswer(
     return { ok: false, reason: "the action names other fields than the form" };
   }
   const given = new Map<string, unknown>();
-  const paths = fields.map((_, i) => formValuePath(i));
+  // A fact binds no input, and the decision answers through its pick: their paths take no value.
+  const inputs = fields.map((f, i) => (f.kind === "fact" || f.kind === "decision" ? null : formValuePath(i)));
   for (const f of action.fields) {
-    if (!paths.includes(f.path)) return { ok: false, reason: "a value is given for a path the form does not bind" };
+    if (!inputs.includes(f.path)) return { ok: false, reason: "a value is given for a path the form does not bind" };
     if (given.has(f.path)) return { ok: false, reason: "a value is given twice" };
     given.set(f.path, f.value);
+  }
+  const pickKeys = fields.flatMap((f, i) => (f.kind === "decision" ? [formPickKey(i)] : []));
+  if (action.context.some((e) => e.key !== FORM_NAMES_KEY && !pickKeys.includes(e.key))) {
+    return { ok: false, reason: "the action carries a value the form does not ask for" };
   }
   const answer = Object.create(null) as Record<string, unknown>;
   for (const [i, field] of fields.entries()) {
     const set = (v: unknown) => Object.defineProperty(answer, field.name, { value: v, enumerable: true, writable: true, configurable: true });
-    if (!given.has(paths[i]!)) return { ok: false, reason: `the value of "${field.label}" is missing` };
-    const raw = given.get(paths[i]!);
+    if (field.kind === "fact") continue;
+    const picked = field.kind === "decision" ? action.context.filter((e) => e.key === formPickKey(i)) : null;
+    if (picked === null ? !given.has(inputs[i]!) : picked.length !== 1) return { ok: false, reason: `the value of "${field.label}" is missing` };
+    const raw = picked === null ? given.get(inputs[i]!) : picked[0]!.value;
     const problem = formValueProblem(field, raw);
     if (problem !== null) return { ok: false, reason: problem };
-    if (field.kind === "boolean") set(raw);
+    if (field.kind === "decision") set((raw as string[])[0]);
+    else if (field.kind === "boolean") set(raw);
     else if ((raw as string).trim() !== "") set(raw);
   }
   // A plain object again (the answer was built without a prototype, so a
