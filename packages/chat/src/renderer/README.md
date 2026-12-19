@@ -75,7 +75,7 @@ the public entry and moves with the renderer.
 
 | Export | Kind | Purpose |
 | --- | --- | --- |
-| `renderMarkdown(text, theme, detectWidgets)` | fn → HTML string | Render a message body to sanitized HTML for `dangerouslySetInnerHTML`. `theme: ThemeName`; `detectWidgets` is **required** (host supplies its widget catalog's detector). |
+| `renderMarkdown(text, theme, detectWidgets)` | fn → HTML string | Render a message body to sanitized HTML for `dangerouslySetInnerHTML`. `theme: ThemeName`; `detectWidgets` is **required**: the host's widget detector, answering only with widgets the host draws beside this text. A line that holds only an address leaves the text when the detector finds a widget in it; in code it always stays. `/chat` draws a message in parts and mounts widgets from its whole content, so it passes each message the detector `detectorOfMountedWidgets` (`widget-runtime.ts`) builds. |
 | `detectCharts(text)` | fn → `DetectedChart[]` | Balanced-bracket scan for `[chart:{…}]` / fenced `chart` embeds; each result carries a validated `spec` (or `null`). |
 | `detectMermaidBlocks(text)` | fn → `MermaidSource[]` | Extract ` ```mermaid ` fenced sources. |
 | `validateChart(raw)` | fn → `ChartSpec \| null` | Host-owned Zod validation/normalization of an untrusted chart payload (re-exported from `@cinatra-ai/agent-ui-protocol/renderable-views/chart`). |
