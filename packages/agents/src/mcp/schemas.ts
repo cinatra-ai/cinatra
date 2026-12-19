@@ -428,7 +428,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_write_files": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package files — package.json and skills/<packageSlug>/SKILL.md — that agent_source_write does not cover. Files land under `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the same segment as the scope of the package name). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package file — package.json — that agent_source_write does not cover. An agent package carries NO SKILL.md: the agent's instructions go into the system_prompt of its model step in the flow (agent_source_write), and knowledge it needs belongs in its own skill package, declared as a dependency; a non-blank skillMd is refused. Files land under `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the same segment as the scope of the package name). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
     inputSchema: z.object({
       packageSlug: z
         .string()
@@ -442,8 +442,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         ),
       skillMd: z
         .string()
+        .optional()
         .describe(
-          "Markdown string for skills/<packageSlug>/SKILL.md (YAML frontmatter + full taskSpec body).",
+          "Leave out. An agent package carries no SKILL.md; a non-blank value is refused. Put the agent's instructions into its model step's system_prompt in the flow instead.",
         ),
       // Append-only creation-progress emit context.
       // ONLY `runId` is caller-supplied; the notification recipient is ALWAYS
@@ -795,7 +796,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_creation_request_propose": {
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
-      "OAS + package.json + SKILL.md as an isolated agent_creation_request row at status 'proposed' " +
+      "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
+      "(an agent package carries no SKILL.md: optional skillMd text is placed into the flow's single " +
+      "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
@@ -810,7 +813,16 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         packageVersion: z.string().describe("Semver."),
         oas: z.unknown().describe("OAS Flow 26.1.0 object."),
         packageJson: z.unknown().describe("package.json object."),
-        skillMd: z.string().nullable().optional().describe("Optional SKILL.md content."),
+        skillMd: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Optional instruction text for the agent. An agent package carries no SKILL.md: this text is " +
+              "appended to the system_prompt of the flow's single model step (Agent component); a flow with " +
+              "no or several model steps refuses it. Prefer writing the instructions into the flow directly; " +
+              "knowledge belongs in its own skill package.",
+          ),
       })
       .strict(),
   },
@@ -824,7 +836,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         packageVersion: z.string().optional(),
         oas: z.unknown().optional(),
         packageJson: z.unknown().optional(),
-        skillMd: z.string().nullable().optional(),
+        skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
   },

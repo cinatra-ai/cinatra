@@ -46,6 +46,8 @@ import { buildConnectorInstanceInvokerDeps } from "@/lib/register-host-connector
 import { InvokerError } from "@/lib/connector-instance-mcp-transport";
 import {
   CONFIRMATION_POLICY_VERSION,
+  computeOutwardTargetFingerprint,
+  computeOutwardToolFingerprint,
   computeTargetFingerprint,
   computeToolFingerprint,
   consumePendingCall,
@@ -56,7 +58,11 @@ import {
   type ConnectorInstancePendingCallRecord,
   type PendingCallStatus,
   type PendingCallStoreDeps,
+  runWithOutwardHoldRelease,
+  type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
+import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import type { callHostPrimitive, readCallerBoundToolPlan } from "@/lib/extension-self-mcp";
 import {
   verifyPendingCallDecisionToken,
   type PendingCallDecisionAction,
@@ -136,6 +142,32 @@ export type PendingCallExecutorDeps = {
   audit?: (event: Parameters<typeof logAuditEvent>[0]) => Promise<void> | void;
   /** Executor wire deadline override (tests). */
   executeTimeoutMs?: number;
+  /** cinatra#6324 — the host's in-process primitive door, passed in by the
+   * caller that holds it (the executor itself loads no part of the MCP server's
+   * package entry). With it, a parked plain tool call is checked and run under
+   * the rebuilt frame; without it (and without the two overrides below), a
+   * confirmed tool call fails closed (`tool_executor_unavailable`) and nothing
+   * runs. */
+  hostPrimitives?: {
+    callHostPrimitive: typeof callHostPrimitive;
+    readCallerBoundToolPlan: typeof readCallerBoundToolPlan;
+  };
+  /** cinatra#6324 — a parked plain tool call: the tool's CURRENT planned owner
+   * and outward declaration for this caller, and the run of the confirmed call.
+   * Default: built from `hostPrimitives` under the rebuilt frame. */
+  readToolIdentity?: (input: {
+    toolName: string;
+    surface: string;
+    session: PendingCallDecisionSession;
+    actor: ActorContext;
+  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null>;
+  invokeTool?: (input: {
+    toolName: string;
+    args: Record<string, unknown>;
+    surface: string;
+    session: PendingCallDecisionSession;
+    actor: ActorContext;
+  }) => Promise<unknown>;
 };
 
 function resolveExecutorDeps(deps: PendingCallExecutorDeps = {}) {
@@ -151,6 +183,11 @@ function resolveExecutorDeps(deps: PendingCallExecutorDeps = {}) {
     buildInvokerDeps: deps.buildInvokerDeps ?? buildConnectorInstanceInvokerDeps,
     audit: deps.audit ?? logAuditEvent,
     executeTimeoutMs: deps.executeTimeoutMs ?? EXECUTE_TIMEOUT_MS,
+    readToolIdentity:
+      deps.readToolIdentity ??
+      (deps.hostPrimitives ? readPlannedToolIdentity.bind(null, deps.hostPrimitives) : null),
+    invokeTool:
+      deps.invokeTool ?? (deps.hostPrimitives ? invokeHeldToolCall.bind(null, deps.hostPrimitives) : null),
   };
 }
 
@@ -331,6 +368,9 @@ export async function decidePendingCall(
     metadata: { ...rowMetadata(row), decidedBy: session.userId },
   });
 
+  if (executing.callKind === "tool") {
+    return executeConfirmedToolCall({ row: executing, session, actor: input.actor }, d);
+  }
   return executeConfirmedCall({ row: executing, session, actor: input.actor }, d);
 }
 
@@ -580,4 +620,171 @@ async function executeConfirmedCall(
     const code = err instanceof InvokerError ? err.code : "error";
     return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
   }
+}
+
+/**
+ * cinatra#6324 — run a confirmed plain tool call: the tool's current planned
+ * owner and outward declaration must still match the park (another owner or
+ * version ⇒ `target_changed`, another or no outward declaration ⇒
+ * `tool_changed`, no such tool ⇒ `tool_not_found`; none of them reach the
+ * tool), then the PARKED arguments run once, inside the single-use release of
+ * this row, under the executor-owned deadline (same indeterminate + late
+ * upgrade handling as a connector call).
+ */
+async function executeConfirmedToolCall(
+  ctx: {
+    row: ConnectorInstancePendingCallRecord;
+    session: PendingCallDecisionSession;
+    actor: ActorContext;
+  },
+  d: ResolvedExecutorDeps,
+): Promise<PendingCallDecisionResult> {
+  const { row, session } = ctx;
+  const startedAt = Date.now();
+  const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
+    recordAndAuditOutcome(d, row, session, { status, ...extra, durationMs: Date.now() - startedAt });
+  const failTerminal = async (failureCode: string, toctou: boolean): Promise<PendingCallDecisionResult> => {
+    const recorded = await record("failed", { failureCode, toctou });
+    return recorded
+      ? decidedFromRow(recorded, false)
+      : { outcome: "decided", id: row.id, status: "failed", alreadyDecided: false, failureCode, resultSummary: null };
+  };
+
+  const args = row.args;
+  if (!args) return failTerminal("args_missing", true);
+  // Only the two surfaces a person decides in resume: `chat` as a delegated
+  // chat request, `session` as the person's own session. Any other surface
+  // (agent_run, public_site_widget, an unknown value) is refused, never run
+  // under a wider frame than the one it was parked under.
+  if (row.surface !== "chat" && row.surface !== "session") {
+    return failTerminal("surface_not_resumable", true);
+  }
+  // No door to the host's primitives was passed in: refuse, never run.
+  const readToolIdentity = d.readToolIdentity;
+  const invokeTool = d.invokeTool;
+  if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
+  const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
+
+  try {
+    const current = await readToolIdentity(frame);
+    if (!current) return failTerminal("tool_not_found", true);
+    if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
+      return failTerminal("target_changed", true);
+    }
+    if (
+      current.declaredOutward === null ||
+      current.declaredOutward === undefined ||
+      computeOutwardToolFingerprint({ name: row.toolName, declaredOutward: current.declaredOutward }) !==
+        row.toolFingerprint
+    ) {
+      return failTerminal("tool_changed", true);
+    }
+
+    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
+      invokeTool({ ...frame, args }),
+    ).then(
+      (result) => ({ ok: true as const, result }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const TIMED_OUT = Symbol("pending-tool-call-execute-timeout");
+    const raced = await Promise.race([
+      settled,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), d.executeTimeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+
+    if (raced === TIMED_OUT) {
+      const interrupted = await failTerminal("execution_interrupted", false);
+      void settled.then(async (outcome) => {
+        try {
+          await (outcome.ok
+            ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
+            : record("failed", { failureCode: "error" }));
+        } catch (lateErr) {
+          console.error("[pending-call-executor] late tool outcome record failed", lateErr);
+        }
+      });
+      return interrupted;
+    }
+    if (!raced.ok) return failTerminal("error", false);
+    const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
+    if (recorded) return decidedFromRow(recorded, false);
+    const now = await d.readRow(row.id, d.storeDeps);
+    return now ? decidedFromRow(now, true) : { outcome: "refused" };
+  } catch {
+    return failTerminal("error", false);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6324 — the default reads and the default run of a confirmed plain
+// tool call.
+//
+// Both run under a request frame REBUILT from the persisted row and the
+// decider's verified session — never from client input — with the restrictions
+// of the surface the call was parked on: a `chat` park resumes as a delegated
+// chat request (the same admission perimeter the model's call had), a
+// `session` park as the person's own session, and any other surface is
+// refused (`surface_not_resumable`). The run is the in-process
+// `callHostPrimitive`, so the MCP boundary and the delegated-chat admission
+// decide the confirmed call exactly as they decide every other one. The door
+// (`callHostPrimitive`, `readCallerBoundToolPlan`) is passed in by the caller;
+// the frame store comes from the request-context entry of the MCP server
+// package, which holds no screen code.
+// ---------------------------------------------------------------------------
+
+type HeldToolCallFrameInput = {
+  surface: string;
+  session: { userId: string; orgId: string };
+  actor: ActorContext;
+};
+
+function buildFrame(input: HeldToolCallFrameInput): McpRequestContext {
+  const platformRole: "platform_admin" | "member" =
+    input.actor.platformRole === "platform_admin" ? "platform_admin" : "member";
+  const base = { userId: input.session.userId, orgId: input.session.orgId, platformRole };
+  if (input.surface === "session") return base;
+  // Fail closed: a surface that is neither `session` nor `chat` gets no frame.
+  if (input.surface !== "chat") throw new Error("surface_not_resumable");
+  return {
+    ...base,
+    delegatedActor: {
+      delegation: "chat",
+      userId: input.session.userId,
+      orgId: input.session.orgId,
+      platformRole,
+    },
+    delegatedRestricted: true,
+  };
+}
+
+type HostPrimitives = NonNullable<PendingCallExecutorDeps["hostPrimitives"]>;
+
+async function inFrame<T>(input: HeldToolCallFrameInput, fn: () => Promise<T>): Promise<T> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  return mcpRequestContextStorage.run(buildFrame(input), fn);
+}
+
+/** The tool's current planned owner and outward declaration for this caller, or null. */
+async function readPlannedToolIdentity(
+  host: HostPrimitives,
+  input: HeldToolCallFrameInput & { toolName: string },
+): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null> {
+  return inFrame(input, async () => {
+    const plan = await host.readCallerBoundToolPlan(input.toolName);
+    if (!plan) return null;
+    const { kind, packageName, version, name } = plan.dispatchTarget;
+    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward };
+  });
+}
+
+/** Run the confirmed call with its parked arguments. */
+async function invokeHeldToolCall(
+  host: HostPrimitives,
+  input: HeldToolCallFrameInput & { toolName: string; args: Record<string, unknown> },
+): Promise<unknown> {
+  return inFrame(input, async () => host.callHostPrimitive(input.toolName, input.args, { actor: input.actor }));
 }
