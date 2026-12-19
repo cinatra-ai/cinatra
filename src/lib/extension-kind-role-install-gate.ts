@@ -58,8 +58,9 @@ import "server-only";
 //
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
-// uses (scripts/extensions/lib/connector-connection-fields.mjs). The check in a
-// connector's own repository does not read them yet.
+// uses (scripts/extensions/lib/connector-connection-fields.mjs): the check's
+// `checkManifest` (below) runs it as rule `manifest.connector-connection-fields`,
+// as does the check in a connector's own repository.
 //
 // THE MANIFEST RULES (cinatra#5421): the rules of the conformance check that
 // read the manifest and the files it names run here too, by the check's own
@@ -125,10 +126,6 @@ import {
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "../../scripts/extensions/lib/conformance-rules.mjs";
-import {
-  connectorConnectionDeclarationOf,
-  connectorConnectionProblems,
-} from "../../scripts/extensions/lib/connector-connection-fields.mjs";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -151,9 +148,6 @@ import {
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
 
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
-
-/** The rule id of a wrong field about a connector's tools or connection (cinatra#5317). */
-const CONNECTOR_CONNECTION_FIELDS_RULE = "manifest.connector-connection-fields";
 
 /**
  * The values the manifest rules read (cinatra#5421), in the shape
@@ -254,7 +248,6 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
     // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
     // store dir. An advisory finding of the check does not refuse.
     ...manifestFindings(storeDir, judged, files),
-    ...connectorConnectionProblems(connectorConnectionDeclarationOf(kind, block), pkg?.name).map((detail) => ({ rule: CONNECTOR_CONNECTION_FIELDS_RULE, file: "package.json", detail })),
     ...checkAgentKindRoles(judged).filter((f) => !NOT_YET_AT_INSTALL.test(f.item ?? "")),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),

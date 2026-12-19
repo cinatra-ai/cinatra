@@ -47,6 +47,7 @@ import { sriForBytes, METADATA_ONLY_STORE_KINDS } from "@/lib/extension-package-
 import {
   trustedActivationHosts,
   allowMarketplaceBootstrapTrust,
+  instanceLocalRegistry,
 } from "@/lib/extension-trust-config";
 import {
   evaluateHostSdkCompat,
@@ -735,6 +736,7 @@ async function runInstallPipelineCore(
     // where the deployment's host allowlist is the only origin answer).
     ...(operatorSuppliedOrigin ? { operatorSuppliedOrigin: true } : {}),
     trustedActivationHosts: (deps.trustedActivationHosts ?? trustedActivationHosts)(),
+    instanceLocalRegistry: await (deps.instanceLocalRegistry ?? instanceLocalRegistry)({ packageName: input.packageName, version: resolvedVersion, integrity }), // cinatra#6316
     allowMarketplaceBootstrapTrust: (
       deps.allowMarketplaceBootstrapTrust ?? allowMarketplaceBootstrapTrust
     )(),
