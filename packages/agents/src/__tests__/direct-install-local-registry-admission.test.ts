@@ -10,6 +10,13 @@
 // red-first-expect: instead of rejecting
 // red-first-pin: a dependency whose bytes this instance published installs with its root
 // red-first-pin: a package from the marketplace registry is taken as before
+// cinatra#6362 — the cases #6316 left untested; each holds before and after:
+// red-first-pin: the server actions' road checks a root that has no store payload
+// red-first-pin: an instance with no registry of its own checks nothing
+// red-first-pin: a configured private destination on that host keeps its rules
+// red-first-pin: a dependency already installed at its pin is not fetched, so not checked
+// red-first-pin: a first-party package from the instance's own registry is refused
+// red-first-pin: an integrity that cannot be read refuses
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -23,6 +30,7 @@ const m = vi.hoisted(() => ({
   records: new Map<string, string>(),
   servedIntegrity: new Map<string, string>(),
   recordStoreDown: false,
+  privateDestination: false,
 }));
 
 vi.mock("@/lib/extension-dependency-plan", () => ({ planDependencyInstall: m.planDependencyInstall }));
@@ -36,14 +44,13 @@ vi.mock("../materialize-agent-package", () => ({
   withGlobalExtensionLifecycleLock: (fn: () => Promise<unknown>) => fn(),
 }));
 // The instance: its own registry, its namespace, the marketplace, its publish records.
-vi.mock("@/lib/verdaccio-config", () => ({
-  loadVerdaccioConfigForServer: vi.fn(async () => ({ registryUrl: LOCAL, token: "t", packageScope: "@acme-instance" })),
-}));
+const loadVerdaccioConfigForServer = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForServer }));
 vi.mock("@/lib/deployment-registry-config", () => ({
   loadDeploymentRegistryConfig: () => ({
     publicRegistryUrl: MARKETPLACE,
-    privateRegistryUrl: null,
-    privateDestinationConfigured: false,
+    privateRegistryUrl: m.privateDestination ? LOCAL : null,
+    privateDestinationConfigured: m.privateDestination,
   }),
 }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => ({ instanceNamespace: "acme-instance" }) }));
@@ -56,10 +63,11 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@cinatra-ai/registries", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/registries")>()),
-  resolveExtensionDistIntegrity: vi.fn(async (input: { packageName: string; packageVersion?: string }) => ({
-    integrity: m.servedIntegrity.get(`${input.packageName}@${input.packageVersion}`) ?? "sha512-unknown",
-    registryUrl: LOCAL,
-  })),
+  resolveExtensionDistIntegrity: vi.fn(async (input: { packageName: string; packageVersion?: string }) => {
+    const integrity = m.servedIntegrity.get(`${input.packageName}@${input.packageVersion}`);
+    if (integrity === "unreadable") throw new Error("ETIMEDOUT reading the packument");
+    return { integrity: integrity ?? "sha512-unknown", registryUrl: LOCAL };
+  }),
 }));
 
 import { installAgentPackageWithDependencies } from "../install-package-with-dependencies";
@@ -101,6 +109,9 @@ beforeEach(() => {
   m.records.clear();
   m.servedIntegrity.clear();
   m.recordStoreDown = false;
+  m.privateDestination = false;
+  loadVerdaccioConfigForServer.mockReset();
+  loadVerdaccioConfigForServer.mockResolvedValue({ registryUrl: LOCAL, token: "t", packageScope: "@acme-instance" });
   m.readAgentTemplateByPackageName.mockResolvedValue(null);
   m.installAgentFromPackage.mockImplementation(async (i: { packageName: string }) => ({ templateId: `tpl-${i.packageName}` }));
   m.servedIntegrity.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
@@ -141,5 +152,87 @@ describe("the direct agent installer and the instance's own registry (cinatra#63
     plan();
     await install(MARKETPLACE);
     expect(m.installAgentFromPackage).toHaveBeenCalledTimes(2);
+  });
+
+  // cinatra#6362
+  it("installs every package it took from the instance's own registry with the integrity it checked", async () => {
+    plan();
+    m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
+    await install();
+    const dep = m.installAgentFromPackage.mock.calls.find(([i]) => (i as { packageName: string }).packageName === DEP)?.[0];
+    expect(dep).toMatchObject({ expectedIntegrity: "sha512-helper-1-0-0" });
+  });
+
+  it("refuses when the instance's own registry configuration cannot be read", async () => {
+    plan();
+    m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
+    loadVerdaccioConfigForServer.mockRejectedValue(new Error("The stored registry credential cannot be decrypted"));
+    await expect(install()).rejects.toThrow(/registry configuration could not be read/);
+    expect(m.installAgentFromPackage).not.toHaveBeenCalled();
+  });
+
+  it("an instance with no registry of its own checks nothing", async () => {
+    plan();
+    loadVerdaccioConfigForServer.mockRejectedValue(
+      Object.assign(new Error("instance namespace not configured"), { code: "INSTANCE_NAMESPACE_NOT_CONFIGURED" }),
+    );
+    await install(MARKETPLACE);
+    expect(m.installAgentFromPackage).toHaveBeenCalledTimes(2);
+  });
+
+  it("the server actions' road checks a root that has no store payload", async () => {
+    plan();
+    m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
+    await expect(
+      installAgentPackageWithDependencies(
+        { packageName: ROOT, packageVersion: "1.0.0", orgId: "org-1" },
+        { registryUrl: LOCAL, packageScope: "@acme-instance", token: "t", uiUrl: null },
+      ),
+    ).rejects.toThrow(/writer-agent@1\.0\.0 from the instance's own registry .* is refused/);
+    expect(m.installAgentFromPackage).not.toHaveBeenCalled();
+  });
+
+  it("a configured private destination on that host keeps its rules", async () => {
+    plan();
+    m.privateDestination = true;
+    await install();
+    expect(m.installAgentFromPackage).toHaveBeenCalledTimes(2);
+  });
+
+  it("a dependency already installed at its pin is not fetched, so not checked", async () => {
+    const ordered = [{ ...member(DEP), alreadyInstalled: true }, member(ROOT)];
+    m.planDependencyInstall.mockResolvedValue({
+      ordered,
+      root: { packageName: ROOT, version: "1.0.0" },
+      source: "manifest-walk",
+      memberKinds: new Map(ordered.map((x) => [x.packageName, "agent"])),
+    });
+    m.readAgentTemplateByPackageName.mockImplementation(async (name: string) =>
+      name === DEP ? { id: "tpl-dep", packageVersion: "1.0.0" } : null,
+    );
+    await install();
+    expect(m.installAgentFromPackage.mock.calls.map(([i]) => (i as { packageName: string }).packageName)).toEqual([ROOT]);
+  });
+
+  it("a first-party package from the instance's own registry is refused", async () => {
+    const FIRST_PARTY = "@cinatra-ai/helper-agent";
+    const ordered = [member(FIRST_PARTY), member(ROOT)];
+    m.planDependencyInstall.mockResolvedValue({
+      ordered,
+      root: { packageName: ROOT, version: "1.0.0" },
+      source: "manifest-walk",
+      memberKinds: new Map(ordered.map((x) => [x.packageName, "agent"])),
+    });
+    m.records.set(`${FIRST_PARTY}@1.0.0`, "sha512-unknown");
+    await expect(install()).rejects.toThrow(/@cinatra-ai\/helper-agent@1\.0\.0 .* is refused/);
+    expect(m.installAgentFromPackage).not.toHaveBeenCalled();
+  });
+
+  it("an integrity that cannot be read refuses", async () => {
+    plan();
+    m.records.set(`${DEP}@1.0.0`, "sha512-helper-1-0-0");
+    m.servedIntegrity.set(`${DEP}@1.0.0`, "unreadable");
+    await expect(install()).rejects.toThrow(/admission could not be checked/);
+    expect(m.installAgentFromPackage).not.toHaveBeenCalled();
   });
 });

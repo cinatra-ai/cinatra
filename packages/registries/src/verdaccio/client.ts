@@ -358,6 +358,8 @@ export async function extractAgentPackage(
   input: {
     packageName: string;
     packageVersion?: string;
+    /** cinatra#6362: the sha512 SRI the bytes must match; absent → the registry's own. */
+    expectedIntegrity?: string;
   },
   config?: VerdaccioConfig,
 ): Promise<ExtractedAgentPackage> {
@@ -368,7 +370,7 @@ export async function extractAgentPackage(
     await pacote.extract(
       packageSpec(input.packageName, input.packageVersion),
       tempDir,
-      pacoteOptions(resolvedConfig),
+      pacoteOptions(resolvedConfig, input.expectedIntegrity ? { integrity: input.expectedIntegrity } : {}),
     );
 
     const [manifestRaw, payload] = await Promise.all([
