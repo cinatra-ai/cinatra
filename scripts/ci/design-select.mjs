@@ -19,6 +19,23 @@
 //                         contains a changed file.
 //   * A GLOBAL CHANGE  -> run every family, exactly as the suite runs today.
 //
+// Every changed file is one of three kinds (cinatra#6443):
+//
+//   * a file that draws nothing: a script under `scripts/`, a test, a CI
+//     helper file under `.github/`, the unit-test configuration, a known
+//     repository metadata file, or documentation outside the source trees;
+//   * source the import graph reads: a code or data file under `src/` or
+//     `packages/<name>/src/`, judged by the graph (a workspace package file
+//     that a family reaches runs every family; one that no family reaches
+//     runs nothing);
+//   * any other file: a kind this selector does not know, which runs every
+//     family, as does an empty change list.
+//
+// The scripts the comparison job itself runs (to build, seed and boot what it
+// compares) and every module they import run every family as well.
+//
+// A file that a family's graph reaches is never read as drawing nothing.
+//
 // A FALSE NEGATIVE — a family the diff really touches, not run — is the only
 // unacceptable error, so every uncertainty widens to the whole suite:
 //
@@ -30,8 +47,8 @@
 //   * an in-repo import inside a family's graph does not resolve (then the
 //     graph is not trustworthy and NOTHING is judged against it, not even a
 //     documentation-only diff),
-//   * a shared primitive, a workspace-package source file, a stylesheet, a
-//     token/theme file, a dependency, an app layout, a pinned conformance
+//   * a shared primitive, a workspace-package source file a family reaches, a
+//     stylesheet, a token/theme file, a dependency, an app layout, a pinned conformance
 //     manifest, the suite config, the generated extension manifest, this
 //     selector, the suite it is proved by, or the workflow that runs the suite
 //     changed,
@@ -97,6 +114,22 @@ const ROUTE_SUBTREE_DEPTH = 3;
 // files: they govern the selection instead of being selected by it.
 const SUITE_WORKFLOW = ".github/workflows/design-visual-verify.yml";
 const SELECTOR_TEST = /^scripts\/ci\/__tests__\/design-select[A-Za-z0-9-]*\.test\.mjs$/;
+// What the comparison job runs besides the selector, its config and its pins:
+// every script the workflow, its clone action and the package's build and
+// postinstall commands name (design-select-file-kinds.test.mjs reads those
+// files and fails when one names a script missing here).
+export const COMPARISON_TOOLING = [
+  "scripts/next-build.mjs",
+  "scripts/vendor-anthropic-skills.mjs",
+  "scripts/apply-public-schema.mjs",
+  "scripts/ci/sync-dev-extensions.mjs",
+  "scripts/ci/design-build-cache.sh",
+  "scripts/ci/design-build-host-lock.sh",
+  "scripts/ci/hosted-build-memory-cap.sh",
+  "scripts/design/check-conformance-ratchet.mjs",
+  "scripts/design/check-conformance-testids.mjs",
+];
+const COMPARISON_ACTION = ".github/actions/clone-extensions/";
 
 // Aliases are READ from tsconfig.json, never assumed. "@/" is src/, but the
 // workspace aliases matter too: packages/*/src modules import "@/..." back
@@ -170,6 +203,72 @@ export function aliasesFor(io) {
   return aliasCache.get(io);
 }
 
+// THE WORKSPACE PACKAGES (cinatra#6443). An import of a workspace package that
+// tsconfig does not name ("@cinatra-ai/agents/lifecycle-card-runtime") is
+// resolved by the build through the package's own package.json, so the graph
+// resolves it there too: through the `exports` map when the package has one,
+// else through `main` and the package directory. Treating it as external hid
+// every module behind it from every family.
+const WORKSPACE_DIR = "packages";
+const CONDITION_ORDER = ["import", "default", "require", "node", "browser"];
+
+/** The workspace packages: {byName: Map(name -> {dir, manifest}), failed: string|null}. */
+export function readWorkspacePackages(io) {
+  const byName = new Map();
+  for (const entry of io.list?.(WORKSPACE_DIR) ?? []) {
+    if (!entry.directory) continue;
+    const file = `${WORKSPACE_DIR}/${entry.name}/package.json`;
+    const source = io.read(file);
+    if (source == null) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(source);
+    } catch (error) {
+      return { byName, failed: `${file} could not be parsed (${error.message})` };
+    }
+    if (typeof manifest?.name === "string") byName.set(manifest.name, { dir: `${WORKSPACE_DIR}/${entry.name}`, manifest });
+  }
+  return { byName, failed: null };
+}
+
+const workspaceCache = new WeakMap();
+export function workspacePackagesFor(io) {
+  if (!workspaceCache.has(io)) workspaceCache.set(io, readWorkspacePackages(io));
+  return workspaceCache.get(io);
+}
+
+/** The target string of one `exports` value: a string, a condition object or a list. */
+const exportTarget = (value) => {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(exportTarget).find((target) => target) ?? null;
+  if (value && typeof value === "object") {
+    const keys = [...CONDITION_ORDER.filter((key) => key in value), ...Object.keys(value)];
+    for (const key of keys) {
+      const target = exportTarget(value[key]);
+      if (target) return target;
+    }
+  }
+  return null;
+};
+
+/** The repo-relative base a workspace package import names, or null when the package does not export it. */
+function workspaceBase(pkg, subpath) {
+  const { dir, manifest } = pkg;
+  const { exports } = manifest;
+  let target;
+  if (exports !== undefined) {
+    const map =
+      typeof exports === "string" || Array.isArray(exports) || Object.keys(exports ?? {}).every((key) => !key.startsWith("."))
+        ? { ".": exports }
+        : exports;
+    target = Object.hasOwn(map, subpath) ? exportTarget(map[subpath]) : null;
+  } else {
+    target = subpath === "." ? (typeof manifest.main === "string" ? manifest.main : "index") : subpath;
+  }
+  if (typeof target !== "string") return null;
+  return `${dir}/${target.replace(/^\.\//, "")}`;
+}
+
 const RESOLVE_EXTENSIONS = [
   "",
   ".ts",
@@ -208,7 +307,10 @@ export const WIDENING_RULES = [
   },
   {
     id: "workspace-package",
-    why: "a workspace package under packages/*/src/ can render on any surface",
+    // Only a file a family's graph reaches (cinatra#6443): the selection passes
+    // `reached`, and a workspace package file no family reaches is judged as
+    // source the graph reads, like any other module outside every graph.
+    why: "a workspace package under packages/*/src/ that a design family reaches can render on any surface",
     applies: (p) => /^packages\/[^/]+\/src\//.test(p),
   },
   {
@@ -254,6 +356,15 @@ export const WIDENING_RULES = [
       /^(?:next|tailwind|postcss|playwright)\.config\.[cm]?[jt]s$/.test(p),
   },
   {
+    id: "comparison-tooling",
+    // The scripts the comparison job runs to build, seed and boot what it
+    // compares (cinatra#6443). A change to one must be proved by the whole
+    // suite, never skipped by it; a module they import widens through the
+    // `tooling` reach the walk returns.
+    why: "the comparison job runs this file to build, seed or boot what it compares",
+    applies: (p) => COMPARISON_TOOLING.includes(p) || p.startsWith(COMPARISON_ACTION),
+  },
+  {
     id: "selector",
     why: "the selection logic itself changed, so it must not narrow its own proof",
     applies: (p) => p === "scripts/ci/design-select.mjs",
@@ -280,10 +391,16 @@ export const WIDENING_RULES = [
  * Widening reason for a changed path, or null.
  *
  * @param {string} path
+ * @param {{reached?: ((path: string) => boolean) | null}} [context] the graph's
+ *   reach; when given, a workspace package file no family reaches does not widen
  * @returns {WideningRule | null}
  */
-export function wideningRuleFor(path) {
-  return WIDENING_RULES.find((rule) => rule.applies(path)) ?? null;
+export function wideningRuleFor(path, { reached = null } = {}) {
+  return (
+    WIDENING_RULES.find(
+      (rule) => rule.applies(path) && !(rule.id === "workspace-package" && reached && !reached(path)),
+    ) ?? null
+  );
 }
 
 /**
@@ -291,8 +408,8 @@ export function wideningRuleFor(path) {
  * graph reaches is UI by construction; this list only decides the "is there any
  * UI in this diff at all" question for files outside every graph.
  */
-export function isUiPath(path) {
-  if (wideningRuleFor(path)) return true;
+export function isUiPath(path, { reached = null } = {}) {
+  if (wideningRuleFor(path, { reached })) return true;
   if (path.startsWith(`${APP_DIR}/`)) return true;
   if (path.startsWith(`${DESIGN_SUITE_DIR}/`)) return true;
   return false;
@@ -416,7 +533,11 @@ const resolveCandidate = (base, io) => {
  * (relative or "@/") is never silently dropped — it fails the whole selection
  * open to the full suite.
  */
-export function resolveSpecifier(specifier, fromFile, { io, aliases = aliasesFor(io) }) {
+export function resolveSpecifier(
+  specifier,
+  fromFile,
+  { io, aliases = aliasesFor(io), workspaces = workspacePackagesFor(io) },
+) {
   const clean = specifier.split("?")[0];
   if (clean === "") return { kind: "external" };
   let base = null;
@@ -425,6 +546,15 @@ export function resolveSpecifier(specifier, fromFile, { io, aliases = aliasesFor
   else {
     const alias = aliases.prefixes.find(([prefix]) => clean.startsWith(prefix));
     if (alias) base = `${alias[1]}${clean.slice(alias[0].length)}`;
+  }
+  if (base === null) {
+    // A workspace package tsconfig does not name: resolved as the build does.
+    const scoped = /^(@[^/]+\/[^/]+)(\/.+)?$/.exec(clean);
+    const pkg = scoped ? workspaces.byName.get(scoped[1]) : undefined;
+    if (pkg) {
+      base = workspaceBase(pkg, scoped[2] ? `.${scoped[2]}` : ".");
+      if (base === null) return { kind: "unresolved" };
+    }
   }
   if (base === null) return { kind: "external" };
   const file = resolveCandidate(base, io);
@@ -494,10 +624,13 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   const unresolved = [];
   const aliases = aliasesFor(io);
   if (aliases.failed) unresolved.push({ from: TSCONFIG, specifier: aliases.failed });
-  for (const spec of specFiles) {
+  const workspaces = workspacePackagesFor(io);
+  if (workspaces.failed) unresolved.push({ from: WORKSPACE_DIR, specifier: workspaces.failed });
+  // One walk: the files `seeds` reach by import and, when `routes` is given, by
+  // the route literals they name.
+  const walk = (seeds, routes = null) => {
     const seen = new Set();
-    const routes = new Set();
-    const queue = [spec];
+    const queue = [...seeds];
     while (queue.length > 0) {
       const file = queue.pop();
       if (seen.has(file)) continue;
@@ -505,21 +638,29 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
       const source = io.read(file);
       if (source == null) continue;
       for (const { specifier, inCode } of importSpecifiers(source)) {
-        const resolved = resolveSpecifier(specifier, file, { io, aliases });
+        const resolved = resolveSpecifier(specifier, file, { io, aliases, workspaces });
         if (resolved.kind === "file") queue.push(resolved.file);
         else if (resolved.kind === "unresolved" && inCode && !isPlaceholder(specifier)) {
           unresolved.push({ from: file, specifier });
         }
       }
+      if (!routes) continue;
       for (const route of routeLiterals(source)) {
         routes.add(route);
         for (const routeFile of routeFiles(route, io)) queue.push(routeFile);
       }
     }
-    families.set(spec, seen);
+    return seen;
+  };
+  for (const spec of specFiles) {
+    const routes = new Set();
+    families.set(spec, walk([spec], routes));
     familyRoutes.set(spec, routes);
   }
-  return { families, routes: familyRoutes, unresolved };
+  // What the comparison job itself runs, and every module that reaches by
+  // import (cinatra#6443): a node process, so imports only, no route literals.
+  const tooling = walk(COMPARISON_TOOLING);
+  return { families, routes: familyRoutes, unresolved, tooling };
 }
 
 /**
@@ -605,6 +746,51 @@ export function drawsNothingRule(path, { inAnyFamily = () => true, readLock = ()
   }
   if (path === GENERATED_SERVER_MAP) return "generated-server-map";
   if (EXTENSION_LOCKS.has(path) && readLock(path) === null) return "extension-lock";
+  return null;
+}
+
+// THE KIND OF A CHANGED FILE OUTSIDE EVERY GRAPH (cinatra#6443). Asked only of
+// a file no family's graph reaches and no widening rule or suite path claims.
+//
+//   * "draws-nothing": a script under scripts/, a test, a CI helper file under
+//     .github/, the unit-test configuration, a known repository metadata file,
+//     or documentation outside the two source trees;
+//   * "graph-read": a code or data file under src/ or packages/<name>/src/ —
+//     the graph reads every such file a drawn file imports, so outside every
+//     graph it is not drawn;
+//   * null: a kind this selector does not know — the caller runs every family.
+const GRAPH_READ_FILE = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
+const SOURCE_TREE = /^(?:src|packages\/[^/]+\/src)\//;
+const DRAWS_NOTHING_TREE = /^(?:scripts|docs|tests|vitest|\.github)\//;
+const TEST_DIR = /(?:^|\/)(?:__tests__|tests)\//;
+const TEST_NAME = /\.test\.[A-Za-z0-9]+$/;
+const ROOT_METADATA = new Set([
+  "LICENSE",
+  "CODEOWNERS",
+  ".gitignore",
+  ".gitleaksignore",
+  ".trufflehog-exclude",
+  ".env.example",
+  ".mcp.json",
+  "Makefile",
+  "knip.json",
+  "renovate.json",
+  "eslint.config.mjs",
+  "vitest.config.ts",
+  "vitest.placeholder-db-url.ts",
+]);
+
+/**
+ * @param {string} path a changed file no family's graph reaches
+ * @returns {"draws-nothing" | "graph-read" | null}
+ */
+export function fileKind(path) {
+  if (SOURCE_TREE.test(path)) {
+    if (TEST_DIR.test(path) || TEST_NAME.test(path)) return "draws-nothing";
+    return GRAPH_READ_FILE.test(path) ? "graph-read" : null;
+  }
+  if (DRAWS_NOTHING_TREE.test(path) || ROOT_METADATA.has(path)) return "draws-nothing";
+  if (TEST_DIR.test(path) || TEST_NAME.test(path) || path.endsWith(".md")) return "draws-nothing";
   return null;
 }
 
@@ -802,6 +988,7 @@ export function selectFamilies({
   routes = new Map(),
   unresolved = [],
   lockReading = null,
+  tooling = new Set(),
 }) {
   // An unresolved in-repo import means the walk does not know where that edge
   // went — so it cannot know that ANY changed file is outside the graph, not
@@ -845,7 +1032,34 @@ export function selectFamilies({
       : ` (${quietCount} read as drawing nothing: ${[...quiet].map(([rule, n]) => `${rule} ${n}`).join(", ")})`;
   const withNote = (result) => ({ ...result, summary: `${result.summary}${note}` });
 
-  const uiFiles = judged.filter((path) => isUiPath(path) || inAnyFamily(path));
+  // An empty change list says nothing about what the change draws (cinatra#6443).
+  if (changedFiles.length === 0) {
+    return allResult(families, "design suite: running ALL families — the change lists no files");
+  }
+  const reached = inAnyFamily;
+  const runByComparison = judged.find((path) => tooling.has(path));
+  if (runByComparison !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${runByComparison}: a module the comparison job runs ` +
+          "to build, seed or boot what it compares",
+      ),
+    );
+  }
+  const uiFiles = judged.filter((path) => isUiPath(path, { reached }) || inAnyFamily(path));
+  // A file outside every graph and every rule whose kind this selector does not
+  // know cannot be shown to draw nothing (cinatra#6443).
+  const unknown = judged.find((path) => !uiFiles.includes(path) && fileKind(path) === null);
+  if (unknown !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${unknown}: a file kind the selection does not know, ` +
+          "so it cannot show that the change draws nothing",
+      ),
+    );
+  }
   if (uiFiles.length === 0) {
     return withNote({
       mode: "none",
@@ -856,7 +1070,7 @@ export function selectFamilies({
   }
 
   for (const path of uiFiles) {
-    const rule = wideningRuleFor(path);
+    const rule = wideningRuleFor(path, { reached });
     const coveredComponent = GRAPH_COVERED_COMPONENTS.has(path) && inAnyFamily(path);
     if (rule && !coveredComponent) {
       const lockNote = EXTENSION_LOCKS.has(path) ? ` (the lock evidence: ${readLock(path)})` : "";
@@ -1322,7 +1536,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1333,7 +1547,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading });
+      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading, tooling });
 
   printPlan(result, diff, env);
 
