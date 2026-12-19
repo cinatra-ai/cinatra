@@ -20,11 +20,6 @@
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [
     {
-      "file": "packages/cli/src/prod-extension-acquisition.mjs",
-      "name": "url",
-      "issue": "cinatra#5070"
-    },
-    {
       "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
       "name": "ANTHROPIC_API_BASE",
       "issue": "cinatra#5117"

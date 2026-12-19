@@ -80,6 +80,11 @@ import {
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
+  isCanonicalExtensionKind,
+  normalizeCinatraBlockForKind,
+  stripLegacyOasCinatraKeys,
+  resolveAgentPublishConfig,
+  type CanonicalExtensionKind,
 } from "./agent-source-paths";
 import {
   DEFINITION_PLACES,
@@ -223,63 +228,6 @@ async function resolveVerdaccioConfigForHandler(): Promise<
       error: e instanceof Error ? e.message : "Failed to resolve registry configuration.",
     };
   }
-}
-
-// ---------------------------------------------------------------------------
-// Declarative package `cinatra.kind` normalization (SDK-P5).
-//
-// The four canonical kinds. This pipeline writes `agent`, `artifact` and
-// `skill` packages; it refuses `connector` (see the refusal in
-// handleAgentBuilderGitWriteFiles). `agent` remains the historical default.
-// ---------------------------------------------------------------------------
-const CANONICAL_EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"] as const;
-type CanonicalExtensionKind = (typeof CANONICAL_EXTENSION_KINDS)[number];
-
-function isCanonicalExtensionKind(value: unknown): value is CanonicalExtensionKind {
-  return typeof value === "string" && (CANONICAL_EXTENSION_KINDS as readonly string[]).includes(value);
-}
-
-/**
- * Normalize a package.json `cinatra` block's `kind` + `apiVersion` for a write.
- *
- * `expectedKind` is the kind THIS authoring path is materializing (the agent
- * pipeline passes the historical "agent"; the artifact/skill source
- * tools pass their own kind). Behavior:
- *   - When the incoming `cinatra.kind` already equals `expectedKind`, it is
- *     left untouched (the common case for a correctly-emitted package).
- *   - Otherwise it is COERCED to `expectedKind` — covering the missing-kind
- *     case AND a stale/wrong kind the LLM emitted — so the marketplace
- *     `?tab=<kind>` filter and the runtime kind-dispatch can never drift from
- *     the directory the files actually landed in. This is the SAME
- *     defend-the-kind behavior the agent path always had, now PARAMETRIC over
- *     the kind instead of hard-wired to "agent".
- *   - `apiVersion` is always forced to "cinatra.ai/v1".
- * Returns the normalized block plus a `from→to` diff (or null when nothing
- * changed) so the caller can surface the rescope to the chat assistant.
- */
-function normalizeCinatraBlockForKind(
-  incomingCinatra: unknown,
-  expectedKind: CanonicalExtensionKind,
-): {
-  block: Record<string, unknown>;
-  normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null;
-} {
-  const block: Record<string, unknown> =
-    incomingCinatra && typeof incomingCinatra === "object" && !Array.isArray(incomingCinatra)
-      ? { ...(incomingCinatra as Record<string, unknown>) }
-      : {};
-  let normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null = null;
-  if (block.kind !== expectedKind) {
-    normalized = normalized ?? {};
-    normalized.kind = { from: block.kind ?? null, to: expectedKind };
-    block.kind = expectedKind;
-  }
-  if (block.apiVersion !== "cinatra.ai/v1") {
-    normalized = normalized ?? {};
-    normalized.apiVersion = { from: block.apiVersion ?? null, to: "cinatra.ai/v1" };
-    block.apiVersion = "cinatra.ai/v1";
-  }
-  return { block, normalized };
 }
 
 import { derivePublishMetadataFromSnapshot } from "../verdaccio/publish-metadata";
@@ -3011,34 +2959,8 @@ async function handleAgentBuilderGitWrite(
   if (validationErrors.length > 0) {
     return { error: `Validation failed: ${validationErrors.join("; ")}` };
   }
-  // defense-in-depth strip of legacy fields that must never appear
-  // in a compact OAS Flow document. The validator also rejects these, but
-  // strip here in case a future validator bug lets them through.
-  // NOTE: top-level `id` is REQUIRED by the OAS Flow schema (flowSchema.id).
-  // Do NOT strip it — doing so drops a field the validator just confirmed
-  // present, breaking write-then-read idempotency.
-  delete (parsed as Record<string, unknown>).componentType;
-  const metaCinatraForWrite = (parsed.metadata as Record<string, unknown> | undefined)?.cinatra as Record<string, unknown> | undefined;
-  if (metaCinatraForWrite) {
-    for (const legacy of [
-      "formatVersion",
-      "executionMode",
-      "executionProvider",
-      "lgGraphCode",
-      "lgGraphId",
-      "packageName",
-      "packageVersion",
-      "agentDependencies",
-      "approvalPolicy",
-      "inputSchema",
-      "outputSchema",
-      "prompt",
-      "taskSpec",
-      "compiledPlan",
-    ]) {
-      delete metaCinatraForWrite[legacy];
-    }
-  }
+  // defense-in-depth strip of legacy fields (agent-source-paths.ts).
+  stripLegacyOasCinatraKeys(parsed);
   // Writes <vendor>/<slug>/cinatra/oas.json, the one definition file
   // (cinatra#4920); an old-layout file is never written or read.
   // writing_files milestone (preflight passed + inputs validated;
@@ -4288,42 +4210,11 @@ async function handleAgentBuilderGitPublish(
     }
   }
 
-  let gitPublishConfig: VerdaccioConfig;
-  // dev-mode publish-scope override; hard-ignored in prod.
-  const gitPublishScopeOverride = readEffectivePublishScopeOverride();
-  try {
-    gitPublishConfig = await resolvePublishDestination(destination, {
-      vendorScopeOverride: gitPublishScopeOverride,
-    });
-  } catch (e) {
-    if (e instanceof InstanceNamespaceNotConfiguredError) {
-      return {
-        error: "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.",
-      };
-    }
-    if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
-      try {
-        const fallback = await loadVerdaccioConfigForServer({ write: true });
-        // clone the fallback so the override still propagates when
-        // the destination-resolver path isn't available. Otherwise the
-        // fixture-backed fallback silently drops the dev-mode override.
-        gitPublishConfig = gitPublishScopeOverride
-          ? { ...fallback, packageScope: `@${gitPublishScopeOverride}` }
-          : fallback;
-      } catch (fallbackErr) {
-        if (fallbackErr instanceof InstanceNamespaceNotConfiguredError) {
-          return {
-            error: "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.",
-          };
-        }
-        const msg = fallbackErr instanceof Error ? fallbackErr.message : "Failed to resolve publish destination.";
-        return { error: `No private publish destination is configured (${e.message}); local Verdaccio fallback also failed: ${msg}.` };
-      }
-    } else {
-      const msg = e instanceof Error ? e.message : "Failed to resolve publish destination.";
-      return { error: msg };
-    }
-  }
+  // The destination resolver (resolvePublishDestination) with the local registry
+  // fallback for the private destination, shared with the proposal build (cinatra#6332).
+  const resolvedPublish = await resolveAgentPublishConfig(destination);
+  if ("error" in resolvedPublish) return { error: resolvedPublish.error };
+  const { config: gitPublishConfig, scopeOverride: gitPublishScopeOverride } = resolvedPublish;
 
   // when an override is active, the package.json on disk must
   // already be under the override scope. publishAgentPackageFromGitDir reads
