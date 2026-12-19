@@ -22,6 +22,7 @@ import {
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
+import { refuseUnavailableNamedAgents } from "../proposal-named-agents";
 import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
@@ -231,6 +232,9 @@ export async function handleAgentCreationRequestPropose(
     packageJson: input.packageJson as Record<string, unknown>,
     skillMd: input.skillMd ?? null,
   };
+  // cinatra#6407 — every agent the proposal names is installed here and approved.
+  const namedRefusal = await refuseUnavailableNamedAgents({ ...snapshot, orgId, stage: "proposal" });
+  if (namedRefusal) return namedRefusal;
   // cinatra#6316 — refused before anything is saved when the skill text has no
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
@@ -384,6 +388,11 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   if (!cur) {
     return { error: `agent_creation_request '${input.id}' not found` };
   }
+  // cinatra#6407 — the edited flow and package.json name only installed, approved agents.
+  const editNamed = cur.authorId !== userId ? null : await refuseUnavailableNamedAgents({
+    oas: input.oas ?? cur.proposalSnapshot.oas, packageJson: input.packageJson ?? cur.proposalSnapshot.packageJson, orgId, stage: "proposal",
+  });
+  if (editNamed) return editNamed;
   if (cur.authorId !== userId) {
     return { error: "only the original author may edit a rejected request" };
   }
@@ -688,6 +697,9 @@ async function approveAndPublishCreationRequest(input: {
   // that already left `proposed` is left to the CAS, which names that instead.
   const blocker = cur.status === "proposed" ? await findPublishBlocker() : null;
   if (blocker) return { ...blocker };
+  // cinatra#6407 — asked again at the approval: nothing is decided or fetched otherwise.
+  const named = cur.status === "proposed" ? await refuseUnavailableNamedAgents({ ...cur.proposalSnapshot, orgId, stage: "approval" }) : null;
+  if (named) return named;
   // cinatra#6316 — a proposal saved before this rule whose skill text has no
   // place in its flow is refused here, before the approval is recorded.
   const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
@@ -1185,6 +1197,11 @@ export function refuseSkillMdInAgentPackage(
  * A package that already has a live install row is installed as an UPDATE
  * (the edit-and-republish case): a plain install over a live row is "already
  * installed" to the dispatcher and would keep the old version.
+ *
+ * cinatra#6407: it installs nothing but this package's own agent. An agent it
+ * depends on must already be installed at the planned version; otherwise the
+ * install is refused before any work and that agent is not fetched. Other
+ * kinds of dependency install as before.
  */
 export async function installPublishedAgentThroughPipeline(input: {
   packageName: string;
@@ -1218,6 +1235,8 @@ export async function installPublishedAgentThroughPipeline(input: {
       ? { rowOwnership: { ownerLevel: "organization" as const, ownerId: publisherOrgId, organizationId: publisherOrgId } }
       : {}),
     allowedRootKinds: ["agent"],
+    // cinatra#6407 — this install installs no other agent (and updates none).
+    agentDependencies: "refuse",
   });
   const { readAgentTemplateByPackageName, updateAgentTemplate } = await import("../store");
   const { claimOfAuthorizedTemplate } = await import("../agent-template-identity");

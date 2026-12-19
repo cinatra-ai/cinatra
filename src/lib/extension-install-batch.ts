@@ -263,6 +263,24 @@ async function assertNoMemberNeedsAccessTarget(
   );
 }
 
+/**
+ * cinatra#6407: refuse a plan in which this batch would install or update an
+ * agent other than the root (`agentDependencies: "refuse"`).
+ */
+async function assertNoOtherAgentInstalled(plan: DependencyInstallPlan, packageName: string): Promise<void> {
+  const others = plan.ordered.filter(
+    (m) => m.packageName !== packageName && m.typeId === "agent" && !m.alreadyInstalled,
+  );
+  if (others.length === 0) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  throw new DependencyPlanError(
+    "AGENT_DEPENDENCY_NOT_INSTALLED",
+    `${packageName} cannot be installed: it needs ${others.length === 1 ? "the agent" : "the agents"} ` +
+      `${others.map((m) => `${m.packageName}@${m.version}`).join(", ")}, and this install installs or ` +
+      "updates no other agent. An administrator has to install that version first. Nothing was installed.",
+  );
+}
+
 export type InstallBatchSagaDeps = {
   /** Gatekept master switch (per call, like the resolver seam). */
   isGatekeptInstallEnabled: () => boolean;
@@ -1207,6 +1225,14 @@ export async function installExtensionWithDependencies(
      * row for the actor (`updateFindsRow`), because it then installs it fresh.
      */
     accessTargets?: "fallback" | "require";
+    /**
+     * cinatra#6407: whether this batch may install or update an AGENT other
+     * than the root. `"install"` (default): today's behaviour. `"refuse"`: a
+     * plan that would install or update another agent is refused before any
+     * work, naming it; an agent already installed at its pin is used as it is.
+     * Dependencies of other kinds are not affected.
+     */
+    agentDependencies?: "install" | "refuse";
   },
   depsOverride?: InstallBatchSagaDeps,
 ): Promise<BatchInstallResult> {
@@ -1396,6 +1422,10 @@ export async function installExtensionWithDependencies(
               !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor)))
             : true,
         );
+      }
+
+      if (input.agentDependencies === "refuse") {
+        await assertNoOtherAgentInstalled(plan, input.packageName);
       }
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
