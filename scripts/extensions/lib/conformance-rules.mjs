@@ -2899,6 +2899,50 @@ const DISPOSITION_KEYS = new Set([
 ]);
 const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
 
+// The published fields of a type (cinatra#6401). Mirrors, value-identical,
+// CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
+// PUBLISHED_FIELD_NAME_RE and parseClaimPublishedFields (claims.ts).
+export const CLAIM_PUBLISHED_FIELDS_KEYWORD = "x-cinatra-published";
+const PUBLISHED_FIELD_KINDS = ["text", "address"];
+const PUBLISHED_FIELDS_MAX = 16;
+const PUBLISHED_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+
+/**
+ * The problems of a claim schema's published fields declaration; empty when the
+ * schema declares none or declares them within the bound.
+ * @param {Record<string, unknown>} schema
+ * @returns {string[]}
+ */
+export function publishedFieldsDeclarationProblems(schema) {
+  const k = CLAIM_PUBLISHED_FIELDS_KEYWORD;
+  if (!isPlainObject(schema) || !Object.hasOwn(schema, k)) return [];
+  const declared = schema[k];
+  if (!isPlainObject(declared) || Object.keys(declared).length === 0) {
+    return [`${k} must be an object that maps one or more field names to a kind`];
+  }
+  const names = Object.keys(declared);
+  const problems = [];
+  if (names.length > PUBLISHED_FIELDS_MAX) {
+    problems.push(`${k} declares ${names.length} fields; at most ${PUBLISHED_FIELDS_MAX} are allowed`);
+  }
+  const properties = isPlainObject(schema.properties) ? schema.properties : {};
+  for (const field of names) {
+    if (!PUBLISHED_FIELD_NAME_RE.test(field)) {
+      problems.push(`${k} field '${field}' must be letters and digits, start with a letter, and be at most 64 characters`);
+      continue;
+    }
+    if (!PUBLISHED_FIELD_KINDS.includes(declared[field])) {
+      problems.push(`${k} field '${field}' must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`);
+      continue;
+    }
+    const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
+    if (!isPlainObject(property) || property.type !== "string") {
+      problems.push(`${k} field '${field}' must be a property of the schema with "type": "string"`);
+    }
+  }
+  return problems;
+}
+
 /** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
 export function claimedTypeRegisteringPackage(objectTypeId) {
   const idx = objectTypeId.indexOf(":");
@@ -3025,6 +3069,17 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
     if (entry.schema !== undefined) {
       if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
         errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
+      } else if (Object.hasOwn(entry.schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
+        // The published fields of a type (cinatra#6401): declared only on a type
+        // this package owns, within the bound of parseClaimPublishedFields.
+        if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+          errors.push(
+            p(`objectTypes claim '${entry.type}': ${CLAIM_PUBLISHED_FIELDS_KEYWORD} may only be declared on a type this package owns`),
+          );
+        }
+        for (const problem of publishedFieldsDeclarationProblems(entry.schema)) {
+          errors.push(p(`objectTypes claim '${entry.type}': ${problem}`));
+        }
       }
       continue; // inline schema satisfies the schema-source rule
     }

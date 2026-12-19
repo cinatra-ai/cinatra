@@ -15,6 +15,8 @@ import {
 import { resolveUploadArtifactType, normalizeMime } from "./upload-artifact-type-map";
 import { tombstoneArtifact as retentionTombstone } from "./artifact-retention";
 import { listArtifactIdsForExtension } from "./semantic-assertion-store";
+import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import { PUBLISHED_FIELD_VALUE_MAX_CHARS } from "@cinatra-ai/objects/claims";
 // Effective-identity service (epic #1785): the ONE resolution point for
 // artifact identity — now TYPE-DRIVEN (the type's installed namespace-defining
 // extension, else no primary). The enrichment below resolves THROUGH it and
@@ -108,15 +110,11 @@ export type ArtifactSummary = {
   // `connectorRefSourceUrl` (http/https only). Null for every artifact
   // without a connector-ref pointer — i.e. all blob/dashboard artifacts.
   sourceUrl: string | null;
-  // The published page address a publish run wrote back onto this artifact
-  // (cinatra#4313): the three keys the WordPress publish run merges into
-  // `objects.data` through `objects_update`, projected by `publishedAddressOf`.
-  // Each key is present only when the row holds it as a non-empty string, and
-  // the URL only when it is an absolute http/https URL. A row without them has
-  // none of these keys, so its summary keeps the shape it had before.
-  wordpressPublishedUrl?: string;
-  wordpressPublishedExternalId?: string;
-  wordpressPublishedRevisionId?: string;
+  // AFTER these keys, a summary carries the PUBLISHED FIELDS its row's type
+  // declares (cinatra#6401, `declaredPublishedFieldsOf`): the record a publish
+  // run wrote back onto the row, for example where it was published. Which
+  // fields those are is the type's declaration, never core's, so they are not
+  // members of this type; a row whose type declares none carries none.
 };
 
 /** An absolute http/https URL as its canonical parsed `URL.href`, else null. */
@@ -148,32 +146,40 @@ export function connectorRefSourceUrl(data: unknown): string | null {
   return safeHttpHref((ref as { url?: unknown }).url);
 }
 
-export type PublishedAddress = Pick<
-  ArtifactSummary,
-  "wordpressPublishedUrl" | "wordpressPublishedExternalId" | "wordpressPublishedRevisionId"
->;
-
 /**
- * The published page address read from a raw `objects.data` value
- * (cinatra#4313). `objects.data` is org-supplied JSONB, so each key is
- * projected only when it is a non-empty string; the URL passes only as an
- * absolute http/https URL and is returned as its canonical parsed href, the
- * same check as `connectorRefSourceUrl`. A missing or invalid key is left
- * out, never set to null.
+ * The published fields of one row (cinatra#6401): the fields its object type
+ * DECLARES (`publishedFields` on the registered type, read from the
+ * `x-cinatra-published` keyword of the pack's own claim), in declared order.
+ * Core names no field: a type that declares none gets none. `objects.data` is
+ * org-supplied JSONB, so each declared field is returned only when the row
+ * holds it as an own key with a non-empty string of at most
+ * PUBLISHED_FIELD_VALUE_MAX_CHARS characters; an `address` field only as an
+ * absolute http/https URL, returned as its canonical parsed href (the
+ * `connectorRefSourceUrl` check). A field is never returned under a key in
+ * `reserved` (the keys the summary itself answers), so a declaration cannot
+ * replace what the read reports about the row. Nothing else of the row's data
+ * is read.
  */
-export function publishedAddressOf(data: unknown): PublishedAddress {
-  if (typeof data !== "object" || data === null) return {};
+export function declaredPublishedFieldsOf(
+  objectType: string,
+  data: unknown,
+  reserved: ReadonlySet<string>,
+): Record<string, string> {
+  const declared = objectTypeRegistry.resolve(objectType)?.publishedFields ?? [];
+  if (declared.length === 0 || typeof data !== "object" || data === null) return {};
   const d = data as Record<string, unknown>;
-  const out: PublishedAddress = {};
-  const url = safeHttpHref(d.wordpressPublishedUrl);
-  if (url !== null) out.wordpressPublishedUrl = url;
-  const externalId = d.wordpressPublishedExternalId;
-  if (typeof externalId === "string" && externalId.length > 0) {
-    out.wordpressPublishedExternalId = externalId;
-  }
-  const revisionId = d.wordpressPublishedRevisionId;
-  if (typeof revisionId === "string" && revisionId.length > 0) {
-    out.wordpressPublishedRevisionId = revisionId;
+  const out: Record<string, string> = {};
+  for (const { field, kind } of declared) {
+    if (reserved.has(field) || !Object.hasOwn(d, field)) continue;
+    const raw = d[field];
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
+    if (kind === "address") {
+      const href = safeHttpHref(raw);
+      if (href !== null && href.length <= PUBLISHED_FIELD_VALUE_MAX_CHARS) out[field] = href;
+    } else {
+      out[field] = raw;
+    }
   }
   return out;
 }
@@ -220,7 +226,7 @@ function toSummary(
   // orgless callers), presentation identity IS the effective identity and there
   // are no suggestion chips — the same output as a row with no assertions.
   const effective = semanticIdentity?.identity ?? NO_PRIMARY_IDENTITY_FALLBACK;
-  return {
+  const summary: ArtifactSummary = {
     artifactId: rec.id,
     latestRepresentationRevisionId: d.latestRepresentationRevisionId ?? null,
     objectType: rec.type,
@@ -246,13 +252,18 @@ function toSummary(
     presentationIdentity: presentation?.identity ?? effective,
     presentationSuggestions: presentation?.suggestions ?? [],
     sourceUrl: connectorRefSourceUrl(rec.data),
-    ...publishedAddressOf(rec.data),
     // NO PRODUCER PROMPT HERE (cinatra#3080). This summary is what
     // `artifacts_list` / `artifacts_get` hand every caller, a type-admitted
     // extension included; the prompt a row records it was made from is producer
     // input and stays off it. The review screen reads the prompt from the
     // authorized frozen revision ledger (`readReviewGateRecordedPrompt`).
   };
+  // The published fields the row's TYPE declares (cinatra#6401), after every
+  // key above and never in place of one of them.
+  return Object.assign(
+    summary,
+    declaredPublishedFieldsOf(rec.type, rec.data, new Set(Object.keys(summary))),
+  );
 }
 
 /** Canonical creation entry: the single semantic write path. The upload
