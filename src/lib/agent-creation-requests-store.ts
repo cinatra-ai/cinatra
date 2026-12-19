@@ -454,10 +454,11 @@ WHERE id = $1 AND org_id = $2 AND status = 'approved'`,
   return readAgentCreationRequestById(input.id, input.orgId)!;
 }
 
-/** cinatra#6332 — record the package a proposal was published as (name, version,
- *  integrity) in `publish_result`, bound to the snapshot it was built from. The
- *  write lands only while the row still holds that snapshot and is not decided
- *  against it (proposed, or approved for a retry); false when it did not land. */
+/** cinatra#6332 — record the package a proposal is published as (name, version,
+ *  integrity) in `publish_result`, bound to the snapshot it was built from, or
+ *  clear it (null) when that publish failed. The write lands only while the row
+ *  still holds that snapshot and is not decided against it (proposed, or
+ *  approved for a retry); false when it did not land. */
 export function recordAgentCreationRequestProposalPackage(input: {
   id: string;
   orgId: string;
@@ -473,7 +474,12 @@ export function recordAgentCreationRequestProposalPackage(input: {
         text: `UPDATE "${schema}"."agent_creation_request"
 SET publish_result = $4, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 'approved')`,
-        values: [input.id, input.orgId, input.snapshotHash, JSON.stringify(input.proposalPackage)],
+        values: [
+          input.id,
+          input.orgId,
+          input.snapshotHash,
+          input.proposalPackage === null ? null : JSON.stringify(input.proposalPackage),
+        ],
       },
     ],
   });

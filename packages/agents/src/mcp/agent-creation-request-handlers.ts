@@ -28,14 +28,26 @@ import {
   type AgentApprovalAccessDecision,
 } from "../auth-policy-types";
 import { reviewApprovalRefusal } from "../review-merge";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import semver from "semver";
+import {
+  normalizeCinatraBlockForKind,
+  originScopeOfPublishedAgent,
+  resolveAgentPublishConfig,
+  resolveInstanceVendorSegment,
+  stripLegacyOasCinatraKeys,
+} from "./agent-source-paths";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
 //
-// The proposal path builds the package with the agent_source_* tools and
-// publishes it to the local registry WITHOUT installing it (cinatra#6332); a
-// NON-admin author never reaches those tools directly, and the proposal queues
-// at 'proposed' for admin review. For a platform_admin author the propose handler
+// The proposal path builds the package in a private temporary folder and
+// publishes it to the local registry WITHOUT installing it (cinatra#6332); it
+// never calls the agent_source_* tools (an approval writes the source tree,
+// under the approving administrator), and the proposal queues at 'proposed'
+// for admin review. For a platform_admin author the propose handler
 // additionally fires the documented "instant grant" (issue #382): it
 // auto-approves + publishes the freshly-created proposal under the admin actor
 // via the SAME gated approve→publish pipeline the admin-only decide path uses
@@ -237,6 +249,9 @@ export async function handleAgentCreationRequestPropose(
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
   if (!placement.ok) return { error: placement.error, code: placement.code };
+  // cinatra#6332 — the version the row shows is the version that is published.
+  const versionRefusal = proposalVersionRefusal(snapshot.packageJson, input.packageVersion);
+  if (versionRefusal) return versionRefusal;
 
   // Early collision feedback (best-effort UX — the hard block runs at publish).
   // Importing readAgentTemplates lazily avoids a circular handlers.ts dep.
@@ -302,7 +317,10 @@ export async function handleAgentCreationRequestPropose(
   if (!isPlatformAdminActor(req.actor) || req.actor.delegatedRestricted === true) {
     const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
     if ("error" in built) {
-      return toEnvelope(saved, { ...(collisionWarning ? { collisionWarning } : {}), buildError: built });
+      return toEnvelope(saved, {
+        ...(collisionWarning ? { collisionWarning } : {}),
+        buildError: refusalFor(built, isPlatformAdminActor(req.actor)),
+      });
     }
     row = { ...saved, publishResult: built.proposalPackage };
   }
@@ -408,6 +426,9 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
     packageJson: input.packageVersion ? { ...basePackageJson, version: input.packageVersion } : basePackageJson,
     skillMd: input.skillMd ?? cur.proposalSnapshot.skillMd,
   };
+  const editedVersion = newSnapshot.packageJson.version;
+  const editVersionRefusal = proposalVersionRefusal(newSnapshot.packageJson, typeof editedVersion === "string" ? editedVersion : "");
+  if (editVersionRefusal) return editVersionRefusal;
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
   if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
@@ -439,11 +460,11 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       authorId: userId,
       newSnapshot,
       newReviewReport: editReviewReport,
-      packageVersion: input.packageVersion,
+      packageVersion: editedVersion as string,
     });
     // cinatra#6332 — an edited proposal is published as a new version.
     const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
-    if ("error" in built) return toEnvelope(row, { buildError: built });
+    if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
     return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
     if (err instanceof InvalidStateTransitionError) {
@@ -715,9 +736,15 @@ async function approveAndPublishCreationRequest(input: {
   // published now; a failure refuses before anything is decided. A row that left
   // `proposed` or holds another snapshot is left to the CAS below.
   let pkg = proposalPackageOf(cur, expectedSnapshotHash);
+  if (pkg && cur.status === "proposed") {
+    // A record whose registry write never happened (a stop between the two) is built again.
+    const inRegistry = await recordedVersionPublished(pkg);
+    if (typeof inRegistry === "object") return { error: inRegistry.error, code: "proposal_publish_failed" };
+    if (!inRegistry) pkg = null;
+  }
   if (!pkg && cur.status === "proposed" && cur.snapshotHash === expectedSnapshotHash) {
     const built = await publishProposalPackage({ request: cur, actor: adminActor, orgId });
-    if ("error" in built) return { ...built };
+    if ("error" in built) return refusalFor(built, true);
     pkg = built.proposalPackage;
   }
   if (pkg) {
@@ -779,7 +806,7 @@ async function approveAndPublishCreationRequest(input: {
   // pipeline. The row stays at `approved` if it fails (admin retries via
   // retry_publish; no auto-rollback — by design).
   const result = pkg
-    ? await installProposalPackage({ pkg, adminActor, orgId })
+    ? await installProposalPackage({ pkg, request: after, adminActor, orgId })
     : { error: "the proposal has no published package for the approved snapshot" };
   if (result.error) {
     return { error: result.error, request: after };
@@ -1017,14 +1044,25 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     decision: "allowed",
     metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
   });
-  // cinatra#6332 — the recorded version, or (a row approved before this rule) a publish now.
+  // cinatra#6332 — the recorded version (if the registry holds it), else a build
+  // now; a row approved by the one-step approval of before installs the version
+  // that approval recorded for the trust check.
   let pkg = proposalPackageOf(cur, cur.snapshotHash);
+  if (pkg) {
+    const inRegistry = await recordedVersionPublished(pkg);
+    if (typeof inRegistry === "object") return { error: inRegistry.error, code: "proposal_publish_failed", request: cur };
+    if (!inRegistry) pkg = null;
+  }
   if (!pkg) {
     const built = await publishProposalPackage({ request: cur, actor: req.actor, orgId });
-    if ("error" in built) return { ...built, request: cur };
-    pkg = built.proposalPackage;
+    if ("error" in built) {
+      pkg = built.code === "proposal_version_taken" ? await previouslyRecordedPackage(cur) : null;
+      if (!pkg) return { ...refusalFor(built, true), request: cur };
+    } else {
+      pkg = built.proposalPackage;
+    }
   }
-  const result = await installProposalPackage({ pkg, adminActor: req.actor, orgId });
+  const result = await installProposalPackage({ pkg, request: cur, adminActor: req.actor, orgId });
   if (result.error) return { error: result.error, request: cur };
   const published = markAgentCreationRequestPublished({
     id: input.id,
@@ -1036,12 +1074,13 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
 
 // ---------------------------------------------------------------------------
 // cinatra#6332 — a proposal is published to the instance's local registry when
-// it is filed or edited, and nothing is installed. The row records the version
-// it was published as (name, version, the sha512 integrity of the bytes this
-// instance sent), bound to the snapshot it was built from. The admin's approval
+// it is filed or edited; nothing is installed or written to the source tree.
+// The row records the version it was published as (name, version, the sha512
+// integrity of the bytes this instance sent), bound to the snapshot it was
+// built from, under the dist-tag `proposed`. The admin's approval
 // installs exactly that version through the install pipeline: only then is the
 // publish recorded for the trust check (`recordInstanceLocalPublish`), and the
-// pipeline admits nothing but those bytes. Until then (and after a rejection)
+// pipeline admits nothing but those bytes; `latest` moves to it then. Until then (and after a rejection)
 // the version carries no record, so the pipeline refuses it for any install.
 // A version the registry already holds is never adopted: its bytes may be other
 // content (a rejected proposal's), so an edit must carry a new version.
@@ -1063,55 +1102,195 @@ function proposalPackageOf(row: AgentCreationRequestRow, snapshotHash: string): 
   return p as ProposalPackage;
 }
 
-type BuildRefusal = { error: string; code: string };
+/** The version of a proposal must be an exact semantic version, and its
+ *  package.json and the proposal must name the same one. */
+function proposalVersionRefusal(packageJson: Record<string, unknown>, packageVersion: string): { error: string; code: string } | null {
+  const version = packageJson.version;
+  if (typeof version === "string" && semver.valid(version) === version && version === packageVersion) return null;
+  return {
+    error: `The version must be an exact semantic version and the same in package.json and the proposal (package.json: ${JSON.stringify(version ?? null)}, proposal: ${JSON.stringify(packageVersion)}).`,
+    code: "proposal_version_invalid",
+  };
+}
 
-// One build at a time in this process: the build writes the slug's source tree.
+/** A refusal of the build. `error` may be shown to the author; `adminDetail`
+ *  (operator settings, registry answers) only to an administrator. */
+type BuildRefusal = { error: string; code: string; adminDetail?: string };
+
+function refusalFor(refusal: BuildRefusal, admin: boolean): { error: string; code: string } {
+  const { adminDetail, ...shown } = refusal;
+  return admin && adminDetail ? { ...shown, error: `${shown.error} (${adminDetail})` } : shown;
+}
+
+/** The bounds of one proposal build (cinatra#6332): the whole build, each
+ *  registry request, and the tarball. A build past its time limit is stopped
+ *  and releases the queue. Changed by tests only. */
+export const proposalBuildLimits = { buildMs: 120_000, registryMs: 60_000, tarballBytes: 5 * 1024 * 1024 };
+/** The dist-tag a proposal is published under: `latest` (what an install or an
+ *  update by name resolves to) moves only at the approval. */
+const PROPOSAL_DIST_TAG = "proposed";
+
 let proposalBuildQueue: Promise<unknown> = Promise.resolve();
 
-/** Build and publish (only) the row's snapshot, then record the package on the row. */
+/** Build and publish (only) the row's snapshot, one build at a time in this
+ *  process; the record lands on the row before the registry write. */
 function publishProposalPackage(input: {
   request: AgentCreationRequestRow;
   actor: ActorEnvelope;
   orgId: string;
 }): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
-  const run = proposalBuildQueue.then(async (): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> => {
-    const { request, orgId } = input;
-    const blocker = await findPublishBlocker();
-    if (blocker) return { ...blocker };
-    const actor = { ...input.actor, orgId } as ActorEnvelope;
-    const result = await materializeAndPublish({ request, adminActor: actor });
-    if (result.error) return { error: result.error, code: "proposal_build_failed" };
-    const pub = result.publishResult as {
-      packageName?: string; packageVersion?: string; integrity?: string; published?: boolean;
-      alreadyPublished?: boolean; origin?: ProposalPackage["origin"];
-    };
-    const what = `${pub.packageName ?? request.packageName}@${pub.packageVersion ?? request.packageVersion}`;
-    if (pub.alreadyPublished || !pub.published) {
-      return {
-        error: `${what} is already published, so this proposal cannot be published under that version. Give it a new version.`,
-        code: "proposal_version_taken",
-      };
-    }
-    if (!pub.packageName || !pub.packageVersion || !pub.integrity || !pub.origin) {
-      return { error: `${what} was published without its integrity, so no approval can pin it.`, code: "proposal_build_failed" };
-    }
-    const proposalPackage: ProposalPackage = {
-      stage: "proposal",
-      snapshotHash: request.snapshotHash,
-      packageName: pub.packageName,
-      packageVersion: pub.packageVersion,
-      integrity: pub.integrity,
-      origin: pub.origin,
-    };
-    const recorded = recordAgentCreationRequestProposalPackage({
-      id: request.id,
-      orgId,
-      snapshotHash: request.snapshotHash,
-      proposalPackage,
+  const stop = new AbortController();
+  const run = proposalBuildQueue.then(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<BuildRefusal>((resolve) => {
+      timer = setTimeout(() => {
+        stop.abort();
+        resolve({ error: "The package build took too long and was stopped.", code: "proposal_build_timeout" });
+      }, proposalBuildLimits.buildMs);
     });
-    if (!recorded) {
-      return { error: `the proposal changed while ${what} was published; it was not recorded.`, code: "proposal_changed" };
+    return Promise.race([buildProposalPackage({ ...input, signal: stop.signal }), limit]).finally(() =>
+      clearTimeout(timer),
+    );
+  });
+  proposalBuildQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * The proposal build (cinatra#6332). It writes nothing into the source tree
+ * and no database row but the proposal's own: the package is assembled in a
+ * private temporary folder (random name, mode 0700, removed at the end) and
+ * published from there by the publisher, under the dist-tag `proposed`. The
+ * rules are the ones the source tools apply (the definition and manifest
+ * normalization, the fixed review rules, the license and name-claim gates, the
+ * publisher's own secret scan and compile); no template row is synced.
+ */
+async function buildProposalPackage(input: {
+  request: AgentCreationRequestRow;
+  actor: ActorEnvelope;
+  orgId: string;
+  signal: AbortSignal;
+}): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+  const { request, orgId, signal } = input;
+  // A proposal whose creation review found a blocker of its fixed rule check
+  // (or did not run) is not built.
+  const reviewed = reviewApprovalRefusal(request.reviewReport);
+  if (reviewed) return { error: reviewed.error, code: reviewed.code };
+  const blocker = await findPublishBlocker();
+  if (blocker) {
+    return {
+      error: "This instance cannot publish agents yet; an administrator has to finish its package registry setup.",
+      code: blocker.code,
+      adminDetail: blocker.error,
+    };
+  }
+  const slug = request.packageSlug;
+  const { isSafePathSegment } = await import("@cinatra-ai/registries");
+  const { isSlugOfAnotherKind, assertNotReservedAgentPackageName } = await import("../reserved-workspace-slugs");
+  if (!isSafePathSegment(slug) || isSlugOfAnotherKind(slug)) {
+    return {
+      error: `'${slug}' cannot name an agent: it is reserved or names another kind of package. Agent names usually end in "-agent".`,
+      code: "proposal_slug_refused",
+    };
+  }
+  const packageName = `@${resolveInstanceVendorSegment()}/${slug}`;
+  try {
+    assertNotReservedAgentPackageName(packageName);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err), code: "proposal_slug_refused" };
+  }
+  const taken = await packageNameTakenRefusal(packageName);
+  if (taken) return { ...taken, code: "proposal_name_taken" };
+  // The version the row shows is the version the registry holds.
+  const versionRefusal = proposalVersionRefusal(request.proposalSnapshot.packageJson, request.packageVersion);
+  if (versionRefusal) return versionRefusal;
+  const version = request.packageVersion;
+  const placement = placeSkillTextIntoFlow(request.proposalSnapshot.oas, request.proposalSnapshot.skillMd);
+  if (!placement.ok) return { error: placement.error, code: placement.code };
+  const oas = structuredClone(placement.oas) as Record<string, unknown>;
+  const { validateOasAgentJson } = await import("../validate-agent-json");
+  const invalid = validateOasAgentJson(oas);
+  if (invalid.length > 0) return { error: `The flow is not valid: ${invalid.join("; ")}`, code: "proposal_build_failed" };
+  stripLegacyOasCinatraKeys(oas);
+  const { runDeterministicReview } = await import("./agent-source-review-checks");
+  const review = runDeterministicReview(oas);
+  if (review.blockers.length > 0) {
+    return { error: `The flow failed review: ${review.blockers.map((b) => b.message).join("; ")}`, code: "review_blocked" };
+  }
+
+  // The destination resolver (resolvePublishDestination) with the local registry fallback.
+  const resolved = await resolveAgentPublishConfig("private");
+  if ("error" in resolved) {
+    return { error: "The package registry of this instance is not available.", code: "publish_settings_unusable", adminDetail: resolved.error };
+  }
+  const { config } = resolved;
+  const packageJson = {
+    ...request.proposalSnapshot.packageJson,
+    name: packageName,
+    cinatra: normalizeCinatraBlockForKind(request.proposalSnapshot.packageJson.cinatra, "agent").block,
+  };
+  const origin = {
+    destinationId: (config as { destinationId?: string }).destinationId ?? null,
+    scope: originScopeOfPublishedAgent(packageName, config.packageScope),
+    registryUrl: config.registryUrl,
+  };
+  const dir = await mkdtemp(join(tmpdir(), "cinatra-proposal-"));
+  const scrub = (text: string) => text.split(dir).join("<package>");
+  try {
+    await chmod(dir, 0o700);
+    await mkdir(join(dir, "cinatra"), { mode: 0o700 });
+    await writeFile(join(dir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`, { mode: 0o600 });
+    await writeFile(join(dir, "cinatra", "oas.json"), `${JSON.stringify(oas, null, 2)}\n`, { mode: 0o600 });
+    const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
+    const license = await detectSpdxLicense(dir);
+    if (license.tier !== "permissive") {
+      return { error: "package.json#license must name one permissive license (for example MIT).", code: "proposal_license_refused" };
     }
+    const { preflightAgentPublishClaim } = await import("../agent-template-identity");
+    const claim = await preflightAgentPublishClaim({ agentDir: dir, publisherOrgId: orgId, registry: config });
+    if (claim) return { error: claim.error, code: claim.code ?? "proposal_name_taken" };
+
+    let recorded: ProposalPackage | null = null;
+    let changed = false;
+    const { publishAgentPackageFromGitDir } = await import("../verdaccio/client");
+    try {
+      const result = await publishAgentPackageFromGitDir(
+        {
+          agentDir: dir,
+          distTag: PROPOSAL_DIST_TAG,
+          maxTarballBytes: proposalBuildLimits.tarballBytes,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(proposalBuildLimits.registryMs)]),
+          beforeRegistryWrite: async (p) => {
+            if (signal.aborted) throw new Error("the build was stopped");
+            const pkg: ProposalPackage = { stage: "proposal", snapshotHash: request.snapshotHash, ...p, origin };
+            if (!recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: pkg })) {
+              changed = true;
+              throw new Error("the proposal changed during the build");
+            }
+            recorded = pkg;
+          },
+        },
+        config,
+      );
+      if (result.alreadyPublished || !recorded) {
+        return {
+          error: `${packageName}@${version} is already in the registry, so this proposal cannot be published under that version. Give it a new version.`,
+          code: "proposal_version_taken",
+        };
+      }
+    } catch (err) {
+      // No half state: a record whose bytes did not reach the registry is cleared.
+      if (recorded) {
+        recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: null });
+      }
+      if (changed) return { error: "The proposal changed while it was built; it was not published.", code: "proposal_changed" };
+      const message = scrub(err instanceof Error ? err.message : String(err));
+      // The publisher's own refusals (compile, manifest, secrets, size) are the author's to fix.
+      return message.startsWith("publishAgentPackageFromGitDir")
+        ? { error: `The package could not be built: ${message}`, code: "proposal_build_failed" }
+        : { error: "The registry did not take the package.", code: "proposal_publish_failed", adminDetail: message };
+    }
+    const proposalPackage = recorded as ProposalPackage;
     await logAuditEventStrict({
       organizationId: orgId,
       actorPrincipalId: input.actor.userId,
@@ -1121,32 +1300,58 @@ function publishProposalPackage(input: {
       resourceId: request.id,
       operation: "publish_proposal",
       decision: "allowed",
-      metadata: { snapshotHash: request.snapshotHash, packageName: pub.packageName, packageVersion: pub.packageVersion },
+      metadata: { snapshotHash: request.snapshotHash, packageName, packageVersion: version },
     });
     return { proposalPackage };
-  });
-  proposalBuildQueue = run.catch(() => undefined);
-  return run;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
-/** A name another agent template already holds is refused before an approval. */
+/** A name an agent template or a live installed package already holds is
+ *  refused before a proposal build and before an approval. */
 async function packageNameTakenRefusal(packageName: string): Promise<{ error: string } | null> {
   try {
     const { readAgentTemplateByPackageName } = await import("../store");
-    if (!(await readAgentTemplateByPackageName(packageName))) return null;
-    return { error: `package-name collision: an agent_template already uses packageName '${packageName}'.` };
+    const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+    const installed = (await readInstalledExtensionsByPackageName(packageName)).some(
+      (row) => row.status === "active" || row.status === "locked",
+    );
+    if (!installed && !(await readAgentTemplateByPackageName(packageName))) return null;
+    return { error: `package-name collision: '${packageName}' is already used by an installed package or agent_template.` };
   } catch (err) {
     return { error: `package-name collision check failed: ${err instanceof Error ? err.message : String(err)}` };
   }
 }
 
-/** Install the recorded version through the install pipeline, then record its origin. */
+/** Whether the recorded version is in the registry (a build that stopped
+ *  between the record and the registry write leaves a record without it). */
+async function recordedVersionPublished(pkg: ProposalPackage): Promise<boolean | { error: string }> {
+  const resolved = await resolveAgentPublishConfig("private");
+  if ("error" in resolved) return { error: resolved.error };
+  try {
+    const { isVersionPublished } = await import("../verdaccio/client");
+    return await isVersionPublished(resolved.config, pkg.packageName, pkg.packageVersion, {
+      signal: AbortSignal.timeout(proposalBuildLimits.registryMs),
+    });
+  } catch (err) {
+    return { error: `the registry could not be read: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Install the recorded version through the install pipeline, then: record its
+ * origin, move the registry's `latest` to it, mark the namespace as published,
+ * and write the approved source into the source tree under the approving
+ * administrator (as the approval did before; never for an unapproved proposal).
+ */
 async function installProposalPackage(input: {
   pkg: ProposalPackage;
+  request: AgentCreationRequestRow;
   adminActor: ActorEnvelope;
   orgId: string;
 }): Promise<{ error?: string; publishResult?: unknown }> {
-  const { pkg, adminActor, orgId } = input;
+  const { pkg, request, adminActor, orgId } = input;
   try {
     await installPublishedAgentThroughPipeline({
       packageName: pkg.packageName,
@@ -1160,22 +1365,46 @@ async function installProposalPackage(input: {
       error: `${pkg.packageName}@${pkg.packageVersion} could not be installed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  try {
-    const { updateAgentTemplateOrigin } = await import("../store");
-    const { claimOfAuthorizedTemplate } = await import("../agent-template-identity");
-    await updateAgentTemplateOrigin(
-      pkg.packageName,
-      {
-        packageName: pkg.packageName,
-        version: pkg.packageVersion,
-        ...pkg.origin,
-        visibility: "private",
-        importedFrom: { source: "github", updatePolicy: "manual" },
-      },
-      claimOfAuthorizedTemplate({ orgId }),
-    );
-  } catch (originErr) {
-    console.warn("[agent_creation_request] origin persistence failed:", originErr);
+  const afterInstall: Array<[string, () => Promise<unknown>]> = [
+    ["origin", async () => {
+      const { updateAgentTemplateOrigin } = await import("../store");
+      const { claimOfAuthorizedTemplate } = await import("../agent-template-identity");
+      await updateAgentTemplateOrigin(
+        pkg.packageName,
+        { packageName: pkg.packageName, version: pkg.packageVersion, ...pkg.origin, visibility: "private", importedFrom: { source: "github", updatePolicy: "manual" } },
+        claimOfAuthorizedTemplate({ orgId }),
+      );
+    }],
+    ["latest", async () => {
+      const resolved = await resolveAgentPublishConfig("private");
+      if ("error" in resolved) throw new Error(resolved.error);
+      const { setRegistryDistTag } = await import("../verdaccio/client");
+      await setRegistryDistTag({ packageName: pkg.packageName, tag: "latest", version: pkg.packageVersion }, resolved.config);
+    }],
+    ["namespace", async () => {
+      const { markFirstPublishedIfCurrentScope } = await import("@/lib/instance-identity-store");
+      markFirstPublishedIfCurrentScope(pkg.packageName);
+    }],
+    ["source", async () => {
+      const placement = placeSkillTextIntoFlow(request.proposalSnapshot.oas, request.proposalSnapshot.skillMd);
+      if (!placement.ok) throw new Error(placement.error);
+      const { createAgentBuilderPrimitiveHandlers } = await import("./handlers");
+      const tools = createAgentBuilderPrimitiveHandlers() as Record<string, (r: PrimitiveReq) => Promise<unknown>>;
+      for (const [name, toolInput] of [
+        ["agent_source_write", { packageSlug: request.packageSlug, content: JSON.stringify(placement.oas) }],
+        ["agent_source_write_files", { packageSlug: request.packageSlug, packageJson: JSON.stringify(request.proposalSnapshot.packageJson) }],
+      ] as const) {
+        const out = (await tools[name]({ primitiveName: name, input: toolInput, actor: adminActor, mode: "deterministic" })) as { error?: string };
+        if (out?.error) throw new Error(`${name}: ${out.error}`);
+      }
+    }],
+  ];
+  for (const [step, run] of afterInstall) {
+    try {
+      await run();
+    } catch (err) {
+      console.warn(`[agent_creation_request] ${pkg.packageName}@${pkg.packageVersion} is installed; the ${step} step failed:`, err);
+    }
   }
   return {
     publishResult: {
@@ -1188,142 +1417,29 @@ async function installProposalPackage(input: {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Proposal build: calls the live agent_source_* handlers in-process under a
-// platform_admin envelope (acceptable adapter with hard error checks at each
-// step) and publishes to the private destination WITHOUT installing.
-// ---------------------------------------------------------------------------
-async function materializeAndPublish(input: {
-  request: AgentCreationRequestRow;
-  adminActor: ActorEnvelope;
-}): Promise<{ error?: string; publishResult?: unknown }> {
-  // Lazy import to avoid a circular handlers.ts dep.
-  const handlersMod = await import("./handlers");
-  const handlerMap = handlersMod.createAgentBuilderPrimitiveHandlers() as Record<
-    string,
-    (r: PrimitiveReq) => Promise<unknown>
-  >;
-  const { request, adminActor } = input;
-
-  // Hardcoded invariant: publish PRIVATE-scoped, and never install (install: false).
-  const adminEnvelope = { ...adminActor, platformRole: "platform_admin" } as ActorEnvelope;
-
-  // Slug collision check (on-disk + DB).
-  //
-  // cinatra#2597 — EXACT lookup, not a paginated scan. This used to call
-  // `readAgentTemplates()` with no options, which pages at a default limit of 50
-  // rows, so on any instance with more than 50 templates the gate silently
-  // stopped covering most of the table. A missed collision is not cosmetic: the
-  // publish then ADOPTS the existing row (installAgentFromPackage upserts by
-  // package name, and `package_name` is globally UNIQUE), and the approve path
-  // would go on to apply the reviewer's access scope to that row — potentially
-  // another organization's agent. `readAgentTemplateByPackageName` is an
-  // unbounded exact-match query, so the gate is now total.
-  // The read failure is FATAL, not swallowed. This gate used to be best-effort
-  // ("the downstream write will fail anyway"), but that is a fail-OPEN hole now
-  // that a collision means more than a wasted write: publish adopts the existing
-  // row via upsert and stamps the approving org onto it, which would also defeat
-  // the ownership guard on the resolution below. An unreadable gate must refuse.
-  // The request stays `approved`, so `retry_publish` remains the recovery route.
-  try {
-    const { readAgentTemplateByPackageName } = await import("../store");
-    if (await readAgentTemplateByPackageName(request.packageName)) {
-      return {
-        error:
-          `package-name collision: an agent_template already uses packageName '${request.packageName}'. ` +
-          `The proposal cannot be published; the author must choose a different name.`,
-      };
-    }
-  } catch (err) {
-    return {
-      error:
-        `package-name collision check failed, so the publish was not attempted: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  // cinatra#6316 — the skill text becomes the model step's instructions in the
-  // flow; the package itself carries no SKILL.md.
-  const placement = placeSkillTextIntoFlow(request.proposalSnapshot.oas, request.proposalSnapshot.skillMd);
-  if (!placement.ok) return { error: placement.error };
-  const oasJsonString = JSON.stringify(placement.oas);
-  const writeRes = (await handlerMap["agent_source_write"]({
-    primitiveName: "agent_source_write",
-    input: { packageSlug: request.packageSlug, content: oasJsonString },
-    actor: adminEnvelope,
-    mode: "deterministic",
-  })) as { error?: string };
-  if (writeRes.error) return { error: `agent_source_write: ${writeRes.error}` };
-
-  const writeFilesRes = (await handlerMap["agent_source_write_files"]({
-    primitiveName: "agent_source_write_files",
-    input: {
-      packageSlug: request.packageSlug,
-      packageJson: JSON.stringify(request.proposalSnapshot.packageJson),
+/** A row approved by the one-step approval of before cinatra#6332, whose
+ *  version that approval published and recorded for the trust check, but
+ *  whose install failed: its retry installs that recorded version. */
+async function previouslyRecordedPackage(row: AgentCreationRequestRow): Promise<ProposalPackage | null> {
+  const packageName = `@${resolveInstanceVendorSegment()}/${row.packageSlug}`;
+  const version = (row.proposalSnapshot.packageJson as { version?: unknown }).version;
+  if (typeof version !== "string") return null;
+  const { readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
+  const integrity = await readInstanceLocalPublishIntegrity(packageName, version);
+  const resolved = await resolveAgentPublishConfig("private");
+  if (!integrity || "error" in resolved) return null;
+  return {
+    stage: "proposal",
+    snapshotHash: row.snapshotHash,
+    packageName,
+    packageVersion: version,
+    integrity,
+    origin: {
+      destinationId: (resolved.config as { destinationId?: string }).destinationId ?? null,
+      scope: originScopeOfPublishedAgent(packageName, resolved.config.packageScope),
+      registryUrl: resolved.config.registryUrl,
     },
-    actor: adminEnvelope,
-    mode: "deterministic",
-  })) as { error?: string; nameNormalized?: { from: string | null; to: string } };
-  if (writeFilesRes.error) return { error: `agent_source_write_files: ${writeFilesRes.error}` };
-
-  // Post-normalization collision check. write_files normalizes
-  // `package.json#name` to `@<vendor>/<packageSlug>` AND only emits
-  // `nameNormalized` when it actually changed the name. So we must check
-  // EVERY candidate name (input, snapshot's package.json#name, and the
-  // normalized value when emitted) against existing agent_templates.
-  // No version-bump path here — collisions hard-fail.
-  //
-  // cinatra#2597 — EXACT per-candidate lookups, for the same reason as the
-  // pre-write gate above: the previous paginated `readAgentTemplates()` scan
-  // covered only the first 50 rows. The CANONICAL (post-rewrite) name matters
-  // most here — it is the identity the publish actually claims and the identity
-  // the approve path later resolves the access scope against.
-  try {
-    const { readAgentTemplateByPackageName } = await import("../store");
-    const snapshotName =
-      (request.proposalSnapshot.packageJson as { name?: string } | undefined)?.name;
-    const candidates = new Set<string>([
-      request.packageName,
-      ...(snapshotName ? [snapshotName] : []),
-      ...(writeFilesRes.nameNormalized?.to ? [writeFilesRes.nameNormalized.to] : []),
-    ]);
-    for (const candidate of candidates) {
-      if (await readAgentTemplateByPackageName(candidate)) {
-        return {
-          error:
-            `package-name collision: '${candidate}' already exists as an agent_template. ` +
-            `The author must choose a different packageSlug ` +
-            `(no version-bump path).`,
-        };
-      }
-    }
-  } catch (err) {
-    // FATAL for the same reason as the pre-write gate above: a gate that cannot
-    // read must not wave the publish through.
-    return {
-      error:
-        `package-name collision check failed, so the publish was not attempted: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  const compileRes = (await handlerMap["agent_source_compile"]({
-    primitiveName: "agent_source_compile",
-    input: { packageSlug: request.packageSlug },
-    actor: adminEnvelope,
-    mode: "deterministic",
-  })) as { error?: string };
-  if (compileRes.error) return { error: `agent_source_compile: ${compileRes.error}` };
-
-  const publishRes = (await handlerMap["agent_source_publish"]({
-    primitiveName: "agent_source_publish",
-    input: { packageSlug: request.packageSlug, destination: "private" as const, install: false },
-    actor: adminEnvelope,
-    mode: "deterministic",
-  })) as { error?: string };
-  if (publishRes.error) return { error: `agent_source_publish: ${publishRes.error}` };
-
-  return { publishResult: publishRes };
+  };
 }
 
 // ---------------------------------------------------------------------------

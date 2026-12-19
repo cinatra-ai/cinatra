@@ -1,21 +1,34 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createHash } from "node:crypto";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
-// cinatra#6332 — a proposal is published to the instance's local registry when
-// it is filed or edited, and nothing is installed; the admin's approval installs
-// exactly that version (same integrity) through the install pipeline.
+// cinatra#6332 — a proposal is built in a private temporary folder and
+// published to the instance's local registry under the dist-tag `proposed`
+// when it is filed or edited; nothing is installed, no template row is written
+// and nothing lands in the source tree. The admin's approval installs exactly
+// that version (same integrity) through the install pipeline and moves `latest`.
 //
-// Real here: the handlers under test and the trust check's publish record
-// (`@/lib/extension-trust-config`, over an in-memory metadata table). Stood in:
-// the request store (an in-memory row), the agent_source_* adapter (a registry
-// that refuses a second publish of a version, as the real publisher does), and
-// the install pipeline entry (a spy).
+// Real here: the handlers under test, the publisher (`publishAgentPackageFromGitDir`:
+// compile, secret scan, tarball, integrity, the registry write), the review
+// rules, the license check, the update read of the registry
+// (`getPublishedExtensionSummary`) and the trust check (`admitLocalRegistryPackage`,
+// over an in-memory metadata table). The registry is served in this process and
+// keeps packages the way the shipped registry does: a publish adds a version and
+// merges the dist-tags it names, a version is never replaced, a package with no
+// `latest` tag answers its highest version as `latest`.
+// Stood in: the request store (an in-memory row), the creation review's answer,
+// the install pipeline's entry (a spy) and the source tools the approval calls.
 
 const state = vi.hoisted(() => ({
   rows: new Map<string, Record<string, unknown>>(),
   metadata: new Map<string, unknown>(),
-  registry: new Map<string, string>(),
   seq: 0,
+  registryUrl: "",
+  token: "fixture-token" as string | null,
+  sourceRoot: "",
 }));
 
 const storeMock = vi.hoisted(() => {
@@ -78,218 +91,448 @@ const storeMock = vi.hoisted(() => {
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
-vi.mock("@/lib/database", () => ({
-  readConnectorConfigFromDatabase: vi.fn(() => ({ allowSelfApproval: true })),
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/database")>()),
+  readConnectorConfigFromDatabase: vi.fn(() => ({ allowSelfApproval: false })),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => (state.metadata.has(k) ? state.metadata.get(k) : d)),
   writeMetadataValueIfAbsentToDatabase: vi.fn((k: string, v: unknown) => {
     if (!state.metadata.has(k)) state.metadata.set(k, v);
   }),
+  isAgentCreationPinActive: vi.fn(() => false),
 }));
 vi.mock("@/lib/better-auth-db", () => ({
-  countOtherPlatformAdmins: vi.fn(async () => 0),
+  countOtherPlatformAdmins: vi.fn(async () => 1),
   readUserIsPlatformAdmin: vi.fn(async () => false),
 }));
 vi.mock("@/lib/notifications-host", () => ({}));
 vi.mock("@cinatra-ai/notifications/server", () => ({ createNotificationForRecipient: vi.fn(async () => []) }));
-vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({ resolvePublishDestination: vi.fn(async () => ({ token: "t" })) }));
-vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForServer: vi.fn(async () => ({ token: "t" })) }));
+
+// The instance: its own local registry (served below) and its namespace.
+const registryConfig = () => ({
+  registryUrl: state.registryUrl,
+  uiUrl: state.registryUrl,
+  token: state.token,
+  packageScope: "@fixture-ns",
+});
+vi.mock("@cinatra-ai/extensions/destination-resolver", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/destination-resolver")>()),
+  resolvePublishDestination: vi.fn(async () => registryConfig()),
+}));
+vi.mock("@/lib/verdaccio-config", () => ({
+  loadVerdaccioConfigForServer: vi.fn(async () => registryConfig()),
+  loadVerdaccioConfigForReads: vi.fn(async () => registryConfig()),
+}));
 vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
-vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "fixture-ns" })) }));
-vi.mock("@/lib/deployment-registry-config", () => ({ loadDeploymentRegistryConfig: vi.fn(() => ({})) }));
+const identityMock = vi.hoisted(() => ({
+  readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "fixture-ns" })),
+  markFirstPublishedIfCurrentScope: vi.fn(),
+}));
+vi.mock("@/lib/instance-identity-store", () => identityMock);
+vi.mock("@/lib/deployment-registry-config", () => ({
+  loadDeploymentRegistryConfig: vi.fn(() => ({
+    publicRegistryUrl: "https://marketplace.fixture.test",
+    privateDestinationConfigured: false,
+  })),
+}));
+vi.mock("../agent-runtime-mount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
+  resolveDevExtensionSourceRoot: () => state.sourceRoot,
+}));
 
 const reviewMock = vi.hoisted(() => ({
-  handleAgentCreationReview: vi.fn(async () => ({ blockers: [], warnings: [], suggestions: [] })),
+  handleAgentCreationReview: vi.fn(async () => ({ blockers: [] as unknown[], warnings: [], suggestions: [], findings: [] })),
 }));
 vi.mock("../agent-creation-review", () => reviewMock);
 
-vi.mock("../store", () => ({
+const templateStore = vi.hoisted(() => ({
   readAgentTemplates: vi.fn(async () => ({ items: [], total: 0 })),
   readAgentTemplateByPackageName: vi.fn(async () => null),
   updateAgentTemplate: vi.fn(async () => undefined),
   updateAgentTemplateOrigin: vi.fn(async () => undefined),
+  createAgentTemplate: vi.fn(async () => undefined),
 }));
-vi.mock("../agent-template-identity", () => ({ claimOfAuthorizedTemplate: vi.fn(() => ({})) }));
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  ...templateStore,
+}));
+const templateSync = vi.hoisted(() => ({ syncCompiledTemplateToDb: vi.fn(async () => undefined), installAgentFromPackage: vi.fn() }));
+vi.mock("../install-from-package", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../install-from-package")>()),
+  ...templateSync,
+}));
+vi.mock("../agent-template-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-template-identity")>()),
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
-vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
+const installedRows = vi.hoisted(() => ({ readInstalledExtensionsByPackageName: vi.fn(async () => [] as Array<{ status: string }>) }));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => installedRows);
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
 
-// The agent_source_* adapter over a registry that refuses a second publish of
-// the same version (the publisher's overwrite guard answers alreadyPublished).
-const adapter = vi.hoisted(() => ({ compileError: null as string | null, calls: [] as Array<{ name: string; input: Record<string, unknown> }> }));
-vi.mock("../mcp/handlers", () => ({
-  createAgentBuilderPrimitiveHandlers: () => {
-    let written: { oas?: string; packageJson?: string } = {};
-    const call = (name: string, fn: (input: Record<string, unknown>) => unknown) => async (r: { input: Record<string, unknown> }) => {
-      adapter.calls.push({ name, input: r.input });
-      return fn(r.input);
-    };
-    return {
-      agent_source_write: call("agent_source_write", (i) => { written = { ...written, oas: String(i.content) }; return { written: true }; }),
-      agent_source_write_files: call("agent_source_write_files", (i) => { written = { ...written, packageJson: String(i.packageJson) }; return { written: true }; }),
-      agent_source_compile: call("agent_source_compile", () => (adapter.compileError ? { error: adapter.compileError } : { compiled: true })),
-      agent_source_publish: call("agent_source_publish", (i) => {
-        const pkg = JSON.parse(written.packageJson ?? "{}") as { version?: string };
-        const packageName = `@fixture-ns/${String(i.packageSlug)}`;
-        const key = `${packageName}@${pkg.version}`;
-        const base = { packageName, packageVersion: pkg.version, registryUrl: "http://registry.fixture.test" };
-        if (state.registry.has(key)) return { ...base, published: false, alreadyPublished: true };
-        const integrity = `sha512-${createHash("sha512").update(`${written.oas}|${written.packageJson}`).digest("base64")}`;
-        state.registry.set(key, integrity);
-        return {
-          ...base, published: true, alreadyPublished: false, integrity,
-          origin: { destinationId: null, scope: "@fixture-ns", registryUrl: "http://registry.fixture.test" },
-        };
-      }),
-    };
-  },
+// The source tools the APPROVAL calls to write the approved source.
+const sourceTools = vi.hoisted(() => ({
+  agent_source_write: vi.fn(async () => ({ written: true })),
+  agent_source_write_files: vi.fn(async () => ({ written: true })),
 }));
+vi.mock("../mcp/handlers", () => ({ createAgentBuilderPrimitiveHandlers: () => sourceTools }));
 
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestEdit,
+  proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
-import { readInstanceLocalPublishIntegrity } from "@/lib/extension-trust-config";
+import { admitLocalRegistryPackage } from "@/lib/extension-trust-config";
+import { getPublishedExtensionSummary } from "@cinatra-ai/registries";
 
-type Answer = { structuredContent?: { request?: Record<string, unknown>; buildError?: { code: string; error: string } }; error?: string; code?: string };
+// ---------------------------------------------------------------------------
+// The local registry, served in this process.
+// ---------------------------------------------------------------------------
+type Packument = { name: string; versions: Record<string, Record<string, unknown>>; "dist-tags": Record<string, string> };
+const registry = {
+  server: null as Server | null,
+  packages: new Map<string, Packument>(),
+  hangPublishOf: new Set<string>(),
+  failPublishOf: new Set<string>(),
+  puts: [] as string[],
+};
+
+async function bodyOf(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function answer(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function highest(versions: string[]): string | undefined {
+  const parts = (v: string) => v.split(".").map((n) => Number.parseInt(n, 10));
+  return [...versions].sort((a, b) => {
+    const [x, y] = [parts(a), parts(b)];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  }).at(-1);
+}
+
+async function serve(req: IncomingMessage, res: ServerResponse) {
+  const pathname = decodeURIComponent(new URL(req.url ?? "/", "http://registry").pathname.slice(1));
+  const tag = /^-\/package\/(.+)\/dist-tags\/([^/]+)$/.exec(pathname);
+  if (tag && req.method === "PUT") {
+    const pkg = registry.packages.get(tag[1]);
+    if (!pkg) return answer(res, 404, { error: "no such package" });
+    pkg["dist-tags"][tag[2]] = JSON.parse(await bodyOf(req)) as string;
+    return answer(res, 201, { ok: true });
+  }
+  if (req.method === "PUT") {
+    const body = JSON.parse(await bodyOf(req)) as Packument;
+    registry.puts.push(pathname);
+    if (registry.hangPublishOf.has(pathname)) return; // never answers
+    if (registry.failPublishOf.has(pathname)) return answer(res, 503, { error: "registry is busy" });
+    const pkg = registry.packages.get(pathname) ?? { name: pathname, versions: {}, "dist-tags": {} };
+    for (const [version, manifest] of Object.entries(body.versions)) {
+      if (pkg.versions[version]) return answer(res, 409, { error: "this version is already present" });
+      pkg.versions[version] = manifest;
+    }
+    Object.assign(pkg["dist-tags"], body["dist-tags"]);
+    registry.packages.set(pathname, pkg);
+    return answer(res, 201, { ok: true });
+  }
+  const pkg = registry.packages.get(pathname);
+  if (!pkg) return answer(res, 404, { error: "no such package available" });
+  const distTags = { ...pkg["dist-tags"] };
+  if (!distTags.latest) distTags.latest = highest(Object.keys(pkg.versions))!;
+  return answer(res, 200, { ...pkg, "dist-tags": distTags });
+}
+
+beforeAll(async () => {
+  registry.server = createServer((req, res) => void serve(req, res));
+  await new Promise<void>((resolve) => registry.server!.listen(0, "127.0.0.1", resolve));
+  state.registryUrl = `http://127.0.0.1:${(registry.server.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  registry.server?.closeAllConnections();
+  registry.server?.close();
+});
+
+// ---------------------------------------------------------------------------
+
+type Answer = {
+  structuredContent?: { request?: Record<string, unknown>; buildError?: { code: string; error: string } };
+  error?: string;
+  code?: string;
+};
 
 function call(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { primitiveName: name, input, actor, mode: "deterministic" } as any;
 }
 
-describe("agent creation: published when filed, the approval installs that exact version (cinatra#6332)", () => {
+/** An agent that only starts and ends: enough for the real compiler. */
+function lanternFlow(name: string): Record<string, unknown> {
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: name,
+    name,
+    description: name,
+    metadata: { cinatra: { type: "flow" } },
+    inputs: [],
+    outputs: [],
+    start_node: { $component_ref: "start" },
+    nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+    control_flow_connections: [
+      { component_type: "ControlFlowEdge", name: "e0", from_node: { $component_ref: "start" }, to_node: { $component_ref: "end" } },
+    ],
+    data_flow_connections: [],
+    $referenced_components: {
+      start: { component_type: "StartNode", id: "start", name: "start", inputs: [], metadata: { cinatra: { required: [] } } },
+      end: { component_type: "EndNode", id: "end", name: "end", outputs: [] },
+    },
+  };
+}
+
+async function filesUnder(dir: string): Promise<string[]> {
+  return (await readdir(dir, { recursive: true })).map(String);
+}
+async function proposalFolders(): Promise<string[]> {
+  return (await readdir(tmpdir())).filter((n) => n.startsWith("cinatra-proposal-"));
+}
+
+describe("agent creation: built in a private folder, published under `proposed`, the approval installs that version (cinatra#6332)", () => {
   let author: Record<string, unknown>;
   let admin: Record<string, unknown>;
-  let proposal: Record<string, unknown>;
+  let proposal: (slug: string, version: string) => Record<string, unknown>;
+  let packument: (name: string) => Packument | undefined;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     state.rows.clear();
     state.metadata.clear();
-    state.registry.clear();
-    adapter.calls.length = 0;
-    adapter.compileError = null;
+    state.token = "fixture-token";
+    registry.packages.clear();
+    registry.hangPublishOf.clear();
+    registry.failPublishOf.clear();
+    registry.puts = [];
+    if (state.sourceRoot) await rm(state.sourceRoot, { recursive: true, force: true });
+    state.sourceRoot = await mkdtemp(path.join(tmpdir(), "lantern-source-tree-"));
+    reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [] });
     author = { actorType: "human", source: "ui", userId: "user-quill", organizationId: "org-lantern" };
     admin = { actorType: "human", source: "ui", userId: "user-warden", organizationId: "org-lantern", platformRole: "platform_admin" };
-    proposal = {
-      packageSlug: "lantern-notes",
-      packageName: "@quill/lantern-notes",
-      packageVersion: "0.1.0",
-      oas: { agentspec_version: "26.1.0", component_type: "Flow", name: "lantern-notes" },
-      packageJson: { name: "@quill/lantern-notes", version: "0.1.0" },
-    };
+    proposal = (slug, version) => ({
+      packageSlug: slug,
+      packageName: `@quill/${slug}`,
+      packageVersion: version,
+      oas: lanternFlow(slug),
+      packageJson: { name: `@quill/${slug}`, version, license: "MIT", description: slug },
+    });
+    packument = (name) => registry.packages.get(name);
   });
 
-  const approve = (row: Record<string, unknown>) =>
+  const propose = (input: Record<string, unknown>, actor: Record<string, unknown>) =>
+    handleAgentCreationRequestPropose(call("agent_creation_request_propose", input, actor)) as Promise<Answer>;
+  const decide = (row: Record<string, unknown>, decision: "approve" | "reject", actor: Record<string, unknown>) =>
     handleAgentCreationRequestDecide(call("agent_creation_request_decide", {
-      id: row.id, decision: "approve", expectedSnapshotHash: row.snapshotHash,
-      accessTarget: { level: "organization", id: "org-lantern" },
-    }, admin)) as Promise<Answer>;
+      id: row.id, decision, expectedSnapshotHash: row.snapshotHash,
+      ...(decision === "approve" ? { accessTarget: { level: "organization", id: "org-lantern" } } : { reason: "needs work" }),
+    }, actor)) as Promise<Answer>;
+  const rowOf = (out: Answer) => state.rows.get(out.structuredContent!.request!.id as string)!;
 
-  it("a filed proposal publishes a version and installs nothing", async () => {
-    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
+  it("a filed proposal is published under `proposed`; nothing is installed, no template row is written, nothing lands in the source tree", async () => {
+    const foldersBefore = await proposalFolders();
 
-    const publish = adapter.calls.find((c) => c.name === "agent_source_publish");
-    expect(publish?.input).toMatchObject({ packageSlug: "lantern-notes", destination: "private", install: false });
-    expect(state.registry.has("@fixture-ns/lantern-notes@0.1.0")).toBe(true);
-    const row = state.rows.get(out.structuredContent!.request!.id as string)!;
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(out.structuredContent?.buildError).toBeUndefined();
+    const published = packument("@fixture-ns/lantern-notes-agent");
+    expect(Object.keys(published?.versions ?? {})).toEqual(["0.1.0"]);
+    expect(published?.["dist-tags"]).toEqual({ proposed: "0.1.0" });
+    const row = rowOf(out);
     expect(row.status).toBe("proposed");
     expect(row.publishResult).toMatchObject({
-      packageName: "@fixture-ns/lantern-notes",
+      packageName: "@fixture-ns/lantern-notes-agent",
       packageVersion: "0.1.0",
-      integrity: state.registry.get("@fixture-ns/lantern-notes@0.1.0"),
+      integrity: (published!.versions["0.1.0"].dist as { integrity: string }).integrity,
       snapshotHash: row.snapshotHash,
     });
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    expect(await readInstanceLocalPublishIntegrity("@fixture-ns/lantern-notes", "0.1.0")).toBeNull();
+    expect(templateSync.syncCompiledTemplateToDb).not.toHaveBeenCalled();
+    expect(templateSync.installAgentFromPackage).not.toHaveBeenCalled();
+    expect(templateStore.updateAgentTemplate).not.toHaveBeenCalled();
+    expect(templateStore.createAgentTemplate).not.toHaveBeenCalled();
+    expect(sourceTools.agent_source_write).not.toHaveBeenCalled();
+    expect(sourceTools.agent_source_write_files).not.toHaveBeenCalled();
+    expect(await filesUnder(state.sourceRoot)).toEqual([]);
+    expect(await proposalFolders()).toEqual(foldersBefore);
+    expect(identityMock.markFirstPublishedIfCurrentScope).not.toHaveBeenCalled();
   });
 
-  it("the approval installs exactly that version through the install pipeline, with the same integrity", async () => {
-    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
-    const row = state.rows.get(out.structuredContent!.request!.id as string)!;
-    const integrity = state.registry.get("@fixture-ns/lantern-notes@0.1.0");
-    const publishesBefore = adapter.calls.filter((c) => c.name === "agent_source_publish").length;
+  it("the trust check refuses the unapproved version; the approval installs exactly that version and the check admits its bytes", async () => {
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    const integrity = (packument("@fixture-ns/lantern-notes-agent")!.versions["0.1.0"].dist as { integrity: string }).integrity;
+    const admit = () =>
+      admitLocalRegistryPackage({
+        registryUrl: state.registryUrl,
+        packageName: "@fixture-ns/lantern-notes-agent",
+        version: "0.1.0",
+        resolveIntegrity: async () => integrity,
+      });
 
-    const decided = await approve(row);
+    expect(await admit()).toHaveProperty("refusal");
+
+    const decided = await decide(rowOf(out), "approve", admin);
 
     expect(decided.error).toBeUndefined();
-    expect(adapter.calls.filter((c) => c.name === "agent_source_publish")).toHaveLength(publishesBefore);
     expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
     expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ packageName: "@fixture-ns/lantern-notes", version: "0.1.0", allowedRootKinds: ["agent"] }),
+      expect.objectContaining({ packageName: "@fixture-ns/lantern-notes-agent", version: "0.1.0", allowedRootKinds: ["agent"] }),
     );
-    expect(await readInstanceLocalPublishIntegrity("@fixture-ns/lantern-notes", "0.1.0")).toBe(integrity);
-    expect(state.rows.get(row.id as string)!.status).toBe("published");
+    expect(await admit()).toEqual({ checkedIntegrity: integrity });
+    expect(registry.puts).toEqual(["@fixture-ns/lantern-notes-agent"]);
+    // The approval writes the source under the approving administrator, as before.
+    expect(sourceTools.agent_source_write).toHaveBeenCalledWith(expect.objectContaining({ actor: admin }));
   });
 
-  it("a rejected proposal's version cannot be installed: the trust check holds no record of it", async () => {
-    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
-    const row = state.rows.get(out.structuredContent!.request!.id as string)!;
-    await handleAgentCreationRequestDecide(call("agent_creation_request_decide", {
-      id: row.id, decision: "reject", reason: "needs work", expectedSnapshotHash: row.snapshotHash,
-    }, admin));
+  it("`latest` does not move for a proposal; the approval moves it, and the update read follows", async () => {
+    registry.packages.set("@fixture-ns/lantern-notes-agent", {
+      name: "@fixture-ns/lantern-notes-agent",
+      versions: { "0.1.0": { name: "@fixture-ns/lantern-notes-agent", version: "0.1.0" } },
+      "dist-tags": { latest: "0.1.0" },
+    });
+    const updateRead = async () =>
+      (await getPublishedExtensionSummary({ packageName: "@fixture-ns/lantern-notes-agent" }, registryConfig())).resolvedVersion;
 
-    const late = await approve(row);
+    const out = await propose(proposal("lantern-notes-agent", "0.2.0"), author);
 
-    expect(late.error).toBeTruthy();
+    expect(packument("@fixture-ns/lantern-notes-agent")?.["dist-tags"]).toEqual({ latest: "0.1.0", proposed: "0.2.0" });
+    expect(await updateRead()).toBe("0.1.0");
+
+    await decide(rowOf(out), "approve", admin);
+
+    expect(packument("@fixture-ns/lantern-notes-agent")?.["dist-tags"].latest).toBe("0.2.0");
+    expect(await updateRead()).toBe("0.2.0");
+  });
+
+  it("a rejected proposal's version stays refused by the trust check", async () => {
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    await decide(rowOf(out), "reject", admin);
+    const integrity = (packument("@fixture-ns/lantern-notes-agent")!.versions["0.1.0"].dist as { integrity: string }).integrity;
+
+    const admitted = await admitLocalRegistryPackage({
+      registryUrl: state.registryUrl,
+      packageName: "@fixture-ns/lantern-notes-agent",
+      version: "0.1.0",
+      resolveIntegrity: async () => integrity,
+    });
+
+    expect(admitted).toHaveProperty("refusal");
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    expect(await readInstanceLocalPublishIntegrity("@fixture-ns/lantern-notes", "0.1.0")).toBeNull();
+  });
+
+  it("a proposal whose creation review found a blocker of its fixed rule check is not built or published", async () => {
+    reviewMock.handleAgentCreationReview.mockResolvedValue({
+      blockers: [{ source: "agent-lint-policy", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives" }],
+      warnings: [], suggestions: [], findings: [],
+    });
+
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(out.structuredContent?.buildError?.code).toBe("review_blocked");
+    expect(registry.puts).toEqual([]);
+    expect(rowOf(out).publishResult).toBeNull();
   });
 
   it("an edit publishes a new version and runs the review again; the old version is not reused", async () => {
-    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     const id = out.structuredContent!.request!.id as string;
-    const first = state.rows.get(id)!;
-    await handleAgentCreationRequestDecide(call("agent_creation_request_decide", {
-      id, decision: "reject", reason: "rename a step", expectedSnapshotHash: first.snapshotHash,
-    }, admin));
+    await decide(state.rows.get(id)!, "reject", admin);
     reviewMock.handleAgentCreationReview.mockClear();
 
     const sameVersion = (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
-      id, oas: { agentspec_version: "26.1.0", component_type: "Flow", name: "lantern-notes-2" },
+      id, oas: lanternFlow("lantern-notes-agent-v2"),
     }, author))) as Answer;
     expect(sameVersion.structuredContent?.buildError?.code).toBe("proposal_version_taken");
     expect(state.rows.get(id)!.publishResult).toBeNull();
 
-    // Rejected again so the author can edit once more, now with a new version.
-    await handleAgentCreationRequestDecide(call("agent_creation_request_decide", {
-      id, decision: "reject", reason: "new version", expectedSnapshotHash: state.rows.get(id)!.snapshotHash,
-    }, admin));
+    await decide(state.rows.get(id)!, "reject", admin);
     const edited = (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
-      id, packageVersion: "0.2.0", oas: { agentspec_version: "26.1.0", component_type: "Flow", name: "lantern-notes-2" },
+      id, packageVersion: "0.2.0", oas: lanternFlow("lantern-notes-agent-v2"),
     }, author))) as Answer;
 
     expect(edited.structuredContent?.buildError).toBeUndefined();
     expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
     const row = state.rows.get(id)!;
+    expect(row.packageVersion).toBe("0.2.0");
     expect(row.publishResult).toMatchObject({
       packageVersion: "0.2.0",
-      integrity: state.registry.get("@fixture-ns/lantern-notes@0.2.0"),
-      snapshotHash: row.snapshotHash,
+      integrity: (packument("@fixture-ns/lantern-notes-agent")!.versions["0.2.0"].dist as { integrity: string }).integrity,
     });
-    await approve(row);
-    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
-      expect.objectContaining({ packageName: "@fixture-ns/lantern-notes", version: "0.2.0" }),
-    );
   });
 
-  it("a build error is reported when the proposal is filed, and the approval is refused before it is recorded", async () => {
-    adapter.compileError = "the flow names a step that does not exist";
+  it("a build error is reported when the proposal is filed, and its approval is refused before anything is decided", async () => {
+    const broken = proposal("lantern-notes-agent", "0.1.0");
+    broken.oas = { agentspec_version: "26.1.0", component_type: "Flow", name: "lantern-notes-agent" };
 
-    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, author))) as Answer;
+    const out = await propose(broken, author);
 
-    expect(out.structuredContent?.buildError).toMatchObject({ code: "proposal_build_failed" });
-    expect(out.structuredContent?.buildError?.error).toMatch(/does not exist/);
-    const row = state.rows.get(out.structuredContent!.request!.id as string)!;
+    expect(out.structuredContent?.buildError?.code).toBe("proposal_build_failed");
+    const row = rowOf(out);
     expect(row.publishResult).toBeNull();
-    expect(state.registry.size).toBe(0);
-
-    const decided = await approve(row);
-    expect(decided).toMatchObject({ code: "proposal_build_failed" });
+    expect(registry.puts).toEqual([]);
+    const decided = await decide(row, "approve", admin);
+    expect(decided.code).toBe("proposal_build_failed");
     expect(state.rows.get(row.id as string)!.status).toBe("proposed");
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
+
+  it("a registry that refuses the write leaves no record on the row; the member is not shown the registry's answer", async () => {
+    registry.failPublishOf.add("@fixture-ns/lantern-notes-agent");
+
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(out.structuredContent?.buildError).toEqual({ code: "proposal_publish_failed", error: "The registry did not take the package." });
+    expect(rowOf(out).publishResult).toBeNull();
+  });
+
+  it("a member's build refusal names no operator setting", async () => {
+    state.token = null;
+
+    const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+
+    expect(out.structuredContent?.buildError?.code).toBe("publish_credential_missing");
+    expect(out.structuredContent?.buildError?.error).not.toMatch(/CINATRA_|TOKEN|token/);
+  });
+
+  it("refuses a name of another kind and a version that differs from package.json", async () => {
+    const connectorShaped = await propose(proposal("lantern-connector", "0.1.0"), author);
+    expect(connectorShaped.structuredContent?.buildError?.code).toBe("proposal_slug_refused");
+
+    const workflowShaped = await propose(proposal("lantern-workflow", "0.1.0"), author);
+    expect(workflowShaped.structuredContent?.buildError?.code).toBe("proposal_slug_refused");
+
+    const mismatch = await propose({ ...proposal("lantern-notes-agent", "0.1.0"), packageVersion: "0.3.0" }, author);
+    expect(mismatch.code).toBe("proposal_version_invalid");
+    expect(registry.puts).toEqual([]);
+  });
+
+  it("a build past its time limit is stopped and releases the queue for the next member", async () => {
+    const limit = proposalBuildLimits.buildMs;
+    proposalBuildLimits.buildMs = 1_500;
+    registry.hangPublishOf.add("@fixture-ns/stuck-notes-agent");
+
+    const [stuck, next] = await Promise.all([
+      propose(proposal("stuck-notes-agent", "0.1.0"), author),
+      propose(proposal("lantern-notes-agent", "0.1.0"), { ...author, userId: "user-ember" }),
+    ]).finally(() => {
+      proposalBuildLimits.buildMs = limit;
+    });
+
+    expect(stuck.structuredContent?.buildError?.code).toBe("proposal_build_timeout");
+    expect(next.structuredContent?.buildError).toBeUndefined();
+    expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")?.versions ?? {})).toEqual(["0.1.0"]);
+    await vi.waitFor(() => expect(rowOf(stuck).publishResult).toBeNull());
+  }, 30_000);
 });

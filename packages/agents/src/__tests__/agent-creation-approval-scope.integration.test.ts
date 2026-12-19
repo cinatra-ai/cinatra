@@ -18,19 +18,20 @@
  * real CAS transition, and the real `handleAgentCreationRequestDecide` —
  * including the resolution under test.
  *
- * WHAT IS SUBSTITUTED, AND WHY: only the `agent_source_*` adapter
- * (`../mcp/handlers`), which publishes a tarball to Verdaccio from an on-disk
- * source package, and the install pipeline's entry behind it. That side needs
- * the extension source tree and a registry, and it is NOT the seam under test.
- * The substitute reproduces the behaviours that MATTER: the publish rewrites the
- * name to the instance vendor segment and installs nothing (cinatra#6332), and
- * the approval's install creates the real agent_templates row under THAT name.
+ * cinatra#6332: the proposal is built in a private temporary folder and
+ * published by the REAL publisher to the registry stand-in below; nothing is
+ * installed until the approval.
+ *
+ * WHAT IS SUBSTITUTED, AND WHY: in the first group, the install pipeline's
+ * entry (the approval's install creates the real agent_templates row under the
+ * canonical name, as the pipeline's agent handler does) and the source tools the
+ * approval writes the approved source with. That side needs the extension source
+ * tree and a full install, and it is NOT the seam under test.
  *
  * THE INSTANCE is what setup leaves behind (cinatra#6177): an identity row with
  * the credential and the address it was issued for, and that address in the
- * environment. The registry at the address is an in-process stand-in. The last
- * group of tests takes the REAL `agent_source_*` handlers instead of the
- * substitute, so an approval and a retry go through to that registry.
+ * environment. The registry at the address is an in-process stand-in. The later
+ * groups take the REAL install pipeline and `agent_source_*` handlers.
  *
  * Skips without a real DB, like every other *.integration.test.ts here.
  */
@@ -96,36 +97,11 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 // The package's alias puts a stub without an identity here; take the real one.
 vi.mock("@/lib/verdaccio-config", () => vi.importActual("../../../../src/lib/verdaccio-config"));
 
-// Substitute ONLY the Verdaccio/disk adapter. Everything else stays real.
+// The source tools the approval writes the approved source with.
 vi.mock("../mcp/handlers", () => ({
   createAgentBuilderPrimitiveHandlers: () => road.handlers ?? ({
     agent_source_write: async () => ({ written: true }),
-    agent_source_write_files: async (r: { input: { packageSlug: string } }) => {
-      const slug = r.input.packageSlug;
-      const canonical = `@${INSTANCE_VENDOR}/${slug}`;
-      const proposed = proposedNameBySlug.get(slug);
-      // Mirrors the real primitive: the field is emitted ONLY on an actual
-      // rewrite. The collision gate depends on it to see the canonical name.
-      return {
-        written: true,
-        ...(proposed && proposed !== canonical
-          ? { nameNormalized: { from: proposed, to: canonical } }
-          : {}),
-      };
-    },
-    agent_source_compile: async () => ({ compiled: true }),
-    agent_source_publish: async (r: { input: { packageSlug: string } }) => {
-      // The rewrite, reproduced: the canonical name is instance-scoped. The
-      // publish of a proposal installs nothing (cinatra#6332).
-      const packageName = `@${INSTANCE_VENDOR}/${r.input.packageSlug}`;
-      return {
-        published: true,
-        packageName,
-        packageVersion: "0.1.0",
-        integrity: `sha512-${randomBytes(16).toString("base64")}`,
-        origin: { destinationId: null, scope: `@${INSTANCE_VENDOR}`, registryUrl: registry.url },
-      };
-    },
+    agent_source_write_files: async () => ({ written: true }),
   }),
 }));
 // With the substitute, the approval's install CREATES the template row, as the
@@ -174,6 +150,7 @@ async function pg<T = Record<string, unknown>>(sql: string, params: unknown[] = 
 const REGISTRY_CREDENTIAL = `registry-${randomUUID()}`;
 type Packument = {
   versions: Record<string, { dist: { tarball: string } }>;
+  "dist-tags": Record<string, string>;
   _attachments: Record<string, { data: string }>;
 };
 const registry = {
@@ -197,9 +174,16 @@ async function startRegistry(): Promise<void> {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
-    const [name = "", tarball] = decodeURIComponent(
-      new URL(req.url ?? "/", registry.url).pathname.slice(1),
-    ).split("/-/");
+    const pathname = decodeURIComponent(new URL(req.url ?? "/", registry.url).pathname.slice(1));
+    // The dist-tag write (cinatra#6332: the approval moves `latest`).
+    const tagWrite = /^-\/package\/(.+)\/dist-tags\/([^/]+)$/.exec(pathname);
+    if (tagWrite && req.method === "PUT") {
+      const tagged = registry.packages.get(tagWrite[1]);
+      if (!tagged) return answer(404, { error: "no such package" });
+      tagged["dist-tags"][tagWrite[2]] = JSON.parse(await bodyOf(req)) as string;
+      return answer(201, { ok: true });
+    }
+    const [name = "", tarball] = pathname.split("/-/");
     if (req.method === "PUT") {
       const body = await bodyOf(req);
       registry.writes.push({ name, authorization: req.headers.authorization });
@@ -207,18 +191,31 @@ async function startRegistry(): Promise<void> {
       if (req.headers.authorization !== `Bearer ${REGISTRY_CREDENTIAL}`) {
         return answer(401, { error: `authorization required to publish package ${name}` });
       }
-      const packument = JSON.parse(body) as Packument;
-      for (const version of Object.values(packument.versions)) {
-        version.dist.tarball = `${registry.url}/${name}/-/package.tgz`;
+      // Like the shipped registry: a publish adds its version and merges the
+      // dist-tags it names; a version is never replaced.
+      const sent = JSON.parse(body) as Packument;
+      const packument = registry.packages.get(name) ?? { versions: {}, "dist-tags": {}, _attachments: {} };
+      for (const [version, manifest] of Object.entries(sent.versions)) {
+        if (packument.versions[version]) return answer(409, { error: "this version is already present" });
+        manifest.dist.tarball = `${registry.url}/${name}/-/${version}.tgz`;
+        packument.versions[version] = manifest;
+        packument._attachments[version] = Object.values(sent._attachments)[0]!;
       }
+      Object.assign(packument["dist-tags"], sent["dist-tags"]);
       registry.packages.set(name, packument);
       return answer(201, { ok: true });
     }
     const packument = registry.packages.get(name);
     if (!packument) return answer(404, { error: "no such package available" });
-    if (!tarball) return answer(200, packument);
+    if (!tarball) {
+      const distTags = { ...packument["dist-tags"] };
+      if (!distTags.latest) distTags.latest = Object.keys(packument.versions).sort().at(-1)!;
+      return answer(200, { ...packument, "dist-tags": distTags });
+    }
+    const attachment = packument._attachments[tarball.replace(/\.tgz$/, "")];
+    if (!attachment) return answer(404, { error: "no such tarball" });
     res.writeHead(200, { "content-type": "application/octet-stream" });
-    res.end(Buffer.from(Object.values(packument._attachments)[0]!.data, "base64"));
+    res.end(Buffer.from(attachment.data, "base64"));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   registry.server = server;
@@ -560,6 +557,8 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
   async function expectPublished(slug: string): Promise<string | undefined> {
     const name = `@${INSTANCE_VENDOR}/${slug}`;
     expect(Object.keys(registry.packages.get(name)?.versions ?? {})).toEqual(["0.1.0"]);
+    // Published under `proposed`; the approval moved `latest` (cinatra#6332).
+    expect(registry.packages.get(name)?.["dist-tags"]).toEqual({ proposed: "0.1.0", latest: "0.1.0" });
     expect(registry.writes.at(-1)).toEqual({
       name,
       authorization: `Bearer ${REGISTRY_CREDENTIAL}`,
@@ -586,7 +585,7 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
     registry.failWritesWith = 503;
     const { slug, out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
     // cinatra#6332 — the publish comes before the approval is recorded.
-    expect(out.error).toMatch(/^agent_source_publish: /);
+    expect(out.error).toMatch(/^The registry did not take the package\. \(/);
     expect(out.request).toBeUndefined();
     expect(await statusOf(requestId)).toBe("proposed");
     expect(registry.packages.has(`@${INSTANCE_VENDOR}/${slug}`)).toBe(false);
