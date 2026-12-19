@@ -1685,6 +1685,59 @@ list may only shrink. It held 4 entries when the check landed.
   base guard (`GITHUB_BASE_REF`; `STEP_TOOLS_PROVIDED_BASE` names another
   base). Alone: `pnpm exec vitest run scripts/audit/__tests__/step-tools-provided-gate.test.mjs`.
 
+## A pinned agent's step that names an outward tool is a publishing step (cinatra#6422)
+
+Core shows its publish card only in front of a top-level node of a flow that
+declares `metadata.cinatra.publishes: true` (the loader puts the gate
+`cinatra_publish_gate__<node>` there). A step that names a tool that acts
+outward (it sends a message or publishes) must therefore be a publishing step,
+or sit under one; `publishes: false` or the risk class `read_only` on such a
+step fails too. The check `scripts/audit/outward-tool-publishing-step-gate.mjs`
+reads every pinned agent on every change. Findings at the pins when it landed
+are recorded in `scripts/audit/outward-tool-publishing-step-gate.recorded.json`
+(`findings`, each `{ item, issue }`, item
+`<package>: cinatra/oas.json <step id> <tool>`); the list may only shrink. It
+was empty when the check landed.
+
+- **What it reads (first stage).** Core's outward set: the names of
+  `OUTWARD_EFFECT_TOOL_NAMES` in `src/lib/authz/mcp-boundary.ts`, read from
+  the file's syntax tree (an entry that is no text value is a scanner error).
+  Both extension locks and `cinatra.devExtensions`, each pack at its pinned
+  commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
+  `cinatra.kind` "agent"; in it, the tools each step names, through the step
+  tools check's reader (`namedTools`: the tool list of each model step and the
+  `data.tool` of each passthrough step); for each step that names a tool of the
+  set, the run's own reader `findPublishingAncestor` (the top-level node that
+  holds the step must declare `publishes: true` on a node of an action kind),
+  and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
+  step's own ApiNodes. No word list and no per-extension data in core.
+- **Stated limits.** A tool acts outward here only when core's set names it: a
+  connector states it with `outward` on the tool's registration, in code at run
+  time; no pinned manifest carries it and the generated authorization
+  inventory carries no outward mark, so such a tool is not seen. Not read: a
+  model step without a tool list (it gets the whole toolbox), the step's
+  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
+  (the step tools check's finding), a connector's `passthroughStep`
+  declaration (at run time such a step must be the publishing node itself),
+  the flags of the nodes between a nested step and its top-level node, a child
+  agent's flow (judged in its own pack), flow files other than
+  `cinatra/oas.json`, a tool name built at run time. A step's wording is never
+  read: a pack's own confirm step in front of a step is not the publish card,
+  and the step behind it is judged by the rule; a step behind it that names no
+  tool of the set is not seen.
+- **Next stage.** Each pinned connector's declared outward tools, read at its
+  pin, once every tool states it statically (cinatra#6423); the pack-side agent
+  publish gate called by every agent repository (cinatra#6422).
+- **An absent pack.** A pack pinned only for development that is not checked
+  out is named and its recorded items are not judged; a pack of the required
+  lock that is missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its
+  test of record `scripts/audit/__tests__/outward-tool-publishing-step-gate.test.mjs`.
+  On a pull request's run the list is compared with the base through the floor
+  base guard (`GITHUB_BASE_REF`; `OUTWARD_TOOL_PUBLISHING_STEP_BASE` names
+  another base). Alone:
+  `pnpm exec vitest run scripts/audit/__tests__/outward-tool-publishing-step-gate.test.mjs`.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails
