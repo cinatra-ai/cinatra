@@ -15,6 +15,7 @@ import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
 import { createRedactingPacote, registryScopedAuthOptions } from "./registry-auth";
+import { pickSha512Sri } from "../integrity";
 import type {
   AgentPackageDetail,
   AgentPackageOrigin,
@@ -104,14 +105,32 @@ export function setRegistryVersionAdmission(
   registryVersionAdmission = admission;
 }
 
+/**
+ * How a read gets the host's admission for a registry. The host reads the
+ * rule's configuration (the instance identity and its registry setting) each
+ * time it is asked, so a listing asks ONCE (cinatra#6400): the first call asks,
+ * every later call of the same listing takes that answer. Any other read makes
+ * its own lookup.
+ */
+type AdmissionLookup = () => Promise<RegistryVersionAdmission | null>;
+
+function admissionLookupFor(registryUrl: string): AdmissionLookup {
+  let answer: Promise<RegistryVersionAdmission | null> | undefined;
+  return () => {
+    answer ??= registryVersionAdmission ? registryVersionAdmission(registryUrl) : Promise.resolve(null);
+    return answer;
+  };
+}
+
 /** The versions of `packument` a listing may show and a resolution may take. */
 async function admittedVersionsOf(
   packageName: string,
   packument: RegistryPackument,
   config: VerdaccioConfig,
+  lookup: AdmissionLookup = admissionLookupFor(config.registryUrl),
 ): Promise<string[]> {
   const versions = Object.keys(packument.versions ?? {});
-  const admits = registryVersionAdmission ? await registryVersionAdmission(config.registryUrl) : null;
+  const admits = await lookup();
   if (!admits) return versions;
   const admitted: string[] = [];
   for (const version of versions) {
@@ -129,8 +148,9 @@ async function admittedDefaultVersion(
   packageName: string,
   packument: RegistryPackument,
   config: VerdaccioConfig,
+  lookup?: AdmissionLookup,
 ): Promise<string | undefined> {
-  const keys = await admittedVersionsOf(packageName, packument, config);
+  const keys = await admittedVersionsOf(packageName, packument, config, lookup);
   const latest = packument["dist-tags"]?.latest;
   if (latest && keys.includes(latest)) return latest;
   const semverSorted = keys.filter((v) => semver.valid(v)).sort(semver.rcompare);
@@ -644,18 +664,6 @@ export async function resolveExtensionDistIntegrity(
 }
 
 /**
- * Pick the `sha512-<base64>` SRI token from a (possibly multi-hash, space-
- * separated) SRI string. sha512 is the model-B trust root, so the integrity
- * returned to the installer is always the sha512 token (never sha256).
- */
-function pickSha512Sri(sri: string): string | undefined {
-  for (const part of sri.trim().split(/\s+/)) {
-    if (/^sha512-.+/.test(part)) return part;
-  }
-  return undefined;
-}
-
-/**
  * Best-effort extraction of a sha256 hash (hex) from an SRI string that may carry
  * multiple space-separated hashes (e.g. `sha512-... sha256-...`). Returns the
  * sha256 in hex if present, else undefined. The sha512 stays authoritative.
@@ -981,8 +989,7 @@ export interface PublishedExtensionSummary {
   manifest: Record<string, unknown> | null;
 }
 
-export async function getPublishedExtensionSummary(
-  input: {
+type PublishedExtensionSummaryInput = {
     packageName: string;
     packageVersion?: string;
     /**
@@ -999,10 +1006,23 @@ export async function getPublishedExtensionSummary(
      * the abandoned sockets pile up across renders.
      */
     signal?: AbortSignal;
-  },
+};
+
+export async function getPublishedExtensionSummary(
+  input: PublishedExtensionSummaryInput,
   config?: VerdaccioConfig,
 ): Promise<PublishedExtensionSummary> {
   const resolvedConfig = ensureConfig(config, "getPublishedExtensionSummary");
+  return publishedExtensionSummaryWith(input, resolvedConfig, admissionLookupFor(resolvedConfig.registryUrl));
+}
+
+/** The body of `getPublishedExtensionSummary`, with the admission lookup of the
+ *  caller: a listing passes one lookup for all of its packages (cinatra#6400). */
+async function publishedExtensionSummaryWith(
+  input: PublishedExtensionSummaryInput,
+  resolvedConfig: VerdaccioConfig,
+  lookup: AdmissionLookup,
+): Promise<PublishedExtensionSummary> {
   const packument = (await pacote.packument(
     input.packageName,
     pacoteOptions(resolvedConfig, {
@@ -1022,7 +1042,7 @@ export async function getPublishedExtensionSummary(
     resolvedVersion = input.packageVersion;
   } else {
     // cinatra#6332 — `latest` when it is admitted, else the highest admitted.
-    resolvedVersion = await admittedDefaultVersion(input.packageName, packument, resolvedConfig);
+    resolvedVersion = await admittedDefaultVersion(input.packageName, packument, resolvedConfig, lookup);
   }
   const manifest = resolvedVersion ? (versions[resolvedVersion] as Record<string, unknown> | undefined) : undefined;
   // Workflow kind is included in detection.
@@ -1276,6 +1296,8 @@ async function listExtensionPackagesWithin(
   // Chunks grow geometrically so that case costs a handful of extra round
   // trips, not a serialized per-package walk.
   const fetchTimeoutMs = options.fetchTimeoutMs;
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const need = offset + limit;
   const visible: AgentPackageSummary[] = [];
   let cursor = 0;
@@ -1288,9 +1310,10 @@ async function listExtensionPackagesWithin(
     cursor += batch.length;
     const results = await settleWithinBudget(
       batch.map((packageName) =>
-        getPublishedExtensionSummary(
+        publishedExtensionSummaryWith(
           { packageName, ...(fetchTimeoutMs === undefined ? {} : { fetchTimeoutMs }), signal },
           resolvedConfig,
+          admission,
         ).then((summary) => ({ packageName, summary })),
       ),
       remainingBudgetMs(),
@@ -1453,9 +1476,11 @@ export async function listAgentPackages(
 
   // cinatra#6332 — each package at its admitted default version; a package
   // with none is not listed.
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const results = await Promise.allSettled(
     packageNames.map(async (packageName) => {
-      const { resolvedVersion } = await getPublishedExtensionSummary({ packageName }, resolvedConfig);
+      const { resolvedVersion } = await publishedExtensionSummaryWith({ packageName }, resolvedConfig, admission);
       if (!resolvedVersion) throw new Error(`${packageName} has no listed version`);
       return getAgentPackage({ packageName, packageVersion: resolvedVersion }, resolvedConfig);
     }),
