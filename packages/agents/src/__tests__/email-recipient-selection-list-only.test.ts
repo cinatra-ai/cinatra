@@ -4,9 +4,10 @@
  * Keep only the list branch; the list IS contacts (memberType="contact").
  * UI labels should say "contacts list", not "account scope".
  *
- * This test pins the SKILL.md / system-prompt contract: the prompt instructs
- * the LLM to ONLY support type='list', to fail/block on excess recipients
- * without silently truncating.
+ * This test pins the system-prompt contract of the step that resolves the
+ * ticked lists: it reads the ids the person ticked at the list step, refuses
+ * any other answer, and fails/blocks on excess recipients without silently
+ * truncating.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -27,16 +28,8 @@ const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version: string };
 
 function findApiNodeSystemPrompt(): string {
   const refs = oas.$referenced_components as Record<string, Record<string, unknown>>;
-  for (const node of Object.values(refs)) {
-    if (node.component_type === "ApiNode") {
-      const data = node.data as Record<string, unknown> | undefined;
-      const system = data?.system;
-      if (typeof system === "string" && system.includes("recipient")) {
-        return system;
-      }
-    }
-  }
-  return "";
+  const data = refs.generate?.data as Record<string, unknown> | undefined;
+  return typeof data?.system === "string" ? data.system : "";
 }
 
 describe("email-recipient-selection-agent - list-only scope", () => {
@@ -44,7 +37,10 @@ describe("email-recipient-selection-agent - list-only scope", () => {
     const system = findApiNodeSystemPrompt();
     expect(system).toContain("list-only recipient scope");
     expect(system).toContain("legacy 'all-contacts' and 'segment' branches were retired with the lists_* MCP primitives");
-    expect(system).toContain("ONLY type='list' is supported");
+    // Only the ticked rows of the list step's answer are read; anything else is refused before any tool call.
+    expect(system).toContain("Read the ticked lists from its `selected` array");
+    expect(system).toContain("If `selected` is not an array, or selectedListIds is empty, return");
+    expect(system).toContain("unsupported_account_scope");
   });
 
   it("system prompt enforces maxRecipients cap with fail/block (not truncate)", () => {
