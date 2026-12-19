@@ -310,3 +310,87 @@ describe("cinatra#6304 — the file set of a proposal is untrusted input (securi
     expect(edit!.values.slice(0, 4)).toEqual(["req-1", "org-example", "skill", "user-member"]);
   });
 });
+
+describe("cinatra#6304 — the proposed package.json cannot make npm read outside the folder (second security review of #6383)", () => {
+  const refusal = async (name: string, files: File[]) => {
+    const answer = await call(name, { files });
+    expect(answer.code, JSON.stringify(answer).slice(0, 400)).toBe("proposal_refused");
+    return (answer.refusals as { rule: string }[]).map((r) => r.rule);
+  };
+  /** The skill package with its package.json changed by `edit`. */
+  const skillWith = (edit: (pkg: Record<string, unknown>) => void, ...more: File[]) => {
+    const files = skillFiles();
+    const pkg = JSON.parse(files[0]!.content) as Record<string, unknown>;
+    edit(pkg);
+    files[0] = { path: "package.json", content: JSON.stringify(pkg) };
+    return [...files, ...more];
+  };
+
+  it("refuses workspaces, bundleDependencies and bundledDependencies before anything is written", async () => {
+    handlers = await loadHandlers();
+    const before = proposalDirs();
+    for (const [key, value] of [
+      ["workspaces", ["../../**"]],
+      ["workspaces", { packages: ["packages/*"] }],
+      ["bundleDependencies", ["made-up-dep"]],
+      ["bundleDependencies", true],
+      ["bundledDependencies", ["made-up-dep"]],
+    ] as const) {
+      expect(await refusal("skill_creation_request_propose", skillWith((p) => { p[key] = value; })), `${key}`).toEqual(["proposal.package-json-field"]);
+    }
+    expect(proposalDirs()).toEqual(before);
+    expect(rows).toEqual([]);
+  });
+
+  it("refuses an absolute path or `..` in files, main, browser, bin, man and directories", async () => {
+    handlers = await loadHandlers();
+    const cases: [string, unknown][] = [
+      ["files", ["../../etc"]],
+      ["files", ["!../outside"]],
+      ["files", ["/srv/x"]],
+      ["main", "../index.js"],
+      ["browser", "/abs.js"],
+      ["bin", { tool: "../../bin/tool" }],
+      ["man", ["../man.1"]],
+      ["directories", { bin: "../.." }],
+      ["files", ["C:/x"]],
+    ];
+    for (const [key, value] of cases) {
+      expect(await refusal("skill_creation_request_propose", skillWith((p) => { p[key] = value; })), `${key} ${JSON.stringify(value)}`).toEqual([
+        "proposal.package-json-path",
+      ]);
+    }
+    // Package-relative paths stay allowed.
+    const ok = await call("skill_creation_request_propose", { files: skillWith((p) => { p.files = ["skills", "./skills/made-up-count"]; }) });
+    expect(ok.error, JSON.stringify(ok.refusals)).toBeUndefined();
+  });
+
+  it("validates name and version, a NUL written as a JSON escape included", async () => {
+    handlers = await loadHandlers();
+    for (const name of ["@example/made-up\u0000skill", "../made-up", "Made-Up", "@example/" + "a".repeat(220)]) {
+      expect(await refusal("skill_creation_request_propose", skillWith((p) => { p.name = name; })), name.slice(0, 30)).toContain("proposal.package-name-invalid");
+    }
+    for (const version of ["0.1.0\u0000", "^1.0.0", "latest", "1.0.0-" + "a".repeat(70)]) {
+      expect(await refusal("skill_creation_request_propose", skillWith((p) => { p.version = version; })), version.slice(0, 20)).toEqual(["proposal.package-version-invalid"]);
+    }
+    expect(rows).toEqual([]);
+  });
+
+  it("refuses JSON nested deeper than the bound, and lockfiles, with a name", async () => {
+    handlers = await loadHandlers();
+    const deep = "[".repeat(5000) + "]".repeat(5000);
+    expect(await refusal("skill_creation_request_propose", [...skillFiles(), { path: "cinatra/deep.json", content: deep }])).toEqual(["proposal.nesting-too-deep"]);
+    const deepPkg = skillWith((p) => { p.made_up = JSON.parse("[".repeat(80) + "]".repeat(80)); });
+    expect(await refusal("skill_creation_request_propose", deepPkg)).toEqual(["proposal.nesting-too-deep"]);
+    for (const lock of ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb"]) {
+      expect(await refusal("skill_creation_request_propose", [...skillFiles(), { path: lock, content: "{}" }]), lock).toEqual(["proposal.package-manager-config"]);
+    }
+  });
+
+  it("refuses path segments a Windows disk would rewrite", async () => {
+    handlers = await loadHandlers();
+    for (const p of ["notes/.npmrc.", "notes/x ", "notes/a:b.md"]) {
+      expect(await refusal("skill_creation_request_propose", [...skillFiles(), { path: p, content: "x" }]), p).toEqual(["proposal.path-invalid"]);
+    }
+  });
+});

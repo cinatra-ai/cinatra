@@ -104,10 +104,10 @@ export class MaterializationPlanError extends Error {
 // ---------------------------------------------------------------------------
 
 /** npm package-name grammar (scoped or not) — ASCII by construction. */
-const NPM_PACKAGE_NAME_RE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+export const NPM_PACKAGE_NAME_RE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
 /** Exact published version: plain semver, no ranges/tags (locked plan). */
-const EXACT_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-.]+)?(\+[0-9A-Za-z-.]+)?$/;
+export const EXACT_VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-.]+)?(\+[0-9A-Za-z-.]+)?$/;
 
 /**
  * STRICT single-sha512 SRI (review r0 finding 1): exactly `sha512-` + the

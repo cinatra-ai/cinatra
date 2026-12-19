@@ -7,6 +7,7 @@ import path from "node:path";
 import { readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
 import { ScannerError } from "../../scripts/extensions/lib/conformance-rules.mjs";
+import { EXACT_VERSION_RE, NPM_PACKAGE_NAME_RE } from "@/lib/extension-materialization-plan-core";
 import type { ExtensionCreationRequestKind, ProposedFile } from "@/lib/extension-creation-request-store";
 
 // ---------------------------------------------------------------------------
@@ -42,6 +43,12 @@ import type { ExtensionCreationRequestKind, ProposedFile } from "@/lib/extension
 // package.json is read by npm's publish, unpublish and config commands, not by
 // pack. A directory pack makes no registry request; npm's update notifier is
 // the only request, to the server's configured registry.
+// The pack loads the folder as a package tree: package.json `workspaces`
+// (globs that accept `..`) and `bundleDependencies` would make it walk and read
+// outside the folder with no time limit, so both are refused; so are `..` and
+// absolute paths in the path fields (`files` entries are stat()ed relative to
+// the folder), lockfiles (parsed by the tree loader), and JSON nested deeper
+// than MAX_JSON_DEPTH (the rules walk JSON recursively).
 //
 // Stated limits: file contents are UTF-8 text (a binary file, such as an
 // image, cannot be proposed yet); the rules the install road does not run yet
@@ -70,6 +77,11 @@ export const PROPOSAL_FILE_RULES = Object.freeze({
   packageJsonMissing: "proposal.package-json-missing",
   packageJsonInvalid: "proposal.package-json-invalid",
   kindMismatch: "proposal.kind-mismatch",
+  packageNameInvalid: "proposal.package-name-invalid",
+  packageVersionInvalid: "proposal.package-version-invalid",
+  packageJsonField: "proposal.package-json-field",
+  packageJsonPath: "proposal.package-json-path",
+  nestingTooDeep: "proposal.nesting-too-deep",
   refusalsTruncated: "proposal.refusals-truncated",
 });
 
@@ -104,10 +116,64 @@ const PACKAGE_MANAGER_CONFIG_FILES = new Set([
   ".pnpmfile.mjs",
   "pnpm-workspace.yaml",
   "bunfig.toml",
+  // Lockfiles: npm's package tree loader parses them when it loads the folder;
+  // a declarative artifact type or skill package has no use for one.
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
 ]);
+
+/** The deepest JSON nesting a proposed `.json` file may have (the rules walk JSON recursively). */
+export const MAX_JSON_DEPTH = 64;
+
+/**
+ * package.json keys npm's pack reads as a package TREE rather than as data:
+ * `workspaces` globs are expanded relative to the folder and accept `..`, and
+ * `bundleDependencies` makes npm walk the named packages' folders. No kind
+ * needs them (the shared rules only read `bundleDependencies` for the UI
+ * dependency rule; none requires it).
+ */
+const TREE_KEYS = ["workspaces", "bundleDependencies", "bundledDependencies"] as const;
+
+/** package.json fields that hold package-relative paths. */
+const PATH_FIELDS = ["main", "browser", "bin", "man", "directories", "files"] as const;
 
 /** A NUL character or a lone surrogate: text that Postgres `jsonb` cannot store. */
 const UNSTORABLE_TEXT = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** True when `p` is absolute or has a `..` segment (`/` or `\\` separated). */
+function escapesPackage(p: string): boolean {
+  const q = p.replace(/^!+/, ""); // a negated `files` entry names a path all the same
+  return /^[\\/]|^[A-Za-z]:/.test(q) || q.split(/[\\/]/).includes("..");
+}
+
+/** The deepest bracket nesting of a JSON text, read without recursion (strings skipped). */
+function jsonDepth(text: string): number {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92) i++; // backslash: skip the escaped character
+      else if (c === 34) inString = false;
+    } else if (c === 34) inString = true;
+    else if (c === 91 || c === 123) max = Math.max(max, ++depth);
+    else if (c === 93 || c === 125) depth--;
+  }
+  return max;
+}
+
+/** Every string under a package.json path field (objects and arrays walked; depth is already bounded). */
+function pathStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const v of value) pathStrings(v, out);
+  else if (value && typeof value === "object") for (const v of Object.values(value)) pathStrings(v, out);
+  return out;
+}
 
 function pathRefusal(p: unknown): ProposalRefusal | null {
   const R = PROPOSAL_FILE_RULES;
@@ -126,6 +192,9 @@ function pathRefusal(p: unknown): ProposalRefusal | null {
   }
   if (segments.some((s) => s === "" || s === ".")) {
     return { rule: R.pathInvalid, file: p, detail: "a path holds no empty or `.` segment" };
+  }
+  if (segments.some((s) => s.endsWith(".") || s.endsWith(" ") || s.includes(":"))) {
+    return { rule: R.pathInvalid, file: p, detail: "a path segment does not end in `.` or a space and holds no `:`" };
   }
   if (segments.some((s) => Buffer.byteLength(s, "utf8") > 255)) {
     return { rule: R.pathInvalid, file: p, detail: "a path segment holds at most 255 bytes" };
@@ -181,6 +250,9 @@ export function checkProposalPayload(
     if (UNSTORABLE_TEXT.test(f.content)) {
       refusals.push({ rule: R.contentInvalid, file: f.path, detail: "a file's text holds no NUL character and no lone surrogate" });
     }
+    if (f.path.toLowerCase().endsWith(".json") && jsonDepth(f.content) > MAX_JSON_DEPTH) {
+      refusals.push({ rule: R.nestingTooDeep, file: f.path, detail: `a JSON file nests at most ${MAX_JSON_DEPTH} levels deep` });
+    }
     // Normalized and case-folded: two paths that differ only in case or in
     // Unicode composition are one file on a case-insensitive or normalizing disk.
     const key = f.path.normalize("NFC").toLowerCase();
@@ -222,6 +294,26 @@ export function checkProposalPayload(
   if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.name !== "string" || !m.name || typeof m.version !== "string" || !m.version) {
     return { ok: false, refusals: [{ rule: R.packageJsonInvalid, file: "package.json", detail: "package.json is a JSON object with a `name` and a `version`" }] };
   }
+  const fieldRefusals: ProposalRefusal[] = [];
+  if (m.name.length > 214 || !NPM_PACKAGE_NAME_RE.test(m.name)) {
+    fieldRefusals.push({ rule: R.packageNameInvalid, file: "package.json", detail: "`name` is an npm package name (lower case, at most 214 characters, optionally scoped)" });
+  }
+  if (m.version.length > 64 || !EXACT_VERSION_RE.test(m.version)) {
+    fieldRefusals.push({ rule: R.packageVersionInvalid, file: "package.json", detail: "`version` is an exact semantic version of at most 64 characters" });
+  }
+  const record = m as Record<string, unknown>;
+  for (const key of TREE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      fieldRefusals.push({ rule: R.packageJsonField, file: "package.json", detail: `package.json carries no \`${key}\`: npm would read it as a package tree, outside the package` });
+    }
+  }
+  for (const key of PATH_FIELDS) {
+    const bad = pathStrings(record[key]).find(escapesPackage);
+    if (bad !== undefined) {
+      fieldRefusals.push({ rule: R.packageJsonPath, file: "package.json", detail: `\`${key}\` names only package-relative paths (no absolute path, no \`..\`): ${JSON.stringify(bad.slice(0, 100))}` });
+    }
+  }
+  if (fieldRefusals.length > 0) return { ok: false, refusals: bounded(fieldRefusals) };
   const declared = m.cinatra && typeof m.cinatra === "object" ? m.cinatra.kind : undefined;
   if (declared !== kind) {
     return {
@@ -253,11 +345,16 @@ export async function checkProposedFiles(
       await mkdir(path.dirname(abs), { recursive: true });
       await writeFile(abs, f.content, { encoding: "utf8", flag: "wx" });
     }
-    const packaging = await readSkillPackagingSignalsFromStore(dir);
+    let packaging: Awaited<ReturnType<typeof readSkillPackagingSignalsFromStore>>;
     let findings: Awaited<ReturnType<typeof readKindRoleFindingsFromStore>>;
     try {
+      packaging = await readSkillPackagingSignalsFromStore(dir);
       findings = await readKindRoleFindingsFromStore(dir);
     } catch (err) {
+      // Nesting deep enough to exhaust the stack of a recursive reader (code the parser walks, JSON a rule walks).
+      if (err instanceof RangeError && /call stack/i.test(err.message)) {
+        return { ok: false, refusals: [{ rule: PROPOSAL_FILE_RULES.nestingTooDeep, detail: "a file nests too deeply for the rules to read it" }] };
+      }
       // A code file the shared rules' parser cannot read is the member's input, not a fault of the check.
       if (err instanceof ScannerError && /does not parse/.test(err.message)) {
         return { ok: false, refusals: [{ rule: PROPOSAL_FILE_RULES.codeUnreadable, detail: err.message.slice(0, 500) }] };
