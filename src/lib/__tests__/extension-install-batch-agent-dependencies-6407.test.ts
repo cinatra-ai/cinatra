@@ -25,6 +25,7 @@ type Kind = NonNullable<MemberSummary["kind"]>;
 
 const ROOT = "@example-org/root";
 const DEP = "@example-org/dep";
+const DEP_AGENT = "@example-org/dep-of-dep-agent";
 const actor: Actor = { actorType: "human", source: "ui", userId: "u1", orgId: null };
 const request = { packageName: ROOT, version: "1.0.0", actor };
 
@@ -54,16 +55,32 @@ function harness(opts: {
   authorizedKind?: Kind;
   /** The caller already authorized the root, as the install tool does. */
   adopt?: boolean;
+  /** The dependency itself depends on this agent (a second-level member). */
+  depAgent?: boolean;
   /** The dependency is already installed (at its pin, or another version). */
   depInstalledAt?: string;
 }) {
   const manifestKinds: Record<string, Kind> = {
     [ROOT]: opts.root,
     ...(opts.dep ? { [DEP]: opts.dep } : {}),
+    ...(opts.depAgent ? { [DEP_AGENT]: "agent" as Kind } : {}),
   };
   const planDeps: DependencyPlanDeps = {
     fetchSummary: async (packageName) => {
       const kind = manifestKinds[packageName]!;
+      const edgeTo = (target: string) => ({
+        packageName: target,
+        edgeType: "runtime",
+        versionConstraint: { kind: "semver-range", range: "*" },
+        requirement: "required",
+      });
+      if (packageName === DEP && opts.depAgent) {
+        return {
+          resolvedVersion: "1.0.0",
+          kind,
+          manifest: { name: packageName, version: "1.0.0", cinatra: { kind, dependencies: [edgeTo(DEP_AGENT)] } },
+        };
+      }
       const dependencies =
         packageName === ROOT && opts.dep
           ? [
@@ -209,6 +226,18 @@ describe("agentDependencies: refuse (cinatra#6407)", () => {
     await installExtensionWithDependencies({ ...request, agentDependencies: "refuse" }, deps);
     expect(work.installMember.mock.calls.map(([m]) => m.packageName)).toEqual([ROOT]);
     expect(work.updateMemberPackage).not.toHaveBeenCalled();
+  });
+
+  it("refuses an agent that would come in behind a dependency of another kind", async () => {
+    const { deps, work } = harness({ root: "agent", dep: "connector", depAgent: true });
+    const err = await refusal(
+      installExtensionWithDependencies({ ...request, agentDependencies: "refuse" }, deps),
+    );
+    expect(err).toMatchObject({
+      code: "AGENT_DEPENDENCY_NOT_INSTALLED",
+      message: expect.stringContaining(`${DEP_AGENT}@1.0.0`),
+    });
+    expectNothingStarted(work);
   });
 
   it("a dependency of another kind installs as before", async () => {

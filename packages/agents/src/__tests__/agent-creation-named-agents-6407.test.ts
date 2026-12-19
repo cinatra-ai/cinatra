@@ -16,6 +16,7 @@ const storeMock = vi.hoisted(() => ({
   decideAgentCreationRequestCas: vi.fn(),
   markAgentCreationRequestPublished: vi.fn(),
   markAgentCreationRequestNotificationSent: vi.fn(),
+  recordAgentCreationRequestProposalPackage: vi.fn(() => true),
   computeSnapshotHash: vi.fn(() => "fakehash"),
   AgentCreationRequestNotFoundError: class extends Error {},
   StaleProposalError: class extends Error {
@@ -59,45 +60,59 @@ const betterAuthDbMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/better-auth-db", () => betterAuthDbMock);
 
-// The instance's operator-vendor segment. cinatra#2597: the REAL
-// `agent_source_write_files` rewrites `package.json#name` UNCONDITIONALLY to
-// `@<resolveInstanceVendorSegment()>/<packageSlug>`, and `agent_source_publish`
-// reads the canonical name back off that same package.json — so the published
-// identity is ALWAYS instance-scoped, whatever the author proposed. The mock
-// below reproduces that rewrite instead of hiding it.
+// The instance's operator-vendor segment. cinatra#2597 / cinatra#6332: the
+// proposal build names the package `@<resolveInstanceVendorSegment()>/<packageSlug>`,
+// whatever the author proposed, so the published identity is ALWAYS
+// instance-scoped.
+const INSTANCE_NS = "@instance-ns";
 
-// Mock the handlers.ts circular target (materializeAndPublish lazy-imports it).
+// The source tools the APPROVAL calls to write the approved source (cinatra#6332:
+// the proposal build never calls them).
 const innerHandlersMock = vi.hoisted(() => ({
   createAgentBuilderPrimitiveHandlers: vi.fn(() => ({
     agent_source_write: vi.fn(async () => ({ written: true })),
     agent_source_write_files: vi.fn(async () => ({ written: true })),
-    agent_source_compile: vi.fn(async () => ({ compiled: true })),
-    // cinatra#2597 — this used to return a bare `{ published: true }` with NO
-    // packageName, which meant the namespace rewrite simply did not exist in
-    // the test world. It now returns the namespace-rewritten canonical name the
-    // real primitive returns. Every test that relies on THIS default uses
-    // packageSlug "test-agent" (SAMPLE_INPUT), so the rewritten name is fixed;
-    // the controlled-pair tests below install their own handler map and derive
-    // it from the slug.
-    //
-    // The return type is annotated with every field OPTIONAL beyond `published`
-    // so a per-test handler map that returns a narrower object stays assignable
-    // to this mock — the real primitive can also return `{ error }` instead.
-    agent_source_publish: vi.fn(
-      async (): Promise<{
-        published?: boolean;
-        packageName?: string;
-        packageVersion?: string;
-        error?: string;
-      }> => ({
-        published: true,
-        packageName: "@instance-ns/test-agent",
-        packageVersion: "0.1.0",
-      }),
-    ),
   })),
 }));
 vi.mock("../mcp/handlers", () => innerHandlersMock);
+
+// cinatra#6332 — the proposal build publishes with the publisher directly, from
+// a private temporary folder; the stand-in reads the package.json written there
+// and answers the integrity of a fixed tarball.
+const publisherMock = vi.hoisted(() => ({
+  publishAgentPackageFromGitDir: vi.fn(
+    async (input: {
+      agentDir: string;
+      distTag?: string;
+      beforeRegistryWrite?: (p: { packageName: string; packageVersion: string; integrity: string }) => Promise<void>;
+    }): Promise<Record<string, unknown>> => {
+      const { readFile } = await import("node:fs/promises");
+      const pkg = JSON.parse(await readFile(`${input.agentDir}/package.json`, "utf8")) as { name: string; version: string };
+      const integrity = "sha512-Zml4dHVyZS1ieXRlcw==";
+      await input.beforeRegistryWrite?.({ packageName: pkg.name, packageVersion: pkg.version, integrity });
+      return { packageName: pkg.name, packageVersion: pkg.version, registryUrl: "http://registry.fixture.test", published: true, alreadyPublished: false, integrity };
+    },
+  ),
+  isVersionPublished: vi.fn(async () => true),
+  setRegistryDistTag: vi.fn(async () => undefined),
+}));
+vi.mock("../verdaccio/client", () => publisherMock);
+// The build's rules, stood in for the fixture flow (the 6332 test runs them for real).
+vi.mock("../validate-agent-json", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../validate-agent-json")>()),
+  validateOasAgentJson: vi.fn(() => []),
+}));
+vi.mock("../mcp/agent-source-review-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../mcp/agent-source-review-checks")>()),
+  runDeterministicReview: vi.fn(() => ({ blockers: [], warnings: [], suggestions: [], findings: [] })),
+}));
+vi.mock("@cinatra-ai/extensions/license-detection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/license-detection")>()),
+  detectSpdxLicense: vi.fn(async () => ({ tier: "permissive", spdxId: "MIT" })),
+}));
+vi.mock("../agent-creation-review", () => ({
+  handleAgentCreationReview: vi.fn(async () => ({ ok: true, blockers: [], warnings: [], suggestions: [], findings: [] })),
+}));
 
 // Mock the store import for the slug-collision check AND the post-publish
 // template-id lookup (cinatra#1327 — approveAndPublishCreationRequest resolves
@@ -121,9 +136,23 @@ const storeReadMock = vi.hoisted(() => {
       async (packageName: string) => templateRowsByPackageName.get(packageName) ?? null,
     ),
     updateAgentTemplate: vi.fn(async () => undefined),
+    updateAgentTemplateOrigin: vi.fn(async () => undefined),
   };
 });
 vi.mock("../store", () => storeReadMock);
+
+// cinatra#6332 — the approval installs the published version through the
+// install pipeline; its entry and the trust check's publish record stand in.
+const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
+vi.mock("@/lib/extension-install-batch", () => pipelineMock);
+const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined) }));
+vi.mock("@/lib/extension-trust-config", () => trustMock);
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("../agent-template-identity", () => ({
+  claimOfAuthorizedTemplate: vi.fn(() => ({})),
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 // Mock the lazily-imported notifications server surface (issue #79 emits).
 // `hostState.loaded` flips when the "@/lib/notifications-host" adapter
@@ -155,6 +184,7 @@ const devExtensionsMock = vi.hoisted(() => ({
 vi.mock("@/lib/dev-extensions", () => devExtensionsMock);
 const identityMock = vi.hoisted(() => ({
   readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "instance-ns" })),
+  markFirstPublishedIfCurrentScope: vi.fn(),
 }));
 vi.mock("@/lib/instance-identity-store", () => identityMock);
 
@@ -163,7 +193,7 @@ type Trust =
   | { state: "installed-trusted"; version: string | null; tier: "trusted-signed" | "trusted-bootstrap" | "shipped" }
   | { state: "installed-untrusted"; reason: string }
   | { state: "not-installed" };
-const trustMock = vi.hoisted(() => {
+const agentTrustMock = vi.hoisted(() => {
   const states = new Map<string, Trust>();
   return {
     states,
@@ -173,7 +203,7 @@ const trustMock = vi.hoisted(() => {
     ),
   };
 });
-vi.mock("@/lib/extension-install-anchor", () => ({ readInstalledAgentTrust: trustMock.readInstalledAgentTrust }));
+vi.mock("@/lib/extension-install-anchor", () => ({ readInstalledAgentTrust: agentTrustMock.readInstalledAgentTrust }));
 
 const shippedMock = vi.hoisted(() => ({
   shippedRowImage: vi.fn(async (): Promise<{ sourceDir: string; version: string } | null> => null),
@@ -181,19 +211,13 @@ const shippedMock = vi.hoisted(() => ({
 }));
 vi.mock("../install-from-package", () => shippedMock);
 
-const batchMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
-vi.mock("@/lib/extension-install-batch", () => batchMock);
-vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
-const canonicalStoreMock = vi.hoisted(() => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));
-vi.mock("@cinatra-ai/extensions/canonical-store", () => canonicalStoreMock);
-const trustConfigMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined) }));
-vi.mock("@/lib/extension-trust-config", () => trustConfigMock);
 
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
   handleAgentCreationRequestDecide,
   installPublishedAgentThroughPipeline,
+  agentDependencyRefusalOf,
 } from "../mcp/agent-creation-request-handlers";
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
@@ -296,11 +320,11 @@ beforeEach(() => {
   storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 0 });
   storeReadMock.templateRowsByPackageName.clear();
   betterAuthDbMock.countOtherPlatformAdmins.mockResolvedValue(1);
-  trustMock.states.clear();
+  agentTrustMock.states.clear();
   // An agent installed from the instance's own local registry (its approval recorded).
-  trustMock.states.set(LOCAL_AGENT, { state: "installed-trusted", version: "1.0.0", tier: "trusted-bootstrap" });
+  agentTrustMock.states.set(LOCAL_AGENT, { state: "installed-trusted", version: "1.0.0", tier: "trusted-bootstrap" });
   // An agent installed from the marketplace (signature and source accepted).
-  trustMock.states.set(MARKET_AGENT, { state: "installed-trusted", version: "1.1.0", tier: "trusted-signed" });
+  agentTrustMock.states.set(MARKET_AGENT, { state: "installed-trusted", version: "1.1.0", tier: "trusted-signed" });
 });
 
 describe("a proposal names only installed, approved agents (cinatra#6407)", () => {
@@ -308,7 +332,7 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
     const out = await propose(proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] }));
     expect(out.error).toBeUndefined();
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalled();
-    expect(trustMock.readInstalledAgentTrust).toHaveBeenCalledWith(LOCAL_AGENT, "org-1", expect.anything());
+    expect(agentTrustMock.readInstalledAgentTrust).toHaveBeenCalledWith(LOCAL_AGENT, "org-1", expect.anything());
   });
 
   it("an agent installed from the marketplace passes", async () => {
@@ -319,7 +343,7 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
 
   it("an agent shipped in the image (or synced from the development lock) passes", async () => {
     const shipped = "@example-vendor/shipped-helper-agent";
-    trustMock.states.set(shipped, { state: "installed-trusted", version: "2.0.0", tier: "shipped" });
+    agentTrustMock.states.set(shipped, { state: "installed-trusted", version: "2.0.0", tier: "shipped" });
     const out = await propose(proposal({ subflows: [shipped], agentDeps: [shipped] }));
     expect(out.error).toBeUndefined();
     expect(storeMock.createAgentCreationRequest).toHaveBeenCalled();
@@ -327,7 +351,7 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
 
   it("the check asks the shipped-row judgement for kind agent", async () => {
     await propose(proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] }));
-    const deps = (trustMock.readInstalledAgentTrust.mock.calls[0] as unknown[])[2] as {
+    const deps = (agentTrustMock.readInstalledAgentTrust.mock.calls[0] as unknown[])[2] as {
       shippedImage: (row: unknown) => Promise<boolean>;
     };
     const row = { packageName: LOCAL_AGENT };
@@ -341,50 +365,87 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
   it("a proposal that names no agent reads nothing", async () => {
     const out = await propose(proposal({ subflows: [], agentDeps: [] }));
     expect(out.error).toBeUndefined();
-    expect(trustMock.readInstalledAgentTrust).not.toHaveBeenCalled();
+    expect(agentTrustMock.readInstalledAgentTrust).not.toHaveBeenCalled();
   });
 
-  it("refuses a pending proposal, naming it, and saves nothing", async () => {
+  const memberText = (name: string) =>
+    "This agent cannot be proposed: it names an agent that is not available here. A new agent may use only " +
+    "agents that are installed on this instance at an approved version. " +
+    `${name}: not installed on this instance at an approved version. ` +
+    "An administrator has to install or approve it first, or the flow has to do without it. " +
+    "The proposal was not saved.";
+
+  it("a member cannot tell a colleague's pending proposal from an invented name; nothing is saved or published", async () => {
     storeMock.listAgentCreationRequests.mockReturnValue([
-      { packageName: "@author/draft-helper-agent", packageSlug: "draft-helper-agent", status: "proposed" },
+      { packageName: "@author/draft-helper-agent", packageSlug: "draft-helper-agent", status: "proposed", authorId: "user-colleague" },
+    ] as never);
+    const pending = await propose(proposal({ subflows: [PENDING_AGENT], agentDeps: [PENDING_AGENT] }));
+    expect(pending.code).toBe("proposal_names_unavailable_agent");
+    expect(pending.error).toBe(memberText(PENDING_AGENT));
+    expect(pending.agents).toEqual([
+      { packageName: PENDING_AGENT, reason: "not installed on this instance at an approved version" },
+    ]);
+    const invented = await propose(proposal({ subflows: [INVENTED_AGENT], agentDeps: [INVENTED_AGENT] }));
+    expect(invented.error).toBe(memberText(INVENTED_AGENT));
+    expect(invented.agents).toEqual([
+      { packageName: INVENTED_AGENT, reason: "not installed on this instance at an approved version" },
+    ]);
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
+  });
+
+  it("a member reads the state of a proposal of their own", async () => {
+    storeMock.listAgentCreationRequests.mockReturnValue([
+      { packageName: "@author/draft-helper-agent", packageSlug: "draft-helper-agent", status: "rejected", authorId: "user-author" },
     ] as never);
     const out = await propose(proposal({ subflows: [PENDING_AGENT], agentDeps: [PENDING_AGENT] }));
-    expect(out.code).toBe("proposal_names_unavailable_agent");
+    expect(out.agents).toEqual([{ packageName: PENDING_AGENT, reason: "not approved: its proposal was rejected" }]);
+  });
+
+  it("an administrator reads the detailed reason", async () => {
+    storeMock.listAgentCreationRequests.mockReturnValue([
+      { packageName: "@author/draft-helper-agent", packageSlug: "draft-helper-agent", status: "proposed", authorId: "user-colleague" },
+    ] as never);
+    const input = proposal({ subflows: [PENDING_AGENT], agentDeps: [PENDING_AGENT] });
+    const out = (await handleAgentCreationRequestPropose(req("agent_creation_request_propose", input, ADMIN))) as {
+      error?: string;
+      agents?: unknown;
+    };
     expect(out.agents).toEqual([
       { packageName: PENDING_AGENT, reason: "not approved: it is a proposal that waits for a decision" },
     ]);
-    expect(out.error).toBe(
-      "This agent cannot be proposed: it names an agent that is not available here. A new agent may use only " +
-        "agents that are installed on this instance at an approved version. " +
-        `${PENDING_AGENT}: not approved: it is a proposal that waits for a decision. ` +
-        "An administrator has to install or approve it first, or the flow has to do without it. " +
-        "The proposal was not saved.",
-    );
+    expect(out.error).toContain(`${PENDING_AGENT}: not approved: it is a proposal that waits for a decision.`);
     expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
   });
 
   it("refuses a marketplace agent that is not installed, naming it", async () => {
     const notInstalled = "@example-vendor/translate-agent";
     const out = await propose(proposal({ subflows: [notInstalled], agentDeps: [notInstalled] }));
     expect(out.code).toBe("proposal_names_unavailable_agent");
-    expect(out.agents).toEqual([{ packageName: notInstalled, reason: "not installed on this instance" }]);
-    expect(out.error).toContain(`${notInstalled}: not installed on this instance.`);
+    expect(out.error).toBe(memberText(notInstalled));
     expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
   });
 
-  it("refuses an invented name, naming it", async () => {
-    const out = await propose(proposal({ subflows: [INVENTED_AGENT], agentDeps: [INVENTED_AGENT] }));
-    expect(out.code).toBe("proposal_names_unavailable_agent");
-    expect(out.agents).toEqual([{ packageName: INVENTED_AGENT, reason: "not installed on this instance" }]);
-    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
-  });
-
-  it("refuses an installed agent that did not pass the trust check, with its reason", async () => {
-    trustMock.states.set(MARKET_AGENT, { state: "installed-untrusted", reason: "its install does not pass the trust check (x)" });
-    const out = await propose(proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] }));
-    expect(out.agents).toEqual([
-      { packageName: MARKET_AGENT, reason: "not approved: its install does not pass the trust check (x)" },
+  it("no operator setting or raw read error reaches a member; an administrator and the server log get them", async () => {
+    const detail = "its install does not pass the trust check (registry registry.internal.example is not a trusted activation host (marketplace.example))";
+    agentTrustMock.states.set(MARKET_AGENT, { state: "installed-untrusted", reason: detail });
+    agentTrustMock.states.set(LOCAL_AGENT, { state: "installed-untrusted", reason: "its install could not be checked (connect ECONNREFUSED 10.0.0.7:5432)" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const member = await propose(proposal({ subflows: [MARKET_AGENT, LOCAL_AGENT], agentDeps: [MARKET_AGENT, LOCAL_AGENT] }));
+    expect(member.error).not.toMatch(/registry\.internal|marketplace\.example|ECONNREFUSED|10\.0\.0\.7/);
+    expect(JSON.stringify(member.agents)).not.toMatch(/registry\.internal|marketplace\.example|ECONNREFUSED|10\.0\.0\.7/);
+    expect(member.agents).toEqual([
+      { packageName: MARKET_AGENT, reason: "not installed on this instance at an approved version" },
+      { packageName: LOCAL_AGENT, reason: "not installed on this instance at an approved version" },
     ]);
+    expect(warn.mock.calls.flat().join(" ")).toContain("registry.internal.example");
+    const admin = (await handleAgentCreationRequestPropose(
+      req("agent_creation_request_propose", proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] }), ADMIN),
+    )) as { error?: string; agents?: unknown };
+    expect(admin.agents).toEqual([{ packageName: MARKET_AGENT, reason: `not approved: ${detail}` }]);
+    expect(admin.error).toContain("registry.internal.example");
+    warn.mockRestore();
   });
 
   it("names every unavailable agent, the subflow-only and the dependency-only ones too", async () => {
@@ -415,7 +476,7 @@ describe("a proposal names only installed, approved agents (cinatra#6407)", () =
       proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT], connectorDeps: ["@example-vendor/mail-connector"] }),
     );
     expect(out.error).toBeUndefined();
-    expect(trustMock.readInstalledAgentTrust).not.toHaveBeenCalledWith("@example-vendor/mail-connector", "org-1", expect.anything());
+    expect(agentTrustMock.readInstalledAgentTrust).not.toHaveBeenCalledWith("@example-vendor/mail-connector", "org-1", expect.anything());
   });
 
   it("an edit of a rejected proposal is checked the same way", async () => {
@@ -441,7 +502,7 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
 
   it("refuses the approval when a named agent is no longer installed: nothing is decided or published", async () => {
     storeMock.readAgentCreationRequestById.mockReturnValue(savedRow(proposal({ subflows: [MARKET_AGENT], agentDeps: [MARKET_AGENT] })));
-    trustMock.states.delete(MARKET_AGENT);
+    agentTrustMock.states.delete(MARKET_AGENT);
     const out = await approve();
     expect(out.code).toBe("proposal_names_unavailable_agent");
     expect(out.error).toBe(
@@ -454,7 +515,8 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
     expect(out.request).toBeUndefined();
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
-    expect(batchMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+    expect(publisherMock.publishAgentPackageFromGitDir).not.toHaveBeenCalled();
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
   it("approves a proposal whose named agents are installed and approved", async () => {
@@ -465,6 +527,12 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
     const out = await approve();
     expect(out.error).toBeUndefined();
     expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalled();
+    // cinatra#6332 road: the approval builds and publishes the package, then installs that version once.
+    expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalledTimes(1);
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
+      expect.objectContaining({ agentDependencies: "refuse" }),
+    );
   });
 
   it("the approval's install installs one package, the new agent, and refuses to fetch any other agent", async () => {
@@ -475,13 +543,24 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
       publisherUserId: "user-admin",
       publisherOrgId: "org-1",
     });
-    expect(batchMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
-    expect(batchMock.installExtensionWithDependencies).toHaveBeenCalledWith(
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
+    expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
       expect.objectContaining({
         packageName: "@instance-ns/parent-agent",
         allowedRootKinds: ["agent"],
         agentDependencies: "refuse",
       }),
     );
+  });
+});
+
+describe("the source tools' private publish returns the install guard's refusal (cinatra#6407)", () => {
+  it("maps the guard's refusal to the tool's error form, and nothing else", () => {
+    const guard = Object.assign(new Error("@x/parent-agent cannot be installed: it needs the agent @x/helper-agent@1.0.0, …"), {
+      code: "AGENT_DEPENDENCY_NOT_INSTALLED",
+    });
+    expect(agentDependencyRefusalOf(guard)).toEqual({ error: guard.message, code: "AGENT_DEPENDENCY_NOT_INSTALLED" });
+    expect(agentDependencyRefusalOf(Object.assign(new Error("other"), { code: "INSTALLED_VERSION_CONFLICT" }))).toBeNull();
+    expect(agentDependencyRefusalOf("AGENT_DEPENDENCY_NOT_INSTALLED")).toBeNull();
   });
 });

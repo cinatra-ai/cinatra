@@ -246,7 +246,9 @@ export async function handleAgentCreationRequestPropose(
     skillMd: input.skillMd ?? null,
   };
   // cinatra#6407 — every agent the proposal names is installed here and approved.
-  const namedRefusal = await refuseUnavailableNamedAgents({ ...snapshot, orgId, stage: "proposal" });
+  const namedRefusal = await refuseUnavailableNamedAgents({
+    ...snapshot, orgId, stage: "proposal", viewer: { userId, admin: isPlatformAdminActor(req.actor) },
+  });
   if (namedRefusal) return namedRefusal;
   // cinatra#6316 — refused before anything is saved when the skill text has no
   // unambiguous place in the flow.
@@ -430,6 +432,7 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   // cinatra#6407 — the edited flow and package.json name only installed, approved agents.
   const editNamed = cur.authorId !== userId ? null : await refuseUnavailableNamedAgents({
     oas: input.oas ?? cur.proposalSnapshot.oas, packageJson: input.packageJson ?? cur.proposalSnapshot.packageJson, orgId, stage: "proposal",
+    viewer: { userId, admin: isPlatformAdminActor(req.actor) },
   });
   if (editNamed) return editNamed;
   if (cur.authorId !== userId) {
@@ -1052,7 +1055,11 @@ async function approveAndPublishCreationRequest(input: {
   const blocker = cur.status === "proposed" ? await findPublishBlocker() : null;
   if (blocker) return { ...blocker };
   // cinatra#6407 — asked again at the approval: nothing is decided or fetched otherwise.
-  const named = cur.status === "proposed" ? await refuseUnavailableNamedAgents({ ...cur.proposalSnapshot, orgId, stage: "approval" }) : null;
+  const named = cur.status === "proposed"
+    ? await refuseUnavailableNamedAgents({
+        ...cur.proposalSnapshot, orgId, stage: "approval", viewer: { userId: decidedBy, admin: isPlatformAdminActor(adminActor) },
+      })
+    : null;
   if (named) return named;
   // cinatra#6316 — a proposal saved before this rule whose skill text has no
   // place in its flow is refused here, before the approval is recorded.
@@ -1820,6 +1827,16 @@ export function refuseSkillMdInAgentPackage(
 }
 
 /**
+ * cinatra#6407: the refusal of the install guard (`agentDependencies:
+ * "refuse"`: an agent this package depends on is not installed at the planned
+ * version) in a tool's error form, or null for any other error.
+ */
+export function agentDependencyRefusalOf(err: unknown): { error: string; code: string } | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "AGENT_DEPENDENCY_NOT_INSTALLED" && err instanceof Error ? { error: err.message, code } : null;
+}
+
+/**
  * Install a package just published to the private destination through the
  * shared install road, then give its template the publisher and the published
  * status the direct install gave it. Throws what the road throws (an identity
@@ -1935,7 +1952,7 @@ export type NamedAgentDeps = {
   readInstalled: (packageName: string, orgId: string) => Promise<InstalledAgentTrust>;
   /** The organization's agent proposals: the names each is known by (the
    *  proposed name and the name it is published under here) and its state. */
-  listProposals: (orgId: string) => Promise<Array<{ names: string[]; status: string }>>;
+  listProposals: (orgId: string) => Promise<Array<{ names: string[]; status: string; authorId: string }>>;
   parseEdges: (packageJson: unknown) => Promise<Array<{ packageName: string; kind?: string }>>;
 };
 
@@ -1994,8 +2011,9 @@ async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
   return {
     readInstalled: async (packageName, orgId) => {
       const { readInstalledAgentTrust } = await import("@/lib/extension-install-anchor");
-      const { shippedRowImage } = await import("../install-from-package");
+      const { isShippedRowSource, shippedRowImage } = await import("../install-from-package");
       return readInstalledAgentTrust(packageName, orgId, {
+        isShippedRow: isShippedRowSource,
         shippedImage: async (row) => (await shippedRowImage(row, "agent")) !== null,
       });
     },
@@ -2011,6 +2029,7 @@ async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
       return listAgentCreationRequests({ orgId, status: "all", limit: 1000 }).map((row) => ({
         names: [row.packageName, ...(vendor ? [`@${vendor}/${row.packageSlug}`] : [])],
         status: row.status,
+        authorId: row.authorId,
       }));
     },
     parseEdges: async (packageJson) => {
@@ -2021,18 +2040,27 @@ async function defaultNamedAgentDeps(): Promise<NamedAgentDeps> {
   };
 }
 
+/** The detailed reason an agent is not available, and whether it comes from a
+ *  proposal (a member may read that only about a proposal of their own). */
 function reasonOf(
   trust: InstalledAgentTrust,
   proposal: { status: string } | undefined,
-): string | null {
+): { detail: string; fromProposal: boolean } | null {
   if (trust.state === "installed-trusted") return null;
-  if (trust.state === "installed-untrusted") return `not approved: ${trust.reason}`;
+  if (trust.state === "installed-untrusted") return { detail: `not approved: ${trust.reason}`, fromProposal: false };
   if (proposal && (proposal.status === "proposed" || proposal.status === "draft")) {
-    return "not approved: it is a proposal that waits for a decision";
+    return { detail: "not approved: it is a proposal that waits for a decision", fromProposal: true };
   }
-  if (proposal && proposal.status === "rejected") return "not approved: its proposal was rejected";
-  return "not installed on this instance";
+  if (proposal && proposal.status === "rejected") {
+    return { detail: "not approved: its proposal was rejected", fromProposal: true };
+  }
+  return { detail: "not installed on this instance", fromProposal: false };
 }
+
+/** What a member who is not an administrator reads about a named agent: the
+ *  install state and the trust check's reason carry operator settings and read
+ *  errors, and another member's proposal is not theirs to see. */
+const NAMED_AGENT_MEMBER_REASON = "not installed on this instance at an approved version";
 
 /**
  * The refusal of a proposal (or of its approval) that names an agent which is
@@ -2045,6 +2073,10 @@ export async function refuseUnavailableNamedAgents(input: {
   packageJson: unknown;
   orgId: string;
   stage: "proposal" | "approval";
+  /** Who asks: an administrator reads every detail; a member reads, per named
+   *  agent, its name and one generic reason, or the state of a proposal of
+   *  their own (the proposal list and get tools show a member only their own). */
+  viewer: { userId: string; admin: boolean };
   deps?: NamedAgentDeps;
 }): Promise<NamedAgentRefusal | null> {
   const verb = input.stage === "approval" ? "approved" : "proposed";
@@ -2073,7 +2105,7 @@ export async function refuseUnavailableNamedAgents(input: {
   const all = [...new Set([...named.subflows, ...named.dependencies])].sort();
   if (all.length === 0) return null;
 
-  let proposals: Array<{ names: string[]; status: string }> = [];
+  let proposals: Array<{ names: string[]; status: string; authorId: string }> = [];
   try {
     proposals = await deps.listProposals(input.orgId);
   } catch {
@@ -2081,22 +2113,41 @@ export async function refuseUnavailableNamedAgents(input: {
   }
   const proposalFor = (name: string) => proposals.find((p) => p.names.includes(name));
 
-  const unavailable: Array<{ packageName: string; reason: string }> = [];
+  const unavailable: Array<{ packageName: string; reason: string; detail: string }> = [];
   for (const packageName of all) {
-    const reason = reasonOf(await deps.readInstalled(packageName, input.orgId), proposalFor(packageName));
-    if (reason) unavailable.push({ packageName, reason });
+    const proposal = proposalFor(packageName);
+    const reason = reasonOf(await deps.readInstalled(packageName, input.orgId), proposal);
+    if (!reason) continue;
+    const own = reason.fromProposal && proposal?.authorId === input.viewer.userId;
+    unavailable.push({
+      packageName,
+      reason: input.viewer.admin || own ? reason.detail : NAMED_AGENT_MEMBER_REASON,
+      detail: reason.detail,
+    });
   }
   if (unavailable.length > 0) {
+    const details = unavailable.map((a) => `${a.packageName}: ${a.detail}`).join("; ");
+    // The detail always reaches the server log; the answer carries it for an
+    // administrator only (refusalFor, as for a build refusal).
+    console.warn(`[agent_creation_request] ${input.stage} refused, named agents not available: ${details}`);
+    const shown = refusalFor(
+      {
+        code: PROPOSAL_NAMES_UNAVAILABLE_AGENT,
+        error:
+          `This agent cannot be ${verb}: it names ${unavailable.length === 1 ? "an agent" : "agents"} that ` +
+          `${unavailable.length === 1 ? "is" : "are"} not available here. A new agent may use only agents that are ` +
+          "installed on this instance at an approved version. " +
+          unavailable.map((a) => `${a.packageName}: ${a.reason}.`).join(" ") +
+          " An administrator has to install or approve it first, or the flow has to do without it." +
+          after,
+        ...(unavailable.some((a) => a.reason !== a.detail) ? { adminDetail: details } : {}),
+      },
+      input.viewer.admin,
+    );
     return {
       code: PROPOSAL_NAMES_UNAVAILABLE_AGENT,
-      agents: unavailable,
-      error:
-        `This agent cannot be ${verb}: it names ${unavailable.length === 1 ? "an agent" : "agents"} that ` +
-        `${unavailable.length === 1 ? "is" : "are"} not available here. A new agent may use only agents that are ` +
-        "installed on this instance at an approved version. " +
-        unavailable.map((a) => `${a.packageName}: ${a.reason}.`).join(" ") +
-        " An administrator has to install or approve it first, or the flow has to do without it." +
-        after,
+      error: shown.error,
+      agents: unavailable.map(({ packageName, reason }) => ({ packageName, reason })),
     };
   }
 

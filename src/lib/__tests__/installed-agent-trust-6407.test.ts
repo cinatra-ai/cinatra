@@ -143,6 +143,18 @@ describe("readInstalledAgentTrust (cinatra#6407)", () => {
   });
 });
 
+// A marketplace install of the same package, beside the image's anchor.
+const overrideRow = {
+  ...shippedRow,
+  id: "row-override",
+  organizationId: ORG,
+  ownerLevel: "organization",
+  status: "active",
+  source: { type: "verdaccio", packageName: SHIPPED_AGENT, version: "1.2.0", registryUrl: "https://marketplace.example/", integrity: "sha512-abc" },
+  version: "1.2.0",
+};
+const isBundled = (row: { source?: { type?: string } }) => row.source?.type === "bundled";
+
 describe("an agent that shipped with the instance (cinatra#6407)", () => {
   it("a shipped row the image inventory binds counts as installed and approved", async () => {
     const shippedImage = vi.fn(async () => true);
@@ -150,6 +162,7 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
       readRows: async () => [shippedRow] as never,
       resolveAnchor: async () => null,
       shippedImage,
+      isShippedRow: isBundled,
     });
     expect(out).toEqual({ state: "installed-trusted", version: "2.0.0", tier: "shipped" });
     expect(shippedImage).toHaveBeenCalledWith(shippedRow);
@@ -160,11 +173,48 @@ describe("an agent that shipped with the instance (cinatra#6407)", () => {
       readRows: async () => [shippedRow] as never,
       resolveAnchor: async () => null,
       shippedImage: async () => false,
+      isShippedRow: isBundled,
     });
     expect(out).toEqual({
       state: "installed-untrusted",
       reason: "its install record does not show an install that passed the trust check",
     });
+  });
+
+  it("a pipeline install that FAILS the trust check refuses although the package also ships", async () => {
+    signature.resolveSignatureVerdict.mockReturnValue(false);
+    const shippedImage = vi.fn(async () => true);
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [overrideRow, shippedRow] as never,
+      resolveAnchor: async () => anchor("https://marketplace.example/"),
+      classify: classifyRecordedInstall,
+      shippedImage,
+      isShippedRow: isBundled,
+    });
+    expect(out).toMatchObject({ state: "installed-untrusted", reason: expect.stringContaining("does not pass the trust check") });
+    expect(shippedImage).not.toHaveBeenCalled();
+  });
+
+  it("a pipeline install that passes decides when the package also ships", async () => {
+    signature.resolveSignatureVerdict.mockReturnValue(true);
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [overrideRow, shippedRow] as never,
+      resolveAnchor: async () => anchor("https://marketplace.example/"),
+      classify: classifyRecordedInstall,
+      shippedImage: async () => true,
+      isShippedRow: isBundled,
+    });
+    expect(out).toEqual({ state: "installed-trusted", version: "1.2.0", tier: "trusted-signed" });
+  });
+
+  it("a live override row without an install record that passed is not rescued by the shipped row", async () => {
+    const out = await readInstalledAgentTrust(SHIPPED_AGENT, ORG, {
+      readRows: async () => [overrideRow, shippedRow] as never,
+      resolveAnchor: async () => null,
+      shippedImage: async () => true,
+      isShippedRow: isBundled,
+    });
+    expect(out.state).toBe("installed-untrusted");
   });
 
   it("without the shipped-row judgement no row counts as shipped (fail-closed default)", async () => {

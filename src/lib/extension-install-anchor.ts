@@ -1495,6 +1495,9 @@ type AgentTrustDeps = {
   /** Whether a live row is exactly the package the instance shipped (the
    *  shipped-row judgement); absent = no row counts as shipped (fail-closed). */
   shippedImage: (row: InstalledRow) => Promise<boolean>;
+  /** Whether a row is of a shipped kind at all (the image's anchor, or a
+   *  development checkout's own row); absent = no row is (fail-closed). */
+  isShippedRow: (row: InstalledRow) => boolean;
   resolveAnchor: (packageName: string, orgId: string) => Promise<InstallTrustAnchor | null>;
   classify: (anchor: InstallTrustAnchor, packageName: string) => Promise<{
     trusted: boolean;
@@ -1543,6 +1546,7 @@ const defaultAgentTrustDeps: AgentTrustDeps = {
     return readInstalledExtensionsByPackageName(packageName);
   },
   shippedImage: async () => false,
+  isShippedRow: () => false,
   // The org's own row, else the workspace row (the effective install for this
   // org), else a row without an organization (exact scope NULL).
   resolveAnchor: async (packageName, orgId) => {
@@ -1591,10 +1595,16 @@ export async function readInstalledAgentTrust(
       refusal = `its install does not pass the trust check (${verdict.reason})`;
     }
     // 2. A package the instance shipped (the image, or the development checkout),
-    //    bound to the image inventory by the shipped-row judgement.
-    for (const row of agentRows) {
-      if (await d.shippedImage(row)) {
-        return { state: "installed-trusted", version: row.version ?? null, tier: "shipped" };
+    //    bound to the image inventory by the shipped-row judgement: ONLY when no
+    //    live row of another kind exists here. Such a row is the install in force
+    //    (the agent's one template row is written by the install that ran, and the
+    //    boot reseed skips an equal version), so its verdict decides: an install
+    //    that fails the trust check refuses even when the package also ships.
+    if (agentRows.every((r) => d.isShippedRow(r))) {
+      for (const row of agentRows) {
+        if (await d.shippedImage(row)) {
+          return { state: "installed-trusted", version: row.version ?? null, tier: "shipped" };
+        }
       }
     }
     return { state: "installed-untrusted", reason: refusal };
