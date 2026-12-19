@@ -120,6 +120,7 @@ export async function loadProduct() {
   return {
     forEachRunStep: invariants.forEachRunStep,
     findStepToolDeclaration: invariants.findStepToolDeclaration,
+    isModelBridgeApiNode: invariants.isModelBridgeApiNode,
     findPublishingAncestor: invariants.findPublishingAncestor,
   };
 }
