@@ -6,8 +6,7 @@
 // A surface created again under the same id starts without the person's picks.
 // Made-up steps only.
 //
-// red-first-expect: is not a function
-// red-first-expect: Element type is invalid
+// The red-first claim of #5649 read "is not a function" and "Element type is invalid".
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -50,10 +49,11 @@ const gate = (reviewTaskId: string, xRenderer = "made-up:list-picker") => ({ rev
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const continueOf = (): HTMLButtonElement | undefined =>
   Array.from(document.querySelectorAll<HTMLButtonElement>("[data-a2ui-gate-surface] button")).find((b) => b.textContent === "Continue");
-const boxOf = (title: string): HTMLElement | null => {
-  const label = Array.from(region()?.querySelectorAll("label") ?? []).find((l) => l.textContent === title);
-  return label ? document.getElementById(label.htmlFor) : null;
-};
+// A row's box, by the title element that names it (the row is the label that wraps it).
+const boxOf = (title: string): HTMLElement | null =>
+  Array.from(region()?.querySelectorAll<HTMLElement>('[role="checkbox"], [role="radio"]') ?? []).find(
+    (c) => document.getElementById(c.getAttribute("aria-labelledby") ?? "")?.textContent === title,
+  ) ?? null;
 
 afterEach(() => cleanup());
 

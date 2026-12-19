@@ -363,7 +363,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
       >
         {control}
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
           <Label asChild className="font-semibold text-foreground">
             <span id={titleId(i)}>{o.label}</span>
           </Label>
@@ -372,7 +372,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
               {o.detail}
             </span>
           )}
-        </div>
+        </span>
       </label>
     );
     const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
