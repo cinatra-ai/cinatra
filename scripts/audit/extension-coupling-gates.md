@@ -1314,7 +1314,7 @@ A pack says which host tools (MCP primitives) it uses in
 installing the consumer does not install the tool's owner unless the
 consumer also declares that owner in `cinatra.dependencies`. The rule is a
 finding class of `scripts/audit/extension-produces-deps-gate.mjs` (CI: job
-`perpetual-core`, step "Produced-artifact dependency gate", with its tests in
+`perpetual-core-gates`, step "Produced-artifact dependency gate", with its tests in
 the next step; no own workflow step). The gate's code names no pack and no
 tool; a test of record checks that no string in it is a tool of the inventory
 or a package name.
