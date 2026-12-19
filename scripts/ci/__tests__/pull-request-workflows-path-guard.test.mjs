@@ -26,6 +26,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { splitBuildOnlyHeadGuard } from "../build-only-heads.mjs";
 import { selectCiImpact } from "../ci-impact.mjs";
@@ -393,5 +394,75 @@ describe("no changed-path list spells a route the repository's own gates ban", (
       offenders,
       "a path list names what the workflow READS; it must not spell a route the MCP machine-flow gate bans — that gate scans .github/workflows too, so such a literal turns the gate red on the guard's own file. Name the namespace root instead.",
     ).toEqual([]);
+  });
+});
+
+// Concurrency of build-image.yml (maintainer decision of 2026-12-19): a newer run
+// cancels the older one for a pull request and NEVER on main. Two merges that
+// land close together used to cancel the first merge commit's build, whose
+// summary jobs then ended red although no test failed. The group and the
+// cancel-in-progress expression are evaluated for each kind of ref, so this pins
+// what GitHub computes and not only the text. The expressions use `&&`, `||`,
+// `==`, `!=`, quoted strings and format(), which JavaScript reads the same way.
+describe("build-image.yml concurrency: main builds do not cancel each other", () => {
+  const concurrency = parseYaml(read("build-image.yml")).concurrency;
+  const actionsFormat = (template, ...args) =>
+    String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]));
+  const run = (expression, github) =>
+    new Function("github", "format", `return (${expression});`)(github, actionsFormat);
+  const evaluate = (value, github) => {
+    if (typeof value === "boolean") return value;
+    const text = String(value);
+    const whole = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/.exec(text);
+    if (whole) return run(whole[1], github);
+    return text.replace(/\$\{\{\s*([\s\S]+?)\s*\}\}/g, (_, expression) => String(run(expression, github)));
+  };
+  const SHA_A = "a".repeat(40);
+  const SHA_B = "b".repeat(40);
+  const group = (ref, sha = SHA_A) => evaluate(concurrency.group, { ref, sha });
+  const cancels = (ref, sha = SHA_A) => evaluate(concurrency["cancel-in-progress"], { ref, sha });
+
+  it("has one workflow-level block with a group and a cancel-in-progress", () => {
+    expect(concurrency, "build-image.yml has no top-level concurrency block").toBeTruthy();
+    expect(typeof concurrency.group).toBe("string");
+    expect(concurrency["cancel-in-progress"]).toBeDefined();
+  });
+
+  it("gives every commit on main its own group, so no queued run replaces another", () => {
+    const first = group("refs/heads/main", SHA_A);
+    const second = group("refs/heads/main", SHA_B);
+    expect(first).not.toBe(second);
+    expect(first).toContain(SHA_A);
+    expect(second).toContain(SHA_B);
+  });
+
+  it("never cancels a run on main", () => {
+    expect(cancels("refs/heads/main", SHA_A)).toBe(false);
+    expect(cancels("refs/heads/main", SHA_B)).toBe(false);
+  });
+
+  it("keeps one group per pull request, whatever the head, and cancels the older run", () => {
+    const ref = "refs/pull/6451/merge";
+    expect(group(ref, SHA_A)).toBe(`image-${ref}`);
+    expect(group(ref, SHA_B)).toBe(`image-${ref}`);
+    expect(cancels(ref)).toBe(true);
+  });
+
+  it("keeps today's behaviour for tags, merge-queue candidates and other branches", () => {
+    for (const ref of [
+      "refs/tags/vNEXT",
+      "refs/heads/gh-readonly-queue/main/pr-1-abc",
+      "refs/heads/some-feature",
+    ]) {
+      expect(group(ref, SHA_A), ref).toBe(`image-${ref}`);
+      expect(group(ref, SHA_B), ref).toBe(`image-${ref}`);
+      expect(cancels(ref), ref).toBe(true);
+    }
+  });
+
+  it("shares no group between main and a pull request or a tag", () => {
+    const main = group("refs/heads/main", SHA_A);
+    expect(main).not.toBe(group("refs/pull/1/merge"));
+    expect(main).not.toBe(group("refs/tags/vOTHER"));
   });
 });

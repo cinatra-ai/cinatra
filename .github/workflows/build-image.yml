@@ -82,9 +82,21 @@ permissions:
   contents: read
   packages: write
 
+# A newer run cancels the older one of the same ref EXCEPT on main. A pull
+# request, a merge-queue candidate, a tag and a manual run on another branch keep
+# the group `image-<ref>` with cancelling on: a newer head makes the older run
+# pointless. A push to main takes a group of its own per commit
+# (`image-refs/heads/main-<sha>`) and never cancels: every merge commit's build
+# runs to its end, so the summary jobs of an earlier merge no longer turn red
+# because a later merge cancelled them. Cancelling alone is not enough: with the
+# group `image-refs/heads/main` and `cancel-in-progress: false`, GitHub keeps at
+# most ONE pending run per group and cancels an older pending run when a newer
+# one queues, so a third merge would still drop the second merge's build. A group
+# per commit has nothing to replace. The only runs that share it are runs at the
+# same commit (a push and a manual run), and those queue one behind the other.
 concurrency:
-  group: image-${{ github.ref }}
-  cancel-in-progress: true
+  group: image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Execution jobs use !cancelled(): prerequisite failures still reach their red
 # guards, while a newer PR head can stop old builds and suites. Job-level
