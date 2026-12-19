@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
+import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY, verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
 import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
 
@@ -25,6 +25,7 @@ import {
   readAgentRunByTaskId,
   readAgentTemplateById,
   readRunCoOwners,
+  readRunPauseSteps,
   // cinatra#3423: the canonical guarded conditional status writer — the ONE
   // statement the WayFlow gate is claimed with, mirroring the org-scoped CAS the
   // setup- branch already runs through `resumeRunFromSetupApproval`.
@@ -39,6 +40,7 @@ import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuc
 // ruling 1: "now").
 import { resumeRunFromSetupApproval } from "./resume-run-from-setup-approval";
 import { readWayflowSubmittedValues } from "./hitl-gate-submit";
+import { choiceAnswerCarriesPicks, choiceAnswerRefusal, readPausedStepChoice } from "./orchestrator-gate-predicate";
 // cinatra#2484: the setup-resume path is the LAST place a type-violating setup
 // value can be stopped before it becomes `agent_runs.inputParams` and reaches
 // the run. It needs the SAME effective schema the setup loop rendered from —
@@ -231,6 +233,49 @@ function assertSetupValuesSatisfyDeclaredMinLength(
   }
 }
 
+
+/**
+ * cinatra#5290 — the choice the paused step declares, read the way the pause
+ * read it (execution.ts): the steps bound to the run's source (else the
+ * template's), the step by the pause's verified gate node, else by the step
+ * number the gate recorded. The rows are those of the gate's own message, kept
+ * in the gate's durable values, and only when the verified node is the step's
+ * gate node (the pause's own rule); else they are not known here and only the
+ * count and the single choice are checked. A step with no choice checks
+ * nothing, and so does an answer that carries no picks (a bare approval): the
+ * check reads picks, it does not require them.
+ */
+async function assertChoiceAnswerFitsPausedStep(input: {
+  run: { id: string; orgId: string | null; a2aContextId: string | null };
+  taskId: string;
+  values: unknown;
+  gateSnapshot: { values?: Record<string, unknown> } | null;
+  templateSteps: unknown;
+}): Promise<void> {
+  const { run, taskId, values, gateSnapshot } = input;
+  // An answer that carries no picks is no choice answer: nothing is read for it.
+  if (!choiceAnswerCarriesPicks(values)) return;
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  const steps = bound ? (bound.approvalPolicy as { steps?: unknown }).steps : input.templateSteps;
+  const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
+  const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
+  const recordedStep = gateSnapshot?.values?.stepNumber;
+  const choice = readPausedStepChoice(
+    steps,
+    node !== null ? { node } : { stepNumber: typeof recordedStep === "number" ? recordedStep : null },
+  );
+  if (!choice) return;
+  const gateValues = gateSnapshot?.values;
+  const rowsFrom = choice.declaration.rowsFrom;
+  const rows =
+    node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
+      ? (gateValues[rowsFrom] ?? [])
+      : undefined;
+  const refusal = choiceAnswerRefusal(choice.declaration, values, rows);
+  if (refusal !== null) {
+    throw new Error(`Choice answer rejected: ${refusal}.`);
+  }
+}
 
 export async function approveReviewTaskInternal(
   reviewTaskId: string,
@@ -1097,6 +1142,10 @@ export async function approveReviewTaskInternal(
       // seen and nothing is sent; a refusal gives the claim back. A hold that cannot be read answers one
       // fixed text that names no run and carries no store error.
       await assertNoOpenPublishDecision(run.id).catch((err: unknown) => { throw publishHoldFault(err); });
+      // cinatra#5290: an answer of a step that declares a choice fits that
+      // choice, whichever screen or caller sent it. Read before the fence, so a
+      // refusal sends nothing and gives the claim back.
+      await assertChoiceAnswerFitsPausedStep({ run, taskId, values, gateSnapshot, templateSteps: template.approvalPolicy?.steps });
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
       // sent after it (cinatra#4245): the client with its 24h ceiling and the
       // runtime's long header/body timeouts, this leg's credential and the message.
