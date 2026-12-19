@@ -23,7 +23,6 @@ const BASE: ChatSystemPromptFragments = {
   systemPrompt: "PERSONA",
   skillSystemContext: "SKILLS",
   instanceContext: "\n\nINSTANCE",
-  extensionConfirmationPolicy: "\n\nPOLICY",
   userContext: "\n\nUser context:\nUC",
   // cinatra#3016 (lifecycle-b W5b) — the prompt window's run frame. Non-empty
   // here for the same reason the bound card is: the ordering case locates
@@ -94,7 +93,6 @@ describe("byte-stability", () => {
       systemPrompt: "PERSONA",
       skillSystemContext: "",
       instanceContext: "",
-      extensionConfirmationPolicy: "",
       userContext: "",
       runFrameContext: "",
       instanceFreezeState: "",
@@ -193,12 +191,12 @@ describe("precedence: policy is read after user-controlled content", () => {
     );
   });
 
-  it("the persona and the confirmation policy both precede every user-controlled fragment", () => {
+  it("the persona and the instance context both precede every user-controlled fragment", () => {
     const composed = composeChatSystemPrompt(BASE);
     for (const key of CHAT_SYSTEM_USER_CONTROLLED_FRAGMENTS) {
       const at = composed.indexOf(BASE[key].trim());
       expect(composed.indexOf(BASE.systemPrompt)).toBeLessThan(at);
-      expect(composed.indexOf(BASE.extensionConfirmationPolicy.trim())).toBeLessThan(at);
+      expect(composed.indexOf(BASE.instanceContext.trim())).toBeLessThan(at);
     }
   });
 
@@ -236,6 +234,9 @@ describe("the instance freeze state is classified volatile, not stable", () => {
   it("is in the volatile tail and NOT in the stable head", () => {
     expect([...CHAT_SYSTEM_VOLATILE_FRAGMENTS]).toContain("instanceFreezeState");
     expect([...CHAT_SYSTEM_STABLE_FRAGMENTS]).not.toContain("instanceFreezeState");
+    // cinatra#6324: the confirm-before-build policy fragment is gone; the head
+    // is the persona, the skills and the instance namespace.
+    expect([...CHAT_SYSTEM_STABLE_FRAGMENTS]).toEqual(["systemPrompt", "skillSystemContext", "instanceContext"]);
   });
 
   it("flipping unfrozen → FROZEN leaves the stable head byte-identical", () => {

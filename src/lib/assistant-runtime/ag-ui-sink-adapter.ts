@@ -66,8 +66,14 @@
 // ---------------------------------------------------------------------------
 
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
-import { LIFECYCLE_CARD_REPLACEMENT_PART_KIND } from "@cinatra-ai/agent-ui-protocol";
 import {
+  LIFECYCLE_CARD_REPLACEMENT_PART_KIND,
+  buildConfirmationInterrupt,
+  buildInterruptedRunFinished,
+  type AgUiInterrupt,
+} from "@cinatra-ai/agent-ui-protocol";
+import {
+  LIFECYCLE_PRODUCER_SERVER_LABEL,
   recognizeLifecycleReplacementAnnouncement,
   recognizeLifecycleViewEnvelope,
   type LifecycleViewDataPart,
@@ -258,6 +264,10 @@ export function createAgUiSinkAdapter(params: {
   /** Positionally aligned with `contentDataParts` — see `dataPartProvenance`. */
   const contentDataPartProvenance: Array<string | null> = [];
   let openContentTextPart: { type: "text"; text: string } | null = null;
+  // cinatra#6324: the confirmation interrupts of this turn — one per tool call
+  // the cinatra server held for the person's confirmation. A turn that has any
+  // ends with the AG-UI interrupt outcome instead of success.
+  const heldInterrupts: AgUiInterrupt[] = [];
   // Separate broken flag: a thrown `null`/`undefined` must still trip the
   // sentinel (never keyed on the error VALUE).
   let broken = false;
@@ -345,13 +355,17 @@ export function createAgUiSinkAdapter(params: {
       });
     } else {
       outcome = "completed";
-      emit({
-        type: "RUN_FINISHED",
-        threadId,
-        runId,
-        status: "completed",
-        timestamp: Date.now(),
-      });
+      emit(
+        heldInterrupts.length > 0
+          ? buildInterruptedRunFinished({ threadId, runId, interrupts: heldInterrupts, timestamp: Date.now() })
+          : {
+              type: "RUN_FINISHED",
+              threadId,
+              runId,
+              status: "completed",
+              timestamp: Date.now(),
+            },
+      );
     }
   }
 
@@ -418,6 +432,14 @@ export function createAgUiSinkAdapter(params: {
           ...(d.result !== undefined ? { result: d.result } : {}),
         });
         emit({ type: "TOOL_CALL_END", toolCallId: id, timestamp: Date.now() });
+        // cinatra#6324: a call the cinatra server HELD for the person's
+        // confirmation (its result is the pending-confirmation text naming the
+        // parked call) becomes a confirmation interrupt of this turn. Bound to
+        // the cinatra server label, so another server's result mints nothing.
+        const heldCallId = recognizeHeldToolCall(d.serverLabel, d.result);
+        if (heldCallId && !heldInterrupts.some((interrupt) => interrupt.id === heldCallId)) {
+          heldInterrupts.push(buildConfirmationInterrupt({ id: heldCallId, toolCallId: id }));
+        }
         // agent_run results carry the spawned run's id — pinned client-side on
         // the tool_call part via DATA_PART (the reducer contract's only
         // sanctioned source for the inline-run-card runId).
@@ -610,3 +632,15 @@ export function createAgUiSinkAdapter(params: {
     },
   };
 }
+
+/** The pending-call id a held cinatra tool call's result names, or null
+ * (cinatra#6324). The result is the boundary's pending-confirmation text. */
+export function recognizeHeldToolCall(serverLabel: unknown, result: unknown): string | null {
+  if (serverLabel !== LIFECYCLE_PRODUCER_SERVER_LABEL || typeof result !== "string") return null;
+  const at = result.indexOf(HELD_RESULT_PREFIX);
+  if (at < 0 || at > 64) return null;
+  const match = /\bpending call (cipc_[0-9a-f]{32})\b/.exec(result.slice(at));
+  return match ? match[1]! : null;
+}
+
+const HELD_RESULT_PREFIX = "pending_confirmation:";

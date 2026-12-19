@@ -87,8 +87,6 @@ export type ChatSystemPromptFragments = {
    * `instanceFreezeState` below, because it MUTATES (convergence round 2, finding 2).
    */
   instanceContext: string;
-  /** The constant extension-implementation confirmation policy. */
-  extensionConfirmationPolicy: string;
   // ---- volatile tail ----
   /**
    * Connector sections + live wizard/staging state + formatting rules.
@@ -198,7 +196,6 @@ export const CHAT_SYSTEM_STABLE_FRAGMENTS = [
   "systemPrompt",
   "skillSystemContext",
   "instanceContext",
-  "extensionConfirmationPolicy",
 ] as const satisfies readonly (keyof ChatSystemPromptFragments)[];
 
 /**

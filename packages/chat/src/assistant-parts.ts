@@ -43,6 +43,12 @@ export type AssistantToolCallPart = {
    * serializes byte-identically to before this field existed.
    */
   views?: Record<string, unknown>[];
+  /**
+   * cinatra#6324: the run ended on a confirmation interrupt that names this
+   * call — the server held it until the person confirms it on the
+   * confirmation card. Absent on every other call.
+   */
+  awaitingConfirmation?: true;
 };
 
 export type AssistantMessagePart = AssistantTextPart | AssistantToolCallPart;
