@@ -135,8 +135,14 @@ const onlyContinueSendsAt = (state: string, marks: string[], others: string[] = 
   expect(everyControl(), `${state}: every control of the step`).toEqual([...marks, ...others, "continue: Continue"].sort());
   return coreContinue();
 };
+/** The name of the control a label is for: the element the control's aria-labelledby names, else the label's text. */
+const nameOfLabel = (l: HTMLLabelElement) => {
+  const named = document.getElementById(document.getElementById(l.htmlFor)?.getAttribute("aria-labelledby") ?? "");
+  return (named ?? l).textContent;
+};
 const pick = (title: string) => {
-  const label = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent === title);
+  // The row's label, by the title that names its control (the control's aria-labelledby, else the label itself).
+  const label = Array.from(region()!.querySelectorAll("label")).find((l) => nameOfLabel(l) === title);
   expect(label).toBeDefined();
   fireEvent.click(document.getElementById(label!.htmlFor)!);
 };
@@ -386,7 +392,7 @@ describe("core's Continue below a step surface (cinatra#5943)", () => {
   it("a row draws its detail line under its title", async () => {
     await mountPanel(stepFrames(ROWS));
     await waitFor(() => expect(region()?.querySelectorAll('[role="radio"]').length ?? 0).toBe(3));
-    const title = Array.from(region()!.querySelectorAll("label")).find((l) => l.textContent === "First entry")!;
+    const title = Array.from(region()!.querySelectorAll("label")).find((l) => nameOfLabel(l) === "First entry")!;
     const detail = Array.from(region()!.querySelectorAll("span")).find((s) => s.textContent === "A detail line");
     expect(detail).toBeDefined();
     expect(title.compareDocumentPosition(detail!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

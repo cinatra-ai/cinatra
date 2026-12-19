@@ -193,8 +193,10 @@ describe("OrchestratorStepperPanel - a paused step's choice surface (cinatra#626
     expect(continues()).toHaveLength(1);
     expect(continues()[0]!.disabled).toBe(true);
 
-    const label = Array.from(surfaceRegion()!.querySelectorAll("label")).find((l) => l.textContent === "Quill two")!;
-    fireEvent.click(document.getElementById(label.htmlFor)!);
+    const control = Array.from(surfaceRegion()!.querySelectorAll<HTMLElement>("[aria-labelledby]")).find(
+      (c) => document.getElementById(c.getAttribute("aria-labelledby")!)?.textContent === "Quill two",
+    )!;
+    fireEvent.click(control);
     await waitFor(() => expect(continues()[0]!.disabled).toBe(false));
     fireEvent.click(continues()[0]!);
 

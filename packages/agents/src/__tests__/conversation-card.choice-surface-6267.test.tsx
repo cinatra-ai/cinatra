@@ -178,8 +178,21 @@ describe("the chat card draws a paused step's choice surface (cinatra#6267)", ()
     const allContinues = Array.from(document.querySelectorAll("button")).filter((b) => /^Continu/.test(b.textContent?.trim() ?? ""));
     expect(allContinues).toHaveLength(1);
 
-    const label = Array.from(card()!.querySelectorAll("label")).find((l) => l.textContent === "Quill one")!;
-    fireEvent.click(document.getElementById(label.htmlFor)!);
+    // Each option row is the label that wraps its own control, so the
+    // conversation's field-label rule (a label holding no radio, checkbox,
+    // switch, input, textarea or select) does not draw its title as a field
+    // label; the title is no label of its own, and it names the control.
+    for (const radio of Array.from(card()!.querySelectorAll<HTMLElement>('[role="radio"]'))) {
+      const title = document.getElementById(radio.getAttribute("aria-labelledby") ?? "");
+      expect(title).toBeTruthy();
+      expect(title!.closest("label")).toBe(radio.closest("label"));
+      expect(title!.tagName).not.toBe("LABEL");
+      expect(radio.closest("label")!.querySelector('[role="radio"]')).toBe(radio);
+    }
+    const control = Array.from(card()!.querySelectorAll<HTMLElement>("[aria-labelledby]")).find(
+      (c) => document.getElementById(c.getAttribute("aria-labelledby")!)?.textContent === "Quill one",
+    )!;
+    fireEvent.click(control);
     await waitFor(() => expect(cardContinues[0]!.disabled).toBe(false));
     fireEvent.click(cardContinues[0]!);
 
