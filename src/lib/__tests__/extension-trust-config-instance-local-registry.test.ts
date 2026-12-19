@@ -7,6 +7,8 @@
 // Before cinatra#6316 none of these functions exist, so every test fails on
 // calling them:
 // red-first-expect: is not a function
+// cinatra#6362: `admitLocalRegistryPackage`, the direct installer's admission,
+// is new there too, so its tests fail the same way before it.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -14,6 +16,7 @@ const state = vi.hoisted(() => ({
   publicRegistryUrl: "https://registry.cinatra.ai",
   localUrl: "http://verdaccio.local:4873",
   localThrows: false,
+  localError: null as Error | null,
   identity: { instanceNamespace: "acme-instance" } as Record<string, string> | null,
   recorded: null as string | null,
   metadata: new Map<string, unknown>(),
@@ -30,6 +33,7 @@ vi.mock("@/lib/deployment-registry-config", () => ({
 }));
 vi.mock("@/lib/verdaccio-config", () => ({
   loadVerdaccioConfigForServer: async () => {
+    if (state.localError) throw state.localError;
     if (state.localThrows) throw new Error("no registry identity");
     return { registryUrl: state.localUrl, token: null, packageScope: "@ignored" };
   },
@@ -47,6 +51,7 @@ vi.mock("@/lib/database", () => ({
 }));
 
 import {
+  admitLocalRegistryPackage,
   instanceLocalRegistry,
   readInstanceLocalPublishIntegrity,
   recordInstanceLocalPublish,
@@ -58,6 +63,7 @@ beforeEach(() => {
   state.deploymentThrows = false;
   state.publicRegistryUrl = "https://registry.cinatra.ai";
   state.localUrl = "http://verdaccio.local:4873";
+  state.localError = null;
   state.localThrows = false;
   state.identity = { instanceNamespace: "acme-instance" };
   state.recorded = "sha512-aaa";
@@ -144,3 +150,50 @@ describe("the publish record (recordInstanceLocalPublish / readInstanceLocalPubl
     expect((await instanceLocalRegistry({ ...PROBE, integrity: "sha512-zzz" }))?.publishedByThisInstance).toBe(false);
   });
 });
+
+// cinatra#6362 — the admission of a package the direct agent installer takes by
+// registry extract: the module itself, with the loader and the record store
+// stubbed at their own seams.
+describe("admitLocalRegistryPackage()", () => {
+  const admit = (integrity: () => Promise<string> = async () => "sha512-aaa") =>
+    admitLocalRegistryPackage({
+      registryUrl: "http://verdaccio.local:4873",
+      packageName: "@acme-instance/writer",
+      version: "0.1.0",
+      resolveIntegrity: integrity,
+    });
+  const codeError = (code: string) => Object.assign(new Error(code), { code });
+
+  it("returns the checked sha512 for a recorded own-scope package of the instance's registry", async () => {
+    expect(await admit()).toEqual({ checkedIntegrity: "sha512-aaa" });
+  });
+
+  it("refuses an own-scope package this instance did not record publishing", async () => {
+    state.recorded = null;
+    expect(await admit()).toMatchObject({ refusal: expect.stringMatching(/is refused: only a package of the instance's own scope/) });
+  });
+
+  it("refuses when the registry configuration read fails with any other error", async () => {
+    state.localError = new Error("The stored registry credential cannot be decrypted");
+    expect(await admit()).toMatchObject({ refusal: expect.stringMatching(/registry configuration could not be read/) });
+  });
+
+  it("checks nothing when the instance has no registry of its own (INSTANCE_NAMESPACE_NOT_CONFIGURED)", async () => {
+    state.localError = codeError("INSTANCE_NAMESPACE_NOT_CONFIGURED");
+    expect(await admit()).toEqual({ checkedIntegrity: null });
+  });
+
+  it("checks nothing when the identity has no credential (VENDOR_CREDENTIALS_MISSING)", async () => {
+    state.localError = codeError("VENDOR_CREDENTIALS_MISSING");
+    expect(await admit()).toEqual({ checkedIntegrity: null });
+  });
+
+  it("refuses when the integrity cannot be read", async () => {
+    expect(
+      await admit(async () => {
+        throw new Error("ETIMEDOUT reading the packument");
+      }),
+    ).toMatchObject({ refusal: expect.stringMatching(/admission could not be checked/) });
+  });
+});
+
