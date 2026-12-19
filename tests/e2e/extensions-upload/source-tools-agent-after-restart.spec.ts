@@ -63,6 +63,10 @@ test.describe("an agent written with the source tools, after a restart on an emp
     expect(existsSync(mounted), `${handoff.packageName} is on the runtime mount after the restart`).toBe(true);
     expect(statSync(mounted).mtimeMs, "its runtime-mount folder was made after the wipe").toBeGreaterThan(wipedAt);
     expect(
+      existsSync(join(mounted, "cinatra", "oas.json")),
+      "the rebuilt runtime-mount folder holds the agent's flow file",
+    ).toBe(true);
+    expect(
       existsSync(join(REPO_ROOT, ".next", "standalone", "extensions", handoff.namespace, handoff.slug)),
       "its source working copy is still gone",
     ).toBe(false);

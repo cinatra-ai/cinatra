@@ -624,7 +624,13 @@ jobs:
     # globalTimeout is 30 minutes, tests/e2e/config/extensions-upload.config.ts)
     # plus its 60s kill-after, and 5 minutes for the uploads, rounded up to the
     # next 5 minutes. The shell timeout stays below the cap so a hung suite still
-    # exits and the uploads run.
+    # exits and the uploads run. The restart on an emptied data folder and the
+    # second spec after it (cinatra#6316) add about 2 minutes to a normal run
+    # (2026-12-19 measurement: 58 s restart, 69 s spec). Their own worst-case
+    # bounds (5 minutes of readiness wait, a 15-minute shell timeout) are NOT
+    # in this sum: if the first suite AND the restart walk both hang, the cap
+    # cuts the job and the second walk's uploads can be lost; the job still
+    # fails.
     timeout-minutes: 60
     services:
       postgres:
