@@ -200,13 +200,18 @@ export function readPausedStepChoice(
 // cinatra#5290: THE ANSWER OF A CHOICE IS CHECKED WHERE IT IS ACCEPTED. The
 // surface holds its send until the declared minimum is picked, but the surface
 // is only one door into the approval: every answer of a paused step that
-// declares a choice is read against the declaration again on the server. An
-// answer carries its picks as `selected` (rows of `{ id, title }`) on the
-// values, and the same picks in the resume text (`userResponse`, also inside
-// the attachment envelope's `text`); each place that carries picks is read. An
-// answer with no picks in either place, on a step whose minimum is one or more,
-// is refused like any answer below the minimum, unless it is the step's own
-// declared answer that asks for the list again (CHOICE_RETRY_ANSWER_KEY).
+// declares a choice is read against the declaration again on the server.
+//
+// WHAT IS CHECKED IS WHAT THE FLOW RECEIVES. A road resumes the paused flow with
+// one text and nothing else, so the picks are read from that very text, after
+// the road has made it. The surface's answer has one form: the text is the JSON
+// of `{ selected: [{ id, title }, ...] }`, alone or as the `text` of the
+// attachment envelope (`{ text, attachments }`); the values carry the same
+// picks as `selected`. A text with no picks is no pick, whatever the values
+// say: on a step whose minimum is one or more it is refused, unless it is the
+// step's own declared answer that asks for the list again
+// (CHOICE_RETRY_ANSWER_KEY). Picks on the values that the text does not carry,
+// or carries otherwise, are refused too.
 
 /**
  * The key under which the answer that asks for a step's list again carries the
@@ -216,11 +221,8 @@ export function readPausedStepChoice(
  */
 export const CHOICE_RETRY_ANSWER_KEY = "choiceRetry";
 
-/** The picks one place of an answer carries, or undefined when it carries none. */
-function picksIn(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  return Object.prototype.hasOwnProperty.call(value, "selected") ? (value as Record<string, unknown>).selected : undefined;
-}
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 
 function parsedJson(text: unknown): unknown {
   if (typeof text !== "string") return undefined;
@@ -231,13 +233,32 @@ function parsedJson(text: unknown): unknown {
   }
 }
 
-/** The picks of the resume text: its JSON, or the JSON of its envelope's `text`. */
-function picksInResumeText(userResponse: unknown): unknown {
-  const parsed = parsedJson(userResponse);
-  const direct = picksIn(parsed);
-  if (direct !== undefined) return direct;
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  return picksIn(parsedJson((parsed as Record<string, unknown>).text));
+/** The picks a value carries as `selected`, or undefined when it carries none. */
+function picksIn(value: unknown): unknown {
+  return isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, "selected") ? value.selected : undefined;
+}
+
+type TextPicks = { kind: "none" } | { kind: "picks"; picks: unknown } | { kind: "other-form" };
+
+/** The answer's own JSON: `{ selected }` and nothing else, else none (no picks) or another form. */
+function readAnswerJson(parsed: unknown): TextPicks {
+  const picks = picksIn(parsed);
+  if (picks === undefined) return { kind: "none" };
+  return Object.keys(parsed as Record<string, unknown>).length === 1 ? { kind: "picks", picks } : { kind: "other-form" };
+}
+
+/** The picks of the text the flow receives, in the surface's one form. */
+function picksInResumeText(resumeText: string): TextPicks {
+  const parsed = parsedJson(resumeText);
+  if (!isPlainObject(parsed)) return { kind: "none" };
+  const direct = readAnswerJson(parsed);
+  if (direct.kind !== "none") return direct;
+  // The attachment envelope: its `text` is the answer, beside the attachments only.
+  if (typeof parsed.text !== "string" || !Object.keys(parsed).every((k) => k === "text" || k === "attachments")) {
+    return { kind: "none" };
+  }
+  const inner = parsedJson(parsed.text);
+  return isPlainObject(inner) ? readAnswerJson(inner) : { kind: "none" };
 }
 
 /** The rows a step published, by id, when they are a list of rows with distinct ids; else null (not known). */
@@ -245,61 +266,76 @@ function knownRows(rows: unknown): Map<string, string> | null {
   if (!Array.isArray(rows)) return null;
   const byId = new Map<string, string>();
   for (const row of rows) {
-    if (row === null || typeof row !== "object" || Array.isArray(row)) return null;
-    const { id, title } = row as Record<string, unknown>;
+    if (!isPlainObject(row)) return null;
+    const { id, title } = row;
     if (typeof id !== "string" || typeof title !== "string" || byId.has(id)) return null;
     byId.set(id, title);
   }
   return byId;
 }
 
-/** Is the answer the step's declared retry: its retry value under the retry key, and as the resume text? */
-function isDeclaredRetryAnswer(retryValue: unknown, values: unknown): boolean {
-  if (typeof retryValue !== "string" || retryValue === "") return false;
-  if (values === null || typeof values !== "object" || Array.isArray(values)) return false;
-  const answer = values as Record<string, unknown>;
-  return answer[CHOICE_RETRY_ANSWER_KEY] === retryValue && answer.userResponse === retryValue;
+/** The same picks, in the same order: each the same id and title. */
+function samePicks(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((pick, i) => {
+    const other = b[i];
+    return isPlainObject(pick) && isPlainObject(other) && pick.id === other.id && pick.title === other.title;
+  });
 }
 
 /**
  * Why an answer does not fit the choice its step declares, or null when it fits.
- * Refused: no picks at all below a minimum of one or more (except the step's
- * declared retry answer), picks that are not a list of `{ id, title }` rows, the
- * same row twice, fewer picks than the declared minimum, more than one pick for
- * a single choice, and, when the step's rows are known, a pick that is not one
- * of them or that names a row under another title.
+ * `resumeText` is the text the road sends into the flow, as the road made it;
+ * `values` are the submitted values (none on a road that sends its text alone).
+ * Refused: a text with no picks below a minimum of one or more (except the
+ * step's declared retry), picks on the values the text does not carry or
+ * carries otherwise, a text whose JSON holds picks beside other keys, picks that
+ * are not a list of `{ id, title }` rows, the same row twice, fewer picks than
+ * the declared minimum, more than one pick for a single choice, and, when the
+ * step's rows are known, a pick that is not one of them or that names a row
+ * under another title.
  */
 export function choiceAnswerRefusal(
   declaration: Pick<CompiledChoiceDeclaration, "selection" | "minSelected"> & { retryValue?: unknown },
-  values: unknown,
+  answer: { resumeText: string; values?: unknown },
   rows?: unknown,
 ): string | null {
-  const userResponse =
-    values !== null && typeof values === "object" && !Array.isArray(values)
-      ? (values as Record<string, unknown>).userResponse
-      : undefined;
-  const places = [picksIn(values), picksInResumeText(userResponse)];
-  if (places.every((picks) => picks === undefined)) {
-    if (declaration.minSelected < 1 || isDeclaredRetryAnswer(declaration.retryValue, values)) return null;
+  const text = picksInResumeText(answer.resumeText);
+  const valuePicks = picksIn(answer.values);
+  if (text.kind === "other-form") return "the text the step receives holds its picks beside other keys";
+  if (text.kind === "none") {
+    if (valuePicks !== undefined) return "the picks are not in the text the step receives";
+    if (declaration.minSelected < 1) return null;
+    const retryValue = declaration.retryValue;
+    if (
+      typeof retryValue === "string" &&
+      retryValue !== "" &&
+      answer.resumeText === retryValue &&
+      isPlainObject(answer.values) &&
+      answer.values[CHOICE_RETRY_ANSWER_KEY] === retryValue
+    ) {
+      return null;
+    }
     return `0 picked, the step asks for at least ${declaration.minSelected}`;
   }
+  const picks = text.picks;
+  if (!Array.isArray(picks)) return "the picks are not a list";
   const published = knownRows(rows);
-  for (const picks of places) {
-    if (picks === undefined) continue;
-    if (!Array.isArray(picks)) return "the picks are not a list";
-    const ids = new Set<string>();
-    for (const pick of picks) {
-      if (pick === null || typeof pick !== "object" || Array.isArray(pick)) return "a pick is not a row";
-      const { id, title } = pick as Record<string, unknown>;
-      if (typeof id !== "string" || typeof title !== "string") return "a pick is not a row";
-      if (ids.has(id)) return "a row is picked twice";
-      ids.add(id);
-      if (published !== null && published.get(id) !== title) return "a pick is not one of the step's rows";
-    }
-    if (picks.length < declaration.minSelected) {
-      return `${picks.length} picked, the step asks for at least ${declaration.minSelected}`;
-    }
-    if (declaration.selection === "one" && picks.length > 1) return "more than one picked for a single choice";
+  const ids = new Set<string>();
+  for (const pick of picks) {
+    if (!isPlainObject(pick)) return "a pick is not a row";
+    const { id, title } = pick;
+    if (typeof id !== "string" || typeof title !== "string") return "a pick is not a row";
+    if (ids.has(id)) return "a row is picked twice";
+    ids.add(id);
+    if (published !== null && published.get(id) !== title) return "a pick is not one of the step's rows";
+  }
+  if (picks.length < declaration.minSelected) {
+    return `${picks.length} picked, the step asks for at least ${declaration.minSelected}`;
+  }
+  if (declaration.selection === "one" && picks.length > 1) return "more than one picked for a single choice";
+  if (valuePicks !== undefined && !samePicks(valuePicks, picks)) {
+    return "the picks on the answer and in the text the step receives differ";
   }
   return null;
 }

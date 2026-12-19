@@ -2,15 +2,18 @@
 //
 // A paused step that declares a choice holds its Continue on the screen until
 // the declared minimum is picked, but the screen is only one door into the
-// approval. Both roads that answer a paused flow step (Continue, the generic
-// `wayflow-` approve, and the resume tool, which answers with its text alone)
-// read the paused step's declaration again and refuse an answer with fewer
-// picks than the minimum (no picks at all included), more than one pick for a
-// single choice, or (when the step's rows are known) a pick that is not one of
-// them: nothing is sent. The one answer without picks a step with a minimum
-// admits is its own declared retry, carried under its retry key. The harness is
-// the one of publish-gate-approve-road.test.ts; the flow, its step and its rows
-// are made up.
+// approval. The roads that answer a paused flow step (Continue, the generic
+// `wayflow-` approve that the approval action, the widget's submit and the A2A
+// resume route share, and the resume tool, which answers with its text alone)
+// read the paused step's declaration again and check the very text the flow
+// will receive: an answer with fewer picks than the minimum in that text (no
+// picks at all included), more than one pick for a single choice, picks on the
+// values that the text does not carry or carries otherwise, or (when the
+// step's rows are known) a pick that is not one of them is refused, and
+// nothing is sent. The one answer without picks a step with a minimum admits
+// is its own declared retry, carried under its retry key. The harness is the
+// one of publish-gate-approve-road.test.ts; the flow, its step and its rows are
+// made up.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pauseClaimFake } from "./pause-claim-test-fake";
 
@@ -90,10 +93,16 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 }));
 const handleWayflowTaskState = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../execution", () => ({ handleWayflowTaskState, handleResumedLegTaskState: handleWayflowTaskState }));
+// The widget's submit derives the gate the run asks: this run asks its paused step.
+vi.mock("../agent-hitl-screen-core", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  agentHitlScreenStateForRun: async () => ({ state: "asking", gate: { reviewTaskId: "wayflow-task-5290", fieldName: null } }),
+}));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
-import { CHOICE_RETRY_ANSWER_KEY, choiceAnswerRefusal } from "../orchestrator-gate-predicate";
+import { submitAgentHitlScreenForActor } from "../agent-hitl-screen-submit";
+import * as predicate from "../orchestrator-gate-predicate";
 
 type Choice = { selection: "one" | "several"; minSelected: number };
 
@@ -293,19 +302,84 @@ describe("the resume tool answers a paused choice step with its text, and the sa
   });
 });
 
-describe("a step's declared retry is the one answer without picks a minimum admits", () => {
-  it("admits the retry answer the step declares, carried under its key and as the resume text", () => {
-    const declaration = { selection: "one" as const, minSelected: 1, retryValue: "read the list again" };
-    const retry = { approved: true, userResponse: "read the list again", [CHOICE_RETRY_ANSWER_KEY]: "read the list again" };
-    expect(choiceAnswerRefusal(declaration, retry)).toBeNull();
+describe("what the flow receives is what is checked: the picks must be in the text sent", () => {
+  const two = () => [
+    { id: "q1", title: "Quill one" },
+    { id: "q2", title: "Quill two" },
+  ];
+
+  it("refuses picks on the values when the text sent is plain text", async () => {
+    useStep({ selection: "several", minSelected: 2 });
+    await expectRefused({ approved: true, selected: two(), userResponse: "go on" }, /not in the text the step receives/);
   });
 
-  it("refuses an answer whose retry key or resume text is not the declared value, and any retry on a step that declares none", () => {
-    const declaration = { selection: "one" as const, minSelected: 1, retryValue: "read the list again" };
-    expect(choiceAnswerRefusal(declaration, { approved: true, userResponse: "read the list again" })).toMatch(/at least 1/);
-    expect(choiceAnswerRefusal(declaration, { userResponse: "go on", [CHOICE_RETRY_ANSWER_KEY]: "read the list again" })).toMatch(/at least 1/);
-    expect(choiceAnswerRefusal(declaration, { userResponse: "other", [CHOICE_RETRY_ANSWER_KEY]: "other" })).toMatch(/at least 1/);
-    const noRetry = { selection: "one" as const, minSelected: 1 };
-    expect(choiceAnswerRefusal(noRetry, { userResponse: "read the list again", [CHOICE_RETRY_ANSWER_KEY]: "read the list again" })).toMatch(/at least 1/);
+  it("refuses picks on the values when no text is given and the approval marker would be sent", async () => {
+    useStep({ selection: "several", minSelected: 2 });
+    await expectRefused({ approved: true, selected: two() }, /not in the text the step receives/);
+  });
+
+  it("refuses picks on the values that differ from the picks in the text sent", async () => {
+    useStep({ selection: "several", minSelected: 1 });
+    const text = JSON.stringify({ selected: [{ id: "q1", title: "Quill one" }] });
+    await expectRefused({ approved: true, selected: two(), userResponse: text }, /differ/);
+  });
+
+  it("refuses a text that holds its picks beside other keys", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    const text = JSON.stringify({ selected: [{ id: "q1", title: "Quill one" }], skip: true });
+    await expectRefused({ approved: true, userResponse: text }, /beside other keys/);
+  });
+
+  it("sends the surface's own answer inside the attachment envelope", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    const picks = [{ id: "q1", title: "Quill one" }];
+    const text = JSON.stringify({ text: JSON.stringify({ selected: picks }), attachments: [] });
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true, selected: picks, userResponse: text });
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the widget's submit reaches the same check", () => {
+  const submit = (values: unknown) =>
+    submitAgentHitlScreenForActor({
+      runId: "run-5290",
+      reviewTaskId: "wayflow-task-5290",
+      values,
+      actorId: "reader-a",
+      who: { actor: undefined as never, roleHints: undefined as never },
+    });
+
+  it("refuses picks on the values that the text sent does not carry, and sends nothing", async () => {
+    useStep({ selection: "several", minSelected: 2 });
+    const outcome = await submit({ approved: true, selected: [{ id: "q1", title: "Quill one" }, { id: "q2", title: "Quill two" }], userResponse: "go on" });
+    expect(outcome.ok).toBe(false);
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+
+  it("sends the surface's own answer", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    const outcome = await submit(answer([{ id: "q1", title: "Quill one" }]));
+    expect(outcome.ok).toBe(true);
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a step's declared retry is the one answer without picks a minimum admits", () => {
+  const retryKey = "choiceRetry";
+  const refusal = (declaration: Record<string, unknown>, resumeText: string, values?: unknown): unknown =>
+    (predicate as { choiceAnswerRefusal?: (d: unknown, a: unknown) => unknown }).choiceAnswerRefusal?.(declaration, { resumeText, values });
+
+  it("admits the retry answer the step declares, carried under its key and as the text sent", () => {
+    const declaration = { selection: "one", minSelected: 1, retryValue: "read the list again" };
+    const values = { approved: true, userResponse: "read the list again", [retryKey]: "read the list again" };
+    expect(refusal(declaration, "read the list again", values)).toBeNull();
+  });
+
+  it("refuses an answer whose retry key or text is not the declared value, and any retry on a step that declares none", () => {
+    const declaration = { selection: "one", minSelected: 1, retryValue: "read the list again" };
+    expect(String(refusal(declaration, "read the list again", { approved: true }))).toMatch(/at least 1/);
+    expect(String(refusal(declaration, "go on", { [retryKey]: "read the list again" }))).toMatch(/at least 1/);
+    expect(String(refusal(declaration, "other", { [retryKey]: "other" }))).toMatch(/at least 1/);
+    expect(String(refusal({ selection: "one", minSelected: 1 }, "read the list again", { [retryKey]: "read the list again" }))).toMatch(/at least 1/);
   });
 });
