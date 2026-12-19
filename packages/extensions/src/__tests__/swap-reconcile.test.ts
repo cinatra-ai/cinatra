@@ -6,7 +6,7 @@ import {
   reconcileCanonicalVersionAfterNativeSwap,
   setSwapGenerationBumpHook,
 } from "../swap-reconcile";
-import type { ExtensionSource, InstalledExtension } from "../canonical-types";
+import { isExtensionSource, type ExtensionSource, type InstalledExtension } from "../canonical-types";
 
 // The lifecycle primitive is the only sanctioned provenance writer; mock its
 // sourceSwitchExtension so the reconcile is unit-testable without a DB.
@@ -177,5 +177,15 @@ describe("reconcileCanonicalVersionAfterNativeSwap", () => {
     expect(outcome.reconciled).toBe(true);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+// cinatra#5070 — the rows this file builds for "some other provenance" are real
+// git sources: they carry their host and the validators accept them.
+describe("the git source fixtures of this file are real sources", () => {
+  it("a git source with its host is a source the validators accept; one without a host is not", () => {
+    const git = { type: "git", host: "git.example.test", repo: "acme/thing", ref: "main", resolvedSha: "0".repeat(40) };
+    expect(isExtensionSource(git)).toBe(true);
+    expect(isExtensionSource({ ...git, host: undefined })).toBe(false);
   });
 });

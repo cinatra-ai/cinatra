@@ -45,6 +45,14 @@ describe("writeSuppliedSnapshot", () => {
     });
   });
 
+  it("refuses a git row that names no staged snapshot, by name (cinatra#5070)", async () => {
+    await withRoot(async () => {
+      await expect(
+        readSuppliedSnapshot({ type: "git", repo: "acme/pkg", resolvedSha: "b".repeat(40) }),
+      ).rejects.toThrow(/the git source for acme\/pkg@/);
+    });
+  });
+
   it("names the file from the digest alone and leaves no partial file behind", async () => {
     await withRoot(async () => {
       const root = process.env.CINATRA_SUPPLIED_SNAPSHOT_ROOT as string;
