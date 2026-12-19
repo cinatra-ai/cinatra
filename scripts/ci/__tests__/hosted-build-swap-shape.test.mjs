@@ -123,13 +123,17 @@ describe("hosted build swap: 16G under /mnt in both hosted verify workflows", ()
 describe("compressed swap in memory before every hosted app build (cinatra#6011)", () => {
   const ACTION = ".github/actions/compressed-swap/action.yml";
   const USES = "uses: ./.github/actions/compressed-swap";
-  const action = fs.readFileSync(path.join(REPO_ROOT, ACTION), "utf8");
+  // Read tolerantly: on a tree without the action the tests below fail by
+  // assertion, not the whole file at load.
+  const actionPath = path.join(REPO_ROOT, ACTION);
+  const action = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, "utf8") : "";
   const READING =
     "grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true";
   const HOSTED = "runner.environment == 'github-hosted'";
 
   /** The run block of one step of the action, dedented. */
   function actionRun(name) {
+    expect(action, `${ACTION} exists`).not.toBe("");
     const start = action.indexOf(`    - name: ${name}\n`);
     expect(start).toBeGreaterThan(-1);
     const rest = action.slice(start + 1);
