@@ -30,6 +30,17 @@ vi.mock("../../../packages/agents/src/mcp/handlers", () => ({
   createAgentsPrimitiveHandlers: () => ({}),
 }));
 
+// The Postgres store's queries are recorded, not run, so their scoping can be read.
+const sql = vi.hoisted(() => ({ calls: [] as { text: string; values: unknown[] }[] }));
+vi.mock("@/lib/db/pooled", () => ({
+  getPooledDb: () => ({
+    query: async (text: string, values: unknown[]) => {
+      sql.calls.push({ text, values });
+      return { rows: [] };
+    },
+  }),
+}));
+
 type File = { path: string; content: string };
 type Row = Record<string, unknown> & { id: string; orgId: string; authorId: string; kind: string; status: string; files: File[] };
 type Handler = (req: { primitiveName: string; input: unknown; actor: Record<string, unknown>; mode: string }) => Promise<unknown>;
@@ -189,5 +200,113 @@ describe("cinatra#6304 — proposing an artifact type or a skill package from th
     const answer = await call("skill_creation_request_edit", { id, files: edited });
     expect(answer.error).toBeUndefined();
     expect([rows[0]!.status, rows[0]!.files.length]).toEqual(["proposed", 4]);
+  });
+});
+
+describe("cinatra#6304 — the file set of a proposal is untrusted input (security review of #6383)", () => {
+  const refusal = async (name: string, files: File[]) => {
+    const answer = await call(name, { files });
+    expect(answer.code, JSON.stringify(answer).slice(0, 400)).toBe("proposal_refused");
+    return (answer.refusals as { rule: string }[]).map((r) => r.rule);
+  };
+  const plus = (...more: File[]) => [...skillFiles(), ...more];
+
+  it("refuses an npm or package-manager configuration file at any depth and in any case, before anything is written; .npmignore stays allowed", async () => {
+    handlers = await loadHandlers();
+    const before = proposalDirs();
+    for (const p of [".npmrc", ".NPMRC", "skills/made-up-count/.npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "pnpm-workspace.yaml", "bunfig.toml"]) {
+      expect(await refusal("skill_creation_request_propose", plus({ path: p, content: "registry=https://registry.example.invalid/\n" })), p).toEqual([
+        "proposal.package-manager-config",
+      ]);
+    }
+    // The logo case the review names: a declared logo would make the manifest rules run npm in the folder.
+    const logo = artifactFiles();
+    const pkg = JSON.parse(logo[0]!.content);
+    pkg.cinatra.logo = "./logo.svg";
+    logo[0] = { path: "package.json", content: JSON.stringify(pkg) };
+    expect(
+      await refusal("artifact_creation_request_propose", [
+        ...logo,
+        { path: "logo.svg", content: "<svg xmlns='http://www.w3.org/2000/svg'/>" },
+        { path: ".npmrc", content: "registry=https://registry.example.invalid/\n//registry.example.invalid/:_authToken=${SECRET}\n" },
+      ]),
+    ).toEqual(["proposal.package-manager-config"]);
+    expect(proposalDirs()).toEqual(before);
+    const ok = await call("skill_creation_request_propose", { files: plus({ path: ".npmignore", content: "*.log\n" }) });
+    expect(ok.error, JSON.stringify(ok.refusals)).toBeUndefined();
+  });
+
+  it("refuses .git and node_modules segments in any case, a file that is also a folder, a segment over 255 bytes, and unstorable text", async () => {
+    handlers = await loadHandlers();
+    expect(await refusal("skill_creation_request_propose", plus({ path: ".GIT/config", content: "x" }))).toEqual(["proposal.path-invalid"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "lib/Node_Modules/x.js", content: "x" }))).toEqual(["proposal.path-invalid"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "notes", content: "x" }, { path: "notes/a.md", content: "x" }))).toEqual(["proposal.path-conflict"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: `notes/${"é".repeat(130)}.md`, content: "x" }))).toEqual(["proposal.path-invalid"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "notes/nul.md", content: "a\u0000b" }))).toEqual(["proposal.content-invalid"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "notes/half.md", content: "a\ud800b" }))).toEqual(["proposal.content-invalid"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "notes/tab\tname.md", content: "x" }))).toEqual(["proposal.path-invalid"]);
+    expect(rows).toEqual([]);
+  });
+
+  it("counts bytes, not characters; bounds the total; folds case for duplicates", async () => {
+    handlers = await loadHandlers();
+    // 90,000 characters of three bytes each: under the limit in characters, over it in bytes.
+    expect(await refusal("skill_creation_request_propose", plus({ path: "notes/wide.md", content: "€".repeat(90_000) }))).toEqual(["proposal.file-size"]);
+    const big = Array.from({ length: 9 }, (_, i) => ({ path: `notes/big${i}.md`, content: "x".repeat(250 * 1024) }));
+    expect(await refusal("skill_creation_request_propose", plus(...big))).toEqual(["proposal.files-total-size"]);
+    expect(await refusal("skill_creation_request_propose", plus({ path: "Package.json", content: "{}" }))).toEqual(["proposal.path-duplicate"]);
+  });
+
+  it("returns a bounded list of refusals", async () => {
+    handlers = await loadHandlers();
+    const bad = Array.from({ length: 60 }, (_, i) => ({ path: `../out${i}.md`, content: "x" }));
+    const rules = await refusal("skill_creation_request_propose", plus(...bad));
+    expect(rules).toHaveLength(21);
+    expect(rules.at(-1)).toBe("proposal.refusals-truncated");
+  });
+
+  it("names a code file the rules cannot parse instead of failing", async () => {
+    handlers = await loadHandlers();
+    const before = proposalDirs();
+    expect(await refusal("skill_creation_request_propose", plus({ path: "skills/made-up-count/scripts/count.mjs", content: "export const = ;\n" }))).toEqual([
+      "proposal.code-unreadable",
+    ]);
+    expect(proposalDirs()).toEqual(before);
+  });
+
+  it("get and edit find nothing of another organization; edit refuses another author", async () => {
+    handlers = await loadHandlers();
+    await call("skill_creation_request_propose", { files: skillFiles() });
+    const id = rows[0]!.id;
+    rows[0]!.status = "rejected";
+    const foreign = { ...member(), orgId: "org-other" };
+    expect((await call("skill_creation_request_get", { id }, foreign)).error).toMatch(/not found/);
+    expect((await call("skill_creation_request_edit", { id, files: skillFiles() }, foreign)).error).toMatch(/not found/);
+    expect((await call("skill_creation_request_get", { id }, { ...foreign, platformRole: "platform_admin" })).error).toMatch(/not found/);
+    expect((await call("skill_creation_request_edit", { id, files: skillFiles() }, member("user-other"))).error).toMatch(/original author/);
+  });
+
+  it("the Postgres store scopes every read and the edit by organization, kind and (for the edit) author and the rejected status", async () => {
+    sql.calls = [];
+    type Store = Record<string, (...a: unknown[]) => Promise<unknown>>;
+    let store: Store | null = null;
+    try {
+      store = (await import("@/lib/extension-creation-request-store")) as unknown as Store;
+    } catch {
+      store = null;
+    }
+    expect(store?.readExtensionCreationRequestById, "the proposal store").toBeTypeOf("function");
+    await store!.readExtensionCreationRequestById!("req-1", "org-example", "skill");
+    await store!.listExtensionCreationRequests!({ orgId: "org-example", kind: "artifact", authorId: "user-member" });
+    await store!.editRejectedExtensionCreationRequest!({
+      id: "req-1", orgId: "org-example", kind: "skill", authorId: "user-member", packageName: "@example/x", packageVersion: "0.1.0", files: [],
+    });
+    const [read, list, edit] = sql.calls;
+    expect(read!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3$/);
+    expect(read!.values).toEqual(["req-1", "org-example", "skill"]);
+    expect(list!.text).toMatch(/WHERE org_id = \$1 AND kind = \$2 AND author_id = \$3 /);
+    expect(list!.values.slice(0, 3)).toEqual(["org-example", "artifact", "user-member"]);
+    expect(edit!.text).toMatch(/WHERE id = \$1 AND org_id = \$2 AND kind = \$3 AND author_id = \$4 AND status = 'rejected'/);
+    expect(edit!.values.slice(0, 4)).toEqual(["req-1", "org-example", "skill", "user-member"]);
   });
 });
