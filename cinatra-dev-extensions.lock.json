@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "9a44f70c500eb8b44b5625eff1fba35d0cc2e173"
+      "resolvedSha": "221a6e11dc403f15aac3fcfc387d3938c151d7a9"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "cc820d3fa8df8d10eaa97004698908d36e4bdcef"
+      "resolvedSha": "6109a5215ef664052d3356aede62f5c076477c24"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",
