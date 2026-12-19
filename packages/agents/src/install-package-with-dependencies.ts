@@ -619,6 +619,32 @@ async function _installAgentPackageWithDependenciesImpl(
       });
     }
 
+  // cinatra#6316 — ADMISSION PREFLIGHT, in the same all-or-nothing window: every
+  // member this path fetches by registry extract (the root unless its finalized
+  // store payload was admitted by the install pipeline, and every transitive
+  // node) passes the pipeline's admission when the registry is the instance's
+  // own local registry, or the whole install refuses before anything mutates.
+  {
+    const { refuseUnadmittedLocalRegistryPackage } = await import("@/lib/extension-trust-config");
+    const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
+    for (const member of plan.ordered) {
+      const isRootNode = member.packageName === input.packageName;
+      if (isRootNode && input.requireStorePayloadForRoot) continue;
+      if (member.alreadyInstalled && !isRootNode) {
+        const template = await readAgentTemplateByPackageName(member.packageName);
+        if (template && template.packageVersion === member.version) continue;
+      }
+      const refusal = await refuseUnadmittedLocalRegistryPackage({
+        registryUrl: resolvedConfig.registryUrl,
+        packageName: member.packageName,
+        version: member.version,
+        resolveIntegrity: async () =>
+          (await resolveExtensionDistIntegrity({ packageName: member.packageName, packageVersion: member.version }, resolvedConfig)).integrity,
+      });
+      if (refusal) throw new Error(`[installAgentPackageWithDependencies] ${refusal}`);
+    }
+  }
+
   const installedTemplateIds: string[] = [];
   let rootTemplateId: string | null = null;
   for (const member of plan.ordered) {

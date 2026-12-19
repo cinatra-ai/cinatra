@@ -133,6 +133,25 @@ const { installBarrier, mockInstallAgentFromPackage } = vi.hoisted(() => {
 vi.mock("../install-from-package", () => ({
   installAgentFromPackage: mockInstallAgentFromPackage,
 }));
+// cinatra#6316: a private publish installs through the shared install road,
+// whose agent handler reaches the same claim (installAgentFromPackage, with
+// the row owner the road plans). The road's store/registry legs are removed
+// here like the install primitive's; the claim it reaches stays the real one.
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@/lib/extension-install-batch", () => ({
+  installExtensionWithDependencies: async (input: {
+    packageName: string;
+    version: string;
+    rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null };
+  }) =>
+    mockInstallAgentFromPackage({
+      packageName: input.packageName,
+      packageVersion: input.version,
+      ...(input.rowOwnership?.organizationId ? { orgId: input.rowOwnership.organizationId } : {}),
+      ...(input.rowOwnership ? { ownerLevel: input.rowOwnership.ownerLevel } : {}),
+      ...(input.rowOwnership?.ownerId ? { ownerId: input.rowOwnership.ownerId } : {}),
+    }),
+}));
 
 // The registry half — stubbed here on purpose (see the header).
 //

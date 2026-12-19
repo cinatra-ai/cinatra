@@ -120,6 +120,7 @@ import {
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestRetryPublish,
   refuseSkillMdInAgentPackage,
+  installPublishedAgentThroughPipeline,
 } from "./agent-creation-request-handlers";
 // Hard pre-enqueue preflight at the agent_source_write / write_files boundary.
 // Refuses writes when the creation pin is active and required catalog skills
@@ -4381,7 +4382,12 @@ async function handleAgentBuilderGitPublish(
     let installSucceeded = false;
     if (result.published && result.packageName && result.packageVersion) {
       try {
-        await installAgentFromPackage(
+        // cinatra#6316 — the instance's own registry: the shared install road.
+        if (destination === "private") {
+          await installPublishedAgentThroughPipeline({
+            packageName: result.packageName, packageVersion: result.packageVersion, integrity: result.integrity, publisherUserId: publisherActor?.userId, publisherOrgId,
+          });
+        } else await installAgentFromPackage(
           {
             packageName: result.packageName,
             packageVersion: result.packageVersion,
