@@ -205,6 +205,10 @@ const DELEGATED_CHAT_ADMIN = {
   delegatedRestricted: true,
 };
 
+// cinatra#6302 — a review report with no blocker, so an approval may proceed.
+// Every approvable fixture carries one; the review gate tests below vary it.
+const CLEAN_REPORT = { ok: true, blockers: [], warnings: [], suggestions: [], findings: [], ranAdvisoryAgents: [] };
+
 const SAMPLE_INPUT = {
   packageSlug: "test-agent",
   packageName: "@test/test-agent",
@@ -262,7 +266,7 @@ describe("agent_creation_request handlers", () => {
 
     it("withholds the admin instant-grant for delegated-chat callers — proposal-only, no publish (#538)", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", authorId: "user-admin", packageName: "@test/test-agent",
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-admin", packageName: "@test/test-agent",
         packageSlug: "test-agent", packageVersion: "0.1.0", snapshotHash: "fakehash",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -279,7 +283,7 @@ describe("agent_creation_request handlers", () => {
 
     it("keeps the admin instant-grant for non-delegated (UI) authoring (#382)", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", authorId: "user-admin", packageName: "@test/test-agent",
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-admin", packageName: "@test/test-agent",
         packageSlug: "test-agent", packageVersion: "0.1.0", snapshotHash: "fakehash",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -333,7 +337,7 @@ describe("agent_creation_request handlers", () => {
       // Default mock: countOtherPlatformAdmins → 1, so segregation of duties
       // applies and the self-approval guard fires.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestDecide(
@@ -351,7 +355,7 @@ describe("agent_creation_request handlers", () => {
       // must be able to clear their own pre-existing `proposed` request.
       betterAuthDbMock.countOtherPlatformAdmins.mockResolvedValue(0);
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -378,7 +382,7 @@ describe("agent_creation_request handlers", () => {
     // read-failure cases override this per test.
     betterAuthDbMock.readUserIsPlatformAdmin.mockResolvedValue(false);
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestDecide(
@@ -393,7 +397,7 @@ describe("agent_creation_request handlers", () => {
     it("does NOT count admins for a cross-author approval (no self-approval)", async () => {
       // Admin approving someone ELSE's proposal never touches the SoD guard.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-other", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-other", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -414,7 +418,7 @@ describe("agent_creation_request handlers", () => {
     it("allows self-approval when connector_config flag is set", async () => {
       dbMock.readConnectorConfigFromDatabase.mockReturnValue({ allowSelfApproval: true });
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-admin", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-admin", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -434,7 +438,7 @@ describe("agent_creation_request handlers", () => {
 
     it("rejects stale snapshot hash (CAS)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockImplementation(() => {
@@ -450,7 +454,7 @@ describe("agent_creation_request handlers", () => {
 
     it("audits the decision via logAuditEventStrict (privileged-mutation gate)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -475,7 +479,7 @@ describe("agent_creation_request handlers", () => {
 
     it("approve-path materializes via the live agent_source_* handlers under the admin actor", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -517,7 +521,7 @@ describe("agent_creation_request handlers", () => {
 
     it("approve-path rejects on package-name collision", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -547,7 +551,7 @@ describe("agent_creation_request handlers", () => {
       // which would also defeat the post-publish ownership guard. A gate that
       // cannot read must refuse. The row stays `approved` for retry_publish.
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -578,7 +582,7 @@ describe("agent_creation_request handlers", () => {
         orgId: "org-other",
       });
       storeMock.readAgentCreationRequestById.mockReturnValue({
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
         proposalSnapshot: SAMPLE_INPUT,
       });
@@ -637,7 +641,7 @@ describe("agent_creation_request handlers", () => {
      *  return it. */
     function arrangeApprove(proposedName: string) {
       const row = {
-        id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: proposedName, packageSlug: PROPOSED_SLUG, packageVersion: "0.1.0",
         proposalSnapshot: { ...SAMPLE_INPUT, packageName: proposedName },
       };
@@ -849,7 +853,7 @@ describe("agent_creation_request handlers", () => {
   // -------------------------------------------------------------------------
   describe("get — author-or-admin read RULE (#1552 parity is on the RULE, not existence-hiding)", () => {
     const OWN_ROW = {
-      id: "req-1", orgId: "org-1", authorId: "user-author", status: "proposed",
+      id: "req-1", orgId: "org-1", authorId: "user-author", status: "proposed", reviewReport: CLEAN_REPORT,
       snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
       packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
     };
@@ -903,7 +907,7 @@ describe("agent_creation_request handlers", () => {
     };
     const PROPOSED_ROW = {
       ...DECIDED_ROW,
-      status: "proposed",
+      status: "proposed", reviewReport: CLEAN_REPORT,
       decidedAt: null,
     };
 
@@ -1079,7 +1083,7 @@ describe("agent_creation_request handlers", () => {
       id: "req-1",
       orgId: "org-1",
       authorId: "user-admin",
-      status: "proposed",
+      status: "proposed", reviewReport: CLEAN_REPORT,
       snapshotHash: "fakehash",
       packageName: "@test/test-agent",
       packageSlug: "test-agent",
@@ -1164,7 +1168,7 @@ describe("agent_creation_request handlers", () => {
 
     it("does NOT auto-approve a NON-admin author — proposal stays at 'proposed'", async () => {
       storeMock.createAgentCreationRequest.mockReturnValue({
-        id: "req-1", status: "proposed", snapshotHash: "fakehash",
+        id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash",
         packageName: "@test/test-agent", packageSlug: "test-agent", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestPropose(
@@ -1205,7 +1209,7 @@ describe("agent_creation_request handlers", () => {
   // cinatra#6177 — no credential to publish with.
   describe("no registry credential", () => {
     const ROW = {
-      id: "req-1", status: "proposed", authorId: "user-author", snapshotHash: "fakehash",
+      id: "req-1", status: "proposed", reviewReport: CLEAN_REPORT, authorId: "user-author", snapshotHash: "fakehash",
       packageName: "@test/test-agent", packageSlug: "test-agent", proposalSnapshot: SAMPLE_INPUT,
     };
     const approve = () =>
@@ -1223,7 +1227,6 @@ describe("agent_creation_request handlers", () => {
       storeMock.readAgentCreationRequestById.mockReturnValue(ROW);
     });
 
-    // red-first-expect: expected "vi.fn()" to not be called at all, but actually been called 1 times
     it("refuses the approval before it is recorded", async () => {
       for (const absent of [
         () => destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null }),
@@ -1249,7 +1252,6 @@ describe("agent_creation_request handlers", () => {
       expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
     });
 
-    // red-first-expect: expected { Object (error) } to match object { …(2) }
     it("tells a retry the same, with the recorded request, and publishes nothing", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
       destinationMock.resolvePublishDestination.mockResolvedValueOnce({ token: null });
@@ -1337,6 +1339,131 @@ describe("agent_creation_request handlers", () => {
       devExtensionsMock.readEffectivePublishScopeOverride.mockReturnValueOnce("instance-ns");
       await approve();
       expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // cinatra#6302 — the review report of the snapshot being approved gates the
+  // approval: a blocker of the fixed rule check refuses it, a missing report
+  // refuses it, advice of the review agents never does, and reject always works.
+  describe("review report gates the approval (cinatra#6302)", () => {
+    const lintBlocker = {
+      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+      message: "A literal credential is in the flow.",
+    };
+    const preflightBlocker = {
+      code: "anthropic_no_skills_resolved", severity: "blocker", source: "deterministic",
+      message: "No skill resolved for a review lane.",
+    };
+    const advice = {
+      code: "SEC-ADVICE", severity: "warning", source: "agent-security-reviewer",
+      message: "Consider a narrower tool list.",
+    };
+    const rowWith = (reviewReport: unknown) => ({
+      id: "req-1", authorId: "user-author", status: "proposed", snapshotHash: "fakehash",
+      packageName: "@test/test-agent", packageSlug: "test-agent", packageVersion: "0.1.0",
+      proposalSnapshot: SAMPLE_INPUT, reviewReport,
+    });
+    const decide = (decision: "approve" | "reject", expectedSnapshotHash = "fakehash") =>
+      handleAgentCreationRequestDecide(
+        req("agent_creation_request_decide",
+          decision === "approve"
+            ? { id: "req-1", decision, expectedSnapshotHash, accessTarget: { level: "organization", id: "org-1" } }
+            : { id: "req-1", decision, expectedSnapshotHash, reason: "fix the blocker" },
+          ADMIN),
+      ) as Promise<{ error?: string; code?: string; blockers?: unknown[]; request?: unknown }>;
+
+    beforeEach(() => {
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({
+        ...rowWith(CLEAN_REPORT), status: "approved",
+      });
+      storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
+      // A publish that works, whatever an earlier test left on the shared mock.
+      innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
+        agent_source_write: vi.fn(async () => ({ written: true })),
+        agent_source_write_files: vi.fn(async () => ({ written: true })),
+        agent_source_compile: vi.fn(async () => ({ compiled: true })),
+        agent_source_publish: vi.fn(async () => ({ published: true, packageName: "@instance-ns/test-agent" })),
+      });
+    });
+
+    it("refuses an approve while the report holds a blocker of the fixed rule check, and names the blockers", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker, preflightBlocker], warnings: [advice] }),
+      );
+      const out = await decide("approve");
+      expect(out.code).toBe("review_blocked");
+      expect(out.error).toContain("2 blockers");
+      expect(out.error).toContain("OAS-LITERAL-SECRET: A literal credential is in the flow.");
+      expect(out.error).toContain("anthropic_no_skills_resolved");
+      expect(out.blockers).toHaveLength(2);
+      expect(out.request).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+      expect(auditMock.logAuditEventStrict).not.toHaveBeenCalled();
+      expect(innerHandlersMock.createAgentBuilderPrimitiveHandlers).not.toHaveBeenCalled();
+    });
+
+    it("allows an approve when the report holds warnings only, including a blocker a review agent claimed", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({
+          ...CLEAN_REPORT,
+          blockers: [{ ...advice, code: "SEC-CLAIM", severity: "blocker" }],
+          warnings: [advice],
+        }),
+      );
+      const out = await decide("approve");
+      expect(out.error).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["no report", null],
+      ["a review error", { reviewError: "review lane failed" }],
+      ["a report without its blocker list", { collisionWarning: "x" }],
+    ])("refuses an approve when the request has %s", async (_case, reviewReport) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(rowWith(reviewReport));
+      const out = await decide("approve");
+      expect(out.code).toBe("review_report_missing");
+      expect(out.error).toMatch(/review did not run/);
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a blocker", { ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }],
+      ["no report", null],
+    ])("always allows a reject, also with %s", async (_case, reviewReport) => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(rowWith(reviewReport));
+      storeMock.decideAgentCreationRequestCas.mockReturnValue({
+        ...rowWith(reviewReport), status: "rejected", rejectionReason: "fix the blocker",
+      });
+      const out = await decide("reject");
+      expect(out.error).toBeUndefined();
+      expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalledWith(
+        expect.objectContaining({ decision: "reject" }),
+      );
+    });
+
+    it("reads no report of another snapshot: a stale approve is refused as stale, not by that report", async () => {
+      storeMock.readAgentCreationRequestById.mockReturnValue(
+        rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }),
+      );
+      storeMock.decideAgentCreationRequestCas.mockImplementationOnce(() => {
+        throw new storeMock.StaleProposalError();
+      });
+      const out = await decide("approve", "older-hash");
+      expect(out.code).toBeUndefined();
+      expect(out.error).toBe("stale");
+    });
+
+    it("refuses the instant grant of an administrator's own proposal on a blocker, and keeps it proposed", async () => {
+      storeMock.createAgentCreationRequest.mockReturnValue({
+        ...rowWith({ ...CLEAN_REPORT, ok: false, blockers: [lintBlocker] }), authorId: "user-admin",
+      });
+      const out = (await handleAgentCreationRequestPropose(
+        req("agent_creation_request_propose", SAMPLE_INPUT, ADMIN),
+      )) as { error?: string; code?: string; requestId?: string; instantGrant?: boolean };
+      expect(out).toMatchObject({ code: "review_blocked", requestId: "req-1", instantGrant: true });
+      expect(out.error).toMatch(/OAS-LITERAL-SECRET.*saved as request 'req-1' and is not approved/);
+      expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     });
   });
 });
