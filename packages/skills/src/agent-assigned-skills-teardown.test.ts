@@ -30,10 +30,10 @@ function descriptor(overrides: Partial<SkillExtensionDescriptor>): SkillExtensio
   } as SkillExtensionDescriptor;
 }
 
-/** The five allowlisted chat successor packages (exact dir + scoped name pairs). */
+/** The allowlisted chat successor packages (exact dir + scoped name pairs); the
+ *  extension-authoring skill left the chat namespace with cinatra#6322. */
 const CHAT_SUCCESSORS = [
   "chat-assistant-core-skill",
-  "extension-authoring-skill",
   "automation-authoring-skill",
   "company-research-skill",
   "blog-content-skill",
