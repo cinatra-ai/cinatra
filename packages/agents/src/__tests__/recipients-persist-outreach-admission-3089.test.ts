@@ -16,6 +16,12 @@
  * generic step and no longer declares the campaign-recipients-review binding, so this file now asserts that the
  * generated map carries no outreach binding of that kind; the recipient-selection admission and the refusal of an
  * unrelated package are unchanged.
+ *
+ * Since the recipient selection agent's pin at 0.1.8 (cinatra#3828) the same holds for that agent: its recipients review
+ * is a declared choice and its removal is written by the host's generic `objects_update` step, so the generated map
+ * carries no recipients review gate of that agent either, and no pinned package is admitted through the real map. The
+ * admission rule itself (a package that declares a mid-run recipients review gate is admitted; any other is refused) is
+ * pinned in ./recipients-persist-primitive.test.ts with a declaring package.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
@@ -264,12 +270,29 @@ describe("the generated binding map no longer carries an outreach recipients-rev
   });
 });
 
+describe("the generated binding map no longer carries a recipient-selection recipients-review gate", () => {
+  it("has no mid-run recipients-review entry of any package, in the map or in the merged snapshot", () => {
+    const midRunReviews = (bindings: ReadonlyArray<{ id: string; kind: string; midRunHitl?: boolean }>) =>
+      bindings.filter((b) => b.kind === "campaign-recipients-review" && b.midRunHitl === true);
+    expect(midRunReviews(GENERATED_FIELD_RENDERER_BINDINGS)).toEqual([]);
+    expect(midRunReviews(getMergedFieldRendererBindings())).toEqual([]);
+    // What the recipient selection agent keeps is its result's `:output` binding, which is no gate.
+    const resultBinding = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "campaign-recipients-review");
+    expect(resultBinding?.id.endsWith(":output")).toBe(true);
+    const owner = resultBinding!.id.split(":")[0]!;
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.id.startsWith(`${owner}:`)).map((b) => b.id)).toEqual([
+      resultBinding!.id,
+    ]);
+  });
+});
+
 describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding map", () => {
-  it("still admits a recipient-selection-owned run", async () => {
+  it("refuses a recipient-selection-owned run: the agent removes recipients through the host's objects_update step, not this primitive", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/email-recipient-selection-agent", agentAuthPolicy: null });
     objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res).toMatchObject({ ok: true, removed: 1 });
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
+    expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 
   it("still refuses a run whose package declares no recipients-review mid-run gate", async () => {

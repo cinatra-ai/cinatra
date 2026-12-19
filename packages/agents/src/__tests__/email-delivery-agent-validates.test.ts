@@ -32,4 +32,19 @@ describe("email-delivery-agent OAS — the pinned flow validates", () => {
     expect(gates).toEqual([]);
     expect(refs.send?.component_type).toBe("ApiNode");
   });
+
+  // The guarantee the retired send-confirmation gate test carried (every campaign
+  // send pauses at an explicit confirmation, cinatra#1961): the send step is the
+  // declared publishing step, so the application holds the run in front of it on
+  // its own publish card and nothing is sent before the person's decision.
+  // red-first-pin: the send is the declared publishing step and shows what goes out on its publish card
+  it("the send is the declared publishing step and shows what goes out on its publish card", () => {
+    const refs = oas.$referenced_components as Record<string, { metadata?: { cinatra?: Record<string, unknown> } }>;
+    const send = refs.send?.metadata?.cinatra ?? {};
+    expect(send.publishes).toBe(true);
+    const rows = send.publishRows as Array<{ label: string; input: string }>;
+    expect(rows.map((r) => r.input)).toEqual(["senderEmail", "recipients", "emailBodies", "callToAction"]);
+    const publishing = Object.keys(refs).filter((id) => refs[id].metadata?.cinatra?.publishes === true);
+    expect(publishing).toEqual(["send"]);
+  });
 });

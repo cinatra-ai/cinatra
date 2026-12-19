@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ComponentType } from "react";
@@ -11,6 +11,7 @@ import {
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
+import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 
 // ---------------------------------------------------------------------------
 // #1959 — end-to-end resolution lock for the drafts-review APPROVAL GATE.
@@ -35,6 +36,14 @@ import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
 // the host EmailDraftsReviewRenderer (it is NOT in the generated map). The
 // hybrid `email-drafts-review` kind is agent-namespaced-pack / reviewer-host by
 // design (cinatra#1959).
+//
+// RETIREMENT (cinatra#3828): at the email artifact package's pin of c41b8292 the
+// drafting and follow-up agents no longer have this gate. Their flows name no
+// renderer and the package declares no step screen, so the two pack ids of the
+// gate left the generated map. The compile-and-resolve lock below therefore runs
+// on a pack-served binding that is still bundled (the blog pipeline's idea
+// selection), with the same assertions; the second block pins that the two
+// retired ids resolve to nothing and that no pinned flow names them.
 // ---------------------------------------------------------------------------
 
 const PACK_WRAPPER_PREFIX = "ExtensionFieldRenderer(";
@@ -145,13 +154,15 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
     ensureDefaultFieldRenderersRegistered();
   });
 
-  it.each([
-    "@cinatra-ai/email-drafting-agent",
-    "@cinatra-ai/email-follow-up-agent",
-  ])(
+  // A pack-served binding that is still bundled, read from the generated map by
+  // its kind (a core test does not name a pinned pack, cinatra#4531).
+  const BUNDLED_PACK_BINDING = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "blog-idea-selection");
+
+  it.each([BUNDLED_PACK_BINDING?.id.split(":")[0] ?? "no bundled binding of this kind"])(
     "%s: OAS gate renderer → compiled xRenderer → PACK wrapper",
     async (packageName) => {
-      const packId = `${packageName}:email-drafts-review`;
+      expect(BUNDLED_PACK_BINDING, "a bundled binding of the idea selection kind").toBeTruthy();
+      const packId = BUNDLED_PACK_BINDING!.id;
       const gate = await compileGateStep(packageName, packId);
 
       // 1. The compiler carries the OAS `renderer` metadata onto the step as the
@@ -168,12 +179,39 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
       const entry = resolveRenderer(gate.xRenderer!);
       expect(entry, `no renderer resolved for ${packId}`).toBeTruthy();
       const resolved = entry!.renderer as ComponentType & { displayName?: string };
-      expect(resolved.displayName).toBe(`${PACK_WRAPPER_PREFIX}${packId})`);
+      // The idea selection's binding carries declared params, so the pack wrapper
+      // sits inside the params wrapper (the same shape the parity table reads).
+      expect(resolved.displayName).toBe(`WithBindingParams(${PACK_WRAPPER_PREFIX}${packId}))`);
       expect(resolved).not.toBe(EmailDraftsReviewRenderer);
       // The pack gate is a mid-run HITL surface (manifest-declared).
       expect(entry!.midRunHitl).toBe(true);
     },
   );
+
+  it.each([
+    "@cinatra-ai/email-drafting-agent",
+    "@cinatra-ai/email-follow-up-agent",
+  ])("cinatra#3828: %s ships no drafts-review gate, and its former pack id resolves to NOTHING", (packageName) => {
+    const packId = `${packageName}:email-drafts-review`;
+    const dir = path.resolve(__dirname, "../../../../extensions", packageName.replace(/^@/, ""));
+    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as {
+      cinatra?: { fieldRenderers?: Array<{ id: string }> };
+    };
+    // The package declares no step screen with that id (nor any: the list is absent or empty).
+    expect((pkg.cinatra?.fieldRenderers ?? []).map((b) => b.id)).not.toContain(packId);
+    // No flow step of the pinned agent is a gate that names a renderer.
+    const oas = JSON.parse(readFileSync(path.join(dir, "cinatra/oas.json"), "utf8")) as {
+      $referenced_components: Record<string, { component_type?: string; metadata?: { cinatra?: { renderer?: unknown } } }>;
+    };
+    const naming = Object.keys(oas.$referenced_components).filter(
+      (id) => oas.$referenced_components[id].metadata?.cinatra?.renderer !== undefined,
+    );
+    expect(naming).toEqual([]);
+    expect(JSON.stringify(oas)).not.toContain("email-drafts-review");
+    // The id is in no bundled binding, so it resolves to no renderer.
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === packId)).toBe(false);
+    expect(resolveRenderer(packId)).toBeFalsy();
+  });
 
   it("cinatra#1796: the RETIRED reviewer gate id resolves to NOTHING", () => {
     // Before the retirement this id kept the host EmailDraftsReviewRenderer (the
