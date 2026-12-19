@@ -101,6 +101,20 @@ export async function updateHitlPromptExcluded(id: string, excluded: boolean): P
     .where(eq(agentRunHitlPrompts.id, id));
 }
 
+/**
+ * cinatra#5290: was an answer recorded for this step of the run? Every road that
+ * answers a paused flow step records it under the step's bare task id once its
+ * fence is won, before the answer is sent (Continue, the resume tool).
+ */
+export async function hasHitlPromptForStep(runId: string, stepKey: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: agentRunHitlPrompts.id })
+    .from(agentRunHitlPrompts)
+    .where(and(eq(agentRunHitlPrompts.runId, runId), eq(agentRunHitlPrompts.stepKey, stepKey)))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function readHitlPromptsForRun(
   runId: string,
   agentId: string,

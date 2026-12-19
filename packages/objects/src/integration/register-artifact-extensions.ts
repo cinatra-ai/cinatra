@@ -13,7 +13,12 @@ import {
   type ArtifactPackSurfaceEntry,
 } from "../registry";
 import type { SemanticArtifactManifest } from "../types";
-import { validateObjectTypeClaimSchemaSources, claimedTypeRegisteringPackage } from "../claims";
+import {
+  validateObjectTypeClaimSchemaSources,
+  claimedTypeRegisteringPackage,
+  parseClaimPublishedFields,
+  CLAIM_PUBLISHED_FIELDS_KEYWORD,
+} from "../claims";
 import { isTombstonedObjectTypeId } from "../namespace";
 import { parseSemanticArtifactManifest } from "../semantic-manifest";
 import {
@@ -411,11 +416,25 @@ function registerDeclaredArtifactTypes(
       );
       continue;
     }
+    // The published fields the type declares (cinatra#6401), read only here, on
+    // a type this pack OWNS: a foreign claim never declares fields of another
+    // pack's type. A declaration that crosses the bound registers the type with
+    // NO published fields, so a read returns none (fail-closed for what a reader
+    // gets); the conformance check refuses it before it ships.
+    const published = parseClaimPublishedFields(claim.schema);
+    if (!published.ok) {
+      console.warn(
+        `[artifacts:bridge] ${packageName} type '${claim.type}' declares a malformed ${CLAIM_PUBLISHED_FIELDS_KEYWORD} — ` +
+          `registered without published fields: ${published.errors.join("; ")}`,
+      );
+    }
+    const publishedFields = published.ok ? published.fields : [];
     objectTypeRegistry.register(
       {
         type: claim.type,
         category: "report",
         schema,
+        ...(publishedFields.length > 0 ? { publishedFields } : {}),
         lifecycle: {
           sources: ["agent", "user", "import"],
           mutableBy: ["agent", "user"],

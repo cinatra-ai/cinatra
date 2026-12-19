@@ -1647,7 +1647,9 @@ change (the pin-advance host-tool check reads only the passthrough steps of
 the pins a change moves). Findings at the pins when it landed are recorded in
 `scripts/audit/step-tools-provided-gate.recorded.json` (`findings`, each
 `{ item, issue }`, item `<package>: cinatra/oas.json <step id> <tool>`); the
-list may only shrink. It held 4 entries when the check landed.
+list may only shrink. It held 4 entries when the check landed; it is empty
+since core's pins of the email connector, the CRM connector and the email
+outreach agent moved to their repairs (cinatra#6406), so any entry is new growth.
 
 - **What it reads (first stage).** Both extension locks and
   `cinatra.devExtensions`, each pack at its pinned commit; the `cinatra/oas.json`
