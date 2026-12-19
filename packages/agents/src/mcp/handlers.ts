@@ -5313,12 +5313,11 @@ async function handleSkillSourcePublish(
 }
 
 // ---------------------------------------------------------------------------
-// Shared declarative-publish path for the artifact + skill kinds (SDK-P5).
-// Mirrors handleArtifactSourcePublish exactly (admin gate → on-disk
-// validation gate → SPDX license gate → public strict-semver guard → publish-
-// destination resolution → publishExtensionPackageFromDir({kind})), parametric
-// over the kind + its on-disk validator + its path resolver. The artifact path
-// stays separate because its validator (BPMN sidecar) has a distinct signature.
+// Shared declarative-publish path for the artifact + skill kinds (SDK-P5):
+// admin gate → on-disk validation gate → SPDX license gate → public strict-
+// semver guard → publish-destination resolution →
+// publishExtensionPackageFromDir({kind}), parametric over the kind + its
+// on-disk validator + its path resolver.
 // ---------------------------------------------------------------------------
 async function publishDeclarativePackage(
   request: PrimitiveRequest<{ packageSlug?: string; destination?: "private" | "public"; changelog?: string | null; licenseAcknowledged?: boolean }>,
