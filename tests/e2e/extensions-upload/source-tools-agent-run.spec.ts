@@ -34,6 +34,14 @@
  *     development instance it registers at the fixed address 127.0.0.1:4873,
  *     which two jobs on one machine cannot share.
  *
+ * THE HAND-OFF (cinatra#6316): with `E2E_SOURCE_TOOLS_HANDOFF` set, a passing
+ * walk leaves its registry running and writes the agent's name, the registry's
+ * container and the identity row it used to that file. The CI job then empties
+ * the extension data folder, restarts the server and runs
+ * source-tools-agent-after-restart.spec.ts against the same agent. The identity
+ * row is put back here as always, so the other walks of this suite are
+ * unaffected; the job writes the hand-off's row again before the restart.
+ *
  * WHAT IT DOES NOT SHOW: an assistant that holds only the token. The tool calls
  * also carry the administrator's browser session, and the role is read there.
  *
@@ -79,7 +87,7 @@ const INSTANCE_PAGE = "/configuration/environment?tab=instance";
 // ---------------------------------------------------------------------------
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 
-type Registry = { url: string; stop: () => void };
+type Registry = { url: string; name: string; stop: () => void };
 
 async function startRegistry(): Promise<Registry> {
   const image = /^\s+image:\s*(verdaccio\/verdaccio\S+)/m.exec(
@@ -113,7 +121,7 @@ async function startRegistry(): Promise<Registry> {
         message: "the registry of this run answers",
       })
       .toBe(200);
-    return { url, stop };
+    return { url, name, stop };
   } catch (err) {
     stop();
     throw err;
@@ -276,6 +284,8 @@ test.describe("an agent written with the source tools", () => {
   let registry: Registry | null = null;
   let identityBefore: string | null = null;
   let identityReplaced = false;
+  /** What the passing walk hands to the run after the restart (cinatra#6316). */
+  let handoff: Record<string, unknown> | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(240_000);
@@ -290,9 +300,11 @@ test.describe("an agent written with the source tools", () => {
   // one, also after a failure or on a retry.
   test.afterAll(async () => {
     try {
+      if (handoff) writeFileSync(process.env.E2E_SOURCE_TOOLS_HANDOFF!, JSON.stringify(handoff));
       if (identityReplaced) await writeIdentityRow(identityBefore);
     } finally {
-      registry?.stop();
+      // A hand-off keeps the registry: the restart's boot rebuild fetches the agent from it.
+      if (!handoff) registry?.stop();
     }
   });
 
@@ -374,5 +386,16 @@ test.describe("an agent written with the source tools", () => {
       [runId],
     );
     expect(ran).toEqual([{ package_name: PACKAGE }]);
+
+    if (process.env.E2E_SOURCE_TOOLS_HANDOFF) {
+      handoff = {
+        namespace: NAMESPACE,
+        slug: SLUG,
+        packageName: PACKAGE,
+        registryUrl,
+        registryContainer: registry!.name,
+        identity: await readIdentityRow(),
+      };
+    }
   });
 });

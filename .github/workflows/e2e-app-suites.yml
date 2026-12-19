@@ -939,9 +939,96 @@ jobs:
         id: e2e
         env:
           E2E_REUSE_SERVER: "1"
+          # cinatra#6316: the source-tools walk hands its agent and its
+          # registry to the walk after the restart below.
+          E2E_SOURCE_TOOLS_HANDOFF: ${{ runner.temp }}/source-tools-handoff.json
         run: |
           set +e
           timeout --kill-after=60 1920 pnpm test:e2e:extensions-upload
+          code=$?
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "playwright exited with ${code}"
+          exit 0
+
+      - name: Restart the server on an emptied extension data folder
+        # cinatra#6316: what a new data volume does to an agent approved from
+        # the chat. The server stops; the extension data folder is emptied (the
+        # package store and the agent runtime mount, whose folder stays because
+        # the flow runtime has it mounted) and the agent's source working copy
+        # removed; the time of the wipe is written for the walk below. The
+        # source-tools walk put the identity row back for the other walks; the
+        # row it used (its registry, which kept running) is written again so
+        # the boot can fetch from it. Then the server starts as above and its
+        # boot runs the real rebuild: the store fetched again, the agent
+        # projected onto the runtime mount.
+        run: |
+          set -euo pipefail
+          mv playwright-report playwright-report-first 2>/dev/null || true
+          mv test-results test-results-first 2>/dev/null || true
+          handoff="$RUNNER_TEMP/source-tools-handoff.json"
+          if [ ! -f "$handoff" ]; then
+            echo "::error::the source-tools walk left no hand-off, so the walk after the restart cannot run"
+            exit 0
+          fi
+          namespace="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).namespace' "$handoff")"
+          if [ "$(ps -o lstart= -p "$UPLOAD_SERVER_PID" 2>/dev/null || true)" = "$UPLOAD_SERVER_START" ]; then
+            kill "$UPLOAD_SERVER_PID" 2>/dev/null || true
+            for _ in $(seq 1 10); do kill -0 "$UPLOAD_SERVER_PID" 2>/dev/null || break; sleep 1; done
+            if [ "$(ps -o lstart= -p "$UPLOAD_SERVER_PID" 2>/dev/null || true)" = "$UPLOAD_SERVER_START" ]; then
+              kill -9 "$UPLOAD_SERVER_PID" 2>/dev/null || true
+            fi
+          fi
+          find "$CINATRA_EXTENSION_DATA_ROOT" -mindepth 1 -maxdepth 1 ! -name .agent-mount -exec rm -rf {} +
+          find "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount" -mindepth 1 -delete
+          rm -rf ".next/standalone/extensions/${namespace}"
+          left="$(find "$CINATRA_EXTENSION_DATA_ROOT" -mindepth 1 ! -path "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount" | head -n 1)"
+          [ -z "$left" ] || { echo "::error::the extension data folder is not empty after the wipe: ${left}"; exit 1; }
+          node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ wipedAt: Date.now() }))' "$RUNNER_TEMP/source-tools-wipe.json"
+          node -e '
+            const { Client } = require("pg");
+            const { identity } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+            c.connect()
+              .then(() => c.query(`INSERT INTO "${process.env.SUPABASE_SCHEMA}".metadata (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, ["instance_identity", identity]))
+              .then(() => c.end())
+              .catch((err) => { console.error(err); process.exit(1); });
+          ' "$handoff"
+          (cd .next/standalone && PORT="$E2E_PORT" HOSTNAME=127.0.0.1 node server.js > "$RUNNER_TEMP/extensions-upload-server-after-restart.log" 2>&1 &
+            echo $! > "$RUNNER_TEMP/extensions-upload-server-after-restart.pid")
+          server_pid="$(cat "$RUNNER_TEMP/extensions-upload-server-after-restart.pid")"
+          server_start="$(ps -o lstart= -p "$server_pid" 2>/dev/null || true)"
+          {
+            printf 'UPLOAD_SERVER_PID=%s\n' "$server_pid"
+            printf 'UPLOAD_SERVER_START=%s\n' "$server_start"
+          } >> "$GITHUB_ENV"
+          for i in $(seq 1 60); do
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "::error::the restarted production server (PID ${server_pid}) exited before it was ready"
+              tail -200 "$RUNNER_TEMP/extensions-upload-server-after-restart.log"
+              exit 1
+            fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${E2E_PORT}/api/auth/get-session" --max-time 5 2>/dev/null || echo 000)
+            if [ "$code" = "200" ]; then echo "restarted server ready after ${i} × 5s"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::the restarted server did not become ready in 5 min"
+          tail -200 "$RUNNER_TEMP/extensions-upload-server-after-restart.log"
+          exit 1
+
+      - name: Run the source-tools agent after the restart
+        # cinatra#6316: source-tools-agent-after-restart.spec.ts proves the
+        # agent came back through that boot (its runtime-mount folder is newer
+        # than the wipe, its source working copy still absent), then starts it,
+        # runs it to its end and reads its stored output.
+        id: e2e_restart
+        env:
+          E2E_REUSE_SERVER: "1"
+          E2E_SOURCE_TOOLS_AFTER_RESTART: "1"
+          E2E_SOURCE_TOOLS_HANDOFF: ${{ runner.temp }}/source-tools-handoff.json
+          E2E_SOURCE_TOOLS_WIPE: ${{ runner.temp }}/source-tools-wipe.json
+        run: |
+          set +e
+          timeout --kill-after=60 900 pnpm test:e2e:extensions-upload tests/e2e/extensions-upload/source-tools-agent-after-restart.spec.ts
           code=$?
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "playwright exited with ${code}"
@@ -955,6 +1042,8 @@ jobs:
           path: |
             playwright-report
             test-results
+            playwright-report-first
+            test-results-first
           retention-days: 7
 
       - name: Upload server log
@@ -962,7 +1051,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extensions-upload-server-log
-          path: ${{ runner.temp }}/extensions-upload-server.log
+          path: |
+            ${{ runner.temp }}/extensions-upload-server.log
+            ${{ runner.temp }}/extensions-upload-server-after-restart.log
           retention-days: 7
 
       - name: Flow runtime log
@@ -976,7 +1067,12 @@ jobs:
             echo "::error::extensions-upload e2e failed or timed out (exit ${code})"
             exit 1
           fi
-          echo "extensions-upload e2e passed"
+          code="${{ steps.e2e_restart.outputs.code }}"
+          if [ "$code" != "0" ]; then
+            echo "::error::the source-tools walk after the restart failed, timed out or did not run (exit ${code:-none})"
+            exit 1
+          fi
+          echo "extensions-upload e2e passed, also after the restart"
 
       - name: Stop the production server
         # The job stops the server it started, on every outcome, by the
@@ -1007,6 +1103,14 @@ jobs:
       - name: Stop the flow runtime
         if: ${{ always() && env.UPLOAD_WAYFLOW_CONTAINER != '' }}
         run: docker rm -f "$UPLOAD_WAYFLOW_CONTAINER" >/dev/null 2>&1 || true
+
+      - name: Stop the source-tools registry
+        # cinatra#6316: the registry the source-tools walk kept for the restart.
+        if: ${{ always() }}
+        run: |
+          handoff="$RUNNER_TEMP/source-tools-handoff.json"
+          [ -f "$handoff" ] || exit 0
+          docker rm -fv "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).registryContainer' "$handoff")" >/dev/null 2>&1 || true
 
   # -------------------------------------------------------------------------
   # agents-run-invariants — the STATIC `tunnel-wiring` OAS invariant only.
