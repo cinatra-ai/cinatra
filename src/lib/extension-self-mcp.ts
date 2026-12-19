@@ -226,6 +226,10 @@ export async function callHostPrimitive(
 
   const invoke = async () => {
     const ctx = mcpRequestContextStorage.getStore();
+    // cinatra#6324: the owner a held chat call parks with — the planned one,
+    // re-pinned to this caller below when the request is delegated.
+    let heldCallOwner: PlannedPrimitive["dispatchTarget"] =
+      captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -271,6 +275,7 @@ export async function callHostPrimitive(
             "requests: identity_unresolved (the caller's serving version could not be resolved).",
         );
       }
+      heldCallOwner = identity.dispatchTarget;
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
       if (!decision.allowed) {
         throw new Error(
@@ -297,7 +302,7 @@ export async function callHostPrimitive(
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
+    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string; message?: string };
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -347,6 +352,14 @@ export async function callHostPrimitive(
         // The outward declaration of the captured primitive's planned entry.
         declaresOutward: captured.planned.declaredOutward !== null,
         ...outward,
+        // cinatra#6324: a call in a delegated chat request of a tool that
+        // declares an outward effect is held at the boundary; these are what
+        // it parks with. Off a chat request nothing reads them.
+        ...(ctx?.runId ? {} : {
+          toolArguments: input,
+          outwardDeclaration: captured.planned.declaredOutward,
+          heldCallOwner,
+        }),
       });
     } catch (err) {
       // cinatra#3745: a refused run call keeps its refusal class and code (its
@@ -363,8 +376,10 @@ export async function callHostPrimitive(
       );
     }
     if (!decision.allowed && decision.shouldBlock) {
+      // cinatra#6324: a held call carries its pending-confirmation text.
       throw new Error(
-        `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
+        decision.message ??
+          `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary

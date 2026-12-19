@@ -24,6 +24,13 @@ import { logAuditEvent } from "./audit";
 import { can } from "./enforce";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { PENDING_CONFIRMATION_MESSAGE_PREFIX } from "@/lib/connector-instance-mcp-transport";
+import {
+  PENDING_CALL_EXPIRY_MS,
+  parkPendingToolCall,
+  takeOutwardHoldRelease,
+  type PendingToolCallOwner,
+} from "@/lib/connector-instance-pending-call-store";
 
 // ---------------------------------------------------------------------------
 // Agent OBO "cannot-express" surface classifier (epic #1049 / W4 #1053).
@@ -211,7 +218,14 @@ export function needsRecordedDecision(
 
 export type McpBoundaryDecision =
   | { allowed: true; reason?: never; shouldBlock?: never }
-  | { allowed: false; reason: string; shouldBlock: boolean };
+  | {
+      allowed: false;
+      reason: string;
+      shouldBlock: boolean;
+      /** cinatra#6324: the text the caller answers a HELD call with (the tool
+       * did not run; a confirmation card is shown). Absent on every refusal. */
+      message?: string;
+    };
 
 export type McpBoundaryRequest = {
   primitiveName: string;
@@ -230,6 +244,9 @@ export type McpBoundaryRequest = {
      */
     orgRole?: "org_owner" | "org_admin" | "member" | null;
     delegatedRestricted?: boolean;
+    /** The verified delegated actor the transport wrote (cinatra#6324 reads only
+     * its `delegation` discriminant, to know a chat request). */
+    delegatedActor?: { delegation?: string | null } | null;
     /**
      * Agent run id from the signed delegated-actor token (when the
      * caller is an agent-run-OBO delegation) or the X-Cinatra-Run-Id
@@ -281,8 +298,16 @@ export type McpBoundaryRequest = {
    * classified one keeps its own row.
    */
   declaredPassthroughStep?: boolean;
-  /** cinatra#3745: the call's prepared arguments, read only for the subject fields. */
+  /** cinatra#3745: the call's prepared arguments, read only for the subject fields.
+   * cinatra#6324: also the arguments a held chat call is parked with. */
   toolArguments?: unknown;
+  /**
+   * cinatra#6324: the tool's planned outward declaration and its planned owner
+   * (the dispatch target, with the tool's own name), so a held chat call parks
+   * with exactly what the resume checks again. Read only by the chat hold.
+   */
+  outwardDeclaration?: unknown;
+  heldCallOwner?: Readonly<{ kind: string; packageName: string; version: string; name?: string }> | null;
 };
 
 function statusShouldBlock(status: EnforcementStatus): boolean {
@@ -332,6 +357,120 @@ function synthActor(ctx: McpBoundaryRequest["ctx"], extraRoles?: string[]): Acto
  * refused.
  */
 export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
+  const decision = await enforceMcpBoundaryRules(req);
+  // A call the rules refuse is refused; only a call that would run is held.
+  if (!decision.allowed && decision.shouldBlock) return decision;
+  if (!isHeldOutwardChatCall(req)) return decision;
+  return holdOutwardChatCall(req, decision);
+}
+
+// ---------------------------------------------------------------------------
+// The chat hold of an outward tool call (cinatra#6324).
+//
+// A call in a delegated chat request (the transport's verified chat delegation,
+// never caller data) of a tool whose registration declares that it acts
+// outward is HELD: it is parked in the pending-call record and answered with
+// the pending-confirmation text, and the tool does not run. Only the person's
+// confirmation runs it, once, through the resume executor, which runs the
+// parked arguments inside a single-use release; that one call is let through
+// here. The rule reads the declaration only: it names no tool and no package.
+// A tool without the declaration, and every other surface, are decided by the
+// rules above exactly as before. Fail closed: a call that cannot be parked
+// does not run. The hold sits at this boundary because every road a delegated
+// chat request reaches a tool by passes it: the transport's tool wrapper
+// (`createMcpRuntimeServer`) and the in-process `callHostPrimitive` (a tool's
+// `ctx.mcp.callPrimitive` inside the same request).
+// ---------------------------------------------------------------------------
+
+/** The reason of a held chat call (its card is shown; the tool did not run). */
+export const OUTWARD_CHAT_CALL_HELD_REASON = "pending_confirmation";
+/** The reason of a held chat call that could not be parked (fail closed). */
+export const OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON = "outward_hold_unavailable";
+
+/** True for a call the chat hold applies to: a verified delegated chat request
+ * (no run frame) calling a tool whose registration declares an outward effect. */
+export function isHeldOutwardChatCall(req: McpBoundaryRequest): boolean {
+  if (req.declaresOutward !== true) return false;
+  const ctx = req.ctx;
+  if (!ctx || ctx.runId !== undefined && ctx.runId !== null) return false;
+  return ctx.delegatedRestricted === true && ctx.delegatedActor?.delegation === "chat";
+}
+
+async function holdOutwardChatCall(
+  req: McpBoundaryRequest,
+  decision: McpBoundaryDecision,
+): Promise<McpBoundaryDecision> {
+  const args = req.toolArguments;
+  const record =
+    args === undefined
+      ? {}
+      : args !== null && typeof args === "object" && !Array.isArray(args)
+        ? (args as Record<string, unknown>)
+        : null;
+  // The resume executor's one confirmed call: exactly this tool with exactly
+  // the parked arguments, the first time only.
+  if (record && takeOutwardHoldRelease(req.primitiveName, record) !== null) return decision;
+
+  const refuse = async (detail: string): Promise<McpBoundaryDecision> => {
+    await audit(req, "outward_tool_call", "denied", {
+      mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON, detail,
+    }).catch(() => undefined);
+    return {
+      allowed: false,
+      reason: OUTWARD_CHAT_HOLD_UNAVAILABLE_REASON,
+      shouldBlock: true,
+      message:
+        `the tool "${req.primitiveName}" was NOT executed: it needs the user's confirmation and the ` +
+        `confirmation could not be prepared (${detail}). Tell the user the action needs their ` +
+        `confirmation and could not be offered right now.`,
+    };
+  };
+  const owner = req.heldCallOwner;
+  const userId = req.ctx?.userId;
+  const orgId = req.ctx?.orgId;
+  if (!record) return refuse("arguments_unreadable");
+  if (!owner || !userId || !orgId) return refuse("caller_or_owner_unresolved");
+  try {
+    const ownerRecord: PendingToolCallOwner = {
+      kind: owner.kind,
+      packageName: owner.packageName,
+      version: owner.version,
+      name: owner.name ?? req.primitiveName,
+    };
+    const parked = await parkPendingToolCall({
+      toolName: req.primitiveName,
+      args: record,
+      owner: ownerRecord,
+      declaredOutward: req.outwardDeclaration ?? null,
+      surface: "chat",
+      userId,
+      orgId,
+    });
+    if (parked.outcome === "args_too_large") return refuse("arguments_too_large");
+    if (parked.outcome === "cap_exceeded") return refuse("too_many_pending_confirmations");
+    await audit(req, "outward_tool_call", "denied", {
+      mode: "enforced", boundary: "delegated_chat_token", reason: OUTWARD_CHAT_CALL_HELD_REASON,
+      pendingCallId: parked.id, reused: parked.reused,
+    });
+    const minutes = Math.round(PENDING_CALL_EXPIRY_MS / 60_000);
+    return {
+      allowed: false,
+      reason: OUTWARD_CHAT_CALL_HELD_REASON,
+      shouldBlock: true,
+      message:
+        `${PENDING_CONFIRMATION_MESSAGE_PREFIX} the tool "${req.primitiveName}" was NOT executed. It acts ` +
+        `on the user's behalf and requires the user's explicit confirmation; it has been parked as ` +
+        `pending call ${parked.id} (expires in ${minutes} minutes). A confirmation card is shown to ` +
+        `the user in their cinatra chat. Do NOT retry or re-issue this call — a retry returns this ` +
+        `same pending call. Tell the user briefly what the call will do and that they can confirm ` +
+        `or deny it on the card.`,
+    };
+  } catch {
+    return refuse("park_failed");
+  }
+}
+
+async function enforceMcpBoundaryRules(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
   if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
       !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
     return decideMcpBoundary(req, false);
