@@ -19,10 +19,10 @@
  *   3. Publish: `agent_source_publish`, to the registry, with the credential
  *      stored on the instance. The same call installs the agent and has the
  *      flow runtime load it.
- *   4. Start and end: the agent's Run link on `/agents`, the Skills step that
- *      names the agent's own skill, its start input, "Run right after setup",
- *      the answer at its review step, and the stored output of the completed
- *      run.
+ *   4. Start and end: the agent's Run link on `/agents`, its start input,
+ *      "Run right after setup", the answer at its review step, and the stored
+ *      output of the completed run. An agent package carries no skill of its
+ *      own (cinatra#6316), so the run asks no Skills step first.
  *
  * WHAT THIS FILE PREPARES, and does not prove:
  *   - The registry: this repository's registry image with its own policy (only
@@ -330,9 +330,10 @@ test.describe("an agent written with the source tools", () => {
         description: "A made-up agent that carries a note and a verdict.",
         license: "Apache-2.0",
       }),
-      skillMd: `---\nname: ${SLUG}\ndescription: Carries a note and a verdict.\n---\n\nCarry the note and the verdict to the end unchanged.\n`,
     });
     expect(files.nameNormalized).toEqual({ from: `@${FIRST_PARTY}/${SLUG}`, to: PACKAGE });
+    // An agent package carries no SKILL.md (cinatra#6316): only package.json is written.
+    expect(files.paths).toEqual({ packageJson: `extensions/${NAMESPACE}/${SLUG}/package.json` });
     const validated = await call("agent_source_validate", { packageSlug: SLUG });
     expect(validated).toMatchObject({ valid: true, errors: [] });
     await call("agent_source_compile", { packageSlug: SLUG });
@@ -356,7 +357,7 @@ test.describe("an agent written with the source tools", () => {
     expect(await agentCardStatus(underFirstParty), "and not under the first-party name").toBe(404);
 
     // 4. START AND END.
-    const { runId, runPath } = await startWithItsInput(page, agent, startAnswer, SLUG);
+    const { runId, runPath } = await startWithItsInput(page, agent, startAnswer);
     expect(runPath).toBe(`/agents/${NAMESPACE}/${SLUG}/${runId}`);
     await runRightAfterSetup(page, runId, runPath);
     await answerItsGate(page, runId, runPath, gateAnswer);
