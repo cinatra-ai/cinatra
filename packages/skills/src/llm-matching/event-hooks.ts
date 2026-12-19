@@ -3,7 +3,7 @@ import "server-only";
 /**
  * Idempotent enqueue helpers and cleanup hooks.
  *
- * The MCP install / upsert / agent_save / extension-uninstall handlers call
+ * The MCP install / upsert / extension-uninstall handlers call
  * the enqueue helpers exported here. BullMQ deduplicates pending jobs by
  * `jobId`, so a reinstall storm of the same skill (or a flurry of agent
  * saves) coalesces into a single inline-evaluation job per skill / per
