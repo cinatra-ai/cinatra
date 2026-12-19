@@ -227,6 +227,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each read under the instance's namespace. The tool calls carry the
      administrator's browser session beside the token; a client with only the
      token is not proven there.
+   - `tests/e2e/extensions-upload/source-tools-agent-after-restart.spec.ts`,
+     same job, after the job stops the server, empties the extension data
+     folder (the store and the agent runtime mount) and removes the agent's
+     source working copy, then starts the server again (cinatra#6316). The agent
+     the source-tools walk published is back on the runtime mount through the
+     boot rebuild (its folder is newer than the wipe), and it is started and
+     run to its end with its stored output read.
    - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
      uploaded connector asks for, granted by the operator (cinatra#5546);
      and the made-up tool offered to a run and called (cinatra#5560).

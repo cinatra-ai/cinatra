@@ -25,7 +25,6 @@
     "./protected-extension": "./src/protected-extension.ts",
     "./dev-version": "./src/dev-version.ts",
     "./publish-authority": "./src/publish-authority.ts",
-    "./add-from-chat": "./src/add-from-chat.ts",
     "./lifecycle-ui": "./src/lifecycle-ui.ts",
     "./components/lifecycle-badges": "./src/components/lifecycle-badges.tsx",
     "./actions": "./src/actions.ts",
