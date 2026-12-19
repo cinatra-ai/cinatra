@@ -14,7 +14,10 @@ const generated = vi.hoisted(() => ({
 
 vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  GENERATED_AGENT_ROLE_BINDINGS: { "agent-author": "@example-org/author-agent" },
+  GENERATED_AGENT_ROLE_BINDINGS: {
+    "agent-author": "@example-org/author-agent",
+    "agent-lint-policy": "@example-org/rule-check-agent",
+  },
   get GENERATED_NEW_AGENT_REVIEWERS() {
     return generated.reviewers;
   },
@@ -192,6 +195,27 @@ const TRIVIAL_OAS = {
   },
 };
 
+// The rule-check agent's flow (cinatra#6323): one step that calls the host's
+// lint scan tool with the flow's own inputs.
+async function writeRuleCheckFlow(root: string): Promise<void> {
+  const dir = join(root, "example-org", "rule-check-agent", "cinatra");
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "oas.json"),
+    JSON.stringify({
+      nodes: [{ $component_ref: "scan" }],
+      $referenced_components: {
+        scan: {
+          component_type: "ApiNode",
+          url: "{{CINATRA_BASE_URL}}/api/oas-lint/scan-all",
+          http_method: "POST",
+          data: { oasJson: "{{ oasJson }}", packageJson: "{{ packageJson }}" },
+        },
+      },
+    }),
+  );
+}
+
 // A reviewer's own flow file: `<root>/<scope>/<name>/cinatra/oas.json`, with the
 // `review` ApiNode that holds its prompt.
 async function writeReviewerFlow(root: string, scope: string, name: string): Promise<void> {
@@ -223,6 +247,7 @@ beforeEach(async () => {
   flowRoot.dir = await mkdtemp(join(tmpdir(), "creation-review-flows-"));
   await writeReviewerFlow(flowRoot.dir, "example-org", "alpha-review-agent");
   await writeReviewerFlow(flowRoot.dir, "example-org", "beta-review-agent");
+  await writeRuleCheckFlow(flowRoot.dir);
 });
 
 afterEach(async () => {
