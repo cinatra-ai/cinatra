@@ -34,11 +34,8 @@ import "server-only";
  */
 
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 
 import { runLintPolicyScan } from "./validate-agent-json";
-import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
 import { probeInstalledOasPathForRead } from "./installed-oas-path";
 import {
   declaredNewAgentReviewers,
@@ -300,6 +297,32 @@ function isOnTheOnlyPath(
   );
 }
 
+type InstalledFlow =
+  | { ok: true; flow: Record<string, unknown> }
+  | { ok: false; reason: string };
+
+/**
+ * Read an installed agent's flow by its scoped package name: the runtime mount
+ * first (where a production image materialises its agents), the dev source
+ * tree second in strict development only — the shared resolver the run road's
+ * trust root uses. The one read both the rule check and each reviewer lane
+ * use; core names no agent here.
+ */
+async function readInstalledFlow(packageName: string): Promise<InstalledFlow> {
+  const probe = probeInstalledOasPathForRead(packageName);
+  if (!probe.path) {
+    return {
+      ok: false,
+      reason: `flow file not found for ${packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
+    };
+  }
+  try {
+    return { ok: true, flow: JSON.parse(await readFile(probe.path, "utf8")) as Record<string, unknown> };
+  } catch (err) {
+    return { ok: false, reason: `flow file could not be read for ${packageName}: ${errorReason(err)}` };
+  }
+}
+
 /**
  * Find the policy agent's scan step: exactly one ApiNode on the flow's node
  * list that POSTs to the host scan tool, passes the flow's own `oasJson` and
@@ -311,24 +334,9 @@ async function findScanStep(): Promise<ScanStep> {
   if (!packageName) {
     return { ok: false, reason: 'no present agent claims the role "agent-lint-policy"' };
   }
-  // The installed flow: the runtime mount first (where a production image
-  // materialises its agents), the dev source tree second in strict development
-  // only — the shared resolver the run road's trust root uses.
-  const probe = probeInstalledOasPathForRead(packageName);
-  if (!probe.path) {
-    return {
-      ok: false,
-      reason: `no installed flow of ${packageName} under ${probe.roots.map((r) => r.label).join(", ")}`,
-    };
-  }
-  const flowPath = probe.path;
-  let flow: Record<string, unknown>;
-  try {
-    flow = JSON.parse(await readFile(flowPath, "utf8")) as Record<string, unknown>;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, reason: `the flow of ${packageName} could not be read: ${message}` };
-  }
+  const installed = await readInstalledFlow(packageName);
+  if (!installed.ok) return installed;
+  const flow = installed.flow;
   const refs = flow.$referenced_components;
   const nodes = Array.isArray(flow.nodes) ? flow.nodes : [];
   const onFlow = new Set(
@@ -501,14 +509,6 @@ async function loadReviewerPrompt(
     });
   }
   } // end if preResolvedSkillIds === undefined
-  const installRoot = resolveDevExtensionSourceRoot();
-  // The on-disk location derives from the declaring package's own scoped name
-  // (`<installRoot>/<scope>/<name>/cinatra/oas.json`).
-  const [scope, dirSlug] = reviewer.packageName.replace(/^@/, "").split("/");
-  const oasPath =
-    scope && dirSlug
-      ? join(installRoot, scope, dirSlug, "cinatra", "oas.json")
-      : "";
   const withFallbackPrompt = (reason: string): ReviewerPromptTemplate => ({
     system: fallbackSystem,
     user: defaultUserTemplate(),
@@ -518,14 +518,10 @@ async function loadReviewerPrompt(
       { code: "review_lane_fallback_prompt", reason },
     ],
   });
-  if (!oasPath || !existsSync(oasPath)) {
-    return withFallbackPrompt(
-      `flow file not found for ${reviewer.packageName} (${oasPath || "no path"})`,
-    );
-  }
+  const installed = await readInstalledFlow(reviewer.packageName);
+  if (!installed.ok) return withFallbackPrompt(installed.reason);
   try {
-    const raw = await readFile(oasPath, "utf8");
-    const oas = JSON.parse(raw) as Record<string, unknown>;
+    const oas = installed.flow;
     const refs = oas.$referenced_components;
     if (!refs || typeof refs !== "object") {
       return withFallbackPrompt("flow file has no $referenced_components");

@@ -2,7 +2,8 @@
 // the agent that claims the `agent-lint-policy` role. The generated role map
 // and reviewer list are replaced by made-up agents of scope example-org; core
 // names none of them. Also covers the dispatch-failure road of a declared
-// reviewer lane (cinatra#6314).
+// reviewer lane (cinatra#6314) and the road its own prompt is read from
+// (cinatra#6386).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -468,5 +469,58 @@ describe("agent_creation_review — a reviewer lane whose dispatch fails (cinatr
     expect(result.ok).toBe(false);
     expect(result.blockers.map((b) => b.code)).toEqual(["anthropic_skill_not_synced"]);
     expect(result.blockers[0]?.message).toContain("made-up-skill");
+  });
+});
+
+describe("agent_creation_review — a reviewer lane reads its own flow like the rule check (cinatra#6386)", () => {
+  const LANE = "@example-org/alpha-review-agent";
+  const reviewFlow = (system: string) => ({
+    $referenced_components: {
+      review: { component_type: "ApiNode", data: { system, user: "{{ oasJson }}" } },
+    },
+  });
+  const fallbackWarnings = (r: Review) =>
+    r.warnings.filter((w) => w.code === "review_lane_fallback_prompt").map((w) => w.source);
+  const systemsSent = () => mockLlmTask.mock.calls.map((c) => (c[0] as { system: string }).system);
+
+  beforeEach(async () => {
+    await writeAgentFlow(RULE_AGENT, ruleAgentFlow());
+    generated.reviewers = [{ lane: "alpha-review", packageName: LANE, skipOneStepFlow: false }];
+  });
+
+  it("runs a lane whose flow is only in the runtime mount on its own prompt, and nothing warns", async () => {
+    await writeAgentFlow(LANE, reviewFlow("own prompt of the mounted lane"), "mount");
+    const result = await review(candidateFlow());
+    expect(result.ranAdvisoryAgents).toEqual(["agent-alpha-review"]);
+    expect(systemsSent()).toEqual(["own prompt of the mounted lane"]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("never reads the dev source tree of a production runtime", async () => {
+    await writeAgentFlow(LANE, reviewFlow("own prompt of the dev tree lane"), "dev");
+    const result = await review(candidateFlow());
+    expect(systemsSent()).toHaveLength(1);
+    expect(systemsSent()[0]).not.toBe("own prompt of the dev tree lane");
+    expect(systemsSent()[0]).toContain('"alpha-review" review agent');
+    expect(fallbackWarnings(result)).toEqual(["agent-alpha-review"]);
+  });
+
+  it("keeps the fallback prompt and the warning for a lane that is not installed", async () => {
+    const result = await review(candidateFlow());
+    expect(systemsSent()[0]).toContain('"alpha-review" review agent');
+    expect(fallbackWarnings(result)).toEqual(["agent-alpha-review"]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("reads the dev source tree in strict development, the mount first", async () => {
+    vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+    await writeAgentFlow(LANE, reviewFlow("own prompt of the dev tree lane"), "dev");
+    const devOnly = await review(candidateFlow());
+    expect(systemsSent()).toEqual(["own prompt of the dev tree lane"]);
+    expect(fallbackWarnings(devOnly)).toEqual([]);
+    mockLlmTask.mockClear();
+    await writeAgentFlow(LANE, reviewFlow("own prompt of the mounted lane"), "mount");
+    await review(candidateFlow());
+    expect(systemsSent()).toEqual(["own prompt of the mounted lane"]);
   });
 });
