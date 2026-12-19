@@ -10,13 +10,15 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -26,8 +28,29 @@ afterAll(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
+/** The access declaration a made-up connector ships (cinatra#5421: the manifest rules ask for it). */
+const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } });
+
+/**
+ * What the manifest rules ask of each kind (cinatra#5421), so a made-up package
+ * breaks only the rule its case names: an agent ships its definition file, a
+ * connector its access declaration, an artifact its descriptor. A case that
+ * gives one of them keeps its own; `kind` names the kind the install treats the
+ * package as when the manifest names none.
+ */
+function conforming(manifest: Record<string, unknown>, files: Record<string, string>, kind?: string) {
+  const block = (manifest.cinatra ?? {}) as Record<string, unknown>;
+  const k = kind ?? block.kind;
+  const more: Record<string, string> = {};
+  if (k === "agent") more["cinatra/oas.json"] = "{}\n";
+  if (k === "connector") more["cinatra/config.json"] = ACCESS_DECLARATION;
+  const m = k === "artifact" && !("artifact" in block) ? { ...manifest, cinatra: { ...block, artifact: { accepts: { dashboard: true } } } } : manifest;
+  return { manifest: m, files: { ...more, ...files } };
+}
+
 /** A made-up extension unpacked on disk, as the store holds it. */
-function madeUpPackage(manifest: Record<string, unknown>, files: Record<string, string> = {}): string {
+function madeUpPackage(given: Record<string, unknown>, givenFiles: Record<string, string> = {}, kind?: string): string {
+  const { manifest, files } = conforming(given, givenFiles, kind);
   const dir = mkdtempSync(join(tmpdir(), "kind-role-"));
   roots.push(dir);
   writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2));
@@ -205,7 +228,10 @@ describe("install road × agent role rules (cinatra#3828)", () => {
   });
 
   it("the agent rules concern agents: a connector with a server entry, a tool and a migrations directory installs", async () => {
-    const dir = madeUpPackage(base(NAME, "connector", { serverEntry: "./register", tools: [{ name: "made_up", module: "./tools/made-up.mjs" }], migrationsDir: "./migrations" }));
+    const dir = madeUpPackage(
+      { ...base(NAME, "connector", { serverEntry: "./register", tools: [{ name: "made_up", module: "./tools/made-up.mjs" }], migrationsDir: "./migrations" }), exports: { "./register": "./register.mjs" } },
+      { "register.mjs": "export default function register() {}\n" },
+    );
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
@@ -252,7 +278,7 @@ describe("install road × the effective kind (cinatra#3828)", () => {
   });
 
   it("the same manifest installed as a connector installs: the kind is the install's", async () => {
-    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } });
+    const dir = madeUpPackage({ name: NAME, version: "1.0.0", cinatra: { ...MIGRATIONS } }, {}, "connector");
     const r = await install(dir, NAME, { expectedKind: "connector", deps: storeKinds(dir) });
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
@@ -396,6 +422,103 @@ describe("install road × the sharing panels rule and the other role rules (cina
         "cinatra/tools/made-up.mjs": "export default () => 1;\n",
       },
     );
+    const r = await install(dir, NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
+// cinatra#5421: the manifest rules of the shared conformance check run at
+// install, by the check's own code. One made-up package of each kind breaks one
+// manifest rule: the install refuses it with the rule's id, the check reports
+// the same rule for the same package, and the package without the fault installs.
+const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
+  {
+    kind: "agent",
+    what: "ships a definition file that does not parse",
+    rule: "manifest.agent-oas-invalid-json",
+    file: "cinatra/oas.json",
+    faulty: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{ not json\n" }),
+    clean: () => madeUpPackage(base(NAME, "agent"), { "cinatra/oas.json": "{}\n" }),
+  },
+  {
+    kind: "connector",
+    what: "declares its access in a format the product does not read",
+    rule: "manifest.connector-access-config-format-version",
+    file: "cinatra/config.json",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "cinatra/config.json": JSON.stringify({ formatVersion: 2, access: { scope: { default: "admin" } } }) }),
+    clean: () => madeUpPackage(base(NAME, "connector"), { "cinatra/config.json": ACCESS_DECLARATION }),
+  },
+  {
+    kind: "artifact",
+    what: "declares an SDK range, which an artifact never does",
+    rule: "manifest.artifact-sdk-abi-range-present",
+    file: "package.json",
+    faulty: () => madeUpPackage(base(NAME, "artifact", { sdkAbiRange: "^2" })),
+    clean: () => madeUpPackage(base(NAME, "artifact")),
+  },
+  {
+    kind: "skill",
+    what: "declares an SDK range the product cannot read",
+    rule: "manifest.sdk-abi-range-malformed",
+    file: "package.json",
+    faulty: () => madeUpPackage(base(NAME, "skill", { sdkAbiRange: "<2" })),
+    clean: () => madeUpPackage(base(NAME, "skill", { sdkAbiRange: "^2" })),
+  },
+  {
+    kind: "workflow",
+    what: "declares its dependencies in a form the install cannot read",
+    rule: "manifest.dependencies-malformed",
+    file: "package.json",
+    faulty: () => madeUpPackage(base(NAME, "workflow", { dependencies: [{ packageName: "@made-up/other" }] })),
+    clean: () => madeUpPackage(base(NAME, "workflow", { dependencies: [] })),
+  },
+];
+
+describe("install road × the manifest rules of the conformance check (cinatra#5421)", () => {
+  for (const c of MANIFEST_CASES) {
+    it(`refuses a made-up ${c.kind} that ${c.what}, with the rule named, before any durable step`, async () => {
+      const dir = c.faulty();
+      const r = await install(dir, NAME);
+      expect(r.error).toBeInstanceOf(Error);
+      expect((r.error as Error).message).toContain(`refusing to install ${NAME}`);
+      expect((r.error as Error).message).toContain(`[${c.rule}] ${c.file}`);
+      expect(r.begun).toBe(0);
+      expect(r.gced).toEqual([dir]);
+    });
+
+    it(`the shared check refuses the same made-up ${c.kind} for the same rule`, () => {
+      const result = runConformanceGate({ packageDir: c.faulty(), sdkRoot: process.cwd(), baseline: {} });
+      expect(result.infra).toBe(false);
+      expect((result.blocking ?? []).map((f: { rule: string }) => f.rule)).toContain(c.rule);
+    });
+
+    it(`installs the same ${c.kind} without the fault`, async () => {
+      const r = await install(c.clean(), NAME);
+      expect(r.error).toBeNull();
+      expect(r.begun).toBe(1);
+    });
+  }
+
+  it("the values the rules compare with are those the check reads from the SDK sources", () => {
+    const live = loadLiveRules(process.cwd());
+    expect(live.ok).toBe(true);
+    const own = manifestRuleValues() as Record<string, unknown>;
+    const plain = (v: unknown) => (v instanceof Set ? [...v].sort() : Array.isArray(v) ? [...v].sort() : v);
+    for (const key of Object.keys(own)) {
+      expect(plain(own[key]), key).toEqual(plain((live as Record<string, unknown>)[key]));
+    }
+  });
+
+  it("an advisory of the check does not refuse: a connector without an SDK range installs", async () => {
+    const r = await install(madeUpPackage(base(NAME, "connector")), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+
+  it("a package installed while the app runs is judged by what it holds: a display outside its files list and without exports installs", async () => {
+    const ui = { abiVersion: manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
+    const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);

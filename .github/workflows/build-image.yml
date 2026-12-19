@@ -3256,8 +3256,12 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # Dev-mode (Turbopack) compiles each route segment cold on first hit (the
     # permissions page alone took ~60s). With route pre-warming below the suite
-    # fits comfortably, but keep generous headroom over the default.
-    timeout-minutes: 45
+    # fits comfortably. The cap is the longest successful setup (16.4 min), the
+    # 13-minute shell timeout around the suite plus its 60s kill-after, and 5
+    # minutes for the uploads, rounded up to the next 5 minutes (2026-12-18
+    # measurement of main and pull request runs). The shell timeout stays below
+    # the cap so a hung suite still exits and the uploads run.
+    timeout-minutes: 40
     services:
       postgres:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
@@ -3474,10 +3478,10 @@ jobs:
         # build needs.
         #
         # Step-level cap: catch a memory-thrash HANG fast instead of eating the
-        # 45-min job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
+        # 40-min job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
         # ~10-15 min (the app grew past the old ~8-min assumption, so a 15-min cap
         # FALSE-cancelled legitimately-slow-but-healthy builds on contended runners
-        # — observed here as a flaky e2e). 20 keeps headroom under the 45-min job
+        # — observed here as a flaky e2e). 20 keeps headroom under the 40-min job
         # cap for server-wait + the ~13-min Playwright budget while still failing a
         # true hang well before the job cap.
         timeout-minutes: 20
@@ -3600,6 +3604,10 @@ jobs:
     # contended runner, with nothing in `agent_runs` while it happens. 50 minutes
     # leaves headroom over the suite's own 40-minute globalTimeout (which bounds
     # the whole run, webServer boot included) and the 45-minute shell timeout below.
+    # Kept at 50 on the 2026-12-18 measurement of main and pull request runs: the
+    # longest successful setup (4.9 min), the 45-minute shell timeout plus its 60s
+    # kill-after and 5 minutes for the uploads sum to 55.9 minutes, above the cap,
+    # so the cap is not lowered.
     timeout-minutes: 50
     services:
       # Conditional images, the required-check idiom this workflow already uses:

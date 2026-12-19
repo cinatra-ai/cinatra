@@ -13,6 +13,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
+// A README that meets the README contract (rule readme.section-contract, cinatra#3828).
+const FIXTURE_README =
+  "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate.yml");
@@ -54,7 +58,7 @@ function agentPackage({ tool, migrationsDir }) {
   if (migrationsDir !== undefined) cinatra.migrationsDir = migrationsDir;
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra }),
-    "README.md": "# Sample agent\n",
+    "README.md": FIXTURE_README,
     "cinatra/oas.json": JSON.stringify({ ok: true }),
   };
   for (const [rel, text] of Object.entries(files)) {
@@ -71,7 +75,7 @@ function agentWith(extra, shipped = {}) {
   const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra", "src"], cinatra }),
-    "README.md": "# Sample agent\n",
+    "README.md": FIXTURE_README,
     "cinatra/oas.json": JSON.stringify({ ok: true }),
     ...shipped,
   };
@@ -263,7 +267,7 @@ function skillWith({ exports, shipped = {} }) {
   temps.push(root);
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
-    "README.md": "# Sample skill\n",
+    "README.md": FIXTURE_README,
     ...shipped,
   };
   for (const [rel, text] of Object.entries(files)) {

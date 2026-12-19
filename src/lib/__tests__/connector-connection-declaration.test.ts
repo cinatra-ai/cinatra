@@ -106,6 +106,11 @@ function madeUpPackage(kind: string, cinatra: Record<string, unknown>): string {
   const dir = mkdtempSync(path.join(tmpdir(), "connector-connection-"));
   roots.push(dir);
   writeFileSync(path.join(dir, "package.json"), manifest(kind, cinatra));
+  // cinatra#5421: the install runs the manifest rules, which ask a connector for its access declaration.
+  if (kind === "connector") {
+    mkdirSync(path.join(dir, "cinatra"));
+    writeFileSync(path.join(dir, "cinatra", "config.json"), JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }));
+  }
   return dir;
 }
 
@@ -197,7 +202,14 @@ describe("the install road", () => {
   });
 
   it("installs a package of another kind, whose fields are not read", async () => {
-    expect(await install("artifact", { mcpPrimitivePrefixes: "probe_" })).toEqual({ begun: 1, error: null });
+    // A skill: the manifest rules refuse an artifact that carries a key of another kind (cinatra#5421).
+    expect(await install("skill", { mcpPrimitivePrefixes: "probe_" })).toEqual({ begun: 1, error: null });
+  });
+
+  it("refuses an artifact that carries a field of a connector, by the manifest rules (cinatra#5421)", async () => {
+    const installed = await install("artifact", { mcpPrimitivePrefixes: "probe_" });
+    expect(installed.error?.message ?? "installed").toContain("manifest.artifact-extraneous-keys");
+    expect(installed.begun).toBe(0);
   });
 });
 
