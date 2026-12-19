@@ -165,7 +165,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "92a1c636319e7639bb488461a0623d6dc9f7a4a4"
+      "resolvedSha": "ef8dbf0f6873162cd9de260c0a238b00479a10b7"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
@@ -220,7 +220,7 @@
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "221a6e11dc403f15aac3fcfc387d3938c151d7a9"
+      "resolvedSha": "0b7e56b1badd18ac3199c77891ca830be04afc89"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
