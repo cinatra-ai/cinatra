@@ -222,11 +222,6 @@ export type AgentCreationReviewInput = {
    * behaviour for every existing primitive caller.
    */
   progressContext?: { runId: string };
-  /**
-   * The kind of the proposed package (cinatra#6305). The review runs exactly
-   * the reviewer agents that declare this kind. Absent means "agent".
-   */
-  proposalKind?: CreationReviewKind;
 };
 
 export type AgentCreationReviewResult = MergedReviewReport & {
@@ -866,17 +861,25 @@ function isTrivialOas(parsedOas: Record<string, unknown>): boolean {
 // Public handler — used by the MCP registry loop.
 // ---------------------------------------------------------------------------
 
+/**
+ * `kind` is the kind of the proposed package (cinatra#6305): the review runs
+ * exactly the reviewer agents that declare it. It is NOT part of the tool
+ * input: the MCP registry passes only `request`, so every caller of the tool
+ * reviews an agent, and a `proposalKind` key in the input is ignored. A later
+ * step passes the kind of the STORED proposal row here, never a kind chosen
+ * by the caller of the tool.
+ */
 export async function handleAgentCreationReview(
   request: { input: AgentCreationReviewInput; actor?: PrimitiveActorContext },
+  kind: CreationReviewKind = "agent",
 ): Promise<AgentCreationReviewResult> {
-  const { oasJson, packageJson, packageSlug, reviewContext, progressContext, proposalKind } =
+  const { oasJson, packageJson, packageSlug, reviewContext, progressContext } =
     request.input ?? {};
   const progressPackageName = packageSlug ?? "agent_creation_review";
-  const kind = proposalKind ?? "agent";
   if (!CREATION_REVIEW_KINDS.includes(kind)) {
     return errorResult(
       "unknown_proposal_kind",
-      `agent_creation_review: proposalKind ${JSON.stringify(kind)} is not one of ${CREATION_REVIEW_KINDS.join(", ")}.`,
+      `agent_creation_review: proposal kind ${JSON.stringify(kind)} is not one of ${CREATION_REVIEW_KINDS.join(", ")}.`,
     );
   }
   // The reviewers declared for this kind; their packages are the lanes whose
@@ -1038,6 +1041,16 @@ export async function handleAgentCreationReview(
   // list and the progress rows.
   const isOneStepFlow = isTrivialOas(parsedOas);
   const applicableReviewers = selectCreationReviewers(kind, isOneStepFlow, kindReviewers);
+  // Fail-closed for a kind other than "agent": no reviewer to run (none
+  // declares the kind, or every one was skipped) is a blocker, never a clean
+  // report. The agent road keeps its behaviour (no reviewer: the rule check
+  // alone decides).
+  if (kind !== "agent" && applicableReviewers.length === 0) {
+    return errorResult(
+      "no_reviewer_for_kind",
+      `agent_creation_review: no reviewer agent runs on this ${kind} proposal (none declares the kind "${kind}" in cinatra.newAgentReview, or every one was skipped).`,
+    );
+  }
   // A declared lane can never take a blocker-authorized source identity: its
   // findings would then survive the advisory blocker downgrade.
   const reservedLane = applicableReviewers.find((r) =>
@@ -1139,7 +1152,20 @@ export async function handleAgentCreationReview(
   // review_done milestone after all lanes resolve.
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "review_done");
 
-  const merged = mergeReviewLanes({ lintFindings, advisoryFindings });
+  // The fixed rule check reads an agent flow; on a proposal of another kind
+  // the report says so instead of reading as a check of that package.
+  const ruleCheckScope: ReviewFinding[] =
+    kind === "agent"
+      ? []
+      : [
+          {
+            code: "rule_check_reads_agent_flows_only",
+            severity: "warning",
+            message: `The fixed rule check reads agent flows only: it checked the flow given with this ${kind} proposal, not the ${kind}'s own files. Only the reviewer agents declared for "${kind}" reviewed it.`,
+            source: "deterministic",
+          },
+        ];
+  const merged = mergeReviewLanes({ lintFindings: [...lintFindings, ...ruleCheckScope], advisoryFindings });
 
   return {
     ok: merged.blockers.length === 0,

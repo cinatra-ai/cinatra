@@ -63,7 +63,8 @@ type Review = {
   ok: boolean;
   reviewedKind?: string;
   ranAdvisoryAgents: string[];
-  blockers: Array<{ code: string }>;
+  blockers: Array<{ code: string; message: string }>;
+  warnings: Array<{ code: string; message: string }>;
 };
 
 // A multi-step flow (start, a human gate, end), so no reviewer is skipped as
@@ -124,14 +125,54 @@ function multiStepOas(): Record<string, unknown> {
   };
 }
 
-// On a core without the kind filter the review yields what it yields; the
-// assertions on the reviewers that ran then fail.
-async function review(proposalKind?: string): Promise<Review | null> {
+// A one-step flow (start, end): a reviewer that declares skipOneStepFlow is
+// skipped on it.
+function oneStepOas(): Record<string, unknown> {
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: "kinds-trivial",
+    name: "Kinds Trivial",
+    start_node: { $component_ref: "start" },
+    nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+    control_flow_connections: [
+      {
+        component_type: "ControlFlowEdge",
+        name: "start_to_end",
+        from_node: { $component_ref: "start" },
+        to_node: { $component_ref: "end" },
+      },
+    ],
+    data_flow_connections: [],
+    $referenced_components: {
+      start: {
+        component_type: "StartNode",
+        id: "start",
+        name: "Inputs",
+        inputs: [],
+        metadata: { cinatra: { required: [], hidden: [] } },
+      },
+      end: { component_type: "EndNode", id: "end", name: "End", outputs: [] },
+    },
+  };
+}
+
+// The kind is the handler's second argument, set by a trusted in-process
+// caller; the tool input cannot set it. On a core without the kind filter the
+// review yields what it yields; the assertions on what ran then fail.
+async function review(
+  kind?: string,
+  opts: { oas?: Record<string, unknown>; inputKind?: string } = {},
+): Promise<Review | null> {
   try {
     const mod = await import("../agent-creation-review");
-    const input: Record<string, unknown> = { oasJson: JSON.stringify(multiStepOas()) };
-    if (proposalKind !== undefined) input.proposalKind = proposalKind;
-    return (await mod.handleAgentCreationReview({ input } as never)) as unknown as Review;
+    const input: Record<string, unknown> = { oasJson: JSON.stringify(opts.oas ?? multiStepOas()) };
+    if (opts.inputKind !== undefined) input.proposalKind = opts.inputKind;
+    const handler = mod.handleAgentCreationReview as unknown as (
+      request: unknown,
+      kind?: string,
+    ) => Promise<unknown>;
+    return (await (kind === undefined ? handler({ input }) : handler({ input }, kind))) as Review;
   } catch {
     return null;
   }
@@ -238,5 +279,67 @@ describe("agent_creation_review — runs the reviewers declared for the proposal
     expect(result?.ok).toBe(false);
     expect(result?.blockers.map((b) => b.code)).toEqual(["unknown_proposal_kind"]);
     expect(mockLlmTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent_creation_review — fail-closed for a kind (cinatra#6305)", () => {
+  it("blocks an artifact proposal that no reviewer declares, naming the kind", async () => {
+    generated.reviewers = [
+      { lane: "plain-review", packageName: "@example-org/plain-review-agent", skipOneStepFlow: false },
+    ];
+    const result = await review("artifact");
+    expect(result?.ok).toBe(false);
+    expect(result?.blockers.map((b) => b.code)).toEqual(["no_reviewer_for_kind"]);
+    expect(result?.blockers[0]?.message).toContain('"artifact"');
+    expect(mockLlmTask).not.toHaveBeenCalled();
+  });
+
+  it("blocks a skill proposal whose every declared reviewer is skipped on a one-step flow", async () => {
+    generated.reviewers = [
+      { lane: "brief-review", packageName: "@example-org/brief-review-agent", skipOneStepFlow: true, kinds: ["skill"] },
+    ];
+    const result = await review("skill", { oas: oneStepOas() });
+    expect(result?.ok).toBe(false);
+    expect(result?.blockers.map((b) => b.code)).toEqual(["no_reviewer_for_kind"]);
+    expect(mockLlmTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps the agent road: every agent reviewer skipped on a one-step flow is no blocker", async () => {
+    generated.reviewers = [
+      { lane: "brief-review", packageName: "@example-org/brief-review-agent", skipOneStepFlow: true },
+    ];
+    const result = await review("agent", { oas: oneStepOas() });
+    expect(result?.ok).toBe(true);
+    expect(result?.reviewedKind).toBe("agent");
+    expect(result?.ranAdvisoryAgents).toEqual([]);
+    expect(result?.blockers).toEqual([]);
+  });
+
+  it("says on an artifact proposal that the fixed rule check reads agent flows only", async () => {
+    const result = await review("artifact");
+    const note = result?.warnings.find((w) => w.code === "rule_check_reads_agent_flows_only");
+    expect(note?.message).toContain("artifact");
+  });
+
+  it("adds no such note on an agent proposal", async () => {
+    const result = await review("agent");
+    expect(result?.reviewedKind).toBe("agent");
+    expect(result?.warnings.map((w) => w.code)).not.toContain("rule_check_reads_agent_flows_only");
+  });
+
+  it("ignores a proposalKind in the tool input: the tool reviews an agent", async () => {
+    const result = await review(undefined, { inputKind: "artifact" });
+    expect(result?.reviewedKind).toBe("agent");
+    expect(result?.ranAdvisoryAgents).toEqual(["agent-plain-review", "agent-wide-review"]);
+  });
+});
+
+describe("the kind list (cinatra#6305)", () => {
+  it("agent-roles.ts lists the same kinds, in the same order, as the generator", async () => {
+    const roles = await import("../agent-roles");
+    const generator = (await import("../../../../scripts/extensions/agent-binding-kinds.mjs")) as {
+      CREATION_REVIEW_KINDS: readonly string[];
+    };
+    expect([...roles.CREATION_REVIEW_KINDS]).toEqual([...generator.CREATION_REVIEW_KINDS]);
   });
 });
