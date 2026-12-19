@@ -114,7 +114,9 @@ export class DependencyPlanError extends Error {
       // cinatra#4920: raised by the install batch on the finished plan.
       | "ROOT_KIND_MISMATCH"
       | "ROOT_KIND_NOT_ALLOWED"
-      | "ACCESS_TARGET_REQUIRED",
+      | "ACCESS_TARGET_REQUIRED"
+      // cinatra#6407: raised by the install batch on the finished plan.
+      | "AGENT_DEPENDENCY_NOT_INSTALLED",
     message: string,
   ) {
     super(message);
