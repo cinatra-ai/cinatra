@@ -62,9 +62,13 @@ const skill = [
 // The first publishing step's instruction: it creates the post as a draft
 // (cinatra#6394), so the facts about the title, the HTML and the status sent
 // are read from here and the facts about making the draft public from `skill`.
+// The read is safe at load on purpose: a flow that has no `create_draft` step
+// (the one-step flow before this pin) leaves the text empty, so the file loads
+// and the tests that pin the two-step flow fail there by assertion. Inside the
+// tests a missing step is read strictly and fails the test.
 const draftSkill =
-  (oas as { $referenced_components: Record<string, { data?: { system?: string } }> })
-    .$referenced_components["create_draft"].data?.system ?? "";
+  (oas as { $referenced_components: Record<string, { data?: { system?: string } } | undefined> })
+    .$referenced_components["create_draft"]?.data?.system ?? "";
 const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
 
 // The runtime surfaces whatever data edge feeds a step's input, so a test that
