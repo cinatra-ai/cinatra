@@ -20,7 +20,7 @@ import { pauseClaimFake } from "./pause-claim-test-fake";
 import { RunTransitionError } from "../run-status";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
-const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null }));
+const gate = vi.hoisted(() => ({ values: {} as Record<string, unknown>, node: null as string | null, absent: false }));
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -37,7 +37,7 @@ vi.mock("../run-pause-claim", async () => ({
   PauseClaimReleaseError: class extends Error {},
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
-  readDurableHitlGateForContinue: async (runId: string, reviewTaskId: string) => ({
+  readDurableHitlGateForContinue: async (runId: string, reviewTaskId: string) => gate.absent ? null : ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
@@ -149,6 +149,7 @@ beforeEach(() => {
   row.status = "pending_approval";
   gate.values = { stepNumber: 2 };
   gate.node = null;
+  gate.absent = false;
   const run = {
     id: "run-5290",
     templateId: "tpl-5290",
@@ -381,5 +382,51 @@ describe("a step's declared retry is the one answer without picks a minimum admi
     expect(String(refusal(declaration, "go on", { [retryKey]: "read the list again" }))).toMatch(/at least 1/);
     expect(String(refusal(declaration, "other", { [retryKey]: "other" }))).toMatch(/at least 1/);
     expect(String(refusal({ selection: "one", minSelected: 1 }, "read the list again", { [retryKey]: "read the list again" }))).toMatch(/at least 1/);
+  });
+});
+
+describe("a paused step that cannot be identified in a flow that declares a choice", () => {
+  const resume = (text: string) =>
+    resumeWayflowUnderPauseClaim({
+      run: { id: "run-5290", templateId: "tpl-5290", orgId: "org-1", runBy: "reader-a", authPolicy: null, a2aContextId: "ctx-5290", a2aTaskId: "task-5290", pauseGeneration: 1, status: "pending_approval" } as never,
+      client: { sendTask } as never,
+      resumeText: text,
+      prompt: { agentId: "@example/quill-flow", message: text, submittedValues: null },
+      authority: { orgId: "org-1" } as never,
+      readRun: async () => ({ status: row.status }),
+    });
+
+  it("refuses on Continue when the gate's record is missing and its node cannot be verified", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.absent = true;
+    await expectRefused({ approved: true }, /cannot be identified.*Start the run again/);
+  });
+
+  it("refuses on the resume tool when the gate's record is missing and its node cannot be verified", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.absent = true;
+    const answer = await resume("go on");
+    expect(String(answer.error)).toMatch(/cannot be identified.*Start the run again/);
+    expect(sendTask).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the node cannot be verified and the gate recorded no step number", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.values = {};
+    await expectRefused({ approved: true }, /cannot be identified/);
+  });
+
+  it("admits an answer at a context ask, which never shows a choice", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.values = { slotMeta: { slotId: "slot-a", resolutionMode: "accumulate" }, candidates: [], selectedRefs: [] };
+    await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true });
+    expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a missing record, a verified node still names the step and its choice is checked", async () => {
+    useStep({ selection: "one", minSelected: 1 });
+    gate.absent = true;
+    gate.node = "pick-quills";
+    await expectRefused({ approved: true }, /0 picked, the step asks for at least 1/);
   });
 });

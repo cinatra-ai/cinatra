@@ -63,10 +63,11 @@ vi.mock("../publish-decision-store", () => ({
   readUnusedReleasedDecisionId: async () => null,
 }));
 /** The gate the run's paused task recorded, or none. */
-const pause = vi.hoisted(() => ({ gate: null as { values: Record<string, unknown> } | null }));
+const pause = vi.hoisted(() => ({ gate: null as { values: Record<string, unknown> } | null, answered: false }));
 vi.mock("../agent-run-hitl-prompts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readDurableHitlGateForContinue: async () => pause.gate,
+  hasHitlPromptForStep: async () => pause.answered,
 }));
 
 import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
@@ -109,6 +110,7 @@ beforeEach(() => {
   }));
   storeMock.readRunPauseSteps.mockResolvedValue(null);
   pause.gate = null;
+  pause.answered = false;
 });
 
 describe("cinatra#5290 — the resume after a stop and a paused choice step", () => {
@@ -117,10 +119,20 @@ describe("cinatra#5290 — the resume after a stop and a paused choice step", ()
     pause.gate = { values: { stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect(String((outcome as { error?: string }).error)).toMatch(/0 picked, the step asks for at least 1/);
+    expect(String((outcome as { error?: string }).error)).toBe(
+      "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.",
+    );
     expect(sendTask).not.toHaveBeenCalled();
     const moves = storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3));
     expect(moves.at(-1)).toEqual(["queued", "stopped"]);
+  });
+
+  it("resumes a run stopped after its choice step was answered (its last task is still the answered gate's)", async () => {
+    useSteps([choiceStep(2)]);
+    pause.gate = { values: { stepNumber: 2 } };
+    pause.answered = true;
+    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
+    expect(sendTask).toHaveBeenCalledTimes(1);
   });
 
   it("resumes a run stopped at a step that declares no choice", async () => {

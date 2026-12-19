@@ -310,9 +310,13 @@ export async function resumeStoppedOrchestratorAction(
   // cinatra#5290: a run stopped while it waited at a step that declares a choice
   // still sits at that step in its context, and the resume text below would
   // answer it with no pick. It is checked as every answer of a paused step is
-  // (the same shared check, on the very text this road sends), and, as the
-  // publish gate above, a refused run is put back to stopped and nothing is
-  // sent. A check that cannot be made refuses the same way.
+  // (the same shared check, on the very text this road sends). A run whose last
+  // task never paused, or whose step was already answered, resumes as before.
+  // A step that still waits for a pick is refused, as the publish gate above:
+  // the run is put back to stopped and nothing is sent. The question cannot be
+  // asked again from here: no edge leads back to `pending_approval` but through
+  // the pause handler, and the step's surface left with the stopped run's
+  // stream. A check that cannot be made refuses the same way.
   let choiceRefusal: string | null;
   try {
     choiceRefusal = claimedRun.a2aTaskId
@@ -320,11 +324,12 @@ export async function resumeStoppedOrchestratorAction(
           run: claimedRun,
           taskId: claimedRun.a2aTaskId,
           resumeText: STOP_RESUME_TEXT,
+          afterStop: true,
         })
       : null;
   } catch (err) {
     console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);
-    choiceRefusal = "Choice answer rejected: the paused step's choice could not be checked.";
+    choiceRefusal = "The step this run was stopped at could not be checked, so nothing was resumed. Try the resume again.";
   }
   if (choiceRefusal !== null) {
     await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);

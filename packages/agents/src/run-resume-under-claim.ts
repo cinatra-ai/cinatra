@@ -28,7 +28,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import { captureHitlPromptForContinue, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
+import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
 import { claimPause, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
@@ -39,25 +39,38 @@ import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepC
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The refusal when the paused step cannot be identified, with what a person can do. */
+export const CHOICE_STEP_UNKNOWN_REFUSAL =
+  "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
+/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
+export const CHOICE_STOP_RESUME_REFUSAL =
+  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
+
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
  * as the text a refusal carries, or null. Shared by every road that answers a
- * paused flow step: Continue, the resume tool and the resume after a stop).
+ * paused flow step: Continue, the resume tool and the resume after a stop.
  * `resumeText` is the text the road sends into the flow, as the road made it:
  * what the flow receives is what is checked. The step is read the way the pause
  * read it (execution.ts): the steps bound to the run's source, else the
  * template's; a flow with no step that declares a choice reads nothing more.
- * The gate's durable record says whether the run waits at a paused step at all
- * (none: nothing to check; unreadable: refused). Then the step by the pause's
- * verified gate node, else by the step number the gate recorded. When neither
- * can be read (the node's claim is gone and the gate recorded no step number),
- * the pause may have shown a choice that cannot be told now, so the answer is
- * refused, except at a context ask (core's context step, which never shows a
- * choice).
- * The rows are those of the gate's own message, kept in its durable values, and
- * only when the verified node is the step's gate node (the pause's own rule);
- * else they are not known here, and the picks are checked against the
- * declaration only.
+ * Then the step by the pause's verified gate node, else by the step number the
+ * gate's durable record holds. When neither can be read (the node's claim is
+ * gone, and the record holds no step number or is missing, since the park only
+ * logs a record it could not write), the pause may have shown a choice that
+ * cannot be told now: the answer is refused, except at a context ask (core's
+ * context step, which never shows a choice). A record that cannot be read
+ * throws. The rows are those of the gate's own message, kept in its durable
+ * values, and only when the verified node is the step's gate node (the pause's
+ * own rule); else they are not known here, and the picks are checked against
+ * the declaration only.
+ *
+ * `afterStop`: the resume of a stopped run, which answers whatever the run's
+ * last task waits at. A task with no gate record never paused (a run stopped
+ * before any pause), and a gate the run already answered (its answer is
+ * recorded under the task: `hasHitlPromptForStep`) waits no more: both are
+ * nothing to check. A step that still waits for a pick is refused with its own
+ * sentence.
  */
 export async function choiceAnswerRefusalForPause(input: {
   run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
@@ -66,10 +79,10 @@ export async function choiceAnswerRefusalForPause(input: {
   resumeText: string;
   /** The submitted values, on a road that has them. */
   values?: unknown;
-  /** The gate's durable record, when the caller has read it without fault; read here otherwise. */
-  gate?: { values?: Record<string, unknown> } | null;
   /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
+  /** The resume of a stopped run (see above). */
+  afterStop?: boolean;
 }): Promise<string | null> {
   const { run, taskId, resumeText, values } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
@@ -80,17 +93,14 @@ export async function choiceAnswerRefusalForPause(input: {
       : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
-  // Every pause of a flow step records its gate (execution.ts, persistArtifact),
-  // so no record is no paused step: nothing to check. A record that cannot be
-  // read throws, and the answer is not sent.
-  const gate = input.gate !== undefined ? input.gate : await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  if (gate === null) return null;
+  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
   const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
   const recordedStep = gate?.values?.stepNumber;
   if (node === null && typeof recordedStep !== "number") {
     if (gate?.values && isContextSelectorInterruptPayload(gate.values)) return null;
-    return "Choice answer rejected: the paused step cannot be told, so its choice cannot be checked.";
+    return CHOICE_STEP_UNKNOWN_REFUSAL;
   }
   const choice = readPausedStepChoice(
     steps,
@@ -104,7 +114,8 @@ export async function choiceAnswerRefusalForPause(input: {
       ? (gateValues[rowsFrom] ?? [])
       : undefined;
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
-  return refusal === null ? null : `Choice answer rejected: ${refusal}.`;
+  if (refusal === null) return null;
+  return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
 }
 
 /** A pre-send step failed: give the lease back and throw the step's error, or
