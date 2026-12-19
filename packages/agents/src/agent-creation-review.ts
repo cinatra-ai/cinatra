@@ -283,7 +283,21 @@ type ReviewerPromptTemplate = {
    *  then runs on the now-thin OAS `system` alone (no inline methodology
    *  fallback). */
   skillIds: string[];
+  /** What kept the lane from running on its own prompt and skills (cinatra#6314).
+   *  `dispatchLlmReviewer` turns each entry into a warning of the report and a
+   *  server log line. Empty when the lane runs as declared. */
+  degradations: ReviewerDegradation[];
 };
+
+export type ReviewerDegradation = {
+  code: "review_lane_skills_unavailable" | "review_lane_fallback_prompt";
+  /** For the server log only; it never reaches the report. */
+  reason: string;
+};
+
+function errorReason(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 async function loadReviewerPrompt(
   reviewer: NewAgentReviewer,
@@ -305,6 +319,7 @@ async function loadReviewerPrompt(
   // / dev-fresh DB) — the lane runs on the thin OAS `system` alone, NO inline
   // methodology fallback.
   let skillIds: string[] = preResolvedSkillIds ?? [];
+  const degradations: ReviewerDegradation[] = [];
   // When called from `handleAgentCreationReview`, the strict
   // catalog resolver already ran ONCE before the fanout — reuse its result
   // to avoid per-lane `await import("@cinatra-ai/skills")` (which serializes
@@ -333,8 +348,12 @@ async function loadReviewerPrompt(
         skillIds = resolved.skillIds;
       }
     }
-  } catch {
+  } catch (err) {
     skillIds = [];
+    degradations.push({
+      code: "review_lane_skills_unavailable",
+      reason: `skill catalog read failed: ${errorReason(err)}`,
+    });
   }
   } // end if preResolvedSkillIds === undefined
   const installRoot = resolveDevExtensionSourceRoot();
@@ -345,20 +364,26 @@ async function loadReviewerPrompt(
     scope && dirSlug
       ? join(installRoot, scope, dirSlug, "cinatra", "oas.json")
       : "";
+  const withFallbackPrompt = (reason: string): ReviewerPromptTemplate => ({
+    system: fallbackSystem,
+    user: defaultUserTemplate(),
+    skillIds,
+    degradations: [
+      ...degradations,
+      { code: "review_lane_fallback_prompt", reason },
+    ],
+  });
   if (!oasPath || !existsSync(oasPath)) {
-    return {
-      system: fallbackSystem,
-      user:
-        "packageSlug: {{ packageSlug }}\n\nreviewContext: {{ reviewContext }}\n\noasJson:\n{{ oasJson }}",
-      skillIds,
-    };
+    return withFallbackPrompt(
+      `flow file not found for ${reviewer.packageName} (${oasPath || "no path"})`,
+    );
   }
   try {
     const raw = await readFile(oasPath, "utf8");
     const oas = JSON.parse(raw) as Record<string, unknown>;
     const refs = oas.$referenced_components;
     if (!refs || typeof refs !== "object") {
-      return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+      return withFallbackPrompt("flow file has no $referenced_components");
     }
     // Reviewer agents use a `review` ApiNode. The
     // lint-policy agent uses `scan_all` instead and we don't dispatch it via
@@ -367,14 +392,16 @@ async function loadReviewerPrompt(
       | Record<string, unknown>
       | undefined;
     if (!reviewNode || reviewNode.component_type !== "ApiNode") {
-      return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+      return withFallbackPrompt("flow file has no review ApiNode");
     }
     const data = reviewNode.data as Record<string, unknown> | undefined;
-    const system = typeof data?.system === "string" ? data.system : fallbackSystem;
     const user = typeof data?.user === "string" ? data.user : defaultUserTemplate();
-    return { system, user, skillIds };
-  } catch {
-    return { system: fallbackSystem, user: defaultUserTemplate(), skillIds };
+    if (typeof data?.system !== "string") {
+      return { ...withFallbackPrompt("review ApiNode has no system prompt"), user };
+    }
+    return { system: data.system, user, skillIds, degradations };
+  } catch (err) {
+    return withFallbackPrompt(`flow file could not be read: ${errorReason(err)}`);
   }
 }
 
@@ -648,6 +675,9 @@ async function dispatchLlmReviewer(
    *  per-lane `await import("@cinatra-ai/skills")` is skipped (preserves
    *  parallel dispatch timing). */
   preResolvedSkillIds?: string[],
+  /** Set when the fan-out's catalog read failed (pin inactive): the lane then
+   *  got no skill ids, and the report says so (cinatra#6314). */
+  catalogReadFailure?: string,
 ): Promise<ReviewFinding[]> {
   const slug = reviewerLaneSource(reviewer.lane);
   const prompt = await loadReviewerPrompt(
@@ -656,6 +686,18 @@ async function dispatchLlmReviewer(
     actorContext,
     preResolvedSkillIds,
   );
+  const degradations: ReviewerDegradation[] = [
+    ...(catalogReadFailure !== undefined
+      ? [
+          {
+            code: "review_lane_skills_unavailable" as const,
+            reason: `skill catalog read failed: ${catalogReadFailure}`,
+          },
+        ]
+      : []),
+    ...prompt.degradations,
+  ];
+  const degradationWarnings = reviewerDegradationWarnings(slug, degradations);
   const userPrompt = substituteUserTemplate(prompt.user, vars);
   // cinatra#2091 S4 — the lane declares the `agent-creation-review` PURPOSE
   // with its OWN lane identity bound here, server-side. The resolver derives
@@ -684,7 +726,7 @@ async function dispatchLlmReviewer(
       // prose and never a caller-supplied skill-id list.
       injectedSkills,
     });
-    return parseReviewerResponse(result.content, slug);
+    return [...degradationWarnings, ...parseReviewerResponse(result.content, slug)];
   } catch (err) {
     // Rethrow config/sync/typed-artifact
     // sentinels so `handleAgentCreationReview`'s top-level try/catch converts
@@ -705,6 +747,7 @@ async function dispatchLlmReviewer(
     }
     const message = err instanceof Error ? err.message : String(err);
     return [
+      ...degradationWarnings,
       {
         code: "review_dispatch_failed",
         severity: "warning",
@@ -713,6 +756,27 @@ async function dispatchLlmReviewer(
       },
     ];
   }
+}
+
+/** One warning per way a lane ran short of its own prompt or skills; the
+ *  reason goes to the server log, the report names the lane. A warning never
+ *  blocks (`ok` follows the blockers only). */
+function reviewerDegradationWarnings(
+  slug: ReviewFindingSource,
+  degradations: readonly ReviewerDegradation[],
+): ReviewFinding[] {
+  return degradations.map((d) => {
+    console.warn(`[agent_creation_review] ${slug} ${d.code}: ${d.reason}`);
+    return {
+      code: d.code,
+      severity: "warning" as const,
+      message:
+        d.code === "review_lane_skills_unavailable"
+          ? `Reviewer "${slug}" ran without its methodology skills (the skill catalog could not be read); its findings may be incomplete.`
+          : `Reviewer "${slug}" ran on the built-in fallback prompt (its own flow prompt could not be loaded); its findings may be incomplete.`,
+      source: slug,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +896,9 @@ export async function handleAgentCreationReview(
   const { isAgentCreationPinActive: pinActiveCheck } = await import("@/lib/database");
   const pinActive = pinActiveCheck();
   let laneSkillSets: Awaited<ReturnType<typeof resolveRequiredCreationSkillIds>>;
+  // Set when the tolerant (pin inactive) catalog read fails: each lane then
+  // runs without its skills, and its report section says so (cinatra#6314).
+  let catalogReadFailure: string | undefined;
   if (pinActive) {
     try {
       laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
@@ -881,7 +948,8 @@ export async function handleAgentCreationReview(
     // resolution that would serialize the parallel dispatch).
     try {
       laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
-    } catch {
+    } catch (err) {
+      catalogReadFailure = errorReason(err);
       laneSkillSets = REVIEWER_LANE_PACKAGES.map((agentPackageName) => ({
         agentPackageName,
         skillIds: [],
@@ -998,7 +1066,13 @@ export async function handleAgentCreationReview(
   try {
     advisoryFindings = await Promise.all(
       applicableReviewers.map((reviewer) =>
-        dispatchLlmReviewer(reviewer, vars, llmActorContext, skillsForReviewer(reviewer)),
+        dispatchLlmReviewer(
+          reviewer,
+          vars,
+          llmActorContext,
+          skillsForReviewer(reviewer),
+          catalogReadFailure,
+        ),
       ),
     );
   } catch (err) {

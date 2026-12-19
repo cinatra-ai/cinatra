@@ -38,7 +38,7 @@ const INVENTORY_PATH = resolve(REPO_ROOT, "src/lib/authz/__generated__/inventory
 
 type InventoryFile = {
   generatedBy: string;
-  primitives: { primitiveName: string; file: string; line: number; road?: string }[];
+  primitives: { primitiveName: string; file: string; road?: string }[];
 };
 
 // cinatra#4895: a passthrough row is classified in its own map, which the MCP
@@ -374,6 +374,56 @@ describe("authz invariant coverage", () => {
       const dir = committedTree();
       expect(checkFailure(dir)).toBe("");
       put(dir, { [`${REQUIRED_PACK}/src/register.ts`]: packFile("fixture_required_tool_renamed") });
+      expect(checkFailure(dir)).toContain("is stale");
+    });
+
+    // A line that moves is no authorization change: the file records no line,
+    // so lines added above a declaration leave it byte-identical.
+    it("lines added above a declaration leave the file byte-identical and the check passing", () => {
+      const dir = committedTree();
+      const inventory = join(dir, "src/lib/authz/__generated__/inventory.json");
+      const before = readFileSync(inventory, "utf8");
+      const pad = "// a comment\n\n// another comment\n";
+      put(dir, {
+        [CORE_FILE]: pad + coreFile("fixture_core_tool"),
+        [`${REQUIRED_PACK}/src/register.ts`]: pad + packFile("fixture_required_tool"),
+        "src/app/api/agents/passthrough/route.ts": pad + 'const ALLOWED_TOOLS = new Set([\n  "fixture_route_tool",\n]);\n',
+      });
+      expect(checkFailure(dir)).toBe("");
+      execFileSync(process.execPath, [BUILDER, "--root", dir], { stdio: "pipe" });
+      expect(readFileSync(inventory, "utf8")).toBe(before);
+    });
+
+    it("a row holds the name, the file and the road, and no line", () => {
+      const dir = committedTree();
+      const rows = (JSON.parse(readFileSync(join(dir, "src/lib/authz/__generated__/inventory.json"), "utf8")) as InventoryFile)
+        .primitives;
+      expect(rows.length).toBe(3);
+      for (const row of rows) expect(Object.keys(row)).toEqual(["primitiveName", "file", "road"]);
+    });
+
+    it.each([
+      ["a tool is added", (dir: string) => put(dir, { "src/lib/fixture-mcp-added.ts": coreFile("fixture_added_tool") })],
+      ["a tool is removed", (dir: string) => put(dir, { [CORE_FILE]: "export const nothing = 1;\n" })],
+      [
+        "a tool moves to another file",
+        (dir: string) => {
+          rmSync(join(dir, CORE_FILE));
+          put(dir, { "src/lib/fixture-mcp-moved.ts": coreFile("fixture_core_tool") });
+        },
+      ],
+      [
+        "a tool changes road",
+        (dir: string) =>
+          put(dir, {
+            "src/app/api/agents/passthrough/route.ts": "const ALLOWED_TOOLS = new Set<string>([]);\n",
+            "src/lib/fixture-mcp-road.ts": coreFile("fixture_route_tool"),
+          }),
+      ],
+    ])("the check fails when %s without the file being rebuilt", (_case, change) => {
+      const dir = committedTree();
+      expect(checkFailure(dir)).toBe("");
+      change(dir);
       expect(checkFailure(dir)).toContain("is stale");
     });
   });

@@ -3,7 +3,10 @@
 // list (the generator's output) is replaced by made-up agents of scope
 // example-org; core names none of them.
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const generated = vi.hoisted(() => ({
   reviewers: [] as Array<{ lane: string; packageName: string; skipOneStepFlow: boolean }>,
@@ -17,9 +20,16 @@ vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   },
 }));
 
-const { mockLlmTask, mockSkillAwareLlmTask } = vi.hoisted(() => ({
+const { mockLlmTask, mockSkillAwareLlmTask, mockResolveForAgent, flowRoot } = vi.hoisted(() => ({
   mockLlmTask: vi.fn(),
   mockSkillAwareLlmTask: vi.fn(),
+  mockResolveForAgent: vi.fn(),
+  // The directory the reviewers' flow files are read from; set per test.
+  flowRoot: { dir: "" },
+}));
+vi.mock("../agent-runtime-mount", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveDevExtensionSourceRoot: () => flowRoot.dir,
 }));
 // Re-export the REAL `AnthropicSkillDeliveryError` + its structural recognizer
 // `isAnthropicSkillDeliveryError` from their source file so the mock's sentinel
@@ -71,12 +81,12 @@ vi.mock("@cinatra-ai/llm", () => ({
 vi.mock("@cinatra-ai/skills", () => ({
   createDeterministicSkillsClient: () => ({
     installed: {
-      resolveForAgent: () => Promise.resolve({ skillIds: [] }),
+      resolveForAgent: (...args: unknown[]) => mockResolveForAgent(...args),
     },
   }),
 }));
 
-type Review = { ok: boolean; ranAdvisoryAgents: string[]; blockers: Array<{ code: string }>; warnings: Array<{ code: string; source: string }> };
+type Review = { ok: boolean; ranAdvisoryAgents: string[]; blockers: Array<{ code: string }>; warnings: Array<{ code: string; source: string; message: string }> };
 
 // On a core that names its reviewers the module cannot load against made-up
 // declarations; the review then yields nothing and the assertions fail.
@@ -182,14 +192,42 @@ const TRIVIAL_OAS = {
   },
 };
 
-beforeEach(() => {
+// A reviewer's own flow file: `<root>/<scope>/<name>/cinatra/oas.json`, with the
+// `review` ApiNode that holds its prompt.
+async function writeReviewerFlow(root: string, scope: string, name: string): Promise<void> {
+  const dir = join(root, scope, name, "cinatra");
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, "oas.json"),
+    JSON.stringify({
+      $referenced_components: {
+        review: {
+          component_type: "ApiNode",
+          data: { system: `own prompt of ${name}`, user: "reviewContext: {{ reviewContext }}" },
+        },
+      },
+    }),
+  );
+}
+
+beforeEach(async () => {
   mockLlmTask.mockReset();
   mockSkillAwareLlmTask.mockReset();
+  mockResolveForAgent.mockReset();
   mockLlmTask.mockResolvedValue({ text: "[]" });
+  mockResolveForAgent.mockResolvedValue({ skillIds: [] });
   generated.reviewers = [
     { lane: "alpha-review", packageName: "@example-org/alpha-review-agent", skipOneStepFlow: false },
     { lane: "beta-review", packageName: "@example-org/beta-review-agent", skipOneStepFlow: true },
   ];
+  flowRoot.dir = await mkdtemp(join(tmpdir(), "creation-review-flows-"));
+  await writeReviewerFlow(flowRoot.dir, "example-org", "alpha-review-agent");
+  await writeReviewerFlow(flowRoot.dir, "example-org", "beta-review-agent");
+});
+
+afterEach(async () => {
+  await rm(flowRoot.dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 describe("agent_creation_review — declared reviewers (cinatra#5378)", () => {
@@ -233,5 +271,83 @@ describe("agent_creation_review — declared reviewers (cinatra#5378)", () => {
     const result = await review(NON_TRIVIAL_OAS_WITH_HITL_GATE);
     expect(result?.ranAdvisoryAgents).toEqual([]);
     expect(mockLlmTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent_creation_review — a lane that runs short of its prompt or skills (cinatra#6314)", () => {
+  const DEGRADED = ["review_lane_skills_unavailable", "review_lane_fallback_prompt"];
+  const degraded = (r: Review | null) =>
+    (r?.warnings ?? []).filter((w) => DEGRADED.includes(w.code)).map((w) => [w.code, w.source]);
+
+  it("reports no such warning when every lane has its skills and its flow file", async () => {
+    const result = await review(NON_TRIVIAL_OAS_WITH_HITL_GATE);
+    expect(result?.ranAdvisoryAgents).toEqual(["agent-alpha-review", "agent-beta-review"]);
+    expect(degraded(result)).toEqual([]);
+  });
+
+  it("names every lane in a warning when the skill catalog read fails, and still approves", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockResolveForAgent.mockRejectedValue(new Error("catalog down"));
+    const result = await review(NON_TRIVIAL_OAS_WITH_HITL_GATE);
+    expect(degraded(result)).toEqual([
+      ["review_lane_skills_unavailable", "agent-alpha-review"],
+      ["review_lane_skills_unavailable", "agent-beta-review"],
+    ]);
+    const messages = (result?.warnings ?? []).map((w) => w.message).join("\n");
+    expect(messages).toContain("agent-alpha-review");
+    expect(messages).toContain("agent-beta-review");
+    // A warning never blocks the approval, and the lanes still ran.
+    expect(result?.ok).toBe(true);
+    expect(mockLlmTask).toHaveBeenCalledTimes(2);
+    // The server log carries the reason; the report does not.
+    expect(log.mock.calls.map((c) => String(c[0])).join("\n")).toContain("catalog down");
+    expect(messages).not.toContain("catalog down");
+  });
+
+  it("names the lane in a warning when its flow file is missing, and only that lane", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await rm(join(flowRoot.dir, "example-org", "beta-review-agent"), { recursive: true, force: true });
+    const result = await review(NON_TRIVIAL_OAS_WITH_HITL_GATE);
+    expect(degraded(result)).toEqual([["review_lane_fallback_prompt", "agent-beta-review"]]);
+    const warning = result?.warnings.find((w) => w.code === "review_lane_fallback_prompt");
+    expect(warning?.message).toContain("agent-beta-review");
+    expect(result?.ok).toBe(true);
+    expect(log.mock.calls.map((c) => String(c[0])).join("\n")).toContain("flow file not found");
+    // The lane with a flow file ran on its own prompt, the other on the fallback.
+    const systems = mockLlmTask.mock.calls.map((c) => (c[0] as { system: string }).system);
+    expect(systems.some((t) => t === "own prompt of alpha-review-agent")).toBe(true);
+    expect(systems.some((t) => t.includes('"beta-review" review agent'))).toBe(true);
+  });
+
+  it("reports both warnings on the lane that lacks both, and keeps the lane's own findings", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockResolveForAgent.mockRejectedValue(new Error("catalog down"));
+    await rm(join(flowRoot.dir, "example-org", "alpha-review-agent"), { recursive: true, force: true });
+    mockLlmTask.mockResolvedValue({
+      text: JSON.stringify([{ code: "made_up", severity: "warning", message: "m" }]),
+    });
+    const result = await review(TRIVIAL_OAS);
+    expect(result?.ranAdvisoryAgents).toEqual(["agent-alpha-review"]);
+    expect(degraded(result)).toEqual([
+      ["review_lane_skills_unavailable", "agent-alpha-review"],
+      ["review_lane_fallback_prompt", "agent-alpha-review"],
+    ]);
+    expect(result?.warnings.some((w) => w.code === "made_up")).toBe(true);
+  });
+
+  it("names the lane when a per-lane catalog read fails inside the prompt loader", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockResolveForAgent.mockRejectedValue(new Error("catalog down"));
+    const mod = await import("../agent-creation-review");
+    const prompt = await mod.__testOnly.loadReviewerPrompt(
+      { lane: "alpha-review", packageName: "@example-org/alpha-review-agent", skipOneStepFlow: false },
+      "fallback",
+      {} as never,
+    );
+    expect(prompt.skillIds).toEqual([]);
+    expect(prompt.system).toBe("own prompt of alpha-review-agent");
+    expect(prompt).toMatchObject({
+      degradations: [{ code: "review_lane_skills_unavailable" }],
+    });
   });
 });
