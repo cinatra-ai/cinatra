@@ -457,8 +457,8 @@ describe("mid-run HITL classification parity", () => {
     expect(hasMidRunHitlBinding("@cinatra-ai/email-outreach-agent:setup-form")).toBe(false);
   });
 
-  it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
-    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
+  it("neither :output nor :setup-form decides by the id's end (#5444, #5445)", () => {
+    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(false);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
