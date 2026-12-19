@@ -3,6 +3,10 @@ import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "./handlers";
 import { AGENT_BUILDER_TOOL_META, AGENTS_TOOL_META } from "./schemas";
+import {
+  createExtensionCreationRequestHandlers,
+  EXTENSION_CREATION_REQUEST_TOOL_META,
+} from "./extension-creation-request-handlers";
 import { registerPublishedAgentTools } from "./agent-tools-registry";
 import { registerAgentBuilderDiscovery } from "./discovery";
 
@@ -120,8 +124,13 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
   // for-of pattern picks up every handler-map key and looks up its
   // schema/description in AGENT_BUILDER_TOOL_META.
   const agentsHandlers = createAgentsPrimitiveHandlers();
-  const allToolMeta = { ...AGENTS_TOOL_META, ...AGENT_BUILDER_TOOL_META };
-  const handlers = { ...agentsHandlers, ...createAgentBuilderPrimitiveHandlers() };
+  // cinatra#6304: the proposal tools of artifact types and skill packages.
+  const allToolMeta = { ...AGENTS_TOOL_META, ...AGENT_BUILDER_TOOL_META, ...EXTENSION_CREATION_REQUEST_TOOL_META };
+  const handlers = {
+    ...agentsHandlers,
+    ...createAgentBuilderPrimitiveHandlers(),
+    ...createExtensionCreationRequestHandlers(),
+  };
 
   for (const [name, handler] of Object.entries(handlers)) {
     const meta = allToolMeta[name] ?? {

@@ -256,6 +256,21 @@ const CORE_EXACT = {
   // verb token, so this name needs no bypass of the destructive-verb backstop.
   // Neither the calendar name nor the user id is ever taken from agent input.
   appointment_schedule_add: "dispatch",
+
+  // The proposal tools of artifact types and skill packages (cinatra#6304), the
+  // two-kind counterpart of the agent road's `agent_creation_request_*` (same
+  // classes). propose/edit store a proposal in an isolated store for an
+  // administrator's later approval and publish nothing (no instant grant, so
+  // no outward effect); list/get read own proposals. In CORE_EXACT, not the
+  // override literal: no name carries a denied verb token.
+  artifact_creation_request_propose: "dispatch",
+  artifact_creation_request_edit: "dispatch",
+  artifact_creation_request_list: "read",
+  artifact_creation_request_get: "read",
+  skill_creation_request_propose: "dispatch",
+  skill_creation_request_edit: "dispatch",
+  skill_creation_request_list: "read",
+  skill_creation_request_get: "read",
 } as const;
 
 const CORE_PROPOSAL_OVERRIDE = {
