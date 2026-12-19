@@ -20,11 +20,11 @@
  *
  * WHAT IS SUBSTITUTED, AND WHY: only the `agent_source_*` adapter
  * (`../mcp/handlers`), which publishes a tarball to Verdaccio from an on-disk
- * source package. That side needs the extension source tree and a registry, and
- * it is NOT the seam under test. The substitute reproduces the two behaviours
- * that MATTER: it rewrites the name to the instance vendor segment, and it
- * creates the real agent_templates row under THAT name — exactly as
- * `installAgentFromPackage` does inside the real publish.
+ * source package, and the install pipeline's entry behind it. That side needs
+ * the extension source tree and a registry, and it is NOT the seam under test.
+ * The substitute reproduces the behaviours that MATTER: the publish rewrites the
+ * name to the instance vendor segment and installs nothing (cinatra#6332), and
+ * the approval's install creates the real agent_templates row under THAT name.
  *
  * THE INSTANCE is what setup leaves behind (cinatra#6177): an identity row with
  * the credential and the address it was issued for, and that address in the
@@ -111,11 +111,29 @@ vi.mock("../mcp/handlers", () => ({
     },
     agent_source_compile: async () => ({ compiled: true }),
     agent_source_publish: async (r: { input: { packageSlug: string } }) => {
-      const slug = r.input.packageSlug;
-      // The rewrite, reproduced: the canonical name is instance-scoped.
-      const packageName = `@${INSTANCE_VENDOR}/${slug}`;
-      // The real publish CREATES the template row (installAgentFromPackage).
-      // Use the REAL store so the row, and its package_name key, are genuine.
+      // The rewrite, reproduced: the canonical name is instance-scoped. The
+      // publish of a proposal installs nothing (cinatra#6332).
+      const packageName = `@${INSTANCE_VENDOR}/${r.input.packageSlug}`;
+      return {
+        published: true,
+        packageName,
+        packageVersion: "0.1.0",
+        integrity: `sha512-${randomBytes(16).toString("base64")}`,
+        origin: { destinationId: null, scope: `@${INSTANCE_VENDOR}`, registryUrl: registry.url },
+      };
+    },
+  }),
+}));
+// With the substitute, the approval's install CREATES the template row, as the
+// pipeline's agent handler does. Use the REAL store so the row, and its
+// package_name key, are genuine. With the real handlers, the real pipeline runs.
+vi.mock("@/lib/extension-install-batch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-install-batch")>();
+  return {
+    ...actual,
+    installExtensionWithDependencies: async (input: Parameters<typeof actual.installExtensionWithDependencies>[0]) => {
+      if (road.handlers) return actual.installExtensionWithDependencies(input);
+      const slug = input.packageName.split("/")[1]!;
       const { createAgentTemplate } = await import("../store");
       const id = `t_${randomUUID()}`;
       await createAgentTemplate({
@@ -125,14 +143,14 @@ vi.mock("../mcp/handlers", () => ({
         compiledPlan: [],
         inputSchema: {},
         approvalPolicy: { steps: [] },
-        packageName,
+        packageName: input.packageName,
         orgId: ORG_ID,
       });
       publishedTemplateIdBySlug.set(slug, id);
-      return { published: true, packageName, packageVersion: "0.1.0" };
+      return {} as Awaited<ReturnType<typeof actual.installExtensionWithDependencies>>;
     },
-  }),
-}));
+  };
+});
 
 async function pg<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   const c = new Client({ connectionString: dbUrl });
@@ -558,21 +576,26 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
     expect(out.structuredContent?.agentTemplateId).toBe(await expectPublished(slug));
   }, 120_000);
 
-  it("a publish that fails leaves the approval recorded, and a retry publishes", async () => {
+  it("a publish that fails records no approval, and the next approval publishes and installs", async () => {
     registry.failWritesWith = 503;
     const { slug, out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    // cinatra#6332 — the publish comes before the approval is recorded.
     expect(out.error).toMatch(/^agent_source_publish: /);
-    expect(out.request?.status).toBe("approved");
-    expect(await statusOf(requestId)).toBe("approved");
+    expect(out.request).toBeUndefined();
+    expect(await statusOf(requestId)).toBe("proposed");
     expect(registry.packages.has(`@${INSTANCE_VENDOR}/${slug}`)).toBe(false);
 
     registry.failWritesWith = null;
-    const { handleAgentCreationRequestRetryPublish } = await import(
+    const [{ snapshot_hash: snapshotHash }] = await pg<{ snapshot_hash: string }>(
+      `SELECT snapshot_hash FROM cinatra.agent_creation_request WHERE id = $1`,
+      [requestId],
+    );
+    const { handleAgentCreationRequestDecide } = await import(
       "../mcp/agent-creation-request-handlers"
     );
-    const retried = (await handleAgentCreationRequestRetryPublish({
-      primitiveName: "agent_creation_request_retry_publish",
-      input: { id: requestId },
+    const retried = (await handleAgentCreationRequestDecide({
+      primitiveName: "agent_creation_request_decide",
+      input: { id: requestId, decision: "approve", expectedSnapshotHash: snapshotHash, accessTarget: { level: "team", id: TEAM_ID } },
       actor: {
         actorType: "human",
         source: "ui",

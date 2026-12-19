@@ -9,6 +9,7 @@ import {
   decideAgentCreationRequestCas,
   markAgentCreationRequestPublished,
   markAgentCreationRequestNotificationSent,
+  recordAgentCreationRequestProposalPackage,
   computeSnapshotHash,
   AgentCreationRequestNotFoundError,
   StaleProposalError,
@@ -30,9 +31,10 @@ import {
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
 //
-// For a NON-admin author the proposal path NEVER touches the live
-// agent_source_* tools (those stay admin-only) — the proposal queues at
-// 'proposed' for admin review. For a platform_admin author the propose handler
+// The proposal path builds the package with the agent_source_* tools and
+// publishes it to the local registry WITHOUT installing it (cinatra#6332); a
+// NON-admin author never reaches those tools directly, and the proposal queues
+// at 'proposed' for admin review. For a platform_admin author the propose handler
 // additionally fires the documented "instant grant" (issue #382): it
 // auto-approves + publishes the freshly-created proposal under the admin actor
 // via the SAME gated approve→publish pipeline the admin-only decide path uses
@@ -215,8 +217,8 @@ function toEnvelope(
 // #382): the proposal is immediately auto-approved + published under the admin
 // actor via the SAME gated approve→publish pipeline the reviewer decide path
 // uses — the admin publishes directly rather than waiting on the approvals UI.
-// The non-admin path itself NEVER calls agent_source_write/write_files/compile/
-// publish; only the admin instant-grant reaches them (under the admin actor).
+// Every proposal is built and published (not installed) to the local registry
+// (cinatra#6332); only an approval installs, the admin instant grant included.
 // ---------------------------------------------------------------------------
 export async function handleAgentCreationRequestPropose(
   req: PrimitiveReq,
@@ -283,7 +285,7 @@ export async function handleAgentCreationRequestPropose(
     };
   }
 
-  const row = createAgentCreationRequest({
+  const saved = createAgentCreationRequest({
     orgId,
     authorId: userId,
     packageSlug: input.packageSlug,
@@ -292,6 +294,17 @@ export async function handleAgentCreationRequestPropose(
     proposalSnapshot: snapshot,
     reviewReport,
   });
+  // cinatra#6332 — the proposal is published to the local registry now, not
+  // installed; a build error is answered here, before an admin decides. (The
+  // instant grant below publishes it before its approval is recorded.)
+  let row = saved;
+  if (!isPlatformAdminActor(req.actor) || req.actor.delegatedRestricted === true) {
+    const built = await publishProposalPackage({ request: saved, actor: req.actor, orgId });
+    if ("error" in built) {
+      return toEnvelope(saved, { ...(collisionWarning ? { collisionWarning } : {}), buildError: built });
+    }
+    row = { ...saved, publishResult: built.proposalPackage };
+  }
 
   // Admin "instant grant" (issue #382): when the authoring actor is a
   // platform_admin, the documented design is that the admin publishes DIRECTLY
@@ -386,10 +399,12 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   if (cur.authorId !== userId) {
     return { error: "only the original author may edit a rejected request" };
   }
+  const basePackageJson =
+    (input.packageJson as Record<string, unknown> | undefined) ?? cur.proposalSnapshot.packageJson;
   const newSnapshot: AgentCreationRequestSnapshot = {
     oas: (input.oas as Record<string, unknown> | undefined) ?? cur.proposalSnapshot.oas,
-    packageJson:
-      (input.packageJson as Record<string, unknown> | undefined) ?? cur.proposalSnapshot.packageJson,
+    // cinatra#6332 — the edit's version is the version its package is published as.
+    packageJson: input.packageVersion ? { ...basePackageJson, version: input.packageVersion } : basePackageJson,
     skillMd: input.skillMd ?? cur.proposalSnapshot.skillMd,
   };
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
@@ -425,7 +440,10 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       newReviewReport: editReviewReport,
       packageVersion: input.packageVersion,
     });
-    return toEnvelope(row);
+    // cinatra#6332 — an edited proposal is published as a new version.
+    const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
+    if ("error" in built) return toEnvelope(row, { buildError: built });
+    return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
     if (err instanceof InvalidStateTransitionError) {
       return { error: err.message };
@@ -680,6 +698,20 @@ async function approveAndPublishCreationRequest(input: {
   // place in its flow is refused here, before the approval is recorded.
   const placement = placeSkillTextIntoFlow(cur.proposalSnapshot.oas, cur.proposalSnapshot.skillMd);
   if (!placement.ok) return { error: placement.error, code: placement.code };
+  // cinatra#6332 — the approval installs the version this snapshot was published
+  // as. A proposal without one (filed before this rule, or a failed build) is
+  // published now; a failure refuses before anything is decided. A row that left
+  // `proposed` or holds another snapshot is left to the CAS below.
+  let pkg = proposalPackageOf(cur, expectedSnapshotHash);
+  if (!pkg && cur.status === "proposed" && cur.snapshotHash === expectedSnapshotHash) {
+    const built = await publishProposalPackage({ request: cur, actor: adminActor, orgId });
+    if ("error" in built) return { ...built };
+    pkg = built.proposalPackage;
+  }
+  if (pkg) {
+    const taken = await packageNameTakenRefusal(pkg.packageName);
+    if (taken) return taken;
+  }
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -731,13 +763,12 @@ async function approveAndPublishCreationRequest(input: {
   // below (retry_publish never re-notifies).
   await notifyAuthorOfDecision(after);
 
-  // Materialize snapshot to disk + compile + publish (PRIVATE) under the admin
-  // actor. Each step is hard-checked; the row stays at `approved` if anything
-  // fails (admin retries via retry_publish; no auto-rollback — by design).
-  const result = await materializeAndPublish({
-    request: after,
-    adminActor,
-  });
+  // cinatra#6332 — install exactly the published version through the install
+  // pipeline. The row stays at `approved` if it fails (admin retries via
+  // retry_publish; no auto-rollback — by design).
+  const result = pkg
+    ? await installProposalPackage({ pkg, adminActor, orgId })
+    : { error: "the proposal has no published package for the approved snapshot" };
   if (result.error) {
     return { error: result.error, request: after };
   }
@@ -974,7 +1005,14 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     decision: "allowed",
     metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
   });
-  const result = await materializeAndPublish({ request: cur, adminActor: req.actor });
+  // cinatra#6332 — the recorded version, or (a row approved before this rule) a publish now.
+  let pkg = proposalPackageOf(cur, cur.snapshotHash);
+  if (!pkg) {
+    const built = await publishProposalPackage({ request: cur, actor: req.actor, orgId });
+    if ("error" in built) return { ...built, request: cur };
+    pkg = built.proposalPackage;
+  }
+  const result = await installProposalPackage({ pkg, adminActor: req.actor, orgId });
   if (result.error) return { error: result.error, request: cur };
   const published = markAgentCreationRequestPublished({
     id: input.id,
@@ -985,9 +1023,163 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
 }
 
 // ---------------------------------------------------------------------------
-// Approve-path materialization. Calls the live agent_source_* handlers
-// in-process under the admin actor (acceptable adapter with hard error
-// checks at each step + multi-step rollback via publish_result).
+// cinatra#6332 — a proposal is published to the instance's local registry when
+// it is filed or edited, and nothing is installed. The row records the version
+// it was published as (name, version, the sha512 integrity of the bytes this
+// instance sent), bound to the snapshot it was built from. The admin's approval
+// installs exactly that version through the install pipeline: only then is the
+// publish recorded for the trust check (`recordInstanceLocalPublish`), and the
+// pipeline admits nothing but those bytes. Until then (and after a rejection)
+// the version carries no record, so the pipeline refuses it for any install.
+// A version the registry already holds is never adopted: its bytes may be other
+// content (a rejected proposal's), so an edit must carry a new version.
+// ---------------------------------------------------------------------------
+type ProposalPackage = {
+  stage: "proposal";
+  snapshotHash: string;
+  packageName: string;
+  packageVersion: string;
+  integrity: string;
+  origin: { destinationId: string | null; scope: string; registryUrl: string };
+};
+
+/** The published package the row records for this snapshot, or null. */
+function proposalPackageOf(row: AgentCreationRequestRow, snapshotHash: string): ProposalPackage | null {
+  const p = row.publishResult as Partial<ProposalPackage> | null;
+  if (!p || p.stage !== "proposal" || p.snapshotHash !== snapshotHash || row.snapshotHash !== snapshotHash) return null;
+  if (!p.packageName || !p.packageVersion || !/^sha512-/.test(p.integrity ?? "") || !p.origin) return null;
+  return p as ProposalPackage;
+}
+
+type BuildRefusal = { error: string; code: string };
+
+// One build at a time in this process: the build writes the slug's source tree.
+let proposalBuildQueue: Promise<unknown> = Promise.resolve();
+
+/** Build and publish (only) the row's snapshot, then record the package on the row. */
+function publishProposalPackage(input: {
+  request: AgentCreationRequestRow;
+  actor: ActorEnvelope;
+  orgId: string;
+}): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+  const run = proposalBuildQueue.then(async (): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> => {
+    const { request, orgId } = input;
+    const blocker = await findPublishBlocker();
+    if (blocker) return { ...blocker };
+    const actor = { ...input.actor, orgId } as ActorEnvelope;
+    const result = await materializeAndPublish({ request, adminActor: actor });
+    if (result.error) return { error: result.error, code: "proposal_build_failed" };
+    const pub = result.publishResult as {
+      packageName?: string; packageVersion?: string; integrity?: string; published?: boolean;
+      alreadyPublished?: boolean; origin?: ProposalPackage["origin"];
+    };
+    const what = `${pub.packageName ?? request.packageName}@${pub.packageVersion ?? request.packageVersion}`;
+    if (pub.alreadyPublished || !pub.published) {
+      return {
+        error: `${what} is already published, so this proposal cannot be published under that version. Give it a new version.`,
+        code: "proposal_version_taken",
+      };
+    }
+    if (!pub.packageName || !pub.packageVersion || !pub.integrity || !pub.origin) {
+      return { error: `${what} was published without its integrity, so no approval can pin it.`, code: "proposal_build_failed" };
+    }
+    const proposalPackage: ProposalPackage = {
+      stage: "proposal",
+      snapshotHash: request.snapshotHash,
+      packageName: pub.packageName,
+      packageVersion: pub.packageVersion,
+      integrity: pub.integrity,
+      origin: pub.origin,
+    };
+    const recorded = recordAgentCreationRequestProposalPackage({
+      id: request.id,
+      orgId,
+      snapshotHash: request.snapshotHash,
+      proposalPackage,
+    });
+    if (!recorded) {
+      return { error: `the proposal changed while ${what} was published; it was not recorded.`, code: "proposal_changed" };
+    }
+    await logAuditEventStrict({
+      organizationId: orgId,
+      actorPrincipalId: input.actor.userId,
+      actorPrincipalType: "human",
+      authSource: "ui",
+      resourceType: "agent_creation_request",
+      resourceId: request.id,
+      operation: "publish_proposal",
+      decision: "allowed",
+      metadata: { snapshotHash: request.snapshotHash, packageName: pub.packageName, packageVersion: pub.packageVersion },
+    });
+    return { proposalPackage };
+  });
+  proposalBuildQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** A name another agent template already holds is refused before an approval. */
+async function packageNameTakenRefusal(packageName: string): Promise<{ error: string } | null> {
+  try {
+    const { readAgentTemplateByPackageName } = await import("../store");
+    if (!(await readAgentTemplateByPackageName(packageName))) return null;
+    return { error: `package-name collision: an agent_template already uses packageName '${packageName}'.` };
+  } catch (err) {
+    return { error: `package-name collision check failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Install the recorded version through the install pipeline, then record its origin. */
+async function installProposalPackage(input: {
+  pkg: ProposalPackage;
+  adminActor: ActorEnvelope;
+  orgId: string;
+}): Promise<{ error?: string; publishResult?: unknown }> {
+  const { pkg, adminActor, orgId } = input;
+  try {
+    await installPublishedAgentThroughPipeline({
+      packageName: pkg.packageName,
+      packageVersion: pkg.packageVersion,
+      integrity: pkg.integrity,
+      publisherUserId: adminActor.userId,
+      publisherOrgId: orgId,
+    });
+  } catch (err) {
+    return {
+      error: `${pkg.packageName}@${pkg.packageVersion} could not be installed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  try {
+    const { updateAgentTemplateOrigin } = await import("../store");
+    const { claimOfAuthorizedTemplate } = await import("../agent-template-identity");
+    await updateAgentTemplateOrigin(
+      pkg.packageName,
+      {
+        packageName: pkg.packageName,
+        version: pkg.packageVersion,
+        ...pkg.origin,
+        visibility: "private",
+        importedFrom: { source: "github", updatePolicy: "manual" },
+      },
+      claimOfAuthorizedTemplate({ orgId }),
+    );
+  } catch (originErr) {
+    console.warn("[agent_creation_request] origin persistence failed:", originErr);
+  }
+  return {
+    publishResult: {
+      packageName: pkg.packageName,
+      packageVersion: pkg.packageVersion,
+      integrity: pkg.integrity,
+      published: true,
+      installed: true,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Proposal build: calls the live agent_source_* handlers in-process under a
+// platform_admin envelope (acceptable adapter with hard error checks at each
+// step) and publishes to the private destination WITHOUT installing.
 // ---------------------------------------------------------------------------
 async function materializeAndPublish(input: {
   request: AgentCreationRequestRow;
@@ -1001,7 +1193,7 @@ async function materializeAndPublish(input: {
   >;
   const { request, adminActor } = input;
 
-  // Hardcoded approve-path invariant: publish PRIVATE-scoped.
+  // Hardcoded invariant: publish PRIVATE-scoped, and never install (install: false).
   const adminEnvelope = { ...adminActor, platformRole: "platform_admin" } as ActorEnvelope;
 
   // Slug collision check (on-disk + DB).
@@ -1113,7 +1305,7 @@ async function materializeAndPublish(input: {
 
   const publishRes = (await handlerMap["agent_source_publish"]({
     primitiveName: "agent_source_publish",
-    input: { packageSlug: request.packageSlug, destination: "private" as const },
+    input: { packageSlug: request.packageSlug, destination: "private" as const, install: false },
     actor: adminEnvelope,
     mode: "deterministic",
   })) as { error?: string };

@@ -294,6 +294,7 @@ SET proposal_snapshot = $3,
     decided_at = NULL,
     rejection_reason = NULL,
     notification_state = NULL,
+    publish_result = NULL,
     updated_at = now()
 WHERE id = $1 AND org_id = $2`,
         values: [
@@ -451,6 +452,32 @@ WHERE id = $1 AND org_id = $2 AND status = 'approved'`,
     ],
   });
   return readAgentCreationRequestById(input.id, input.orgId)!;
+}
+
+/** cinatra#6332 — record the package a proposal was published as (name, version,
+ *  integrity) in `publish_result`, bound to the snapshot it was built from. The
+ *  write lands only while the row still holds that snapshot and is not decided
+ *  against it (proposed, or approved for a retry); false when it did not land. */
+export function recordAgentCreationRequestProposalPackage(input: {
+  id: string;
+  orgId: string;
+  snapshotHash: string;
+  proposalPackage: unknown;
+}): boolean {
+  ensurePostgresSchema();
+  const schema = q();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."agent_creation_request"
+SET publish_result = $4, updated_at = now()
+WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 'approved')`,
+        values: [input.id, input.orgId, input.snapshotHash, JSON.stringify(input.proposalPackage)],
+      },
+    ],
+  });
+  return (res?.rowCount ?? 0) === 1;
 }
 
 export function countPendingAgentCreationRequests(orgId: string): number {

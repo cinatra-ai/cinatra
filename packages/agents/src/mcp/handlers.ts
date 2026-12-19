@@ -4005,6 +4005,7 @@ async function handleAgentBuilderGitPublish(
     destination?: "private" | "public";
     /** set true after user acknowledges LicenseWarningDialog for copyleft. */
     licenseAcknowledged?: boolean;
+    install?: boolean; // cinatra#6332 — false: publish only (a proposal); its approval installs it.
   }>,
 ): Promise<unknown> {
   // (admin gate BEFORE resolvePublishDestination.
@@ -4147,7 +4148,7 @@ async function handleAgentBuilderGitPublish(
     }
   }
 
-  const { packageSlug, changelog, destination = "private", licenseAcknowledged = false } = request.input;
+  const { packageSlug, changelog, destination = "private", licenseAcknowledged = false, install = true } = request.input;
   if (!packageSlug || typeof packageSlug !== "string") {
     return { error: "packageSlug is required." };
   }
@@ -4371,16 +4372,11 @@ async function handleAgentBuilderGitPublish(
       console.warn(`[agent_source_publish] /03 publish authority: outcome=success version=${result.packageVersion} pkg=${result.packageName}`);
     }
 
-    // Full DB upsert — reinstalls the published package so all template fields
-    // (approvalPolicy, hitlScreens, inputSchema, type, etc.) stay in sync with
-    // the newly published OAS. installAgentFromPackage extracts from Verdaccio
-    // and upserts the existing template row in place.
-    //
-    // track install success here so the
-    // later reload call doesn't fire when this step threw (which would mount
-    // a stale or absent agent on the runtime).
+    // Full DB upsert — installs the published package so the template row follows the
+    // newly published OAS; skipped for a publish-only call (install: false). Install
+    // success is tracked so the reload below never mounts a stale or absent agent.
     let installSucceeded = false;
-    if (result.published && result.packageName && result.packageVersion) {
+    if (result.published && result.packageName && result.packageVersion && install) {
       try {
         // cinatra#6316 — the instance's own registry: the shared install road.
         if (destination === "private") {
@@ -4462,6 +4458,11 @@ async function handleAgentBuilderGitPublish(
         console.warn("[agent_source_publish] firstPublishedAt freeze skipped:", freezeErr);
         namespaceFreezeWarning = msg;
       }
+    }
+    if (!install) {
+      // cinatra#6332 — the caller records the origin when the approval installs this version.
+      const destinationId = destination === "private" ? (gitPublishConfig as { destinationId?: string }).destinationId ?? null : null;
+      return { ...result, origin: { destinationId, scope: originScopeOfPublishedAgent(result.packageName, gitPublishConfig.packageScope), registryUrl: gitPublishConfig.registryUrl } };
     }
 
     // `PublishAgentPackageResult.packageName`
