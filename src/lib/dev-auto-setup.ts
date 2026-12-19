@@ -675,6 +675,31 @@ async function autoSeedConnectorPolicyFixture(): Promise<Status> {
       continue;
     }
 
+    // The declared connection fields of the connector (cinatra#5317, step 1),
+    // stamped on the same row as its access declaration. Best-effort: a failure
+    // is logged and the seed goes on (no reader uses the column yet); the next
+    // dev boot stamps again.
+    try {
+      const { readConnectorConnectionDeclarationFromStore } = await import(
+        "@/lib/extension-install-canonical-row-deps"
+      );
+      const connection = await readConnectorConnectionDeclarationFromStore(storeDir);
+      if (connection !== undefined) {
+        const { recordExtensionConnectorConnectionDeclaration } = await import(
+          "@cinatra-ai/extensions/lifecycle-primitive"
+        );
+        await recordExtensionConnectorConnectionDeclaration(installedExtensionId, connection, {
+          actor: { source: "scheduler" },
+          reason: "dev connector fixture seed — declared connection fields (cinatra#5317)",
+        });
+      }
+    } catch (err) {
+      console.error(
+        `${tag} could not stamp the declared connection fields of ${d.packageId}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+
     // Only seed when NO access policy exists yet — never clobber a policy edited
     // in the UI after the first seed (setExtensionInstallAccess is ON CONFLICT
     // DO UPDATE, so an unconditional call would overwrite manual edits).

@@ -205,22 +205,22 @@
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "bf578fce2091224e3fd4ba7adde0dd91f036cdbb"
+      "resolvedSha": "6081a6f25a206060fc03948157a921f879dd21c7"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "4f94101aebfc13fd29886890a8fe66135d8b3637"
+      "resolvedSha": "199d2677e1b3627181864e0c53f811f0847c739b"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "723a50971b258c6e74fc10e07eab9a921a25810e"
+      "resolvedSha": "0b459b69cb84ae0ac41d00c5b231b516f3aa5abe"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "e1a7f5d68b90854e8d1e93b60a85c58a745a9984"
+      "resolvedSha": "221a6e11dc403f15aac3fcfc387d3938c151d7a9"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
       "repo": "cinatra-ai/email-test-delivery-agent",
-      "resolvedSha": "d7b87845316350c3df1d963939e2db7e1a36a7f2"
+      "resolvedSha": "6109a5215ef664052d3356aede62f5c076477c24"
     },
     {
       "packageName": "@cinatra-ai/gemini-connector",

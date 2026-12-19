@@ -112,18 +112,21 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # the flow must still declare it (the rejection case). The rejection case reads
 # every declared input from the flow itself.
 _STANDALONE_GATE_AGENTS: Dict[str, Tuple[str, str]] = {
-    "email-drafting-agent": ("approval_gate", "draftBodyArtifacts"),
+    "email-drafting-agent": ("approval_gate", "reviewTargets"),
     "email-recipient-selection-agent": ("approval_gate", "confirmedRecipients"),
 }
 _ORCHESTRATOR = "email-outreach-agent"
-#: The orchestrator's INLINED copies of the same two gates, mapped to the gate
-#: ``inputs`` each one declares at the current pin. Named explicitly so the
+#: The orchestrator's OWN copies of the same two gates, mapped to the gate
+#: ``inputs`` each one declares at the current pin. Since the pin at
+#: ``4840232a`` the orchestrator writes both reviews as gates of its root flow
+#: (same ``a2uiSurfaceId`` as the recipient-selection and drafting reviews)
+#: instead of inlining the two packages' subflows. Named explicitly so the
 #: orchestrated assertions cannot pass vacuously if the gates disappear, and so
-#: an unrelated declared-input gate elsewhere in the orchestrator (the flow's
-#: ``sender-approval_gate`` declares inputs too) does not red this suite.
+#: an unrelated declared-input gate elsewhere in the orchestrator (its sender,
+#: call-to-action and scope gates declare inputs too) does not red this suite.
 _ORCHESTRATED_GATE_INPUTS: Dict[str, Tuple[str, ...]] = {
-    "recipients-review_gate": ("confirmedRecipients", "recipientCount"),
-    "drafts-approval_gate": ("draftBodyArtifacts", "draftBundle", "draftBundleRef"),
+    "review_gate": ("rows",),
+    "drafts_review_gate": ("reviewTargets",),
 }
 
 

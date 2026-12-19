@@ -8,7 +8,7 @@ import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 import {
   capabilityOwnershipGrantSchemaQueries,
   dependencyEdgeSchemaQueries,
-  versionIdentitySchemaQueries,
+  versionIdentitySchemaQueries, installedConnectorDeclarationSchemaQueries,
   projectDispatchSchemaQueries,
   projectInstancesSchemaQueries,
   widgetStreamMetadataGrantSchemaQueries,
@@ -2791,7 +2791,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
     // extension_install_ops re-key above) all live in the pure-strings leaf
     // `versionIdentitySchemaQueries`, spread here AFTER both tables' CREATE
     // statements. The leaf drops the pre-#1040 org-only identity index names.
-    ...versionIdentitySchemaQueries(schemaName),
+    ...versionIdentitySchemaQueries(schemaName), ...installedConnectorDeclarationSchemaQueries(schemaName),
     // Dependency edges are FIRST-CLASS ROWS since cinatra#1040 S2: the
     // extension_dependency_edge table + the guarded jsonb->edge-rows migration
     // mirror (the legacy `dependencies` jsonb column is GONE from the CREATE
