@@ -12,8 +12,8 @@
 // Read from the real workflow files. Scoped to EXACTLY these two workflows:
 // build-image.yml carries same-named steps with a deliberately different,
 // disk-aware shape, and e2e-app-suites.yml is out of this changes scope. The
-// one build-image.yml part read here is the zswap block of the required-only
-// build (cinatra#6011), at the end of this file.
+// part at the end of this file reads the compressed swap in memory (zswap,
+// cinatra#6011): the shared action and every hosted job that builds the app.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -120,22 +120,29 @@ describe("hosted build swap: 16G under /mnt in both hosted verify workflows", ()
   });
 });
 
-describe("required-only build: zswap in front of the swap file (cinatra#6011)", () => {
-  const text = fs.readFileSync(
-    path.join(REPO_ROOT, ".github", "workflows", "build-image.yml"),
-    "utf8",
-  );
-  const start = text.indexOf("\n  presence-degraded-build:\n");
-  const job = text.slice(start, text.indexOf("\n  presence-degraded-root-suite-1:\n", start));
-  const step = swapSteps(job)[0].text;
-  const block = step.slice(step.indexOf("          ZSWAP="));
+describe("compressed swap in memory before every hosted app build (cinatra#6011)", () => {
+  const ACTION = ".github/actions/compressed-swap/action.yml";
+  const USES = "uses: ./.github/actions/compressed-swap";
+  const action = fs.readFileSync(path.join(REPO_ROOT, ACTION), "utf8");
   const READING =
     "grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true";
+  const HOSTED = "runner.environment == 'github-hosted'";
 
-  /** Runs the block as the step does (no -e), with sudo and the sysfs folder replaced. */
+  /** The run block of one step of the action, dedented. */
+  function actionRun(name) {
+    const start = action.indexOf(`    - name: ${name}\n`);
+    expect(start).toBeGreaterThan(-1);
+    const rest = action.slice(start + 1);
+    const end = rest.search(/\n {4}(- name:|#)/);
+    const step = end === -1 ? rest : rest.slice(0, end);
+    const run = step.slice(step.indexOf("      run: |\n") + "      run: |\n".length);
+    return { step, script: run.replace(/^ {8}/gm, "") };
+  }
+
+  /** Runs the switch block as the step does (bash -e), with sudo and the sysfs folder replaced. */
   function runBlock(dir, sudo) {
-    const script = block.replace("/sys/module/zswap/parameters", dir);
-    return spawnSync("bash", ["-c", `set -uo pipefail\n${sudo}\n${script}`], { encoding: "utf8" });
+    const script = actionRun("Switch zswap on").script.replace("/sys/module/zswap/parameters", dir);
+    return spawnSync("bash", ["-eo", "pipefail", "-c", `${sudo}\n${script}`], { encoding: "utf8" });
   }
   function params() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zswap-"));
@@ -145,7 +152,7 @@ describe("required-only build: zswap in front of the swap file (cinatra#6011)", 
   }
   const read = (dir, name) => fs.readFileSync(path.join(dir, name), "utf8").trim();
 
-  it("switches zswap on, and only this job does", () => {
+  it("switches zswap on", () => {
     const dir = params();
     const result = runBlock(dir, 'sudo() { [ "$1" = modprobe ] || "$@"; }');
     expect(result.status).toBe(0);
@@ -153,7 +160,6 @@ describe("required-only build: zswap in front of the swap file (cinatra#6011)", 
     expect(read(dir, "compressor")).toBe("zstd");
     expect(read(dir, "max_pool_percent")).toBe("35");
     expect(read(dir, "shrinker_enabled")).toBe("N");
-    expect(text.split("ZSWAP=/sys/module/zswap/parameters")).toHaveLength(2);
   });
 
   it("fails nothing when a write is refused or the kernel has no zswap", () => {
@@ -165,10 +171,64 @@ describe("required-only build: zswap in front of the swap file (cinatra#6011)", 
     expect(absent.stdout).toContain("zswap is not in this kernel");
   });
 
-  it("prints the same readings before and after the build", () => {
-    expect(job.split(READING)).toHaveLength(3);
-    const after = job.indexOf("- name: Swap and pressure after the build");
-    expect(after).toBeGreaterThan(job.indexOf("hosted-build-memory-cap.sh run pnpm build"));
-    expect(job.slice(after)).toContain("if: ${{ always() && runner.environment == 'github-hosted' }}");
+  it("switches only before the build, prints in both phases, and only on a hosted runner", () => {
+    expect(actionRun("Switch zswap on").step).toContain(
+      `if: \${{ inputs.phase == 'before' && ${HOSTED} }}`,
+    );
+    const print = actionRun("Print swap and pressure");
+    expect(print.step).toContain(`if: \${{ ${HOSTED} }}`);
+    expect(print.script).toContain(READING);
+  });
+
+  // Every job that runs a production app build on a GitHub-hosted runner, and
+  // the step that runs the build. The build of the image jobs runs inside
+  // buildkit, in the named step.
+  const BUILDS = [
+    ["build-image.yml", "e2e-rbac", "Build app (production)"],
+    ["build-image.yml", "image", "Build image (load for prod-boot e2e)"],
+    ["build-image.yml", "publish-nonrelease-image", "Push image"],
+    ["build-image.yml", "presence-degraded-build", "Build against the shrunk maps"],
+    ["e2e-app-suites.yml", "render-smoke-e2e", "Build app (production)"],
+    ["e2e-app-suites.yml", "notifications-e2e", "Build app (production)"],
+    ["e2e-app-suites.yml", "extensions-upload-e2e", "Build app (production)"],
+    ["dashboard-live-verify.yml", "smoke", "Build app (production)"],
+  ];
+  const workflow = (file) => fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8");
+
+  /** One job's steps, in order, as raw text. */
+  function jobSteps(file, job) {
+    const text = workflow(file);
+    const start = text.indexOf(`\n  ${job}:\n`);
+    expect(start).toBeGreaterThan(-1);
+    const rest = text.slice(start + 1);
+    const next = rest.slice(1).search(/\n {2}[A-Za-z0-9_-]+:\n/);
+    const body = next === -1 ? rest : rest.slice(0, next + 1);
+    return body.split(/\n(?= {6}- name: )/).slice(1);
+  }
+
+  it.each(BUILDS)("%s %s: zswap after its swap step, readings after its build", (file, job, build) => {
+    const steps = jobSteps(file, job);
+    const index = (prefix) => steps.findIndex((step) => step.startsWith(`      - name: ${prefix}`));
+    const swap = steps.findIndex((step) => /^ {6}- name: Add (CI|publish) build swap/.test(step));
+    const before = index("Compressed swap in memory before the build");
+    const built = index(build);
+    const after = index("Swap and pressure after the build");
+    expect(swap).toBeGreaterThan(-1);
+    expect([swap < before, before < built, built < after]).toEqual([true, true, true]);
+    expect(steps[before]).toContain(USES);
+    expect(steps[before]).toContain(HOSTED);
+    expect(steps[before]).not.toContain("phase:");
+    expect(steps[after]).toContain(USES);
+    expect(steps[after]).toContain("phase: after");
+    expect(steps[after]).toContain("if: ${{ always() && ");
+    expect(steps[after]).toContain(`${HOSTED} }}`);
+  });
+
+  it("keeps the zswap settings in the action alone", () => {
+    for (const file of fs.readdirSync(path.join(REPO_ROOT, ".github", "workflows"))) {
+      if (!/\.ya?ml$/.test(file)) continue;
+      expect(workflow(file), file).not.toContain("/sys/module/zswap/parameters");
+    }
+    expect(action.split("/sys/module/zswap/parameters")).toHaveLength(2);
   });
 });

@@ -1,0 +1,57 @@
+name: Compressed swap in memory
+description: >-
+  Turns on the kernel's compressed swap in memory (zswap) in front of the swap
+  file, before a production app build on a GitHub-hosted runner, and prints the
+  swap and pressure readings (cinatra#6011). Run it once with phase "before",
+  right after the job's swap step and before the build, and once with phase
+  "after", after the build, under always(). Best effort: on a kernel without
+  zswap, or with a write refused, the build runs as before. A self-hosted
+  runner is left alone (it brings its own memory, and this changes the whole
+  machine).
+inputs:
+  phase:
+    description: >-
+      "before" switches zswap on and prints the readings; "after" prints the
+      readings only.
+    required: false
+    default: before
+runs:
+  using: composite
+  steps:
+    # A production build needs more anonymous memory than the hosted runner
+    # has (18.6 GiB measured without swap, under a cap of 13.6 GiB), and green
+    # runs swap 6 to 10 GiB through the runner's one disk. That this disk
+    # traffic hangs the runner is the likely cause, not a proven one. The
+    # hosted kernel has zswap built in and off. The pool is charged to the
+    # build's own memory cgroup, so the cap stays as it is and the runner
+    # keeps its reserve. The shrinker is turned off: it would write pages back
+    # to the disk early.
+    - name: Switch zswap on
+      if: ${{ inputs.phase == 'before' && runner.environment == 'github-hosted' }}
+      shell: bash
+      run: |
+        set +e
+        ZSWAP=/sys/module/zswap/parameters
+        if [ -e "$ZSWAP/enabled" ]; then
+          sudo modprobe zstd || true
+          echo zstd | sudo tee "$ZSWAP/compressor" || true
+          echo 35 | sudo tee "$ZSWAP/max_pool_percent" || true
+          echo N | sudo tee "$ZSWAP/shrinker_enabled" || true
+          echo Y | sudo tee "$ZSWAP/enabled" || true
+          grep -H . "$ZSWAP"/* || true
+        else
+          echo "::notice::zswap is not in this kernel; the build swaps to the file only"
+        fi
+        exit 0
+    # Pages of 4 KiB since boot: zswpout went into zswap, pswpout went to the
+    # disk (zswpwb of them written back out of zswap). The pressure totals are
+    # microseconds. The "peak swap" of the memory cap line counts the pages in
+    # zswap too, so it does not fall.
+    - name: Print swap and pressure
+      if: ${{ runner.environment == 'github-hosted' }}
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+      run: |
+        echo "swap and pressure $PHASE the build:"
+        grep -HE '^(pswpin|pswpout|zswpin|zswpout|zswpwb|some|full) ' /proc/vmstat /proc/pressure/memory /proc/pressure/io || true
