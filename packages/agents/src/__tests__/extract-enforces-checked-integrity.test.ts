@@ -6,8 +6,12 @@
 // real extract (pacote) against a registry served in this process.
 // red-first-expect: instead of rejecting
 // red-first-pin: bytes that match the checked integrity are extracted
+// red-first-pin: tarball bytes that differ from the integrity they are served under fail the extract
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -15,6 +19,8 @@ import { extractAgentPackage, cleanupExtractedAgentPackage } from "@cinatra-ai/r
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
 const NAME = "@acme-instance/helper-agent";
+// Served under the integrity of the checked bytes, but with other bytes in the tarball.
+const SWAPPED = "@acme-instance/swapped-agent";
 const VERSION = "1.0.0";
 
 const sri = (bytes: Uint8Array) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -24,13 +30,15 @@ const pack = (description: string) =>
   ]);
 
 // What the registry serves now (possibly replaced after the check), and what was checked.
-const SERVED = pack("bytes the registry serves");
-const CHECKED = pack("bytes the instance published and the check read");
+let SERVED: Uint8Array;
+let CHECKED: Uint8Array;
 
 let server: Server;
 let registryUrl = "";
 
 beforeAll(async () => {
+  SERVED = pack("bytes the registry serves");
+  CHECKED = pack("bytes the instance published and the check read");
   server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname.slice(1));
     if (path === NAME) {
@@ -41,6 +49,19 @@ beforeAll(async () => {
           "dist-tags": { latest: VERSION },
           versions: {
             [VERSION]: { name: NAME, version: VERSION, dist: { tarball: `${registryUrl}/tarball.tgz`, integrity: sri(SERVED) } },
+          },
+        }),
+      );
+      return;
+    }
+    if (path === SWAPPED) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          name: SWAPPED,
+          "dist-tags": { latest: VERSION },
+          versions: {
+            [VERSION]: { name: SWAPPED, version: VERSION, dist: { tarball: `${registryUrl}/tarball.tgz`, integrity: sri(CHECKED) } },
           },
         }),
       );
@@ -82,5 +103,27 @@ describe("the registry extract enforces the checked integrity (cinatra#6362)", (
     } finally {
       await cleanupExtractedAgentPackage(extracted.tempDir);
     }
+  });
+
+  it("a failed extract leaves no temporary folder behind", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "extract-scratch-"));
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    try {
+      await expect(
+        extractAgentPackage({ packageName: NAME, packageVersion: VERSION, expectedIntegrity: sri(CHECKED) }, config()),
+      ).rejects.toMatchObject({ code: "EINTEGRITY" });
+      expect((await readdir(scratch)).filter((entry) => entry.startsWith("cinatra-agent-extract-"))).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("tarball bytes that differ from the integrity they are served under fail the extract", async () => {
+    await expect(
+      extractAgentPackage({ packageName: SWAPPED, packageVersion: VERSION, expectedIntegrity: sri(CHECKED) }, config()),
+    ).rejects.toMatchObject({ code: "EINTEGRITY" });
   });
 });
