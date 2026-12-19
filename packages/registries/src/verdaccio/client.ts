@@ -14,8 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
-import { createRedactingPacote, registryScopedAuthOptions } from "./registry-auth";
-import { pickSha512Sri } from "../integrity";
+import { createRedactingPacote, pickSha512Sri, registryScopedAuthOptions } from "./registry-auth";
 import type {
   AgentPackageDetail,
   AgentPackageOrigin,

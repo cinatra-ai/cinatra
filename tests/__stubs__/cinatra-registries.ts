@@ -108,4 +108,4 @@ export function setRegistryVersionAdmission(_admission: unknown): void {}
 // cinatra#6400 — the one comparison of a recorded integrity with a registry's
 // listed integrity. Pure and dependency-free, so the stub re-exports the real
 // implementation: the host's trust checks compare through it.
-export { pickSha512Sri, sha512SriMatchesRecord } from "../../packages/registries/src/integrity";
+export { pickSha512Sri, sha512SriMatchesRecord } from "../../packages/registries/src/verdaccio/registry-auth";

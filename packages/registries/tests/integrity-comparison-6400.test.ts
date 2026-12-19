@@ -13,7 +13,7 @@
 // refused, and (2) the one case it wrongly refused (several hashes listed) is
 // now taken. The module is imported inside each test, so the file loads on the
 // code before the change.
-// red-first-expect: Cannot find module
+// red-first-expect: is not a function
 import { describe, expect, it } from "vitest";
 
 const RECORD = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
@@ -25,7 +25,7 @@ function before(recorded: string | null, presented: string | null): boolean {
 }
 
 async function after(recorded: string | null | undefined, presented: string | null | undefined): Promise<boolean> {
-  const { sha512SriMatchesRecord } = await import("../src/integrity");
+  const { sha512SriMatchesRecord } = await import("../src/verdaccio/registry-auth");
   return sha512SriMatchesRecord(recorded, presented);
 }
 
@@ -88,7 +88,7 @@ describe("sha512SriMatchesRecord (cinatra#6400)", () => {
   });
 
   it("the pipeline's pick and the listing's comparison agree on every listed form", async () => {
-    const { pickSha512Sri, sha512SriMatchesRecord } = await import("../src/integrity");
+    const { pickSha512Sri, sha512SriMatchesRecord } = await import("../src/verdaccio/registry-auth");
     for (const listed of [RECORD, `${RECORD} sha256-AAAA`, `sha256-AAAA ${RECORD}`, `${OTHER} ${RECORD}`, "sha256-AAAA", ""]) {
       const picked = pickSha512Sri(listed);
       // What the pipeline resolves is what the listing compares: the same token.
