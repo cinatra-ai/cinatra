@@ -238,8 +238,13 @@ export function judgeTool({ kind, tool, reason }, { passthrough, coreMcp, declar
   if (kind === "passthrough" && passthrough.has(tool)) return null;
   if (kind === "model" && coreMcp.has(tool)) return null;
   const core = kind === "passthrough" ? "the passthrough allow-list does not carry it" : "core does not register it on its MCP server";
-  const claimants = [...connectors].filter(([, prefixes]) => startsWithAny(tool, prefixes ?? [])).map(([n]) => n).sort();
-  if (claimants.length) return `${core}; the declared prefixes of ${claimants.join(", ")} claim it, and the agent does not declare ${claimants.length > 1 ? "any of them" : "it"} as a dependency`;
+  // Only what the check reads: a declared prefix of a connector the agent does not declare matches the name. Who
+  // registers the tool is not read (a connector registers in code), so the line names the prefix, not a provider.
+  const matching = [...new Set([...connectors].flatMap(([, prefixes]) => (prefixes ?? []).filter((p) => tool.startsWith(p))))].sort();
+  if (matching.length) {
+    const which = matching.map((p) => `\`${p}\``).join(", ");
+    return `${core}; a connector that declares the prefix ${which} is not declared by the agent`;
+  }
   const silent = declaredConnectors.filter((d) => connectors.get(d) === null);
   const why = silent.length ? ` (${silent.join(", ")} declare${silent.length > 1 ? "" : "s"} no cinatra.mcpPrimitivePrefixes)` : "";
   return `${core}, and no connector the agent declares claims it by a declared prefix${why}`;

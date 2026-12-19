@@ -7,7 +7,7 @@
 // so the recorded list is held there).
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -169,7 +169,7 @@ describe("a named tool that nothing provides fails, naming the agent, the step a
     expect([...r.found.keys()]).toEqual(["@example-org/mail-agent: cinatra/oas.json send example_pack_tool"]);
   }, 120_000);
 
-  it("a tool of a connector the agent does not declare fails, and the line names the connector that claims it", async () => {
+  it("a tool of a connector the agent does not declare fails, and the line names the prefix that matches it", async () => {
     const r = await check(makeRoot({
       packs: {
         "mail-agent": agent([modelStep("send", ["examplemail_send"])], ["other-connector"]),
@@ -179,7 +179,7 @@ describe("a named tool that nothing provides fails, naming the agent, the step a
     }));
     expect(r.ok).toBe(false);
     expect([...r.found.keys()]).toEqual(["@example-org/mail-agent: cinatra/oas.json send examplemail_send"]);
-    expect(text(r)).toContain("the declared prefixes of @example-org/mail-connector claim it, and the agent does not declare it as a dependency");
+    expect(text(r)).toContain("core does not register it on its MCP server; a connector that declares the prefix `examplemail_` is not declared by the agent");
   }, 120_000);
 
   it("a declared connector that declares no prefixes provides no tool, and the line says so", async () => {
@@ -259,10 +259,21 @@ describe("the real tree", () => {
       const g = await gate();
       product ??= await g.loadProduct();
       const r = await g.runCheck({ repoRoot: g.REPO_ROOT, env: process.env, product });
-      console.log(r.lines.join("\n"));
-      expect(r.ok, r.lines.join("\n")).toBe(true);
-      expect(r.counts.agentsRead).toBeGreaterThan(0);
-      expect(r.counts.toolsNamed).toBeGreaterThan(0);
+      const out = r.lines.join("\n");
+      console.log(out);
+      expect(r.ok, out).toBe(true);
+      expect(r.counts.agentsRead, out).toBeGreaterThan(0);
+      expect(r.counts.found, out).toBe(r.counts.recorded);
+      if (r.notRead.length === 0) {
+        // Every pinned pack is read (the full tree): the pinned agents name tools, so a reader that finds none fails.
+        expect(r.counts.toolsNamed, out).toBeGreaterThan(0);
+      } else {
+        // The required-only tree (the packs outside cinatra.extensions are pruned): only required packs are read,
+        // every pack not read is pinned only for development and is reported as not read.
+        const required = new Set(JSON.parse(readFileSync(join(g.REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")).packages.map((p) => p.packageName));
+        expect(r.notRead.filter((n) => required.has(n)), out).toEqual([]);
+        expect(out).toContain(`not read (not checked out, pinned only for development): ${r.notRead.join(", ")}`);
+      }
     },
     600_000,
   );
