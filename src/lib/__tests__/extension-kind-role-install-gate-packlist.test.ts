@@ -36,15 +36,23 @@ function storeDir(files: Record<string, string>): string {
   return dir;
 }
 
+// The made-up `npm`: a fixed text. It prints the report in `fake-npm.json`
+// beside it and appends a line to `runs.txt` beside it.
+const FAKE_NPM = [
+  "#!/usr/bin/env node",
+  'const fs = require("node:fs");',
+  'const path = require("node:path");',
+  'fs.appendFileSync(path.join(__dirname, "runs.txt"), "run\\n");',
+  'process.stdout.write(JSON.parse(fs.readFileSync(path.join(__dirname, "fake-npm.json"), "utf8")).report);',
+  "",
+].join("\n");
+
 /** A made-up `npm` first on PATH; returns how many times it ran. */
 function fakeNpm(ships: string[]): () => number {
   const bin = tempDir("install-packlist-bin-");
   const record = join(bin, "runs.txt");
-  const report = JSON.stringify([{ files: ships.map((path) => ({ path })) }]);
-  writeFileSync(
-    join(bin, "npm"),
-    ["#!/usr/bin/env node", `require("node:fs").appendFileSync(${JSON.stringify(record)}, "run\\n");`, `process.stdout.write(${JSON.stringify(report)});`, ""].join("\n"),
-  );
+  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ report: JSON.stringify([{ files: ships.map((path) => ({ path })) }]) }));
+  writeFileSync(join(bin, "npm"), FAKE_NPM);
   chmodSync(join(bin, "npm"), 0o755);
   process.env.PATH = `${bin}${delimiter}${ORIGINAL_PATH}`;
   return () => (existsSync(record) ? readFileSync(record, "utf8").split("\n").filter(Boolean).length : 0);

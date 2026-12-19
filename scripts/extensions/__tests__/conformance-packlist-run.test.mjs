@@ -42,6 +42,19 @@ function pkgFolder(files) {
   return dir;
 }
 
+// The made-up `npm`: a fixed text. It reads what to print and how long to wait
+// from `fake-npm.json` beside it (the run's environment carries no value of the
+// test) and appends what it received to `runs.jsonl` beside it.
+const FAKE_NPM = [
+  "#!/usr/bin/env node",
+  'const fs = require("node:fs");',
+  'const path = require("node:path");',
+  'const config = JSON.parse(fs.readFileSync(path.join(__dirname, "fake-npm.json"), "utf8"));',
+  'fs.appendFileSync(path.join(__dirname, "runs.jsonl"), JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }) + "\\n");',
+  "setTimeout(() => process.stdout.write(config.report), config.sleepMs);",
+  "",
+].join("\n");
+
 /**
  * Put a made-up `npm` first on PATH. Each run appends what it received (its
  * environment, its arguments, its folder) to the returned record file, then
@@ -51,14 +64,8 @@ function fakeNpm({ ships = [], sleepMs = 0, output } = {}) {
   const bin = tempDir("packlist-bin-");
   const record = join(bin, "runs.jsonl");
   const report = output ?? JSON.stringify([{ files: ships.map((path) => ({ path })) }]);
-  const script = [
-    "#!/usr/bin/env node",
-    'const fs = require("node:fs");',
-    `fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ env: process.env, args: process.argv.slice(2), cwd: process.cwd() }) + "\\n");`,
-    `setTimeout(() => process.stdout.write(${JSON.stringify(report)}), ${sleepMs});`,
-    "",
-  ].join("\n");
-  writeFileSync(join(bin, "npm"), script);
+  writeFileSync(join(bin, "fake-npm.json"), JSON.stringify({ report, sleepMs }));
+  writeFileSync(join(bin, "npm"), FAKE_NPM);
   chmodSync(join(bin, "npm"), 0o755);
   process.env.PATH = `${bin}${delimiter}${ORIGINAL_PATH}`;
   return { runs: () => (existsSync(record) ? readFileSync(record, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []) };
