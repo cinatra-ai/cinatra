@@ -42,7 +42,6 @@ import {
   useDropzone,
 } from "@/components/ui/dropzone";
 import { toast } from "@/lib/cinatra-toast";
-import type { ExtensionScopedInstallAction } from "@cinatra-ai/extensions/screens/extension-install-scope-panel";
 
 import {
   installSuppliedArchiveAction,
@@ -55,6 +54,7 @@ import {
   type UploadConsentPromptValue,
   type UploadInstallScopeContext,
 } from "./upload-install-scope-panel";
+import { useSuppliedInstall } from "./upload-replace-dialog";
 import { readZipEntries, resolveSuppliedArchive, bytesToBase64 } from "./upload-archive";
 
 type SuppliedPreview = {
@@ -191,25 +191,22 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
   // So the action RECORDS the destination and the effect at the top of this
   // component performs the navigation once the transition has committed —
   // outside it, where the router acts.
-  const installAction: ExtensionScopedInstallAction = async ({ accessTarget }) => {
-    if (!preview) return;
-    const consent = consentPayload(consentPrompt, consentChecked);
-    const result = await installSuppliedArchiveAction({
-      zipBase64: preview.zipBase64,
-      expectedContentDigest: preview.contentDigest,
-      accessTarget,
-      ...(consent ? { anthropicUploadConsent: consent } : {}),
-    });
-    if (!result.ok) {
-      toast.error(result.error);
-      return;
-    }
-    for (const warning of result.warnings ?? []) toast.warning(warning);
-    toast.success(
-      `Installed ${result.packageName} ${result.version} — ${result.observable.label.toLowerCase()}`,
-    );
-    setInstalledDestination(result.observable.href);
-  };
+  const { installAction, dialog: replaceDialog } = useSuppliedInstall({
+    kind: preview?.kind ?? "",
+    packageName: preview?.packageName ?? "",
+    install: async (accessTarget, replace) => {
+      if (!preview) return null;
+      const consent = consentPayload(consentPrompt, consentChecked);
+      return installSuppliedArchiveAction({
+        zipBase64: preview.zipBase64,
+        expectedContentDigest: preview.contentDigest,
+        accessTarget,
+        ...(consent ? { anthropicUploadConsent: consent } : {}),
+        ...(replace ? { replace } : {}),
+      });
+    },
+    onInstalled: setInstalledDestination,
+  });
 
   return (
     <div className="flex flex-col gap-6">
@@ -276,12 +273,12 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
           onCancel={handleCancel}
           header={
             <div className="flex flex-col gap-1" data-testid="upload-resolved-package">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" data-testid="upload-resolved-kind">
                   {KIND_LABEL[preview.kind] ?? preview.kind}
                 </Badge>
                 <p
-                  className="truncate text-sm font-semibold text-foreground"
+                  className="min-w-0 text-sm font-semibold text-foreground wrap-anywhere"
                   data-testid="upload-resolved-name"
                 >
                   {preview.packageName}
@@ -305,6 +302,8 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
           }
         />
       )}
+
+      {replaceDialog}
 
       {!preview && hasFile && (
         <p className="text-xs text-muted-foreground">

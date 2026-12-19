@@ -485,7 +485,10 @@ export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
  * finalize-time cross-check has the same basis it has for a registry install.
  */
 async function makeSuppliedProvenanceWriter(): Promise<
-  Pick<SuppliedInstallPipelineDeps, "recordSuppliedProvenance" | "readActiveDigest">
+  Pick<
+    SuppliedInstallPipelineDeps,
+    "recordSuppliedProvenance" | "readActiveDigest" | "readCurrentSource" | "recordProvenance"
+  >
 > {
   const resolveTarget = async (packageName: string, orgId: string | null) => {
     const { readInstalledExtensionsByPackageName } = await import(
@@ -496,7 +499,35 @@ async function makeSuppliedProvenanceWriter(): Promise<
     return pickSingleActiveRow(rows, orgId);
   };
 
+  // The supplied row as it stood before this install (cinatra#5567). The base
+  // capture knows registry sources only, so without it a failed upgrade left the
+  // row on the new version while everything else went back to the old one.
+  let before: Awaited<ReturnType<typeof resolveTarget>> = null;
+
   return {
+    readCurrentSource: async (packageName, orgId) => {
+      before = await resolveTarget(packageName, orgId);
+      const src = before?.source;
+      if (!before || !src || (src.type !== "local" && src.type !== "github")) return null;
+      return {
+        registryUrl: "",
+        version: before.version ?? "0.0.0",
+        integrity: src.integrity ?? "",
+        ...(src.contentHash ? { contentHash: src.contentHash } : {}),
+        ...(src.activeDigest ? { activeDigest: src.activeDigest } : {}),
+      };
+    },
+    // Reached only when the pipeline puts the captured source back: the forward
+    // write of this road is `recordSuppliedProvenance`.
+    recordProvenance: async (p) => {
+      if (!before) throw new Error(`no source was captured for ${p.packageName}`);
+      const { sourceSwitchExtension } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await sourceSwitchExtension(before.id, before.source, {
+        actor: { source: "runtime-installer" },
+        reason: `the previous supplied version ${p.version} stays`,
+        version: before.version,
+      });
+    },
     recordSuppliedProvenance: async (p) => {
       // Exactly ONE active row must match this (package, org) scope, for the
       // same reason the registry writer insists on it: provenance must bind the
@@ -544,6 +575,8 @@ async function makeSuppliedProvenanceWriter(): Promise<
       await sourceSwitchExtension(target.id, source, {
         actor: { source: "runtime-installer" },
         reason: `supplied install provenance @ ${p.version}`,
+        // Another version over an installed one changes the row's version too.
+        version: p.version,
       });
     },
     // FINALIZE-TIME CROSS-CHECK basis for the supplied road. The base reader
