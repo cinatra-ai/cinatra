@@ -43,7 +43,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -62,6 +62,13 @@ const HAS_DB =
 // The in-tree extension tree is cloned back by scripts/ci/sync-dev-extensions.mjs;
 // without it there is no real manifest to prove anything about.
 const HAS_PKG = existsSync(path.join(PKG_DIR, "package.json"));
+// The version of the manifest on disk, as the boot importer hands it to the
+// heal: the claim backstop's stale-record fence compares the install row's
+// version with this manifest, so the row must carry the version the pin holds,
+// never a literal that goes stale when the pin moves.
+const PKG_VERSION: string = HAS_PKG
+  ? (JSON.parse(readFileSync(path.join(PKG_DIR, "package.json"), "utf8")) as { version: string }).version
+  : "";
 const RUN = HAS_DB && HAS_PKG;
 
 const TEST_SCHEMA = `cinatra_test_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -138,6 +145,7 @@ afterAll(async () => {
 
 describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's absent install record", () => {
   it("reproduces the documented state: package on disk, ZERO install rows, ZERO claims, materialization refused", async () => {
+    expect(PKG_VERSION).toMatch(/^\d+\.\d+\.\d+/);
     expect(await installRows()).toHaveLength(0);
     expect(await claimRows()).toHaveLength(0);
 
@@ -157,7 +165,7 @@ describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's ab
     const outcome = await heal.healArtifactInstallRecordAndClaims({
       packageName: EXT,
       packageDir: PKG_DIR,
-      version: "0.1.4",
+      version: PKG_VERSION,
     });
 
     expect(outcome.record.outcome).toBe("repaired");
@@ -173,7 +181,7 @@ describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's ab
       status: "active",
       owner_level: "platform",
       organization_id: null,
-      version: "0.1.4",
+      version: PKG_VERSION,
     });
     expect((rows[0]!.source as { type?: string }).type).toBe("local");
 
@@ -207,7 +215,7 @@ describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's ab
     const again = await heal.healArtifactInstallRecordAndClaims({
       packageName: EXT,
       packageDir: PKG_DIR,
-      version: "0.1.4",
+      version: PKG_VERSION,
     });
 
     expect(again.record.outcome).toBe("already-live");
@@ -253,11 +261,11 @@ describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's ab
 
     const outcomes = await Promise.all([
       heal.healMissingInstallRecord(
-        { packageName: EXT, kind: "artifact", packageDir: PKG_DIR, version: "0.1.4" },
+        { packageName: EXT, kind: "artifact", packageDir: PKG_DIR, version: PKG_VERSION },
         { readRows: barrieredRead },
       ),
       heal.healMissingInstallRecord(
-        { packageName: EXT, kind: "artifact", packageDir: PKG_DIR, version: "0.1.4" },
+        { packageName: EXT, kind: "artifact", packageDir: PKG_DIR, version: PKG_VERSION },
         { readRows: barrieredRead },
       ),
     ]);
@@ -360,7 +368,7 @@ describe.skipIf(!RUN)("cinatra#2536 — boot-import heals the blog pipeline's ab
     const outcome = await heal.healArtifactInstallRecordAndClaims({
       packageName: EXT,
       packageDir: PKG_DIR,
-      version: "0.1.4",
+      version: PKG_VERSION,
     });
 
     expect(outcome.record.outcome).toBe("refused-archived");
