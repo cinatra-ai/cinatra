@@ -21,6 +21,13 @@ describe("chat extension implementation confirmation", () => {
     expect(requiresExtensionImplementationConfirmation("agent_run")).toBe(false);
   });
 
+  it("no longer gates agent_compile and agent_save, which are not tools any more", () => {
+    // #6311: these two names were removed from the agent MCP surface (they wrote an agent
+    // row without a package). The package-authoring tools above keep the gate.
+    expect(requiresExtensionImplementationConfirmation("agent_compile")).toBe(false);
+    expect(requiresExtensionImplementationConfirmation("agent_save")).toBe(false);
+  });
+
   it("requires confirmation for workflow PACKAGE authoring (workflow_source_*), NOT workflow draft/instance tools", () => {
     // SDK-P5: the workflow_source_* package mutators gate exactly
     // like the agent_source_* tools.

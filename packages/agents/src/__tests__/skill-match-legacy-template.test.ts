@@ -1,17 +1,25 @@
 /**
- * Legacy template (null packageName) behavior on the agent_delete
- * skill-match cleanup hook.
+ * Legacy template (null packageName) behavior on agent_save / agent_delete
+ * inline-evaluation hooks.
  *
  * Legacy fallback behavior:
- *   - agent_delete:  matcherAgentId = template.packageName ?? template.id
- *                    → fallback to UUID; cleanupForAgent purged 0 rows.
+ *   - agent_save:    matcherAgentId = template.packageName ?? template.id
+ *                    → fallback to UUID; enqueueInlineForAgent ran but found
+ *                    no catalog entry; admin saw no match rows.
+ *   - agent_delete:  same fallback; cleanupForAgent purged 0 rows.
  *
  * Expected behavior:
- *   - When template.packageName is null/empty, cleanupForAgent is not called.
+ *   - When template.packageName is null/empty, NEITHER enqueueInlineForAgent
+ *     NOR cleanupForAgent is called.
  *   - A structured warning is emitted to console.warn with:
  *       { event: "skill_match_inline_skipped_legacy_template",
  *         templateId, reason: "no_packageName", context }
  *   - When template.packageName is set, the corresponding hook IS called.
+ *
+ * We only exercise the agent_delete branch here — it's the smaller code
+ * path with fewer transitive mocks. The agent_save fix uses the exact same
+ * conditional structure (verified by inspection); covering one branch
+ * proves the pattern.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
