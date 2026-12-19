@@ -1,21 +1,4 @@
 {
   "note": "cinatra#6402: each tool a pinned agent's step names that nothing provides (core, or a connector the agent declares as a dependency, by the connector's declared tool prefixes), as `<package>: cinatra/oas.json <step id> <tool>`, with the issue that removes it. The list may only shrink: a new item fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. See scripts/audit/step-tools-provided-gate.mjs.",
-  "findings": [
-    {
-      "item": "@cinatra-ai/email-delivery-agent: cinatra/oas.json send email_send",
-      "issue": "cinatra#6402"
-    },
-    {
-      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json fetch_lists crm_list_search",
-      "issue": "cinatra#6402"
-    },
-    {
-      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json send email_send",
-      "issue": "cinatra#6402"
-    },
-    {
-      "item": "@cinatra-ai/email-test-delivery-agent: cinatra/oas.json send email_send",
-      "issue": "cinatra#6402"
-    }
-  ]
+  "findings": []
 }
