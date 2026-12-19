@@ -26,6 +26,7 @@ import {
   AgentApprovalAccessTargetSchema,
   type AgentApprovalAccessDecision,
 } from "../auth-policy-types";
+import { reviewApprovalRefusal } from "../review-merge";
 
 // ---------------------------------------------------------------------------
 // Agent-Creation Approval Workflow — MCP primitive handlers.
@@ -670,6 +671,17 @@ async function approveAndPublishCreationRequest(input: {
   accessDecision: AgentApprovalAccessDecision;
 }): Promise<unknown> {
   const { current: cur, adminActor, orgId, decidedBy, expectedSnapshotHash, decisionOrigin, accessDecision } = input;
+
+  // cinatra#6302 — the review report gates the approval. Read only when the row
+  // holds the snapshot this approval names: the CAS below approves exactly that
+  // hash, so the report read here is the report of the approved snapshot. A row
+  // with another snapshot is left to the CAS, which refuses it as stale. A
+  // blocker of the fixed rule check refuses, and so does a missing report;
+  // advice of the review agents never does. Nothing is decided on a refusal.
+  if (cur.status === "proposed" && cur.snapshotHash === expectedSnapshotHash) {
+    const refusal = reviewApprovalRefusal(cur.reviewReport);
+    if (refusal) return { ...refusal };
+  }
 
   // Before the CAS, so an approval that cannot lead to a publish is not
   // recorded: no `request` in the answer means this call decided nothing. A row

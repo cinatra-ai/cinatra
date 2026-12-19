@@ -91,6 +91,13 @@ import {
 // Hard pre-enqueue preflight + strict catalog resolver.
 import { preflightAgentCreation } from "./preflight-agent-creation";
 import { resolveRequiredCreationSkillIds } from "./resolve-required-creation-skill-ids";
+// The reviewers declared for the kind of the proposal (cinatra#6305).
+import {
+  CREATION_REVIEW_KINDS,
+  declaredCreationReviewers,
+  type CreationReviewKind,
+  type CreationReviewer,
+} from "./agent-roles";
 // Strict typed-artifact extractor sentinel (re-thrown
 // from author-agent dispatch so the deterministic merge layer surfaces a
 // blocker rather than a downgraded warning).
@@ -169,6 +176,20 @@ export function reviewerLaneMilestone(lane: string): `${string}_running` {
   return `${lane.replace(/-reviewer$/, "-review").replace(/-/g, "_")}_running`;
 }
 
+/**
+ * The reviewers that run on a proposal of `kind` (cinatra#6305): exactly the
+ * declared reviewers whose kinds include it (a declaration without kinds
+ * reviews agents only), less one that declares `skipOneStepFlow` when the
+ * flow is a one-step flow. Order is kept.
+ */
+export function selectCreationReviewers(
+  kind: CreationReviewKind,
+  isOneStepFlow: boolean,
+  declared: ReadonlyArray<CreationReviewer> = declaredCreationReviewers(kind),
+): CreationReviewer[] {
+  return declared.filter((r) => r.kinds.includes(kind) && !(r.skipOneStepFlow && isOneStepFlow));
+}
+
 export const AGENT_CREATION_REVIEW_PRIMITIVE_NAME = "agent_creation_review";
 
 export type AgentCreationReviewInput = {
@@ -202,6 +223,10 @@ export type AgentCreationReviewInput = {
 export type AgentCreationReviewResult = MergedReviewReport & {
   /** True when blockers.length === 0 — convenience flag for callers. */
   ok: boolean;
+  /** The proposal kind whose declared reviewers ran (cinatra#6305); with
+   *  `ranAdvisoryAgents`, the report names which reviewers ran for which
+   *  kind. Absent when the review stopped before its reviewers ran. */
+  reviewedKind?: CreationReviewKind;
   /** Names of the LLM advisory lanes that actually ran (after the trivial-OAS
    *  + short-circuit guards). Mirror of the prior `handleAgentSourceReview`
    *  shape so chat consumers don't need to branch. */
@@ -981,12 +1006,31 @@ function isTrivialOas(parsedOas: Record<string, unknown>): boolean {
 // Public handler — used by the MCP registry loop.
 // ---------------------------------------------------------------------------
 
+/**
+ * `kind` is the kind of the proposed package (cinatra#6305): the review runs
+ * exactly the reviewer agents that declare it. It is NOT part of the tool
+ * input: the MCP registry passes only `request`, so every caller of the tool
+ * reviews an agent, and a `proposalKind` key in the input is ignored. A later
+ * step passes the kind of the STORED proposal row here, never a kind chosen
+ * by the caller of the tool.
+ */
 export async function handleAgentCreationReview(
   request: { input: AgentCreationReviewInput; actor?: PrimitiveActorContext },
+  kind: CreationReviewKind = "agent",
 ): Promise<AgentCreationReviewResult> {
   const { oasJson, packageJson, packageSlug, reviewContext, progressContext } =
     request.input ?? {};
   const progressPackageName = packageSlug ?? "agent_creation_review";
+  if (!CREATION_REVIEW_KINDS.includes(kind)) {
+    return errorResult(
+      "unknown_proposal_kind",
+      `agent_creation_review: proposal kind ${JSON.stringify(kind)} is not one of ${CREATION_REVIEW_KINDS.join(", ")}.`,
+    );
+  }
+  // The reviewers declared for this kind; their packages are the lanes whose
+  // skills the preflight resolves (for "agent", REVIEWER_LANE_PACKAGES).
+  const kindReviewers = declaredCreationReviewers(kind);
+  const lanePackages = kindReviewers.map((r) => r.packageName);
 
   // ---- Validate inputs. ---------------------------------------------------
   if (!oasJson || typeof oasJson !== "string") {
@@ -1046,7 +1090,7 @@ export async function handleAgentCreationReview(
   let catalogReadFailure: string | undefined;
   if (pinActive) {
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
+      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return errorResult(
@@ -1092,10 +1136,10 @@ export async function handleAgentCreationReview(
     // behaviour AND keeps `loadReviewerPrompt` from doing per-lane
     // resolution that would serialize the parallel dispatch).
     try {
-      laneSkillSets = await resolveRequiredCreationSkillIds(REVIEWER_LANE_PACKAGES);
+      laneSkillSets = await resolveRequiredCreationSkillIds(lanePackages);
     } catch (err) {
       catalogReadFailure = errorReason(err);
-      laneSkillSets = REVIEWER_LANE_PACKAGES.map((agentPackageName) => ({
+      laneSkillSets = lanePackages.map((agentPackageName) => ({
         agentPackageName,
         skillIds: [],
       }));
@@ -1134,14 +1178,23 @@ export async function handleAgentCreationReview(
   const contextForVars = reviewContext ?? "{}";
   const vars = { packageSlug: slugForVars, reviewContext: contextForVars, oasJson };
 
-  // Every declared reviewer runs, except one that declares `skipOneStepFlow`
-  // when the OAS is trivial. Dispatch is parallel (Promise.all below), so the
-  // order of the declarations has no effect on what runs; it orders only the
-  // advisory findings, the `ranAdvisoryAgents` list and the progress rows.
+  // Every reviewer declared for the proposal's kind runs, except one that
+  // declares `skipOneStepFlow` when the OAS is trivial. Dispatch is parallel
+  // (Promise.all below), so the order of the declarations has no effect on
+  // what runs; it orders only the advisory findings, the `ranAdvisoryAgents`
+  // list and the progress rows.
   const isOneStepFlow = isTrivialOas(parsedOas);
-  const applicableReviewers = declaredNewAgentReviewers().filter(
-    (r) => !(r.skipOneStepFlow && isOneStepFlow),
-  );
+  const applicableReviewers = selectCreationReviewers(kind, isOneStepFlow, kindReviewers);
+  // Fail-closed for a kind other than "agent": no reviewer to run (none
+  // declares the kind, or every one was skipped) is a blocker, never a clean
+  // report. The agent road keeps its behaviour (no reviewer: the rule check
+  // alone decides).
+  if (kind !== "agent" && applicableReviewers.length === 0) {
+    return errorResult(
+      "no_reviewer_for_kind",
+      `agent_creation_review: no reviewer agent runs on this ${kind} proposal (none declares the kind "${kind}" in cinatra.newAgentReview, or every one was skipped).`,
+    );
+  }
   // A declared lane can never take a blocker-authorized source identity: its
   // findings would then survive the advisory blocker downgrade.
   const reservedLane = applicableReviewers.find((r) =>
@@ -1243,11 +1296,25 @@ export async function handleAgentCreationReview(
   // review_done milestone after all lanes resolve.
   await emitMilestoneIfThreaded(progressContext, request.actor, progressPackageName, "review_done");
 
-  const merged = mergeReviewLanes({ lintFindings, advisoryFindings });
+  // The fixed rule check reads an agent flow; on a proposal of another kind
+  // the report says so instead of reading as a check of that package.
+  const ruleCheckScope: ReviewFinding[] =
+    kind === "agent"
+      ? []
+      : [
+          {
+            code: "rule_check_reads_agent_flows_only",
+            severity: "warning",
+            message: `The fixed rule check reads agent flows only: it checked the flow given with this ${kind} proposal, not the ${kind}'s own files. Only the reviewer agents declared for "${kind}" reviewed it.`,
+            source: "deterministic",
+          },
+        ];
+  const merged = mergeReviewLanes({ lintFindings: [...lintFindings, ...ruleCheckScope], advisoryFindings });
 
   return {
     ok: merged.blockers.length === 0,
     ...merged,
+    reviewedKind: kind,
     ranAdvisoryAgents,
     ranPolicyAgent,
   };

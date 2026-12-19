@@ -33,15 +33,10 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
   { id: "@cinatra-ai/email-delivery-agent:send-confirmation", kind: "send-confirmation", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-drafting-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-drafting-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-drafting-agent:output", kind: "email-drafts-review", priority: 80, a2uiTranslator: "drafts-output", declaredBy: "@cinatra-ai/email-drafting-agent" },
   { id: "@cinatra-ai/email-follow-up-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-follow-up-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-outreach-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
-  { id: "@cinatra-ai/email-outreach-agent:cta", kind: "cta", priority: 90, declaredBy: "@cinatra-ai/email-outreach-agent" },
-  { id: "@cinatra-ai/email-outreach-agent:email-drafts-review", kind: "email-drafts-review", priority: 70, midRunHitl: true, declaredBy: "@cinatra-ai/email-outreach-agent" },
   { id: "@cinatra-ai/email-outreach-agent:gmail-sender", kind: "gmail-sender", priority: 100, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-outreach-agent:list-picker", kind: "list-picker", priority: 90, params: {"selection":"multiple","minSelected":1,"question":"Which views or lists in your CRM should this run take its recipients from?","emptyState":"There are no views or lists to pick from yet. Create one in your CRM, then open this step again."}, declaredBy: "@cinatra-ai/email-outreach-agent" },
-  { id: "@cinatra-ai/email-outreach-agent:setup-form", kind: "wayflow-setup-form", priority: 60, declaredBy: "@cinatra-ai/email-outreach-agent" },
+  { id: "@cinatra-ai/email-outreach-agent:list-picker", kind: "list-picker", priority: 90, params: {"selection":"multiple","minSelected":1,"question":"Which views or lists in your CRM should this run take its recipients from?","emptyState":"There are no views or lists to pick from yet. Create one in your CRM, then open this step again."}, declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
   { id: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-recipient-selection-agent:output", kind: "campaign-recipients-review", priority: 80, a2uiTranslator: "recipients-output", declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
   { id: "@cinatra-ai/email-test-delivery-agent:input", kind: "test-delivery-input", priority: 80, declaredBy: "@cinatra-ai/email-artifacts" },
@@ -88,11 +83,14 @@ export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {
 // PRESENT agent package that declares `cinatra.newAgentReview`, with
 // its lane id and whether it is skipped for a one-step flow, sorted by
 // lane. Validated fail-closed at generation (one declarer per lane, agent
-// packages only). Read through packages/agents/src/agent-roles.ts.
+// packages only). `kinds` (cinatra#6305) is present only when the agent
+// declares the kinds of new package it reviews; absent means "agent" only.
+// Read through packages/agents/src/agent-roles.ts.
 export type GeneratedNewAgentReviewer = {
   readonly lane: string;
   readonly packageName: string;
   readonly skipOneStepFlow: boolean;
+  readonly kinds?: ReadonlyArray<"agent" | "artifact" | "skill">;
 };
 
 export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [

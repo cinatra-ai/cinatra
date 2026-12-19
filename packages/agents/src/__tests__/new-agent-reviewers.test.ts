@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const generated = vi.hoisted(() => ({
-  reviewers: [] as Array<{ lane: string; packageName: string; skipOneStepFlow: boolean }>,
+  reviewers: [] as Array<{ lane: string; packageName: string; skipOneStepFlow: boolean; kinds?: string[] }>,
 }));
 
 vi.mock("@/lib/generated/agent-bindings", () => ({
@@ -62,5 +62,62 @@ describe("declaredNewAgentReviewers", () => {
     expect(read()).toEqual([
       { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },
     ]);
+  });
+});
+
+// cinatra#6305: a declaration names the kinds of new package an agent reviews;
+// one without kinds reviews new agents only.
+describe("the kinds a declared reviewer reviews (cinatra#6305)", () => {
+  beforeEach(() => {
+    generated.reviewers = [];
+  });
+
+  function readKind(kind: "agent" | "artifact" | "skill") {
+    expect(agentRoles.declaredCreationReviewers).toBeTypeOf("function");
+    return agentRoles.declaredCreationReviewers(kind);
+  }
+
+  it("leaves a reviewer declared only for other kinds out of the new-agent reviewers", () => {
+    generated.reviewers = [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["artifact", "skill"] },
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true },
+      { lane: "tone-check", packageName: "@example-org/tone-check-agent", skipOneStepFlow: false, kinds: ["agent", "skill"] },
+    ];
+    expect(read()).toEqual([
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true },
+      { lane: "tone-check", packageName: "@example-org/tone-check-agent", skipOneStepFlow: false },
+    ]);
+  });
+
+  it("lists the reviewers of a kind, each with every kind it reviews", () => {
+    generated.reviewers = [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["artifact", "skill"] },
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true },
+      { lane: "tone-check", packageName: "@example-org/tone-check-agent", skipOneStepFlow: false, kinds: ["agent", "skill"] },
+    ];
+    expect(readKind("artifact")).toEqual([
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["artifact", "skill"] },
+    ]);
+    expect(readKind("skill").map((r) => r.lane)).toEqual(["cost-check", "tone-check"]);
+    expect(readKind("agent")).toEqual([
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: true, kinds: ["agent"] },
+      { lane: "tone-check", packageName: "@example-org/tone-check-agent", skipOneStepFlow: false, kinds: ["agent", "skill"] },
+    ]);
+  });
+
+  it("gives an empty list for a kind no reviewer declares", () => {
+    generated.reviewers = [
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },
+    ];
+    expect(readKind("artifact")).toEqual([]);
+  });
+
+  it("returns a copy: a change to the kinds of a result does not reach the next read", () => {
+    generated.reviewers = [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: false, kinds: ["skill"] },
+    ];
+    readKind("skill")[0]!.kinds.push("agent");
+    expect(readKind("skill")[0]!.kinds).toEqual(["skill"]);
+    expect(generated.reviewers[0]!.kinds).toEqual(["skill"]);
   });
 });

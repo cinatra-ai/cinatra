@@ -497,6 +497,16 @@ export type InstalledExtension = {
    * OPTIONAL on the type (strictly additive field).
    */
   widgetAuthTokenKeys?: string[] | null;
+  /**
+   * The connection fields this connector's own manifest DECLARES (cinatra#5317,
+   * step 1): `cinatra.mcpPrimitivePrefixes`, `cinatra.consumesConnectionFrom`,
+   * `cinatra.connectionConfigurationOnly`, `cinatra.connectionKeys`, values as
+   * written and judged by the one shared rule. Stamped where the access
+   * declaration is stamped (install finalize, boot registration, dev setup).
+   * `null` for other kinds, for a connector that declares none of the fields
+   * and for rows written before the column. OPTIONAL on the type (additive).
+   */
+  connectorConnectionDeclaration?: Record<string, unknown> | null;
   createdAt: Date;
   updatedAt: Date;
 };
