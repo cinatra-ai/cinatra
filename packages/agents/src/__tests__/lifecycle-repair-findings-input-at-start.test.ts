@@ -114,7 +114,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   return {
     ...actual,
     publishAgUiEvent: vi.fn(async () => undefined),
-    enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
     readLatestAgUiInterrupt: vi.fn(async (runId: string) => ({
       reviewTaskId: `setup-${runId}`,
       xRenderer: "@cinatra-ai/agent-builder:schema-field-fallback",

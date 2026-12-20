@@ -3856,11 +3856,6 @@
       "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
     },
     {
-      "rule": "pack-slug-reversed-in-core",
-      "key": "packages/agent-ui-protocol/src/schema-enricher.ts::connector-gmail (@cinatra-ai/gmail-connector)",
-      "reason": "The schema enricher recognizes a legacy data-contract id that carries the gmail connector's former reversed package name. cinatra#4523 removes it."
-    },
-    {
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
@@ -3894,11 +3889,6 @@
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::wordpress-draft-confirm (@cinatra-ai/wordpress-agent, @cinatra-ai/wordpress-assistant-connector, @cinatra-ai/wordpress-mcp-connector)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "packages/agent-ui-protocol/src/schema-enricher.ts::@cinatra-ai/email:send-as-aliases",
-      "reason": "standing debt: the schema enricher names a pack-declared type id to enrich one field group instead of reading the declaration. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",

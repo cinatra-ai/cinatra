@@ -22,8 +22,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // template lists is withheld.
 // ---------------------------------------------------------------------------
 
-const { enrichSpy, onInterruptSpy, frameRoad, gateIndex } = vi.hoisted(() => ({
-  enrichSpy: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
+const { onInterruptSpy, frameRoad, gateIndex } = vi.hoisted(() => ({
   onInterruptSpy: vi.fn(),
   // "frame": the reader serves the last emitted frame; "none": no frame.
   frameRoad: { mode: "frame" as "frame" | "none" },
@@ -56,7 +55,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => {
     publishAgUiEvent: vi.fn(async () => undefined),
     publishA2UiEvent: vi.fn(async () => undefined),
     A2UI_MID_RUN_TRANSLATOR_KINDS: {},
-    enrichSchemaWithResolvedData: enrichSpy,
     // The park seam reads the frame back once (it must see it to park); the
     // HITL context reader then reads it on the interrupt road, or finds none
     // on the durable road.
@@ -350,7 +348,6 @@ describe("cinatra#4457 — a value-surfacing gate's keys never come from run inp
     frameRoad.mode = "frame";
     gateIndex.value = 0;
     gateIndex.fail = false;
-    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     bindTemplate(
       makeTemplate([gateStep(6, LIST_RENDERER, LIST_GATE_KEYS)]),
     );
@@ -782,7 +779,6 @@ describe("cinatra#4457 — a value-surfacing gate inside a FlowNode subflow, fro
     frameRoad.mode = "frame";
     gateIndex.value = 0;
     gateIndex.fail = false;
-    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
   });
 
   it.each(ROADS)("%s road: a stored start input does not fill the nested gate's key", async (road) => {

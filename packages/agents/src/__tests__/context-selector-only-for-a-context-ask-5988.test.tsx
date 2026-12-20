@@ -38,7 +38,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   }
   return {
     ...actual,
-    enrichSchemaWithResolvedData: async (schema: unknown) => ({ ...(schema as object) }),
     publishAgUiEvent: async () => undefined,
     publishA2UiEvent: async (_runId: string, message: Record<string, unknown>) => {
       published.push(message);

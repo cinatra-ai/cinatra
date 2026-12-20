@@ -32,10 +32,9 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
-  const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
+const { onInterruptSpy } = vi.hoisted(() => {
   const onInterruptSpy = vi.fn();
-  return { enrichSpy, onInterruptSpy };
+  return { onInterruptSpy };
 });
 
 vi.mock("next/navigation", () => ({
@@ -46,7 +45,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    enrichSchemaWithResolvedData: enrichSpy,
     readLatestAgUiInterrupt: async () => {
       const last = onInterruptSpy.mock.calls.at(-1) as
         | [Record<string, unknown>, string, Record<string, unknown>, string, string?]
@@ -289,7 +287,6 @@ beforeEach(() => {
     lifecycleCardKind: null,
     lifecycleCardRef: null,
   };
-  enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
   bindTemplate(makeTemplate());
   storeMock.readAgentRunById.mockImplementation(async () => makeRun());
   storeMock.transitionRunStatus.mockImplementation(

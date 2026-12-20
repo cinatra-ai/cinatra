@@ -45,7 +45,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
     A2UI_MID_RUN_TRANSLATOR_KINDS: {
       "made-up-output": (surfaceId: string) => [{ version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default" } }],
     },
-    enrichSchemaWithResolvedData: async (schema: unknown) => ({ ...(schema as object) }),
     publishAgUiEvent: async () => undefined,
     publishA2UiEvent: async (runId: string, message: Record<string, unknown>) => {
       published.push({ runId, message });

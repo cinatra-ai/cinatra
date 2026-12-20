@@ -110,7 +110,6 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   },
   publishAgUiEvent: vi.fn(async () => undefined),
   publishA2UiEvent: vi.fn(async () => undefined),
-  enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => schema),
 }));
 
 // Import AFTER all mocks so the real runAgentBuilderExecutionJob runs through
